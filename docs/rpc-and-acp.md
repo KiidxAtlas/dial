@@ -138,6 +138,12 @@ When `ready.features.prepare_local_model` is true, a client selecting a managed 
 
 With a vision model, an explicit `images` file attachment is labeled with its filename, not its local directory. The inference provider sees that filename. Pasted `inline_images` and tool images do not get this label.
 
+When `ready.features.identity_context` is true, `send`, `retry`, and `live_listen` can carry the
+active Identity for one turn. Its AGENTS.md supplies alignment; attached files, cached links, and
+enabled project or stack docs supply reference data. The model is asked to consider all configured
+categories and use relevant sources, reading listed paths if excerpts are unavailable or incomplete.
+Supplying a source does not establish that the answer relied on it.
+
 Live voice (`docs/voice.md`): `live_start` (optional `voice`, `instructions`), `live_mute` (`muted`), `live_stop`, and `live_listen` (records one utterance and runs it as a turn; not available over ACP). While a live session is active, `send` text gets its instructions, and each finished answer is read aloud.
 Approval responses must name the currently pending `approval_id`; future/stale/replayed decisions fail.
 The `approval` event carries `approval_id`, `tool`, `summary` and, when the request belongs to a call card, the call's `call_id`. `approval_resolved` (`approval_id`) follows once the request is decided, so clients can retire it.

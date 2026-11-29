@@ -30,6 +30,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Resume keeps the requested session identity. Attach or fork explicitly if another process owns it. Recents and `-c` follow conversation messages rather than journal maintenance. Piped and JSON turns honor the same print options and missing-history checks as `-p`.
 - `/dump` and `/trace` are available over RPC for an exact session. Replay preserves explicitly authored prompts even when they quote recovery notices.
 - RPC clients can read the bundled Engine release notes with `changelog`, using the same views as `/changelog`.
+- Active Identities ask the model to consider all four configured source types, read relevant
+  sources when excerpts are missing or insufficient, and distinguish available sources from ones used.
 
 ## [0.4.2] - 2026-11-27
 
