@@ -76,7 +76,7 @@ impl Registry {
     }
 }
 
-fn split_handle(input: &str) -> Option<(&str, &str)> {
+fn split_handle_parts(input: &str) -> Option<(&str, Option<&str>, &str)> {
     let rest = input.strip_prefix("@f")?;
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digits == 0 {
@@ -84,6 +84,18 @@ fn split_handle(input: &str) -> Option<(&str, &str)> {
     }
     let end = 2 + digits;
     let mut suffix = &input[end..];
+    let mut label = None;
+    // Accept a copied discovery label (`@f7(src/foo.rs)`) when the parenthesized text matches
+    // the handle's registered path.
+    if let Some(after_open) = suffix.strip_prefix('(') {
+        let close = after_open.find(')')?;
+        let candidate = &after_open[..close];
+        if candidate.is_empty() {
+            return None;
+        }
+        label = Some(candidate);
+        suffix = &after_open[close + 1..];
+    }
     // A content tag copied from an edit header (`@f7#3FA9`) is a freshness witness, not part of
     // the path; it is dropped so the handle still names its file.
     if let Some(tagged) = suffix.strip_prefix('#') {
@@ -94,10 +106,15 @@ fn split_handle(input: &str) -> Option<(&str, &str)> {
         suffix = &tagged[tag..];
     }
     if suffix.is_empty() || (suffix.starts_with(':') && !suffix.chars().any(char::is_whitespace)) {
-        Some((&input[..end], suffix))
+        Some((&input[..end], label, suffix))
     } else {
         None
     }
+}
+
+fn split_handle(input: &str) -> Option<(&str, &str)> {
+    let (token, label, suffix) = split_handle_parts(input)?;
+    label.is_none().then_some((token, suffix))
 }
 
 pub(super) fn is_handle_with_selector(input: &str) -> bool {
@@ -170,15 +187,20 @@ impl Workspace {
     }
 
     pub(super) fn expand_file_handle_checked(&self, input: &str) -> std::io::Result<String> {
-        let Some((token, suffix)) = split_handle(input) else {
+        let Some((token, label, suffix)) = split_handle_parts(input) else {
             return Ok(input.to_string());
         };
-        let path = self
+        let lookup = self
             .file_handles
             .lock()
             .expect("file handle registry poisoned")
-            .lookup(token)
-            .map_err(std::io::Error::other)?;
+            .lookup(token);
+        let path = match (lookup, label) {
+            (Ok(path), Some(label)) if label == path => path,
+            (_, Some(_)) => return Ok(input.to_string()),
+            (Ok(path), None) => path,
+            (Err(err), None) => return Err(std::io::Error::other(err)),
+        };
         // Validate current confinement too: roots may have detached and symlinks may have changed.
         self.resolve_literal(&path, true)?;
         Ok(format!("{path}{suffix}"))

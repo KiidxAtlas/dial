@@ -1170,7 +1170,13 @@ pub(crate) fn write_plan(
                     Some(current) => format!(
                         "{error}\nNothing was written. The complete current content is shown below and now counts as read; replace it with `edit` against this tag (unchanged write arguments are not retried).\n{current}"
                     ),
-                    None => error,
+                    None => {
+                        let rel =
+                            crate::tools::edit::edit_source::display_path(ws.rel(&change.path));
+                        format!(
+                            "{error}\n`{rel}` has {count} lines; read only the affected range with `{rel}:START-END` and use `edit` instead of rewriting the whole file."
+                        )
+                    }
                 },
             );
         }

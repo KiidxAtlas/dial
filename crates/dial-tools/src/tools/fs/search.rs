@@ -2059,7 +2059,7 @@ pub(in crate::tools) fn grep_tool(ws: &Workspace, args: &Value) -> Result<String
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(MAX_GREP_WORKERS);
-    match grep_with_workers(ws, args, workers) {
+    let result = match grep_with_workers(ws, args, workers) {
         // A pattern that is not valid regex syntax is almost always meant literally (`foo(`,
         // `a[0]`, `{x}`); search it as text instead of spending a round on the parse error.
         Err(error) if error.starts_with(REGEX_SYNTAX_ERROR) && !opt_bool(args, "literal")? => {
@@ -2075,6 +2075,30 @@ pub(in crate::tools) fn grep_tool(ws: &Workspace, args: &Value) -> Result<String
             Ok(format!(
                 "[pattern is not valid Rust regex syntax ({reason}); it was searched as literal text. Pass `literal: true` for text, or fix the regex (no lookaround or backreferences).]\n{found}"
             ))
+        }
+        other => other,
+    };
+    let path_arg = args.get("path").and_then(Value::as_str);
+    let glob_arg = args.get("glob").and_then(Value::as_str);
+    match result {
+        Err(error) if path_arg.is_some_and(|p| p.contains(['*', '?'])) => Err(format!(
+            "{error}\nHint: `path` takes a literal file or directory, not a glob pattern; put wildcards in `glob` (for example `path: \"src\"`, `glob: \"*.rs\"`)."
+        )),
+        Ok(mut text) if text.starts_with("no matches") => {
+            if path_arg.is_some_and(|p| p.contains(['*', '?'])) {
+                text.push_str(
+                    "[hint: `path` takes a literal file or directory, not a glob; pass wildcards in `glob`]\n",
+                );
+            } else if let (Some(path), Some(glob)) = (path_arg, glob_arg) {
+                let dir = path.trim_end_matches('/');
+                if !dir.is_empty() && dir != "." && glob.starts_with(&format!("{dir}/")) {
+                    text.push_str(&format!(
+                        "[hint: `glob` ({glob:?}) already repeats `path` ({path:?}); try `glob: {:?}`]\n",
+                        glob.trim_start_matches(&format!("{dir}/"))
+                    ));
+                }
+            }
+            Ok(text)
         }
         other => other,
     }

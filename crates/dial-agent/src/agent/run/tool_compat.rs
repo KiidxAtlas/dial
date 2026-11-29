@@ -66,12 +66,27 @@ fn unique<'a>(mut matches: impl Iterator<Item = &'a str>) -> Option<&'a str> {
 
 const TOOL_ALIASES: &[(&str, &str)] = &[
     ("read_file", "read"),
+    ("view_file", "read"),
+    ("open_file", "read"),
+    ("cat", "read"),
     ("write_file", "write"),
+    ("create_file", "write"),
+    ("save_file", "write"),
     ("edit_file", "edit"),
+    ("str_replace", "edit"),
+    ("patch_file", "edit"),
+    ("apply_patch", "edit"),
     ("run_command", "bash"),
+    ("execute_command", "bash"),
+    ("run_shell", "bash"),
+    ("run_shell_command", "bash"),
+    ("terminal", "bash"),
     ("shell", "bash"),
     ("search_files", "grep"),
     ("find_files", "glob"),
+    ("list_files", "glob"),
+    ("list_dir", "glob"),
+    ("list_directory", "glob"),
     ("fetch_url", "web_fetch"),
     ("search_web", "web_search"),
 ];
@@ -178,6 +193,8 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
             ("timeout_secs", "timeout"),
             ("workdir", "cwd"),
             ("working_dir", "cwd"),
+            ("dir", "cwd"),
+            ("directory", "cwd"),
         ],
         "eval" => &[
             ("script", "code"),
@@ -200,14 +217,22 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
             ("timeout_secs", "timeout"),
             ("workdir", "cwd"),
             ("working_dir", "cwd"),
+            ("dir", "cwd"),
+            ("directory", "cwd"),
         ],
         "grep" => &[
             ("regex", "pattern"),
             ("query", "pattern"),
             ("include", "glob"),
             ("max_matches", "limit"),
+            ("case_insensitive", "ignore_case"),
+            ("fixed_strings", "literal"),
+            ("context_lines", "context"),
+            ("dir", "path"),
+            ("directory", "path"),
         ],
-        "glob" => &[("glob", "pattern")],
+        "glob" => &[("glob", "pattern"), ("dir", "path"), ("directory", "path")],
+        "find" => &[("dir", "path"), ("directory", "path")],
         "web_fetch" => &[("uri", "url")],
         "web_search" => &[("search_query", "query")],
         _ => &[],
@@ -258,15 +283,49 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
             *language = Value::from(canonical);
         }
     }
-    // Wrap singleton string target for `verify`.
-    if name == "verify"
-        && let Some(targets) = args.get_mut("targets")
-        && targets.is_string()
+    // Convert `read` `{start_line/offset, end_line}` into `{offset, limit}` when unambiguous.
+    if name == "read"
+        && let Some(object) = args.as_object_mut()
+        && !object.contains_key("limit")
+        && effective_schema["properties"].get("limit").is_some()
+        && let Some(end_val) = object.get("end_line")
     {
-        let single = targets.take();
-        *targets = Value::Array(vec![single]);
+        let parse_u64 = |v: &Value| -> Option<u64> {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        };
+        let start = object.get("offset").and_then(parse_u64).unwrap_or(1);
+        if let Some(end) = parse_u64(end_val)
+            && start >= 1
+            && end >= start
+            && let Some(count) = end.checked_sub(start).and_then(|d| d.checked_add(1))
+        {
+            object.remove("end_line");
+            object.insert("limit".into(), Value::from(count));
+        }
     }
     normalize_scalars(effective_schema, args);
+    // Wrap unambiguous singleton string arguments for native string-array fields after
+    // container decoding has handled JSON arrays and unbracketed string lists.
+    let singleton_array_fields: &[&str] = match name {
+        "verify" => &["targets"],
+        "find" => &["keywords"],
+        "read" | "git" => &["paths"],
+        "tool_search" => &["names"],
+        "edit" | "write" => &["verify"],
+        "bash" => &["check_paths"],
+        _ => &[],
+    };
+    for field in singleton_array_fields {
+        if effective_schema["properties"][*field]["type"] == "array"
+            && effective_schema["properties"][*field]["items"]["type"] == "string"
+            && let Some(value) = args.get_mut(*field)
+            && value.as_str().is_some_and(|s| !s.is_empty())
+        {
+            let single = value.take();
+            *value = Value::Array(vec![single]);
+        }
+    }
     // This synonym means pixels, never a DOM snapshot. Don't override a declared action.
     if name == "browser"
         && let Some(action) = args.get_mut("action")
@@ -279,18 +338,6 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
     {
         *action = Value::from("screenshot");
     }
-    // `find` keywords are literal text. A singleton string is unambiguous; unlike
-    // general array repair, preserve commas, quotes and whitespace as one keyword.
-    if name == "find"
-        && schema["properties"]["keywords"]["type"] == "array"
-        && schema["properties"]["keywords"]["items"]["type"] == "string"
-        && let Some(keyword) = args.get_mut("keywords")
-        && keyword.is_string()
-    {
-        let literal = keyword.take();
-        *keyword = Value::Array(vec![literal]);
-    }
-    // `bg` uses `name` for job control and `job` for `watch`. Map unambiguous swaps without
     // overriding conflicts or changing the schema contract.
     if name == "bg"
         && let Some(object) = args.as_object_mut()
@@ -498,7 +545,7 @@ fn normalize_scalars(schema: &Value, value: &mut Value) {
             Some("number") => serde_json::from_str::<Value>(text.trim())
                 .ok()
                 .filter(Value::is_number),
-            Some("boolean") => match text.trim() {
+            Some("boolean") => match text.trim().to_ascii_lowercase().as_str() {
                 "true" => Some(Value::Bool(true)),
                 "false" => Some(Value::Bool(false)),
                 _ => None,

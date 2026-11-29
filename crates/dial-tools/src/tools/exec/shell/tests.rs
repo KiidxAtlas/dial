@@ -2083,3 +2083,55 @@ fn strict_bash_path_holds_only_trusted_package_and_system_bins() {
     }
     assert!(path.ends_with("/usr/bin:/bin:/usr/sbin:/sbin"), "{path}");
 }
+
+#[cfg(not(windows))]
+#[test]
+fn check_calls_suppress_advisory_bash_hints_but_preserve_blocks() {
+    use crate::config::tools::bash_interceptor::{BashInterceptorConfig, InterceptMode};
+    let (dir, base) = workspace();
+    fs::write(dir.path().join("move.txt"), "g2g4\n").unwrap();
+
+    let ws_hint = base.clone().without_sandbox().with_bash_interceptor(
+        BashInterceptorConfig::default(),
+        vec!["grep".into(), "read".into()],
+    );
+    let normal = bash_tool(&ws_hint, &json!({"command": "grep -qx g2g4 move.txt"}), 15).unwrap();
+    assert!(normal.text.contains("[hint]"), "{}", normal.text);
+
+    let checked = bash_tool(
+        &ws_hint,
+        &json!({"command": "grep -qx g2g4 move.txt", "check": true}),
+        15,
+    )
+    .unwrap();
+    assert!(!checked.is_error, "{}", checked.text);
+    assert!(!checked.text.contains("[hint]"), "{}", checked.text);
+
+    let trimmed_check = bash_tool(
+        &ws_hint,
+        &json!({"command": "cat move.txt | tail -n 1", "check": true}),
+        15,
+    )
+    .unwrap();
+    assert!(
+        !trimmed_check.text.contains("[hint]"),
+        "{}",
+        trimmed_check.text
+    );
+
+    let ws_block = base.without_sandbox().with_bash_interceptor(
+        BashInterceptorConfig {
+            enabled: true,
+            mode: InterceptMode::Block,
+            patterns: None,
+        },
+        vec!["grep".into()],
+    );
+    let blocked = bash_tool(
+        &ws_block,
+        &json!({"command": "grep -qx g2g4 move.txt", "check": true}),
+        15,
+    )
+    .unwrap();
+    assert!(blocked.is_error, "{}", blocked.text);
+}

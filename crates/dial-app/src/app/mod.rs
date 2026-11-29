@@ -40,7 +40,7 @@ pub(crate) use commands::extensions_browser::{
     run_and_save as extensions_run_and_save, snapshot as extensions_snapshot,
 };
 /// Engine owners shared by slash commands and `dial rpc` methods.
-pub(crate) use commands::session::{MoveOutcome, failed_prompt, move_session_checked};
+pub(crate) use commands::session::{MoveOutcome, RetryPrompt, failed_prompt, move_session_checked};
 pub(crate) use commands::workspace::{add_workspace_dir, remove_workspace_dir};
 pub(crate) use display::config_key;
 pub(crate) use print_attachments::{PreparedTurn, prepare_attached_turn};
@@ -49,7 +49,7 @@ mod core;
 mod discovery;
 mod display;
 mod drive;
-mod git;
+pub(crate) mod git;
 mod improve_view;
 mod learning;
 mod notices;
@@ -261,6 +261,8 @@ pub fn run_print(
             Err(error) => Err(error),
         }
     };
+    // Set when the schema check rejects the turn: its text is then not a valid answer to write.
+    let mut schema_rejected = false;
     let result = match (result, options.output_schema.as_ref()) {
         (Ok(report), Some(schema)) => {
             let retries = app.config.task.max_schema_retries;
@@ -272,7 +274,9 @@ pub fn run_print(
                     Ok(report)
                 }
                 Ok(print_output::Checked::Rejected(report, why)) => {
-                    eprintln!("error: the final answer does not match --output-schema: {why}");
+                    eprintln!("error: no valid answer for --output-schema: {why}");
+                    schema_rejected = true;
+                    ui.set_schema_error(why);
                     Ok(report)
                 }
                 // A failed correction turn still reaches `ui.finish`, so the result event is emitted.
@@ -281,9 +285,21 @@ pub fn run_print(
         }
         (result, _) => result,
     };
-    if let (Ok(report), Some(path)) = (&result, &options.output_last_message) {
-        print_output::write_last_message(path, &report.text)?;
-    }
+    // A failed write keeps the answer it could not save: the result event, memory pass and usage
+    // still run, and the failure is reported as an error (exit 1) instead of skipping them.
+    let output_error = match (&result, &options.output_last_message) {
+        (Ok(report), Some(path)) if !schema_rejected => {
+            match print_output::write_last_message(path, &report.text) {
+                Ok(_) => None,
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    eprintln!("error: {message}");
+                    Some(message)
+                }
+            }
+        }
+        _ => None,
+    };
     let completed = if options.review.is_some() {
         result.is_ok()
     } else {
@@ -299,7 +315,12 @@ pub fn run_print(
     let (total, turn) = agent.usage();
     ui.set_usage_breakdown(total, turn);
     match result {
-        Ok(report) => ui.finish(Some(&report), None, Some(&session_id), started.elapsed()),
+        Ok(report) => ui.finish(
+            Some(&report),
+            output_error.as_deref(),
+            Some(&session_id),
+            started.elapsed(),
+        ),
         Err(error) => {
             // The recovery guidance in the chain is addressed to the model, not to a person.
             let error = crate::agent::user_failure_text(&error);

@@ -132,6 +132,41 @@ impl Session {
             .collect()
     }
 
+    /// Conversation replay including the public projection of settled turn file receipts.
+    pub fn client_messages(&self) -> Vec<Value> {
+        self.active
+            .client_messages
+            .iter()
+            .map(|&i| self.client_message(i).into_owned())
+            .collect()
+    }
+
+    fn client_message(&self, index: usize) -> std::borrow::Cow<'_, Value> {
+        let Kind::Message(message) = &self.entries[index].kind else {
+            unreachable!("message index")
+        };
+        match turn_file_changes(message) {
+            Some(receipt) => {
+                std::borrow::Cow::Owned(json!({"role":"dial_turn_files", "file_changes":receipt}))
+            }
+            None if role_of(message) == "tool"
+                && message.get("changed_paths").is_none()
+                && message["dial_execution"]["changed_paths"].is_array() =>
+            {
+                // Older clients read the live event's top-level field during history replay too.
+                let mut projected = message.clone();
+                projected["changed_paths"] = message["dial_execution"]["changed_paths"].clone();
+                std::borrow::Cow::Owned(projected)
+            }
+            None => std::borrow::Cow::Borrowed(message),
+        }
+    }
+
+    /// Incremental replay for RPC; reusing a cursor from any other projection is unsupported.
+    pub fn client_message_delta<'a>(&'a self, cursor: &mut MessageCursor) -> MessageDelta<'a> {
+        self.project_message_delta(cursor, true, true)
+    }
+
     /// Incrementally read an archive (`archived`) or model-visible history without cloning old
     /// bodies. Immutable entry ids validate the tail; branch rebuilds and compaction invalidate
     /// the appropriate projection. Control/runtime-only appends leave both projections intact.
@@ -140,8 +175,19 @@ impl Session {
         cursor: &mut MessageCursor,
         archived: bool,
     ) -> MessageDelta<'a> {
+        self.project_message_delta(cursor, archived, false)
+    }
+
+    fn project_message_delta<'a>(
+        &'a self,
+        cursor: &mut MessageCursor,
+        archived: bool,
+        client: bool,
+    ) -> MessageDelta<'a> {
         use std::borrow::Cow;
-        let indices = if archived {
+        let indices = if client {
+            &self.active.client_messages
+        } else if archived {
             &self.active.archived
         } else {
             &self.active.messages
@@ -166,7 +212,9 @@ impl Session {
             }
         }
         for &i in &indices[if reset { 0 } else { cursor.count }..] {
-            if let Kind::Message(message) = &self.entries[i].kind {
+            if client {
+                messages.push(self.client_message(i));
+            } else if let Kind::Message(message) = &self.entries[i].kind {
                 messages.push(Cow::Borrowed(message));
             }
         }
@@ -299,6 +347,9 @@ impl Session {
                 |&i| matches!(&self.entries[i].kind, Kind::Message(m) if m["role"] != "dial_state"),
             )
             .collect();
+        self.active.client_messages = self.active.branch.iter().copied().filter(|&i| {
+            matches!(&self.entries[i].kind, Kind::Message(m) if role_of(m) != "dial_state" || turn_file_changes(m).is_some())
+        }).collect();
         self.active.control = self.active.branch.iter().rev().copied().find(
             |&i| matches!(&self.entries[i].kind, Kind::Message(m) if m["role"] == "dial_state"),
         );

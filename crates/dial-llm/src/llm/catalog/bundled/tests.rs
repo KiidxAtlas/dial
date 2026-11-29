@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn catalog_case_collisions_resolve_only_exact_spellings() {
+    for (provider, models) in catalog() {
+        for entry in &models.entries {
+            let card = bundled_model(provider, &entry.id).unwrap();
+            assert_eq!(card.id, entry.id, "{provider}");
+        }
+    }
+    assert!(bundled_model("nanogpt", "QWEN/QWEN3-235B-A22B").is_none());
+    assert!(model_capabilities("nanogpt/QWEN/QWEN3-235B-A22B").is_none());
+    assert_eq!(
+        bundled_model("anthropic", "CLAUDE-FABLE-5-2").unwrap().id,
+        "claude-fable-5-2"
+    );
+}
+
+#[test]
+fn fable_52_has_first_party_model_limits_and_controls() {
+    let card = bundled_model("anthropic", "claude-fable-5-2").unwrap();
+    assert!(card.vision && card.has(ModelFact::PreservedThinking));
+    assert_eq!(
+        (card.context_window, card.max_output_tokens),
+        (Some(1_000_000), Some(128_000))
+    );
+    assert_eq!(card.default_effort, Some(ReasoningEffort::High));
+    assert_eq!(card.thinking_efforts.len(), 5);
+    assert!(card.pricing.is_some());
+}
+
+#[test]
 fn exact_kinds_come_from_documented_ids_and_never_from_families() {
     let openai = |model: &str| ModelSelection {
         provider: "openai".into(),

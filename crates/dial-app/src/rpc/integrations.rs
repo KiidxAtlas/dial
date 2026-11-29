@@ -68,6 +68,17 @@ pub(super) fn ssh_hosts(config: &Config) -> Result<Value> {
     Ok(json!({"hosts": rows}))
 }
 
+/// `list_changes`: the terminal's Git snapshot, as structured paths and optional counts.
+pub(super) fn changes(root: &Path, params: &Value) -> Result<Value> {
+    object(params, "list_changes")?;
+    if params.as_object().is_some_and(|params| !params.is_empty()) {
+        return Err(invalid("list_changes takes no parameters"));
+    }
+    let files =
+        crate::app::git::changed_files(root).map_err(|error| coded(ErrorCode::Failed, error))?;
+    Ok(json!({"files": files}))
+}
+
 /// `list_worktrees`: the repository's worktrees, primary checkout first; `current` marks the one
 /// this engine runs in. Outside a repository the list is empty and `repository` is false.
 pub(super) fn worktrees(root: &Path) -> Result<Value> {

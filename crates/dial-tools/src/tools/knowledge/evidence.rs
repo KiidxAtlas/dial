@@ -86,9 +86,74 @@ impl Tool for EvidenceTool {
         _: &(dyn Fn(crate::tools::integrations::ext::ToolEvent) + Sync),
         cancel: &AtomicBool,
     ) -> ToolOutput {
-        dispatch(ctx, args, cancel).unwrap_or_else(|error| ToolOutput::err(format!("{error:#}")))
+        dispatch(ctx, args, cancel).unwrap_or_else(|error| {
+            ToolOutput::err(crate::tools::surface::action_contract::append_contract(
+                "evidence",
+                &self.schema(),
+                args,
+                EVIDENCE_CONTRACTS,
+                format!("{error:#}"),
+            ))
+        })
     }
 }
+
+const EVIDENCE_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] = &[
+    crate::tools::surface::action_contract::ActionContract {
+        action: "capture",
+        required: &["path"],
+        optional: &["start", "count", "retain_source", "clock", "time_ms"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "snapshot",
+        required: &["path"],
+        optional: &["retain_source"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "inspect",
+        required: &["reference"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "context",
+        required: &["reference"],
+        optional: &["start", "count"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "crop",
+        required: &["reference", "region"],
+        optional: &[],
+        note: "region: {x, y, width, height}",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "compare",
+        required: &["reference", "other"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "freshness",
+        required: &["reference"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "derive",
+        required: &["summary", "parents"],
+        optional: &["clock", "time_ms"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "align",
+        required: &["alignment"],
+        optional: &[],
+        note: "alignment: {from, to, offset_ms, uncertainty_ms, basis}",
+    },
+];
 
 /// Whether an `evidence` call opens, steps or closes an inspection budget (former `perception`).
 fn changes_budget(args: &Value) -> bool {

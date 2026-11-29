@@ -351,6 +351,7 @@ impl<'a> Agent<'a> {
                 });
         }
         let skills = skills::discover(&layout);
+        let session_date = crate::agent::window::workspace_state::current_date_value();
         let parts = PromptParts {
             soul: crate::agent::window::context::soul(&layout),
             overrides: crate::agent::window::context::system_overrides(&layout),
@@ -361,6 +362,7 @@ impl<'a> Agent<'a> {
                 &config.context_files.extra,
             ),
             workspace_map: crate::agent::window::prompt::compact_workspace_map(workspace.root()),
+            date_line: format!("- Date: {session_date}\n"),
             skills: skills::catalog_block(&skills),
             // Standing memory guidance and auto-learn guidance; children receive the same text in `child.rs`.
             memory: [
@@ -386,6 +388,7 @@ impl<'a> Agent<'a> {
                     &config.portable_rules,
                 ))
             });
+        let image_input_supported = backend.accepts_image_input();
         let mut agent = Self {
             cancellation: Default::default(),
             step_probe: None,
@@ -494,6 +497,14 @@ impl<'a> Agent<'a> {
             superseded: crate::agent::workflow::evidence::Supersession::default(),
             legacy_memory_migrated,
             pending_type: None,
+            active_client_context: None,
+            active_identity_context: None,
+            identity_read_only_root: None,
+            last_vcs_notice: None,
+            session_date,
+            last_jobs_notice: None,
+            last_route_notice: None,
+            image_input_supported,
             accepted_live_steering: Vec::new(),
             pending_tool_steering: Vec::new(),
             undrafted_steering: Vec::new(),
@@ -561,6 +572,7 @@ impl<'a> Agent<'a> {
         // Hermetic evaluation measures the harness itself, without the local-route grammar default.
         let mode = config.base_edit_mode(&version.harness);
         let workspace = configure_strict(Workspace::new(workspace)?, &strict, mode)?;
+        let image_input_supported = backend.accepts_image_input();
         let mut agent = Self {
             cancellation: Default::default(),
             step_probe: None,
@@ -650,6 +662,7 @@ impl<'a> Agent<'a> {
                 overrides: (None, None),
                 context: Vec::new(),
                 workspace_map: String::new(),
+                date_line: String::new(),
                 skills: String::new(),
                 memory: String::new(),
                 system_template: None,
@@ -683,6 +696,14 @@ impl<'a> Agent<'a> {
             superseded: crate::agent::workflow::evidence::Supersession::default(),
             legacy_memory_migrated,
             pending_type: None,
+            active_client_context: None,
+            active_identity_context: None,
+            identity_read_only_root: None,
+            last_vcs_notice: None,
+            session_date: String::new(),
+            last_jobs_notice: None,
+            last_route_notice: None,
+            image_input_supported,
             accepted_live_steering: Vec::new(),
             pending_tool_steering: Vec::new(),
             undrafted_steering: Vec::new(),
@@ -743,13 +764,16 @@ impl<'a> Agent<'a> {
         } else {
             Vec::new()
         };
+        let mut bash_interceptor = self.config.bash_interceptor.clone();
+        // Unattended runs skip default advisory `[hint]` nudges (which add tool-result noise and
+        // never block), while still honoring explicit operator rules or `block` mode.
+        if self.modes.launch.unattended && bash_interceptor == Default::default() {
+            bash_interceptor.enabled = false;
+        }
         self.workspace = self
             .workspace
             .clone()
-            .with_bash_interceptor(
-                self.config.bash_interceptor.clone(),
-                self.interceptor_tools(&offered),
-            )
+            .with_bash_interceptor(bash_interceptor, self.interceptor_tools(&offered))
             .with_bash_interceptor_loadable(interceptor_loadable)
             .with_syntax_block(syntax_block);
         let stable = self.stable_tool_offer() && self.parts.system_template.is_none();
@@ -787,21 +811,33 @@ impl<'a> Agent<'a> {
                 cwd: self.workspace.root(),
                 runtimes: {
                     let mut runtimes = String::new();
+                    if !self.hermetic && !self.parts.date_line.is_empty() {
+                        runtimes.push_str(&self.parts.date_line);
+                    }
                     // Reported whether or not eval is offered: without eval the shell is the only
                     // place helpers can run, and that is when a wrong-language helper costs most.
                     if !self.hermetic && self.tool_eligible("bash") {
+                        runtimes.push_str(&format!(
+                            "- Sandbox: {}\n",
+                            self.workspace.sandbox_summary()
+                        ));
                         runtimes
                             .push_str(&tools::exec::shell::interpreter_guidance(&self.workspace));
                         if !lean {
                             runtimes.push_str(&tools::fs::system::session_inventory().compact());
                         }
                     }
-                    if !self.hermetic
-                        && lean
-                        && !self.lean_tools
-                        && !self.parts.workspace_map.is_empty()
-                    {
+                    if !self.hermetic && !self.lean_tools && !self.parts.workspace_map.is_empty() {
                         runtimes.push_str(&self.parts.workspace_map);
+                    }
+                    if !self.hermetic
+                        && self.tool_eligible("verify")
+                        && let Some(checks) =
+                            crate::agent::window::workspace_state::configured_checks_line(
+                                self.config,
+                            )
+                    {
+                        runtimes.push_str(&checks);
                     }
                     let eval_in_policy = policy_tools.iter().any(|tool| tool == "eval");
                     if !self.hermetic && self.tool_eligible("eval") {
@@ -821,13 +857,11 @@ impl<'a> Agent<'a> {
                 overrides: self.parts.overrides.clone(),
                 context: &self.parts.context,
                 skills: if self.parts.skills.trim().is_empty()
-                    || ((self.minimal_tools() || lean)
+                    || ((self.minimal_tools() || lean || self.modes.launch.unattended)
                         && !offered.iter().any(|tool| tool == "skill"))
                 {
                     String::new()
                 } else {
-                    // The policy offer keeps this catalog stable across explicit loads. The
-                    // transient hint above uses the current request's actual route instead.
                     self.skill_loader(&policy_tools)
                         .map(|loader| loader.catalog(&self.parts.skills))
                         .unwrap_or_default()
@@ -856,6 +890,7 @@ impl<'a> Agent<'a> {
                 } else {
                     self.config.experimental.reasoning_strategy
                 },
+                unattended: self.modes.launch.unattended,
             },
         );
         let mut messages = match built {
@@ -874,15 +909,18 @@ impl<'a> Agent<'a> {
             if !stable {
                 system.push_str(&capability_prose(&offered, &discoverable));
             }
-            if self.catalog().iter().any(|name| name == "mcp_servers") {
+            let has_mcp_tools = offered.iter().any(|name| name.starts_with("mcp__"))
+                || discoverable
+                    .iter()
+                    .any(|(name, _)| name.starts_with("mcp__"));
+            if self.catalog().iter().any(|name| name == "mcp_servers")
+                && (!self.modes.launch.unattended || has_mcp_tools)
+            {
                 // Trust and approval boundaries are stated once in the tool policy; this adds
                 // only what the MCP catalog index does not: configuration is not a connection.
                 system.push_str("\nConfigured MCP servers are not connection evidence; mcp_servers reports actual runtime status and registered tools.");
             }
         }
-        // Plan mode, the external-thinking instruction and still-connecting MCP servers change
-        // during a session, so they travel as a request-tail notice (`mode_notice`), keeping this
-        // prefix constant.
         // Deferred or disallowed servers do not add instructions to unrelated requests. Loading
         // a tool rebuilds this prefix and restores its server's guidance before the next call.
         if let Some(servers) =
@@ -910,20 +948,81 @@ impl<'a> Agent<'a> {
     /// instruction and MCP servers still connecting. They are restated from current state on each
     /// request as a transient tail notice rather than written into the cached system prefix, so a
     /// toggle never rewrites that prefix and replay, resume and compaction need no extra record.
+    /// Clear deduplication caches for turn-start orientation notices so compaction/rollover re-emits them.
+    pub(in crate::agent) fn reset_ephemeral_orientation(&mut self) {
+        self.last_vcs_notice = None;
+        self.last_jobs_notice = None;
+        self.last_route_notice = None;
+    }
+
     pub(in crate::agent) fn mode_notice(&self) -> Option<String> {
         let mut lines = Vec::new();
         if self.plan_mode {
             lines.push("Plan mode is on: explore with read-only tools and produce a concrete plan; don't change files or run code yet. Call exit_plan with the complete plan to ask the user for approval before implementing.".to_owned());
         }
+        match self.approval {
+            Approval::Readonly => {
+                lines.push("Approval mode is readonly: file edits, shell writes and mutating actions are refused.".to_owned());
+            }
+            Approval::Ask => {
+                lines.push("Approval mode is ask: writes, edits and shell commands prompt the user for approval before running.".to_owned());
+            }
+            Approval::Write => {
+                lines.push("Approval mode is write: workspace edits and non-destructive shell commands run without prompting; destructive or outside-workspace actions ask.".to_owned());
+            }
+            Approval::Auto | Approval::Yolo => {}
+        }
+        if self.modes.launch.unattended {
+            lines.push("Unattended mode: no human can approve prompts or answer questions during this run; stay within granted tools and report blockers clearly.".to_owned());
+        }
         if let Some(instruction) = self.external_thinking_instruction() {
             lines.push(instruction.to_owned());
         }
         let stable = self.stable_tool_offer() && self.parts.system_template.is_none();
-        if !self.hermetic
-            && !stable
-            && let Some(servers) = self.ext.mcp_connecting()
-        {
-            lines.push(format!("MCP servers still connecting: {}. Their tools are not listed yet; tool_search and mcp_servers wait for them.", servers.join(", ")));
+        if !self.hermetic {
+            let rw_roots = self.workspace.additional_roots();
+            if !rw_roots.is_empty() {
+                let shown: Vec<String> = rw_roots
+                    .iter()
+                    .take(8)
+                    .map(|p| p.display().to_string())
+                    .collect();
+                let suffix = if rw_roots.len() > 8 {
+                    format!(" (+{} more)", rw_roots.len() - 8)
+                } else {
+                    String::new()
+                };
+                lines.push(format!(
+                    "Added workspace roots (read/write): {}{suffix}",
+                    shown.join(", ")
+                ));
+            }
+            let ro_roots = self.workspace.read_only_roots();
+            if !ro_roots.is_empty() {
+                let shown: Vec<String> = ro_roots
+                    .iter()
+                    .take(8)
+                    .map(|p| p.display().to_string())
+                    .collect();
+                let suffix = if ro_roots.len() > 8 {
+                    format!(" (+{} more)", ro_roots.len() - 8)
+                } else {
+                    String::new()
+                };
+                lines.push(format!(
+                    "Additional read-only roots: {}{suffix}",
+                    shown.join(", ")
+                ));
+            }
+            if !self.image_input_supported {
+                lines.push("Active model does not accept image input; do not rely on screenshots or image inspection.".to_owned());
+            }
+            if !stable && let Some(servers) = self.ext.mcp_connecting() {
+                lines.push(format!("MCP servers still connecting: {}. Their tools are not listed yet; tool_search and mcp_servers wait for them.", servers.join(", ")));
+            }
+            if !stable && let Some(servers) = self.ext.mcp_unavailable() {
+                lines.push(format!("Unavailable MCP servers: {}. Check `mcp_servers` list before relying on their tools.", servers.join(", ")));
+            }
         }
         (!lines.is_empty()).then(|| {
             format!(

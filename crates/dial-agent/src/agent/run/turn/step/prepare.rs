@@ -163,6 +163,24 @@ impl Agent<'_> {
         // Lifecycle hooks' `additional_context` is delivered once, like background notices.
         turn.notices.extend(self.take_hook_context());
         turn.notices.extend(self.poll_coordination(ui));
+        // Detect external changes to witnessed files even in solo sessions (when peer polling did not).
+        if !self.hermetic {
+            let changed = self.workspace.changed_observations();
+            if !changed.is_empty() {
+                use crate::agent::prompts::recovery::{notice, quoted};
+                let data = quoted(&json!(changed).to_string());
+                turn.notices.push_protocol(notice(
+                    "external_file_changes",
+                    &format!(
+                        "Previously read/edited files changed on disk outside Dial's native edit/write snapshot. Re-read relevant files before relying on older observations.\n{data}"
+                    ),
+                ));
+                ui.notice(&format!(
+                    "Previously read files changed on disk: {}",
+                    changed.join(", ")
+                ));
+            }
+        }
         turn.notices.extend(self.take_monitor_context());
         // Only lean local routes get the forced tool-free checkpoint; elsewhere a long
         // observation run receives the advisory note and keeps its tools.
@@ -299,6 +317,37 @@ impl Agent<'_> {
             .context_meter
             .predict(request_estimate)
             .max(request_estimate);
+        if !self.hermetic
+            && !self.experimental_context_owner()
+            && self.config.compaction.enabled
+            && !turn.context_pressure_noted
+        {
+            let threshold = self
+                .config
+                .compaction
+                .effective_threshold(compaction_identity, budget_window)?;
+            if threshold > 0
+                && request_context >= (threshold * 4) / 5
+                && request_context < threshold
+            {
+                turn.context_pressure_noted = true;
+                let pct = (request_context.saturating_mul(100) / threshold).min(99);
+                let note = json!({
+                    "role": "user",
+                    "dial_transient": true,
+                    "dial_context_pressure": true,
+                    "content": crate::agent::prompts::recovery::notice(
+                        "context_pressure",
+                        &format!(
+                            "About {pct}% of the active context budget is used before automatic compaction. Keep reads targeted and capture durable progress or open steps in todo if substantial work remains."
+                        ),
+                    ),
+                });
+                request_estimate =
+                    accounting.push_message(&note, &self.config.compaction, compaction_identity);
+                request.messages.push(note);
+            }
+        }
         if turn.harness.max_tokens == 0
             && selection
                 .profile
@@ -380,6 +429,7 @@ impl Agent<'_> {
                             Ok(Some(outcome)) => {
                                 if !outcome.continue_allowed { return self.pause_after_compaction(ui, step).map(crate::agent::run::engine::Tick::Finished).map(ControlFlow::Break); }
                                 turn.compaction_succeeded();
+                                self.reset_ephemeral_orientation();
                                 turn.context_compacted(engine, |id| self.holds_full_result(id));
                                 turn.budget.give_back();
                                 return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
@@ -460,6 +510,7 @@ impl Agent<'_> {
                     // after subsequent tool results in this same autonomous turn.
                     turn.compaction_succeeded();
                     self.compaction_retry_carry = None;
+                    self.reset_ephemeral_orientation();
                     turn.context_compacted(engine, |id| self.holds_full_result(id));
                     turn.budget.give_back();
                     return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));

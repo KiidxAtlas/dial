@@ -52,9 +52,14 @@ same validator and bounded correction budget (`task.max_schema_retries`) that su
 fenced JSON is accepted. On success stdout carries the validated compact JSON (text mode prints it; `json` and
 `stream-json` put it in a new `structured` field of the result object, next to `text`). A still-invalid answer
 prints nothing, reports the validation error on stderr (and in the result's `error` field), and exits `2`.
+A turn that ends without an answer (blocked, needs input, incomplete, failed or interrupted) is not validated
+or corrected, not even when a correction turn ends that way: it has no `structured` value, its `error` gives the
+reason, and it exits `2`. A blocked or needs-input turn keeps its question or blocker as `text`, which text mode prints.
 `-o FILE` / `--output-last-message FILE` also writes the final answer (the validated JSON when a schema is in
-force) to FILE through an atomic replace. When the turn produces no answer, FILE is neither created nor
-overwritten. The flags need `-p`. Both are root-only: `dial sessions pack` keeps its own `-o`.
+force) to FILE through an atomic replace. When the turn produces no answer, or the answer fails `--output-schema`, FILE is neither created nor
+overwritten. If the answer cannot be written (for example, its directory is missing), the result still
+carries the answer and session ID, sets `error_kind: "output_file"`, names the failed write in `error`, and exits `1`.
+These flags apply to one-shot print mode; `dial sessions pack` keeps its own `-o`.
 
 `dial review [--uncommitted | --base BRANCH | --commit SHA | PROMPT...]` runs the TUI `/review` workflow
 non-interactively. With no target it reviews the uncommitted changes. The four target kinds are mutually
@@ -98,10 +103,23 @@ without consuming it or starting inference.
 
 `messages` and `messages_page` return the active branch's conversation as it happened: compaction does not remove earlier messages from them or add its summary, carried state or file contents. The model's compacted context is separate and is not exposed here. `dial-client`'s `Conversation` shows harness-written user-role records (summaries, reminders, worker results) as notices, or hides them, and never as user rows; `is_harness_message` reports which records those are.
 
+Native RPC emits `turn_files {file_changes:{paths,incomplete}}` on turn settlement; history includes the same receipt as a `dial_turn_files` record. The list is based on net filesystem changes, not Git, and is independent of undo. Paths under the primary root are relative; paths in separate attached roots are absolute. The scan excludes private trees, Git metadata, dependency/build caches, scratch space and directories excluded by a repository's root `.gitignore` or `.git/info/exclude` (such as experiment output), and does not follow symlinks. Ignored files inside scanned directories still count, and nested `.gitignore` files are not read. A non-null `incomplete` explains why the list could not be confirmed. Older turns may have only tool receipts; missing coverage is not evidence of zero changes.
+
 `messages_page` accepts an unsigned `offset` or a decimal-string `cursor` (offset takes precedence),
 and an unsigned `limit` defaulting to 50 and clamped to 1–500. Invalid types, malformed cursors and
 offsets past the snapshot end are errors, not a silent restart at page zero. An offset at the end
 returns an empty page with no next offset.
+
+A page also stops at `limits.messages_page_max_bytes` (4 MiB) of serialized messages, so a page of
+large records stays well inside the client's 64 MiB frame limit. A single larger record is returned
+whole if it fits the hard limit. Follow `next_offset` until it is absent. A record is never
+clipped or replaced by a stand-in. A record larger than `limits.message_record_max_bytes` (62 MiB,
+the largest frame a page can carry) is not paged: the request whose first record it is fails with
+`refused`, and the message names the record's index. Pages before it end at it, so no record is
+skipped silently. Clients must treat that refusal as an incomplete history, not as the end of it. To keep
+the record's exact stored bytes, call `session_diagnostic` with `{"session_id":"<id>","action":"dump_all"}`: it writes a
+private archive of the session's raw journal (the path is in the reply). That archive can contain secrets;
+do not share it without review.
 
 ## Persistent RPC and ACP transports
 
@@ -120,13 +138,19 @@ When `ready.features.prepare_local_model` is true, a client selecting a managed 
 
 With a vision model, an explicit `images` file attachment is labeled with its filename, not its local directory. The inference provider sees that filename. Pasted `inline_images` and tool images do not get this label.
 
+When `ready.features.identity_context` is true, `send`, `retry`, and `live_listen` can carry the
+active Identity for one turn. Its AGENTS.md supplies alignment; attached files, cached links, and
+enabled project or stack docs supply reference data. The model is asked to consider all configured
+categories and use relevant sources, reading listed paths if excerpts are unavailable or incomplete.
+Supplying a source does not establish that the answer relied on it.
+
 Live voice (`docs/voice.md`): `live_start` (optional `voice`, `instructions`), `live_mute` (`muted`), `live_stop`, and `live_listen` (records one utterance and runs it as a turn; not available over ACP). While a live session is active, `send` text gets its instructions, and each finished answer is read aloud.
 Approval responses must name the currently pending `approval_id`; future/stale/replayed decisions fail.
 The `approval` event carries `approval_id`, `tool`, `summary` and, when the request belongs to a call card, the call's `call_id`. `approval_resolved` (`approval_id`) follows once the request is decided, so clients can retire it.
 Abort and task messaging/cancellation remain usable while inference or an approval wait is active.
 Consumers must handle out-of-order response IDs and asynchronous events.
 
-Host tools (`host_tools` capability, native `dial rpc` only): the host declares tools with `set_host_tools` (`tools`: 1–32 entries, each `name` matching `^[a-z0-9_]{1,64}$`, a 1–1024 character `description`, an object `parameters` JSON Schema and an optional `timeout_ms` from 1 to 600000, default 60000; names must be unique and must not collide with built-in tools). A second declaration in the same session is refused, and a refused declaration is not registered. Host tools belong to the session they were declared in: `new_session`, `resume` (of another session), `fork_session` and `close_session` (of the current session) drop them from the session being left and clear the registration, so the host declares again for the session it wants. Parked sessions never hold host tools. The model sees them as ordinary tools with their own schemas and contract identity. Each use needs normal approval (`approval` event) before the host is asked. When the model calls one, the server emits `host_tool_call` (`call_id`, `tool`, `arguments`) and the host answers with `host_tool_result` (`call_id`, then either `output`, a string, or `content`, an array of MCP content blocks, plus optional `is_error`). `content` is rendered as an MCP tool result is: text blocks verbatim, and the first PNG, JPEG, GIF or WebP image whose bytes match its `mimeType` is attached for models that accept images, the way MCP screenshots are. Giving both or neither is refused. `set_host_tools` replies `result_content: true` on engines that accept `content`. Answers name a call that is still pending; stale or unknown `call_id`s are refused. A call with no answer within `timeout_ms` fails with a timeout error to the model; aborting the turn fails the waiting call as cancelled, and so does a session switch that drops the tools. `host_tool_result` is handled by the controller, so it works while a turn is running. ACP does not expose `set_host_tools` or `host_tool_result`: ACP refuses them as unknown methods (`-32601`), and no host tools are offered in ACP sessions.
+Host tools (`host_tools` capability, native `dial rpc` only): the host declares tools with `set_host_tools` (`tools`: 1–64 entries, each `name` matching `^[a-z0-9_]{1,64}$`, a 1–1024 character `description`, an object `parameters` JSON Schema and an optional `timeout_ms` from 1 to 600000, default 60000; names must be unique and must not collide with built-in tools). A second declaration in the same session is refused, and a refused declaration is not registered. Host tools belong to the session they were declared in: `new_session`, `resume` (of another session), `fork_session` and `close_session` (of the current session) drop them from the session being left and clear the registration, so the host declares again for the session it wants. Parked sessions never hold host tools. The model sees them as ordinary tools with their own schemas and contract identity. Each use needs normal approval (`approval` event) before the host is asked. When the model calls one, the server emits `host_tool_call` (`call_id`, `tool`, `arguments`) and the host answers with `host_tool_result` (`call_id`, then either `output`, a string, or `content`, an array of MCP content blocks, plus optional `is_error`). `content` is rendered as an MCP tool result is: text blocks verbatim, and the first PNG, JPEG, GIF or WebP image whose bytes match its `mimeType` is attached for models that accept images, the way MCP screenshots are. Giving both or neither is refused. `set_host_tools` replies `result_content: true` on engines that accept `content`. Answers name a call that is still pending; stale or unknown `call_id`s are refused. A call with no answer within `timeout_ms` fails with a timeout error to the model; aborting the turn fails the waiting call as cancelled, and so does a session switch that drops the tools. `host_tool_result` is handled by the controller, so it works while a turn is running. ACP does not expose `set_host_tools` or `host_tool_result`: ACP refuses them as unknown methods (`-32601`), and no host tools are offered in ACP sessions.
 
 Host URI schemes (`host_uris` capability, native `dial rpc` only): `set_host_uri_schemes` (`schemes`: up to 16 unique names matching `^[a-z][a-z0-9+.-]{0,31}$`) declares the schemes the host serves. A later call replaces the list, and an empty list stops serving. The built-in and reserved schemes (`file`, `ssh`, `pr`, `issue`, `conflict`, `artifact`, `http`, `https`) are refused. Reading `<scheme>://…` with the `read` tool sends a `host_uri_request` event (`call_id`, `scheme`, `operation` `read`, `url`); the host answers with `host_uri_result` (`call_id`, `output`, `is_error`). Outputs are capped at 256 KiB, and an oversized output is an error. A read with no answer within 30 s, or one that is interrupted, fails. Reads of host schemes need approval, and `offset` and `limit` are rejected. Declarations are dropped on the same session switches as host tools.
 
@@ -143,10 +167,13 @@ MCP sign-in uses the same events: `mcp_login` (`server`) runs `/mcp login` for a
 Session administration, models and settings (native `dial rpc` only for the `session_admin` and `settings` groups). These controller methods answer while a turn runs:
 
 - `list_sessions` (`offset`, `limit` 1–500 default 50, `include_empty`): this project's sessions in picker order, pinned first then latest activity. Each entry has `session_id`, `title`, `started`, `updated`, `messages`, `user_messages`, `model`, `parent_id`, `first_message`, `last_message`, `last_answer`, `pinned`, `current` and `open_elsewhere`. The page has `offset`, `total` and `next_offset`. Sessions without a user request are omitted unless `include_empty` is true; the current session is always listed. Over ACP, `session/list` keeps its own ACP shape.
+  `last_conversation_activity` orders the list; `journal_updated_at` (also returned as legacy `updated`) includes metadata writes.
+- `resolve_session` (`prefix`): returns the unique `{session_id}` across all journals in the project, including empty ones. It never opens a session. Missing prefixes return `not_found`; empty or ambiguous prefixes return `invalid_params`.
 - `session_messages` (`session_id`): the saved conversation of one session of this project, read
   without resuming it or claiming its writer lock. Returns `{session_id, messages}` in the same
   shape as `messages` (the active branch's full conversation). Clients can show a session at once
   and resume it in the background. Unknown ids return `not_found`.
+  An oversized preview returns `refused` instead of sending an unreadable frame; clients can skip the preview and continue with resume and paged recovery.
 - `search_sessions` (`query`, optional `limit` 1–1,000 default 50): read-only full-text history
   search through the same local index as `/search`. The nonblank query is capped at 4,096 UTF-8
   bytes after trimming. Returns `{query, limit, hits, has_more}`; hits contain `session_id`,
@@ -183,6 +210,7 @@ Checkpoints and undo (native `dial rpc` only, `checkpoints` group). These call t
 - Pass `session_id` to `checkpoint_diff` and `restore_checkpoint_files` for conversation review: the session must still be active, and restore requires an unchanged final edit with no overlap. The diff compares the pre-turn file with its current contents; `safe_restore` and `conflict` describe eligibility. `evidence {action:"turns"}` lists the latest 50 retained turn results on the active branch with their checkpoint numbers, files and recorded handoff, newest first.
 - `evidence {action:"model_request"}` reads the last main request observed by the active engine session (`provider`, `model`, `succeeded`), or `null` if unavailable. It does not contact a provider. Compare both identifiers before displaying the result for a selection; a previous success is not a health check.
 - `undo` (optional `turns`, default 1): an actor method like `/undo`, refused while a turn runs. Restores the files of the dropped turns, then rewinds the conversation, keeping a summary of the abandoned branch. Returns `files` (`restored`, `removed`, `warnings`), `dropped`, `note`, `rollback_error`, `rewind_error`, `cleanup_error` and `conversation_kept` (true when a file rollback failed and the conversation was left intact). A session-change hook veto is `refused`. Nothing left to undo returns `dropped: 0`.
+  Read `outcome` (`complete`, `partial`, or `no_change`) before offering a follow-up. For a partial undo, report file changes and whether the conversation was rewound separately; `dropped` counts messages, not user turns.
 
 Extensions (native `dial rpc` only, `extensions` group): `list_extensions` returns the rows `/extensions` shows, read from the saved configuration, `{mcp: [row], skills: [row]}`, where each row has `id`, `title`, `summary`, `tags`, `origin` (`installed`, `curated`, `remote`, `foreign`), `state` (`connected`, `needssignin`, `failing`, `disabled`, `enabled`, `available`) and `details`.
 Listing also returns `discovery_paths`, the paths a scan would read, without opening them. Show these paths before asking permission. For a one-time scan send `extension_action` with `intent: {op: "discover_mcp"}` and `confirm: true`. Its `discovered` array lists available imports; discovery starts and saves nothing. Import requires separate consent to re-read the settings and import a server.
@@ -195,7 +223,7 @@ Listing also returns `discovery_paths`, the paths a scan would read, without ope
 Session control (native `dial rpc` only, `session_control` group; actor methods, refused while a turn runs):
 
 - `set_approval` (`mode`: `ask`, `write`, `auto`, `readonly` or `yolo`): sets the session's approval mode, as `/approval` does. Unlike `auto`, `yolo` also permits eligible tool calls recovered from model text without a one-time prompt. Returns `{approval, description}`. `state.approval` reports the current mode.
-- `retry`: rewinds the unanswered last prompt (a failed or interrupted turn) and sends it again, as `/retry` does. The reply has the shape of `send`. Fails with `invalid_params` when the last message is not an unanswered prompt.
+- `retry`: as with `/retry`, an unanswered last prompt is rewound locally and sent again, without a provider request for a branch summary. If a recorded failed or interrupted turn already has tool results or assistant messages after the prompt, Retry continues with that history intact. Returns the same shape as `send`, or `invalid_params` when there is no eligible turn.
 - `restart_model`: unloads this session's Dial-managed local model; it reloads on the next request. External endpoints are never restarted (`invalid_params`).
 
 Permission rules (native RPC): `list_permission_rules` returns the active `rules` with zero-based `index`, `effect`, `tool`, `command_prefix`, `paths` and a readable `scope`. `add_permission_rule` takes `effect` (`allow` or `deny`), `tool`, optional `command_prefix` (shell words) or `paths` (path globs), and optional `persist`. `remove_permission_rule` takes a returned `index` and optional `persist`. A change is session-only unless `persist: true` is requested. Re-list before removing a rule, since indices change after removal.
@@ -212,6 +240,8 @@ Checks, evidence, policy, skills and reliability (native `dial rpc` only; ACP do
 Check edits judge duplicates and missing names against the saved files, under the settings locks, not the session's snapshot. `add_check` for a name the user or project file already defines is `conflict`, and `remove_check` for a name the project file lacks is `not_found`. A removed name can be added again before `apply_settings`, and a repeated add never writes a second entry. `list_checks.changed_files` reads Git's NUL-delimited status, so paths with spaces, non-ASCII names or `->` text are reported verbatim.
 
 Code history and statistics (native `dial rpc` only, `diagnostics` capability; both run off the agent, so they answer during a turn). `code_history {action?: search|show, query?, path?, branch?, limit?, id?}` (read) answers `/code-history`: `search` (the default) returns `{action, versions}` newest first, filtered by words, a `path` file or directory and a `branch`, with `limit` 1–200 (default 30); `show {id}` returns `{action, version, diff}` or `not_found`. It is `refused` while `codebase.history` (or `codebase.enabled`) is off. Clearing the history deletes every recorded diff, so `action: "clear"` is `refused` and stays a confirmed terminal action (`/code-history clear`). `stats {range?}` (read) answers `/stats <range>` with `{range, report}`: session transcripts are synced into the local statistics index, then reported for `24h`, `7d`, `2w`, `30d` or all time; no provider is contacted.
+
+`changelog {args?}` (native RPC, `diagnostics`) reads the bundled Engine release notes without waiting for an active turn. Omit `args` for Unreleased and the newest release, or pass `"full"`, `"last"` or `"last N"` (a positive integer). Returns `{entries: [{title, date, released, markdown}]}` in changelog order; `date` is null when absent. Invalid arguments return `invalid_params`.
 
 Schema (`schema` group, controller method): `get_schema` returns this protocol's JSON Schema, the same document as `docs/rpc-schema.json`, so a client in any language can generate request and event types from the engine it is connected to.
 
@@ -271,8 +301,14 @@ turn rather than silently queueing a session change behind it.
   their effective `fails_closed` mode and the canonical `events`; `ssh_hosts` merges
   `~/.ssh/config` aliases with `[ssh_hosts]` and marks each `origin` (`dial` or `ssh_config`).
   Both read the saved configuration, so an edit made with `set_setting`/`reset_setting` (keys
-  `hooks` and `ssh_hosts.<name>`) is listed at once. `list_worktrees` returns the repository's
-  worktrees with `primary` and `current` flags. `import_candidates {source: claude|codex}` lists
+  `hooks` and `ssh_hosts.<name>`) is listed at once. `list_worktrees` (bare `/wt` or `/wt list`)
+  returns the repository's worktrees with `primary` and `current` flags; worktree mutations still
+  run in the terminal. `list_changes` returns the `/changes` Git snapshot as `files` with `path`,
+  `added`, `removed`, and `untracked` fields. Counts are null for binary and new files.
+  `project_understanding {query?}` and `project_experience` return the same reports as the
+  respective CLI `--json` commands. They do not run a model; rebuilding understanding and
+  inspecting the active session's investigation ledger remain separate terminal actions.
+  `import_candidates {source: claude|codex}` lists
   the Claude Code or Codex transcripts recorded for this project; `import_session {source,
   path}` converts one of exactly those paths into a new session (any other path is
   `not_found`) without switching to it.
@@ -292,7 +328,7 @@ racing or truncated recovery. Process preceding messages before applying it. `st
 contains only pending approvals, question and todo with their fence; it cannot certify transcript
 recovery. See [client recovery](client-contracts.md#rust-client).
 
-**Continue from another local surface.** Open the running session in Desktop's sidebar (Attached chat in Terminal), or use `dial attach ID` in another terminal in the same project. Interactive `--resume ID` also attaches when the journal is locked. The view follows recorded prompts and replies; it is not a token stream. Enter queues a plain-text prompt for the original CLI or native RPC engine when idle. Only one prompt can wait at a time; approvals and questions remain in the original window. Ctrl+C in the attached terminal detaches without stopping the owner. Closing the owner discards any not-yet-consumed prompt; reopen the saved session to resume normally. Both engines need attachment support. This is local to the same user and project, not a network share.
+**Continue from another local surface.** Open the running session in Desktop's sidebar (Attached chat in Terminal), or use `dial attach ID` in another terminal in the same project. The view follows recorded prompts and replies; it is not a token stream. Enter queues a plain-text prompt for the original CLI or native RPC engine when idle. Only one prompt can wait at a time; approvals and questions remain in the original window. Ctrl+C in the attached terminal detaches without stopping the owner. Closing the owner discards any not-yet-consumed prompt; reopen the saved session to resume normally. Both engines need attachment support. This is local to the same user and project, not a network share.
 
 Native RPC clients can `send_attached_prompt` with `{session_id,text}`. A `queued:true` reply means the live owner's inbox accepted the prompt, not that a turn finished. Do not automatically retry a lost response.
 
@@ -304,7 +340,7 @@ the activated session's todos. Unchanged side-conversation polls reuse their cur
 
 ### One process per session
 
-Each `dial rpc` process is the single writer of its active session's journal. A GUI with several tabs runs one engine process per open session. A second process that resumes a session already open elsewhere gets a fork (`forked_from` names the original) instead of sharing the journal, `list_sessions` marks such sessions `open_elsewhere`, and `delete_session` refuses them with `busy`. The owning process continues undisturbed.
+Each `dial rpc` process is the single writer of its active session's journal. `list_sessions` marks journals held elsewhere `open_elsewhere`; both `resume` and `delete_session` refuse a held journal with `busy`. Use `fork_session` explicitly to work independently. Native `session_diagnostic` takes an exact `session_id` and `action` (`dump`, `dump_all`, `dump_anon`, or `trace`); it returns the dump path and warning or the loopback trace URL without switching sessions.
 
 ### Event envelope
 
@@ -386,10 +422,7 @@ RPC `tool_timing` events also carry `call_id`, alongside `name` and `seconds`. C
 the same tool publish their own timing and result as each finishes; clients should correlate by
 call ID rather than attach a duration to the most recently displayed tool name.
 
-Native RPC resume of a held writer lease creates an independent sibling and returns `forked_from`.
-ACP `session/load` and `session/resume` require the exact requested identity: contention or a
-moved-away source is refused without creating a sibling or changing the active session. Integrity
-and non-contention I/O errors also fail rather than forking.
+Native RPC and ACP both retain the requested identity on resume. Contention or a moved-away source is refused without creating a sibling or changing the active session.
 
 A prompt response maps the authoritative outcome. Completed turns return a plain `stopReason` of
 `end_turn`; interrupted turns return `cancelled`; a turn that used its whole step budget returns

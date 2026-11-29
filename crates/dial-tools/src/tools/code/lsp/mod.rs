@@ -2045,8 +2045,157 @@ impl Tool for LspTool {
             self.run(ctx, args, cancel, &mut effects)
         }) {
             Ok(text) => ToolOutput::ok(text),
-            Err(message) => ToolOutput::err(message),
+            Err(message) => {
+                ToolOutput::err(crate::tools::surface::action_contract::append_contract(
+                    "lsp",
+                    &self.schema(),
+                    args,
+                    LSP_CONTRACTS,
+                    message,
+                ))
+            }
         };
         output.with_effects(effects)
     }
 }
+
+const LSP_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] = &[
+    crate::tools::surface::action_contract::ActionContract {
+        action: "definition",
+        required: &["path", "line"],
+        optional: &["column", "symbol"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "references",
+        required: &["path", "line"],
+        optional: &["column", "symbol"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "hover",
+        required: &["path", "line"],
+        optional: &["column", "symbol"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "implementation",
+        required: &["path", "line"],
+        optional: &["column", "symbol"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "type_definition",
+        required: &["path", "line"],
+        optional: &["column", "symbol"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "completion",
+        required: &["path", "line"],
+        optional: &["column", "symbol"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "signature_help",
+        required: &["path", "line"],
+        optional: &["column", "symbol"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "call_hierarchy",
+        required: &["path", "line"],
+        optional: &["column", "symbol", "direction"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "document_symbols",
+        required: &["path"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "workspace_symbols",
+        required: &["path", "query"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "diagnostics",
+        required: &["path"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "rename_preview",
+        required: &["path", "line", "new_name"],
+        optional: &["column", "symbol"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "rename",
+        required: &["path", "line", "new_name"],
+        optional: &["column", "symbol"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "rename_file",
+        required: &["path", "new_name"],
+        optional: &["apply"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "code_actions",
+        required: &["path", "line"],
+        optional: &["column", "symbol", "end_line", "end_column", "query"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "code_action_resolve",
+        required: &["action_id"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "code_action_apply",
+        required: &["action_id"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "execute_command",
+        required: &["action_id"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "format",
+        required: &["path"],
+        optional: &["apply"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "status",
+        required: &[],
+        optional: &["path"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "reload",
+        required: &["path"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "capabilities",
+        required: &["path"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "request",
+        required: &["path", "query"],
+        optional: &["line", "column", "symbol", "payload"],
+        note: "",
+    },
+];

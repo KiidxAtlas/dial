@@ -109,6 +109,59 @@ fn multi_root_search_and_edit_moves_expand_only_protocol_positions() {
 }
 
 #[test]
+fn expansion_covers_all_edit_grammars_tagless_headers_and_extra_tool_fields() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(root.path()).unwrap();
+    std::fs::create_dir_all(root.path().join("src")).unwrap();
+    ws.file_handle("src/a.rs").unwrap();
+    ws.file_handle("src").unwrap();
+
+    let mut tagless = call("edit", json!({"input": "[@f1]\nPUT 1.=1:\n+x\n"}));
+    expand(&ws, &mut tagless).unwrap();
+    assert_eq!(tagless.arguments["input"], "[src/a.rs]\nPUT 1.=1:\n+x\n");
+
+    let mut sloppy = call(
+        "edit",
+        json!({"input": "*** Edit File: @f1\n*** Find\na\n*** Replace\nb\n"}),
+    );
+    expand(&ws, &mut sloppy).unwrap();
+    assert_eq!(
+        sloppy.arguments["input"],
+        "*** Edit File: src/a.rs\n*** Find\na\n*** Replace\nb\n"
+    );
+
+    let mut apply = call(
+        "edit",
+        json!({"input": "*** Begin Patch\n*** Update File: @f1\n@@\n-a\n+b\n*** End Patch\n", "verify": ["@f1::smoke"]}),
+    );
+    expand(&ws, &mut apply).unwrap();
+    assert_eq!(
+        apply.arguments["input"],
+        "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n*** End Patch\n"
+    );
+    assert_eq!(apply.arguments["verify"], json!(["src/a.rs::smoke"]));
+
+    let mut git_call = call("git", json!({"action": "status", "cwd": "@f2"}));
+    expand(&ws, &mut git_call).unwrap();
+    assert_eq!(git_call.arguments["cwd"], "src");
+
+    let mut find_call = call("find", json!({"query": "foo", "lsp_path": "@f1"}));
+    expand(&ws, &mut find_call).unwrap();
+    assert_eq!(find_call.arguments["lsp_path"], "src/a.rs");
+
+    let mut verify_call = call("verify", json!({"targets": ["@f1::test_one"]}));
+    expand(&ws, &mut verify_call).unwrap();
+    assert_eq!(
+        verify_call.arguments["targets"],
+        json!(["src/a.rs::test_one"])
+    );
+
+    let mut ev = call("evidence", json!({"action": "data_summary", "path": "@f1"}));
+    expand(&ws, &mut ev).unwrap();
+    assert_eq!(ev.arguments["path"], "src/a.rs");
+}
+
+#[test]
 fn model_projection_keeps_user_history_and_unregistered_paths_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let ws = Workspace::new(root.path()).unwrap();

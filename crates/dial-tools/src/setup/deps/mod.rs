@@ -215,6 +215,19 @@ pub const RECIPES: &[Recipe] = &[
         methods: &[Method::Brew("whisper-cpp")],
     },
     Recipe {
+        // Video frames and audio clips for the `read`, `video` and `audio` tools.
+        id: "ffmpeg",
+        title: "FFmpeg (video and audio)",
+        requires: &[],
+        program: "ffmpeg",
+        base: Base::Install,
+        artifact: "",
+        methods: &[
+            Method::Brew("ffmpeg"),
+            Method::Manual("install FFmpeg from https://ffmpeg.org/download.html"),
+        ],
+    },
+    Recipe {
         id: "mlx-whisper",
         title: "mlx-whisper",
         requires: &["uv"],

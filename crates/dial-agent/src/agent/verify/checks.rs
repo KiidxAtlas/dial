@@ -2690,13 +2690,18 @@ pub(in crate::agent) fn snapshot_words(text: &str) -> impl Iterator<Item = &str>
 /// Recognize a literal string comparison against a file read, not a general shell assertion.
 fn snapshot_word(command: &str) -> Option<&str> {
     static SNAPSHOT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"^test\s+"\$\(cat\s+[/A-Za-z0-9_.-]+\)"\s+==?\s+(?:"([A-Za-z][A-Za-z0-9_-]{1,63})"|'([A-Za-z][A-Za-z0-9_-]{1,63})'|([A-Za-z][A-Za-z0-9_-]{1,63}))$"#).expect("valid snapshot pattern")
+        regex::Regex::new(r#"^(?:test\s+|\[{1,2}\s+)"?\$\(cat\s+[/A-Za-z0-9_.-]+\)"?\s+==?\s+(?:"([A-Za-z][A-Za-z0-9_-]{1,63})"|'([A-Za-z][A-Za-z0-9_-]{1,63})'|([A-Za-z][A-Za-z0-9_-]{1,63}))(?:\s+\]{1,2})?$"#).expect("valid snapshot pattern")
     });
-    let captures = SNAPSHOT.captures(command.trim())?;
+    let trimmed = command.trim();
+    let bracketed = trimmed.starts_with('[');
+    if bracketed != trimmed.ends_with(']') {
+        return None;
+    }
+    let captures = SNAPSHOT.captures(trimmed)?;
     (1..=3).find_map(|index| captures.get(index).map(|value| value.as_str()))
 }
 
-/// A literal whole-line match establishes membership, not completeness.
+/// A literal whole-line match or single-value file comparison establishes membership, not completeness.
 fn single_line_membership(command: &str, instruction: &str) -> Option<String> {
     static MEMBERSHIP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
@@ -2711,8 +2716,17 @@ fn single_line_membership(command: &str, instruction: &str) -> Option<String> {
     if !EXHAUSTIVE.is_match(instruction) {
         return None;
     }
-    let captures = MEMBERSHIP.captures(command.trim())?;
-    (1..=3).find_map(|index| captures.get(index).map(|value| value.as_str().to_owned()))
+    if let Some(captures) = MEMBERSHIP.captures(command.trim()) {
+        return (1..=3)
+            .find_map(|index| captures.get(index).map(|value| value.as_str().to_owned()));
+    }
+    snapshot_word(command)
+        .filter(|word| {
+            !instruction
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .any(|token| token == *word)
+        })
+        .map(str::to_owned)
 }
 
 /// Expected values from a membership-only check on an exhaustive request, or a snapshot of
@@ -2749,6 +2763,15 @@ pub(in crate::agent) fn self_confirming_values(
 pub(in crate::agent) fn self_confirming_reason(values: &[String]) -> String {
     format!(
         "The passing check only tests for specific values ({}); it does not independently establish correctness. Before finishing, compare the deliverable with independent evidence: the input itself, the task's own examples or tests, a worked case, or a second method. If the request asks for all qualifying results, independently enumerate candidates and compare the full set to the saved output. If correctness is already established, finish again.",
+        values.join(", ")
+    )
+}
+
+/// Immediate tool-result warning in an unattended run when a check only asserts hardcoded values,
+/// so the model can run an independent check right away instead of spending a completion bounce.
+pub(in crate::agent) fn self_confirming_tool_note(values: &[String]) -> String {
+    format!(
+        "\n[Dial check] Warning: this check only tests for specific values ({}); it does not independently prove correctness or completeness. Before finishing, verify independently against the input or enumerate all candidates with code.",
         values.join(", ")
     )
 }
@@ -2870,16 +2893,49 @@ pub(in crate::agent) fn performance_reason(word: String) -> String {
 /// Function names the request asks for: `function named "ars"`, `function called ars`,
 /// ``a `parse()` function``. Bounded to a few names; quotes, backticks and `()` are stripped.
 pub(in crate::agent) fn requested_functions(instruction: &str) -> Vec<String> {
+    const KEYWORDS: &[&str] = &[
+        "async",
+        "await",
+        "class",
+        "const",
+        "def",
+        "default",
+        "export",
+        "extern",
+        "fn",
+        "func",
+        "function",
+        "inline",
+        "lambda",
+        "let",
+        "method",
+        "override",
+        "private",
+        "protected",
+        "public",
+        "return",
+        "static",
+        "struct",
+        "sync",
+        "var",
+        "virtual",
+        "void",
+    ];
     let words: Vec<&str> = instruction.split_whitespace().collect();
     let ident = |word: &str| {
-        let name = word
-            .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | '.' | ':' | ';'))
-            .trim_end_matches("()");
-        let name = name.trim_matches(|c: char| matches!(c, '"' | '\'' | '`'));
-        let quoted = word.starts_with(['"', '\'', '`']);
-        (quoted
-            && !name.is_empty()
+        let trimmed = word.trim_end_matches([',', '.', ':', ';', ')']);
+        let quote = trimmed
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '"' | '\'' | '`'))?;
+        // Require a closed quote/backtick on this token so multi-word spans like
+        // `` `async def foo()` `` do not extract the leading modifier `async`.
+        let inner = trimmed.strip_prefix(quote)?.strip_suffix(quote)?;
+        let name = inner.trim_end_matches("()");
+        let lower = name.to_ascii_lowercase();
+        (!name.is_empty()
             && name.len() <= 64
+            && !KEYWORDS.contains(&lower.as_str())
             && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && name
                 .chars()
@@ -2918,13 +2974,89 @@ pub(in crate::agent) fn masked_check_note(command: &str) -> String {
     let fix = if trailing_display_masks(command) {
         "The command ends with a display command (`echo`, `tail`, `cat` ...) after the check, so its exit status is that command's, not the check's. End with the check itself (put any display before it, or use `cmd > log 2>&1 && tail log`), or run the check alone."
     } else if command.contains("pipefail") {
-        "`set -o pipefail` counts only as the very first statement, unconditional (no `cd dir &&` or other command before it), with every pipeline inside the final `&&`-chain (no `||`, `!`, `&`, or later `set`). Set the directory with the bash `cwd` argument instead of a leading `cd`, or redirect output to a file and check that file without a pipe."
+        pipefail_masked_hint(command)
     } else {
         "Rerun without the pipe (redirect output to a file and check that file), or start the command with `set -o pipefail;` followed by the checked pipeline (or `&&`-chain ending in it). Set the directory with the bash `cwd` argument instead of a leading `cd`."
     };
     format!(
         "\n[Dial check] Not counted as a passing check: the shell's zero exit does not establish that the checked command passed. {fix}"
     )
+}
+
+fn is_enable_pipefail(text: &str, kind: &str) -> bool {
+    let mut words = text.split([' ', '\t']).filter(|word| !word.is_empty());
+    kind == "command"
+        && words.next() == Some("set")
+        && words
+            .next()
+            .and_then(|w| w.strip_prefix('-')?.strip_suffix('o'))
+            .is_some_and(|flags| flags.bytes().all(|b| matches!(b, b'e' | b'u' | b'x')))
+        && words.next() == Some("pipefail")
+        && words.next().is_none()
+}
+
+fn is_plain_cd(text: &str, kind: &str) -> bool {
+    kind == "command"
+        && text.split_whitespace().next() == Some("cd")
+        && !text.contains("$(")
+        && !text.contains('`')
+        && !text.contains('|')
+        && !text.contains('>')
+        && !text.contains('<')
+        && !text.contains('&')
+        && !text.contains(';')
+}
+
+/// Name the exact rejected construct when `set -o pipefail` is already in leading position, so
+/// the model fixes it in one turn instead of guessing or hitting `grep -c` exit-1 traps.
+fn pipefail_masked_hint(command: &str) -> &'static str {
+    use ast_grep_language::{LanguageExt, SupportLang};
+
+    const GENERIC: &str = "`set -o pipefail` counts only as the very first statement, unconditional (no `cd dir &&` or other command before it), with every pipeline inside the final `&&`-chain (no `||`, `!`, `&`, or later `set`). Set the directory with the bash `cwd` argument instead of a leading `cd`, or redirect output to a file and check that file without a pipe.";
+
+    let ast = SupportLang::Bash.ast_grep(command);
+    let root = ast.root();
+    if root.get_inner_node().has_error() {
+        return GENERIC;
+    }
+    let statements: Vec<_> = root
+        .children()
+        .filter(|n| !matches!(n.kind().as_ref(), "comment" | ";"))
+        .collect();
+    if statements.is_empty() || statements.iter().any(|node| node.kind() == "&") {
+        return GENERIC;
+    }
+    let leading_pipefail = if statements.len() == 1 {
+        let mut left = statements[0].clone();
+        while left.kind() == "list" {
+            let items: Vec<_> = left.children().filter(|n| n.kind() != "comment").collect();
+            if items.len() != 3 || items[1].kind() != "&&" {
+                break;
+            }
+            left = items[0].clone();
+        }
+        is_enable_pipefail(&left.text(), left.kind().as_ref())
+    } else {
+        let setup_idx = statements
+            .iter()
+            .take_while(|node| is_plain_cd(&node.text(), node.kind().as_ref()))
+            .count();
+        setup_idx + 1 < statements.len()
+            && is_enable_pipefail(
+                &statements[setup_idx].text(),
+                statements[setup_idx].kind().as_ref(),
+            )
+    };
+    if !leading_pipefail {
+        return GENERIC;
+    }
+    if root.dfs().any(|node| node.kind() == "negated_command") {
+        return "`!` negates exit codes and masks upstream failures too, so it is not credited under `set -o pipefail`. To assert absence safely, pipe to `awk '/pattern/{exit 1}'` (not `grep -c`, which exits 1 on zero matches), or capture the output to a file/variable and check it without `!`.";
+    }
+    if root.dfs().any(|node| node.kind() == "||") {
+        return "`||` can mask a failing command or pipeline, so it is not credited under `set -o pipefail`. Use `&&` only (no `||`), or write the check as a short `python3`/`sh` script.";
+    }
+    GENERIC
 }
 
 /// Only a literal, unconditional setup followed by the checked foreground pipeline makes an
@@ -2943,8 +3075,7 @@ pub(in crate::agent) fn exit_status_masked(command: &str) -> bool {
     if root.get_inner_node().has_error() {
         return true;
     }
-    // A predicate comparing a substitution's output checks its value, not its exit.
-    let pipelines = root
+    let checked_pipelines: Vec<_> = root
         .dfs()
         .filter(|n| n.kind() == "pipeline")
         .filter(|node| {
@@ -2960,24 +3091,12 @@ pub(in crate::agent) fn exit_status_masked(command: &str) -> bool {
                 n.kind() == "test_command"
                     || n.field("name").is_some_and(|name| name.text() == "test")
             })
-        });
-    let checked_pipelines: Vec<usize> = pipelines.map(|node| node.node_id()).collect();
+        })
+        .map(|node| node.node_id())
+        .collect();
     if checked_pipelines.is_empty() {
         return false;
     }
-
-    let is_enable_pipefail = |text: &str, kind: &str| -> bool {
-        let mut words = text.split([' ', '\t']).filter(|word| !word.is_empty());
-        kind == "command"
-            && words.next() == Some("set")
-            && words
-                .next()
-                .and_then(|w| w.strip_prefix('-')?.strip_suffix('o'))
-                .is_some_and(|flags| flags.bytes().all(|b| matches!(b, b'e' | b'u' | b'x')))
-            && words.next() == Some("pipefail")
-            && words.next().is_none()
-    };
-
     // Keep operators (including background `&`) when inspecting top-level statements.
     let statements: Vec<_> = root
         .children()
@@ -2989,8 +3108,17 @@ pub(in crate::agent) fn exit_status_masked(command: &str) -> bool {
     let (setup_id, chain_root, drop_first) = if statements.len() == 1 {
         (None, statements[0].clone(), true)
     } else {
-        let setup = &statements[0];
-        if !is_enable_pipefail(&setup.text(), setup.kind().as_ref()) {
+        // Leading unconditional `cd dir;` statements have no pipeline and cannot gate `set`.
+        let setup_idx = statements
+            .iter()
+            .take_while(|node| is_plain_cd(&node.text(), node.kind().as_ref()))
+            .count();
+        let Some(setup) = statements.get(setup_idx) else {
+            return true;
+        };
+        if setup_idx + 1 >= statements.len()
+            || !is_enable_pipefail(&setup.text(), setup.kind().as_ref())
+        {
             return true;
         }
         (
@@ -2999,7 +3127,6 @@ pub(in crate::agent) fn exit_status_masked(command: &str) -> bool {
             false,
         )
     };
-
     // Flatten the final statement's `&&`-chain in left-to-right order; any `||` fails closed.
     let mut chain = Vec::new();
     let mut stack = vec![chain_root];

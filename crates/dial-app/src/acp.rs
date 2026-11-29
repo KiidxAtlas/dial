@@ -474,6 +474,14 @@ impl Adapter {
                 let (text, message) = self.prompt(blocks)?;
                 actor_params["text"] = json!(text);
                 actor_params["_message"] = message;
+                if let Some(ctx) = params
+                    .get("_meta")
+                    .and_then(|meta| meta.get("client_context"))
+                    .or_else(|| params.get("client_context"))
+                    .filter(|value| !value.is_null())
+                {
+                    actor_params["client_context"] = ctx.clone();
+                }
                 "send"
             }
             "session/cancel" => {

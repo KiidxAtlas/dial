@@ -183,3 +183,102 @@ fn refusals_carry_codes() {
     .unwrap();
     assert_eq!(kept["conversation_kept"], true);
 }
+
+/// The wire `outcome` names how far an undo got; each case is one row of what happened on disk
+/// and in the conversation.
+#[test]
+fn undo_outcome_is_complete_partial_or_no_change() {
+    use crate::storage::checkpoint::RollbackReport;
+    let report = |restored: &[&str], warnings: &[&str], unrestorable: &[&str]| {
+        let strings = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
+        RollbackReport {
+            restored: strings(restored),
+            warnings: strings(warnings),
+            unrestorable: strings(unrestorable),
+            ..Default::default()
+        }
+    };
+    let boom = || Some("boom".to_owned());
+    let cases: [(&str, crate::rewind::UndoOutcome, &str); 9] = [
+        (
+            "nothing to undo",
+            crate::rewind::UndoOutcome {
+                dropped: Some(0),
+                ..Default::default()
+            },
+            "no_change",
+        ),
+        (
+            "conversation rewound",
+            crate::rewind::UndoOutcome {
+                dropped: Some(2),
+                ..Default::default()
+            },
+            "complete",
+        ),
+        (
+            "files restored and rewound",
+            crate::rewind::UndoOutcome {
+                files: Some(report(&["a"], &[], &[])),
+                dropped: Some(1),
+                ..Default::default()
+            },
+            "complete",
+        ),
+        (
+            "rollback failed before any file",
+            crate::rewind::UndoOutcome {
+                rollback_error: boom(),
+                ..Default::default()
+            },
+            "no_change",
+        ),
+        (
+            "only a warning, nothing restored",
+            crate::rewind::UndoOutcome {
+                files: Some(report(&[], &["b failed"], &[])),
+                ..Default::default()
+            },
+            "no_change",
+        ),
+        (
+            "a file failed; conversation kept",
+            crate::rewind::UndoOutcome {
+                files: Some(report(&["a"], &["b failed"], &[])),
+                ..Default::default()
+            },
+            "partial",
+        ),
+        (
+            "files restored, rewind failed",
+            crate::rewind::UndoOutcome {
+                files: Some(report(&["a"], &[], &[])),
+                rewind_error: boom(),
+                ..Default::default()
+            },
+            "partial",
+        ),
+        (
+            "rewound, checkpoint cleanup failed",
+            crate::rewind::UndoOutcome {
+                dropped: Some(1),
+                cleanup_error: boom(),
+                ..Default::default()
+            },
+            "partial",
+        ),
+        (
+            "oversized file kept",
+            crate::rewind::UndoOutcome {
+                files: Some(report(&["a"], &[], &["big.bin"])),
+                dropped: Some(1),
+                ..Default::default()
+            },
+            "partial",
+        ),
+    ];
+    for (case, outcome, expected) in cases {
+        let wire = undo_result(1, Ok(outcome)).unwrap();
+        assert_eq!(wire["outcome"], expected, "{case}");
+    }
+}

@@ -17,6 +17,7 @@ const ANTHROPIC_SUBSCRIPTION_SEEDS: &[(&str, &str)] = &[
     ("claude-mythos-5", "Claude Mythos 5"),
     ("claude-fable-5-1", "Claude Fable 5.1"),
     ("claude-mythos-5-1", "Claude Mythos 5.1"),
+    ("claude-fable-5-2", "Claude Fable 5.2"),
 ];
 pub(super) fn anthropic_subscription_catalog(
     probe: &Probe,

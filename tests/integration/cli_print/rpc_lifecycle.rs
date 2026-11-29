@@ -517,7 +517,15 @@ fn apply_settings_rebuilds_around_the_same_session_and_gui_reads_answer_during_a
     let state = rpc.result(6);
     assert_eq!(state["session_id"], session.as_str(), "{state}");
     rpc.send(7, "messages", json!({}));
-    assert_eq!(rpc.result(7)["messages"].as_array().unwrap().len(), 2);
+    // The turn's `dial_turn_files` receipt is history, not conversation.
+    let history = rpc.result(7);
+    let conversation = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] != "dial_turn_files")
+        .count();
+    assert_eq!(conversation, 2, "{history}");
 
     // The rebuilt agent runs turns in the same session.
     rpc.send(8, "send", json!({"text":"again"}));

@@ -33,6 +33,52 @@ fn ids(page: &Value) -> Vec<String> {
 }
 
 #[test]
+fn oversized_preview_refuses_instead_of_breaking_the_resume_transport() {
+    let rows = vec![json!({"role":"user","content":"\"\\\n"})];
+    let body = json!({"session_id":"s","messages":rows});
+    let bytes = serde_json::to_vec(&body).unwrap().len();
+    assert_eq!(bounded_preview("s", rows.clone(), bytes).unwrap(), body);
+    assert_eq!(
+        code(bounded_preview("s", rows, bytes - 1).unwrap_err()),
+        "refused"
+    );
+}
+
+#[test]
+fn resolve_session_checks_the_whole_project_without_opening_it() {
+    let (_project, _home, layout) = layout();
+    // The header and filename both carry the id, just as in a newly created journal.
+    let seed = conversation(&layout, "test");
+    let original = find(&layout, &seed).unwrap().path;
+    let journal = std::fs::read_to_string(&original).unwrap();
+    for id in ["abc1000000000000", "abc2000000000000"] {
+        let name = original
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace(&seed, id);
+        std::fs::write(original.with_file_name(name), journal.replace(&seed, id)).unwrap();
+    }
+    std::fs::remove_file(original).unwrap();
+    let resolved = resolve(&layout, &json!({"prefix":"abc2"})).unwrap();
+    assert_eq!(resolved, json!({"session_id":"abc2000000000000"}));
+    assert_eq!(
+        code(resolve(&layout, &json!({"prefix":"abc"})).unwrap_err()),
+        "invalid_params"
+    );
+    assert_eq!(
+        code(resolve(&layout, &json!({"prefix":"z"})).unwrap_err()),
+        "not_found"
+    );
+    assert_eq!(
+        code(resolve(&layout, &json!({"prefix":""})).unwrap_err()),
+        "invalid_params"
+    );
+    assert_eq!(Session::count_for_picker(&layout, false).unwrap(), 2);
+}
+
+#[test]
 fn session_messages_reads_a_saved_conversation_without_resuming_it() {
     let (_project, _home, layout) = layout();
     let id = conversation(&layout, "hello there");
@@ -44,6 +90,22 @@ fn session_messages_reads_a_saved_conversation_without_resuming_it() {
     assert!(!Session::open_elsewhere(&find(&layout, &id).unwrap().path));
     assert!(messages(&layout, &json!({"session_id": "missing"})).is_err());
     assert!(messages(&layout, &json!({})).is_err());
+}
+
+#[test]
+fn diagnostic_dumps_only_the_named_journal_without_creating_a_session() {
+    let (_project, _home, layout) = layout();
+    let a = conversation(&layout, "unique message A");
+    let b = conversation(&layout, "unique message B");
+    let _owner = Session::open(&find(&layout, &b).unwrap().path).unwrap();
+    let report = diagnostic(&layout, &json!({"session_id": a, "action":"dump"})).unwrap();
+    assert_eq!(report["session_id"], a);
+    let path = report["path"].as_str().unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(text.contains("unique message A") && !text.contains("unique message B"));
+    assert_eq!(Session::count_for_picker(&layout, false).unwrap(), 2);
+    assert!(diagnostic(&layout, &json!({"session_id": &a[..4], "action":"dump"})).is_err());
 }
 
 #[test]

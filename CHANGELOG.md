@@ -17,6 +17,22 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-11-29
+
+- Engine releases request each protected signing environment once: one Windows job signs both architectures, and the manifest job validates and uses the release key under the same approval.
+- Custom endpoints no longer inherit first-party catalog metadata by provider name. Live reasoning declarations use the selected route and account. First-party Fable and Mythos 5.2 requests support deferred tools, and Fable 5.2 appears in the Claude subscription fallback list.
+- Bundled catalog lookups distinguish case-sensitive model IDs. Claude Fable 5.2 now reports its documented vision support, token limits, prices, and effort levels.
+- Supported Gemini models now request thought summaries even when the thinking budget or level is left at the provider default.
+- Dial now requests thinking summaries for Claude Fable 5.2 on the first-party Anthropic API when adaptive thinking is enabled.
+- Anthropic stream stalls report whether the message started and whether a ping arrived since the last progress, without logging reply content.
+- Retry replays an unanswered prompt without first asking the provider for a branch summary. After tool work, it can continue a failed or interrupted turn without rewinding its saved results.
+- Continuing an Anthropic chat no longer sends a malformed saved text block back to the model. Dial repairs recoverable assistant history without rerunning tools and identifies unrecoverable text blocks locally.
+- Resume keeps the requested session identity. Attach or fork explicitly if another process owns it. Recents and `-c` follow conversation messages rather than journal maintenance. Piped and JSON turns honor the same print options and missing-history checks as `-p`.
+- `/dump` and `/trace` are available over RPC for an exact session. Replay preserves explicitly authored prompts even when they quote recovery notices.
+- RPC clients can read the bundled Engine release notes with `changelog`, using the same views as `/changelog`.
+- Active Identities ask the model to consider all four configured source types, read relevant
+  sources when excerpts are missing or insufficient, and distinguish available sources from ones used.
+
 ## [0.4.2] - 2026-11-27
 
 - Codebase memory can surface saved file-specific invariants when you read or edit a file. Notes from previous failed approaches appear only when a new failure matches. Both are tied to the source content so stale notes stay out of context. [Memory and learning](docs/memory-and-learning.md#path-scoped-invariants-and-failure-triggered-dead-ends).
@@ -3314,7 +3330,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.3...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -3373,3 +3389,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.0]: https://github.com/KiidxAtlas/dial/tree/v0.4.0
 [0.4.1]: https://github.com/KiidxAtlas/dial/tree/v0.4.1
 [0.4.2]: https://github.com/KiidxAtlas/dial/tree/v0.4.2
+[0.4.3]: https://github.com/KiidxAtlas/dial/tree/v0.4.3

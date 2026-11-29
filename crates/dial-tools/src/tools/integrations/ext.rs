@@ -742,6 +742,20 @@ impl Registry {
         })
     }
 
+    /// Enabled MCP servers whose startup failed or whose session disconnected (non-blocking).
+    pub fn mcp_unavailable(&self) -> Option<Vec<String>> {
+        let source = self
+            .mcp_source
+            .as_ref()
+            .or_else(|| self.pending_mcp.as_ref().map(|(pass, _)| pass))?;
+        let list: Vec<String> = source
+            .unavailable_servers()
+            .into_iter()
+            .map(|(name, status)| format!("{name} ({status})"))
+            .collect();
+        (!list.is_empty()).then_some(list)
+    }
+
     /// The `bg` and `monitor` tools while they own running jobs or armed watches, for an agent
     /// rebuilt for the same session and project (after a settings change) to adopt through
     /// [`Registry::adopt_live_processes`]. Dropping them instead kills every background job.

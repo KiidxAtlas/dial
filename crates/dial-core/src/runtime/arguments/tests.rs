@@ -112,6 +112,25 @@ fn bare_schemas_keep_every_parameter_and_help_restores_explanations() {
 }
 
 #[test]
+fn unknown_keys_get_did_you_mean_and_guide_shows_enum_choices() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["status", "diff", "log"]},
+            "ignore_case": {"type": "boolean"}
+        },
+        "required": ["action"],
+        "additionalProperties": false
+    });
+    let err = validate(&schema, &json!({"action": "status", "ignoreCase": true})).unwrap_err();
+    assert!(
+        err.contains("did you mean `ignore_case` instead of `ignoreCase`?"),
+        "{err}"
+    );
+    assert!(err.contains("\"status\"|\"diff\"|\"log\""), "{err}");
+}
+
+#[test]
 fn prose_words_keep_apostrophes_and_plain_backslashes() {
     assert_eq!(
         split_prose_words("don't panic now"),

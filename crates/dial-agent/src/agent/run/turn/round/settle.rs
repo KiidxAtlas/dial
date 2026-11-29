@@ -495,6 +495,17 @@ impl Agent<'_> {
         if shell_receipt && check_ran {
             self.step_checks.shell_check_passed =
                 shell_check_passed.then(|| self.step_checks.revision());
+            if self.modes.launch.unattended
+                && !self.hermetic
+                && !self.plan_mode
+                && let Some(values) = self_confirming.as_deref()
+            {
+                output
+                    .text
+                    .push_str(&crate::agent::verify::checks::self_confirming_tool_note(
+                        values,
+                    ));
+            }
             self.step_checks.self_confirming_check =
                 self_confirming.map(|values| (self.step_checks.revision(), values));
         }

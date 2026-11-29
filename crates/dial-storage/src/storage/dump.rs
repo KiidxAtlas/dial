@@ -75,6 +75,31 @@ impl fmt::Display for DumpReport {
         }
     }
 }
+/// The user-requested `/dump` output, shared by the terminal and RPC. Never overwrites a file.
+pub fn write_dump(
+    layout: &Layout,
+    session: &Session,
+    kind: Option<DumpKind>,
+) -> Result<(PathBuf, String)> {
+    anyhow::ensure!(session.message_count() != 0, "No messages to dump yet.");
+    let dir = std::env::temp_dir();
+    if let Some(kind) = kind {
+        let path = session
+            .path()
+            .context("No session file to dump (in-memory session).")?;
+        let report = dump_session(layout, path, kind, &dir)?;
+        let message = report.to_string();
+        return Ok((report.archive, message));
+    }
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let path = dir.join(format!("dial-dump-{}-{stamp}.md", session.id()));
+    session.export(layout, &path, false)?;
+    let message = format!(
+        "Transcript written to {}\nThis file persists on disk and may contain raw context and secrets; treat it accordingly.",
+        path.display()
+    );
+    Ok((path, message))
+}
 
 /// Resolves `path` to an absolute path, canonicalizing the longest existing
 /// ancestor so that not-yet-created components still compare correctly.

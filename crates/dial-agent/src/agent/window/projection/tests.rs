@@ -805,3 +805,81 @@ fn cached_cloud_route_preserves_prefix_before_pressure_unless_cache_disabled() {
         },
     );
 }
+
+#[test]
+fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_transiently() {
+    with_agent("", |agent| {
+        agent.approval = crate::config::types::Approval::Readonly;
+        agent.set_client_context(Some(crate::agent::ClientContext {
+            voice_mode: true,
+            active_panel: Some("files".into()),
+            active_file: Some(crate::agent::ClientFileFocus {
+                path: "src/lib.rs".into(),
+                lines: Some((1, 20)),
+                selection: None,
+                dirty: Some(false),
+            }),
+            browser: Some(crate::agent::ClientBrowserFocus {
+                url: "http://localhost:1420".into(),
+                title: Some("Dial".into()),
+                visible: Some(true),
+            }),
+        }));
+        let system_text: String = agent
+            .system_messages()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(!system_text.contains("Approval mode is readonly"));
+        assert!(!system_text.contains("Voice mode is active"));
+        let mut messages = vec![json!({"role":"user","content":"check this"})];
+        project(agent, &mut messages);
+        let mode = messages
+            .iter()
+            .find(|m| m["dial_mode_notice"] == true)
+            .expect("readonly mode notice");
+        assert!(
+            mode["content"]
+                .as_str()
+                .unwrap()
+                .contains("Approval mode is readonly")
+        );
+        let client = messages
+            .iter()
+            .find(|m| m["dial_client_context"] == true)
+            .expect("client context notice");
+        let text = client["content"].as_str().unwrap();
+        assert!(text.contains("kind=\"client_context\""));
+        assert!(text.contains("Voice mode is active"));
+        assert!(text.contains("src/lib.rs"));
+        assert!(text.contains("http://localhost:1420"));
+
+        // Approval::Ask and unattended mode surface in mode_notice without mutating system band.
+        agent.approval = crate::config::types::Approval::Ask;
+        agent.modes.launch.unattended = true;
+        let mode_text = agent.mode_notice().expect("ask + unattended notice");
+        assert!(mode_text.contains("Approval mode is ask"));
+        assert!(mode_text.contains("Unattended mode"));
+        agent.modes.launch.unattended = false;
+
+        // Ephemeral orientation deduplication caches clear on context rewrite/compaction.
+        agent.last_vcs_notice = Some("vcs".into());
+        agent.last_jobs_notice = Some("jobs".into());
+        agent.last_route_notice = Some("route".into());
+        agent.reset_ephemeral_orientation();
+        assert!(agent.last_vcs_notice.is_none());
+        assert!(agent.last_jobs_notice.is_none());
+        assert!(agent.last_route_notice.is_none());
+
+        // Clearing both returns to no transient notices.
+        agent.approval = crate::config::types::Approval::Auto;
+        agent.set_client_context(None);
+        let mut messages = vec![json!({"role":"user","content":"next"})];
+        project(agent, &mut messages);
+        assert!(
+            messages
+                .iter()
+                .all(|m| m["dial_mode_notice"] != true && m["dial_client_context"] != true)
+        );
+    });
+}

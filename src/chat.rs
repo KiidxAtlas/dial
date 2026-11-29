@@ -4,7 +4,7 @@ use dial::app::{self, Options};
 use dial::cli::session_flags::{self, Selection};
 use dial::config::paths::Layout;
 use dial::config::types::Config;
-use dial::repl::{OutputFormat, PrintExit};
+use dial::repl::PrintExit;
 use dial::storage::session::Session;
 use std::io::{IsTerminal, Read};
 
@@ -18,7 +18,7 @@ pub(crate) fn chat(
     mode: dial::cli::mode_flags::ModeFlags,
 ) -> Result<()> {
     let tty = std::io::stdin().is_terminal();
-    let interactive_capable = tty && std::io::stdout().is_terminal();
+    let interactive = cli.interactive_chat();
     let config = config.for_coding();
     let notices: Vec<String> = Vec::new();
 
@@ -53,14 +53,13 @@ pub(crate) fn chat(
             };
         }
     }
-    if cli.print && text.trim().is_empty() {
-        bail!("--print needs a prompt (argument or stdin)");
+    if !interactive && text.trim().is_empty() {
+        bail!("a non-interactive run needs a prompt (argument or stdin)");
     }
-    let interactive = interactive_capable && !cli.print && cli.output_format == OutputFormat::Text;
     if cli.restore && !interactive {
         bail!("--restore needs an interactive session; use it without --print");
     }
-    if !cli.images.is_empty() && !cli.print {
+    if !cli.images.is_empty() && interactive {
         bail!(
             "--image is only available in print mode; interactive sessions attach images with @path"
         );
@@ -69,7 +68,7 @@ pub(crate) fn chat(
         Some(path) => Some(dial::cli::print_output::load_schema(path)?),
         None => None,
     };
-    if (output_schema.is_some() || cli.output_last_message.is_some()) && !cli.print {
+    if (output_schema.is_some() || cli.output_last_message.is_some()) && interactive {
         bail!("--output-schema and -o/--output-last-message need print mode (-p)");
     }
     if interactive && !cli.allow.is_empty() {
@@ -85,7 +84,7 @@ pub(crate) fn chat(
                 dial::storage::session::latest_conversation(&catalogue).map(|s| s.path.clone());
             if latest.is_none() {
                 // A one-shot run that asked to continue must not silently lose its context.
-                if cli.print {
+                if !interactive {
                     bail!(
                         "no earlier conversation in this project to continue; drop -c to start a new one"
                     );
@@ -125,20 +124,7 @@ pub(crate) fn chat(
     let session = if let Some(selection) = selection {
         Some(selection.resolve(&layout.project_root)?)
     } else if let Some(path) = resume_path {
-        if interactive && !cli.restore && Session::open_elsewhere(&path) {
-            let id = Session::read(&path)?.id().to_owned();
-            dial::cli::watch::attach_with_prompt(&layout, &id, &text)?;
-            return Ok(());
-        }
-        match Session::open_or_fork(&layout, &path)? {
-            dial::storage::session::Resumed::Owned(session) => Some(session),
-            dial::storage::session::Resumed::Forked { source_id, session } => {
-                eprintln!(
-                    "dial: session {source_id} is open in another process; resumed as a fork of it"
-                );
-                Some(session)
-            }
-        }
+        Some(Session::open_exact(&layout, &path)?)
     } else {
         cli.no_session.then(Session::ephemeral)
     };

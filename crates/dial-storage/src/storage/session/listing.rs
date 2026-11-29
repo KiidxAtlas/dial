@@ -12,8 +12,9 @@ pub struct SessionInfo {
     #[serde(skip)]
     pub path: PathBuf,
     pub started: String,
-    /// Timestamp of the last accepted journal entry, falling back to `started`.
+    /// Latest conversation message on the active branch, falling back to `started`.
     pub updated: String,
+    pub journal_updated_at: String,
     pub title: String,
     pub messages: usize,
     pub model: String,
@@ -201,7 +202,7 @@ impl Session {
         )
     }
 
-    /// This project's sessions by activity (last accepted write first), ignoring pins. The first
+    /// This project's sessions by conversation activity, ignoring pins. The first
     /// entry of `latest_conversation` over this list is the session `-c` resumes.
     pub fn list_by_activity(layout: &Layout, limit: usize) -> Result<Vec<SessionInfo>> {
         let mut sessions = Self::list_paths(session_files(&layout.sessions_dir())?, usize::MAX)?;
@@ -363,7 +364,8 @@ impl Session {
     fn summarize(path: PathBuf) -> Result<SessionInfo> {
         let s = Self::load(&path)?;
         let first_message = s.first_message();
-        let updated = s.updated_at();
+        let journal_updated_at = s.updated_at();
+        let mut updated = s.started.clone();
         let (mut last_message, mut last_answer, mut user_messages) =
             (String::new(), String::new(), 0usize);
         for &i in &s.active.branch {
@@ -372,6 +374,9 @@ impl Session {
             };
             if !is_conversation_message(message) {
                 continue;
+            }
+            if !s.entries[i].ts.is_empty() {
+                updated.clone_from(&s.entries[i].ts);
             }
             if role_of(message) == "user" {
                 user_messages += 1;
@@ -404,6 +409,7 @@ impl Session {
             messages: s.message_count(),
             first_message,
             updated,
+            journal_updated_at,
             last_message,
             last_answer,
             user_messages,

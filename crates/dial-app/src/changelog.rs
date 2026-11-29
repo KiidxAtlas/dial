@@ -10,7 +10,7 @@ pub const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 pub const USAGE: &str = "Usage: /changelog [full|last [N]]";
 
 /// One `## ` section of the changelog.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Entry {
     /// Version without brackets, or `Unreleased`.
     pub title: String,

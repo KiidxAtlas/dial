@@ -644,6 +644,8 @@ struct Op {
     kind: OpKind,
     /// Body rows written without the `+` prefix (or as a bare blank line) and taken as content.
     bare: usize,
+    /// `PUT <anchor>` omitted the trailing `:` before body rows and was repaired.
+    missing_colon: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -694,7 +696,10 @@ fn parse_anchor(target: &str) -> Result<Anchor, String> {
         return Ok(Anchor::Range(n, n));
     }
     if let Some((a, b)) = target
-        .split_once(".=")
+        .split_once("..=")
+        .or_else(|| target.split_once(".."))
+        .or_else(|| target.split_once(".="))
+        .or_else(|| target.split_once('-'))
         .or_else(|| target.split_once(','))
         .or_else(|| target.split_once(':'))
     {
@@ -788,18 +793,19 @@ fn parse_header(t: &str, line_no: usize) -> Result<Section, String> {
             "line {line_no}: malformed section header {t:?}; expected [PATH#TAG]"
         ));
     };
-    let Some((path, tag)) = inner.rsplit_once('#') else {
-        return Err(format!(
-            "line {line_no}: section header {t:?} has no #TAG; copy the full [PATH#TAG] header from the latest read/edit/write of that file"
-        ));
-    };
-    let tag = tag.trim();
-    // An empty or malformed tag passes the parser; the edit refuses it once it can quote the
-    // latest read's tag, so the retry needs no extra read.
-    let tag = if tag.len() == 4 && tag.chars().all(|c| c.is_ascii_hexdigit()) {
-        tag
-    } else {
-        ""
+    let (path, tag) = match inner.rsplit_once('#') {
+        Some((path, tag)) => {
+            let tag = tag.trim();
+            // Resolve malformed tags only after loading the current source and its retained witnesses.
+            let tag = if tag.len() == 4 && tag.chars().all(|c| c.is_ascii_hexdigit()) {
+                tag
+            } else {
+                ""
+            };
+            (path, tag)
+        }
+        // Tagless `[PATH]` headers flow through the same unchanged-snapshot + witness guard.
+        None => (inner, ""),
     };
     let path = path.trim();
     let path = if path.starts_with('"') {
@@ -881,11 +887,20 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
     }
     let lines: Vec<&str> = input.lines().collect();
     let (mut start, mut end) = (0, lines.len());
-    while start < end && lines[start].trim().is_empty() {
+    let trim_blanks = |lines: &[&str], start: &mut usize, end: &mut usize| {
+        while *start < *end && lines[*start].trim().is_empty() {
+            *start += 1;
+        }
+        while *end > *start && lines[*end - 1].trim().is_empty() {
+            *end -= 1;
+        }
+    };
+    trim_blanks(&lines, &mut start, &mut end);
+    if end - start >= 2 && lines[start].trim().starts_with("```") && lines[end - 1].trim() == "```"
+    {
         start += 1;
-    }
-    while end > start && lines[end - 1].trim().is_empty() {
         end -= 1;
+        trim_blanks(&lines, &mut start, &mut end);
     }
     if start < end && lines[start].trim() == "*** Begin Patch" {
         start += 1;
@@ -897,9 +912,22 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
     let mut current: Option<Section> = None;
     let mut collecting = false;
     let rows = &lines[start..end];
-    // A row that is not an operation, header or diff marker: inside a PUT body it is content even when
-    // the model forgot its `+` (the commonest hashline mistake; rejecting it costs a whole round).
-    let bare_row = |t: &str| !t.is_empty() && !is_op_line(t) && !t.starts_with(['-', '*', '+']);
+    // Inside a PUT body, treat non-command lines as content even when the model forgot `+`.
+    // Indented lines (`  * doc`, `  - item`, `  [a, b]`, `  + 1`) stay content; only real
+    // operations, `[PATH#TAG]` headers, or unindented unified-diff markers terminate the body.
+    let bare_row = |raw: &str| {
+        let t = raw.trim();
+        if t.is_empty() || is_body_terminator(t) {
+            return false;
+        }
+        let indented = raw.starts_with([' ', '\t']);
+        // Only an unindented unified-diff marker ends the body; indented lines stay content.
+        indented
+            || !(t.starts_with('-')
+                || t.starts_with('+')
+                || t.starts_with("@@")
+                || t.starts_with("***"))
+    };
     for (offset, raw) in rows.iter().enumerate() {
         let line_no = start + offset + 1;
         if collecting {
@@ -908,12 +936,11 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
             let continues = t.is_empty()
                 && rows[offset + 1..]
                     .iter()
-                    .map(|l| l.trim())
-                    .find(|l| !l.is_empty())
+                    .find(|l| !l.trim().is_empty())
                     .is_some_and(|next| next.starts_with('+') || bare_row(next));
             let (row, bare) = match raw.strip_prefix('+') {
                 Some(text) => (Some(text), false),
-                None if bare_row(t) => (Some(*raw), true),
+                None if bare_row(raw) => (Some(*raw), true),
                 None if continues => (Some(""), true),
                 None => (None, false),
             };
@@ -955,7 +982,35 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
             ));
         };
         if let Some(rest) = t.strip_prefix("PUT ") {
-            let kind = parse_put(rest).map_err(|e| format!("line {line_no}: {e}"))?;
+            let rest_trimmed = rest.trim();
+            let inferred_body = if !rest_trimmed.ends_with(':') && !rest_trimmed.contains('@') {
+                parse_anchor(rest_trimmed).ok().filter(|anchor| {
+                    rows[offset + 1..]
+                        .iter()
+                        .find(|l| !l.trim().is_empty())
+                        .is_some_and(|next| {
+                            next.starts_with('+')
+                                || (matches!(anchor, Anchor::Range(..) | Anchor::Block(_))
+                                    && bare_row(next))
+                        })
+                })
+            } else {
+                None
+            };
+            let (kind, missing_colon) = if let Some(anchor) = inferred_body {
+                (
+                    OpKind::Put {
+                        anchor,
+                        src: Src::Body(Vec::new()),
+                    },
+                    true,
+                )
+            } else {
+                (
+                    parse_put(rest).map_err(|e| format!("line {line_no}: {e}"))?,
+                    false,
+                )
+            };
             collecting = matches!(
                 &kind,
                 OpKind::Put {
@@ -967,6 +1022,7 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
                 line_no,
                 kind,
                 bare: 0,
+                missing_colon,
             });
         } else if let Some(rest) = t.strip_prefix("CUT ") {
             let kind = parse_cut(rest).map_err(|e| format!("line {line_no}: {e}"))?;
@@ -974,6 +1030,7 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
                 line_no,
                 kind,
                 bare: 0,
+                missing_colon: false,
             });
         } else if t == "REM" {
             if section.rem {
@@ -1021,12 +1078,12 @@ fn body_is_empty(section: Option<&Section>) -> bool {
     )
 }
 
-fn is_op_line(t: &str) -> bool {
-    t.starts_with('[')
-        || t.starts_with("PUT ")
+fn is_body_terminator(t: &str) -> bool {
+    t.starts_with("PUT ")
         || t.starts_with("CUT ")
         || t == "REM"
         || t.starts_with("MV ")
+        || (t.starts_with('[') && t.ends_with(']') && t[1..t.len() - 1].contains('#'))
 }
 
 // ------------------------------------------------------------------ block heuristic
@@ -1753,6 +1810,37 @@ fn line_endings(raw: &str) -> (bool, bool) {
     )
 }
 
+/// An explicit tag keeps normal stale-anchor semantics. Never infer a tag from a short hash
+/// match: bind a line edit only to the latest observation of the same source and carrier.
+fn section_tag<'a>(
+    sec: &'a Section,
+    store: &'a EditStore,
+    abs: &Path,
+    rel: &str,
+    cur_lf: &str,
+    raw_revision: Option<[u8; 32]>,
+) -> Result<&'a str, String> {
+    if !sec.tag.is_empty() {
+        return Ok(&sec.tag);
+    }
+    let latest = store.files.get(abs).and_then(|snaps| snaps.last()).ok_or_else(|| format!(
+        "{rel}: malformed tag and no read of this file is recorded; read the affected lines with `{rel}:START-END` and use the returned header"
+    ))?;
+    if latest.text.as_ref() != cur_lf || latest.raw_revision != raw_revision {
+        return Err(format!(
+            "{rel}: malformed tag and the file has changed since the latest read (#{}) or its projection differs; read the affected lines with `{rel}:START-END` and use the returned header",
+            latest.tag
+        ));
+    }
+    if sec.rem || sec.mv.is_some() {
+        return Err(format!(
+            "{rel}: REM and MV require an explicit snapshot tag; use [{rel}#{}]",
+            latest.tag
+        ));
+    }
+    Ok(&latest.tag)
+}
+
 fn load_job(
     ws: &Workspace,
     store: &EditStore,
@@ -1778,39 +1866,20 @@ fn load_job(
         digest: Sha256::digest(cur_lf.as_bytes()).into(),
         observation_id: 0,
     };
-    if sec.tag.is_empty() {
-        let latest = store
-            .files
-            .get(&abs)
-            .and_then(|snaps| snaps.iter().max_by_key(|s| s.observation_id));
-        return Err(match latest {
-            Some(snap) if snap.tag == cur_tag => format!(
-                "{rel}: the section header has an empty or malformed tag (a tag is four hex characters); the latest read of this file returned [{rel}#{cur_tag}] and the file is unchanged, so resend the edit with that header"
-            ),
-            Some(snap) => format!(
-                "{rel}: the section header has an empty or malformed tag (a tag is four hex characters); the latest read returned #{} but the file has changed since (current {cur_tag}); read the affected lines with `{rel}:START-END` and use the fresh [path#TAG] header",
-                snap.tag
-            ),
-            None => format!(
-                "{rel}: the section header has an empty or malformed tag and no read of this file is recorded; read the affected lines with `{rel}:START-END`, then use the [path#TAG] header that read returns"
-            ),
-        });
-    }
+    let tag = section_tag(sec, store, &abs, &rel, &cur_lf, raw_revision)?;
     let mut unread_error = None;
-    let mut snap = match store.snapshot(&abs, &sec.tag) {
+    let mut snap = match store.snapshot(&abs, tag) {
         Some(snapshot) => snapshot,
-        None if !ws.edit_settings.enforce_seen_lines && cur_tag == sec.tag => &fallback,
-        None if cur_tag == sec.tag => {
+        None if !ws.edit_settings.enforce_seen_lines && cur_tag == tag => &fallback,
+        None if cur_tag == tag => {
             unread_error = Some(format!(
-                "{rel}#{}: no read of this file is recorded; read the affected lines with a targeted read such as `{rel}:START-END` first, then retry the edit with the fresh [path#TAG] header that read returns",
-                sec.tag
+                "{rel}#{tag}: no read of this file is recorded; read the affected lines with a targeted read such as `{rel}:START-END` first, then retry the edit with the fresh [path#TAG] header that read returns"
             ));
             &fallback
         }
         None => {
             return Err(format!(
-                "{rel}#{}: unknown snapshot tag (current {cur_tag}); the header is stale; read the affected lines with a targeted read such as `{rel}:START-END`, then retry the edit with the fresh [path#TAG] header that read returns",
-                sec.tag
+                "{rel}#{tag}: unknown snapshot tag (current {cur_tag}); the header is stale; read the affected lines with a targeted read such as `{rel}:START-END`, then retry the edit with the fresh [path#TAG] header that read returns"
             ));
         }
     };
@@ -1849,7 +1918,7 @@ fn load_job(
         ext,
         abs,
         rel,
-        tag: sec.tag.clone(),
+        tag: tag.to_owned(),
         cur_lf,
         cur,
         base,
@@ -2414,10 +2483,12 @@ pub(crate) fn edit_output_with(
     for (abs, sec) in &resolved {
         let ji = match jobs.iter().position(|j| j.abs == *abs) {
             Some(i) => {
-                if jobs[i].tag != sec.tag {
+                let job = &jobs[i];
+                let tag = section_tag(sec, &store, abs, &job.rel, &job.cur_lf, job.raw_revision)?;
+                if job.tag != tag {
                     return Err(format!(
                         "{}: sections for the same file must use the same tag (#{} and #{})",
-                        jobs[i].rel, jobs[i].tag, sec.tag
+                        job.rel, job.tag, tag
                     ));
                 }
                 i
@@ -2428,6 +2499,7 @@ pub(crate) fn edit_output_with(
                 jobs.len() - 1
             }
         };
+        jobs[ji].enforce_seen |= sec.tag.is_empty();
         section_jobs.push(ji);
     }
 
@@ -2502,6 +2574,13 @@ pub(crate) fn edit_output_with(
         })
         .collect();
     for ((_, sec), &ji) in resolved.iter().zip(&section_jobs) {
+        if sec.tag.is_empty() {
+            let job = &mut jobs[ji];
+            job.warnings.push(format!(
+                "line {}: repaired malformed header using the unchanged snapshot [{}#{}]",
+                sec.line_no, job.rel, job.tag
+            ));
+        }
         if sec.rem {
             jobs[ji].rem = true;
         }
@@ -2536,6 +2615,12 @@ pub(crate) fn edit_output_with(
                         }
                         Src::Register(name) => regs.get(name).map_err(located)?,
                     };
+                    if op.missing_colon {
+                        job.warnings.push(format!(
+                            "line {}: inferred missing `:` after `PUT` target before body rows",
+                            op.line_no
+                        ));
+                    }
                     if op.bare > 0 {
                         job.warnings.push(format!("line {}: {} body row(s) had no `+` prefix and were taken as content; check the diff, and start every body row with `+` (a lone `+` for a blank line)", op.line_no, op.bare));
                     }

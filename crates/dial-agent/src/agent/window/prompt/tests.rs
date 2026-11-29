@@ -25,6 +25,7 @@ fn template_data_exposes_every_omp_system_prompt_variable() {
         worked_example: false,
         prefer_subagents: false,
         reasoning_strategy: Default::default(),
+        unattended: false,
     };
     let data = template_data(&inputs, &[], Some("APPEND"));
     for key in [
@@ -122,6 +123,7 @@ fn computer_use_block_follows_computer_tool() {
             worked_example: false,
             prefer_subagents: false,
             reasoning_strategy: Default::default(),
+            unattended: false,
         };
         system_prompt(&inputs, &[], None).unwrap()
     };
@@ -660,6 +662,7 @@ fn compact_policy_stays_within_its_byte_budget() {
             worked_example: false,
             prefer_subagents: false,
             reasoning_strategy: Default::default(),
+            unattended: false,
         })
         .unwrap();
         let bands: Vec<usize> = messages
@@ -771,6 +774,7 @@ fn worked_example_is_appended_to_built_in_guidance_only() {
             worked_example,
             prefer_subagents: false,
             reasoning_strategy: Default::default(),
+            unattended: false,
         };
         system_prompt(&inputs, &[], None).unwrap()
     };
@@ -809,6 +813,7 @@ fn concise_guidance_preserves_visual_rules_and_operator_owned_content() {
             worked_example: false,
             prefer_subagents: false,
             reasoning_strategy: Default::default(),
+            unattended: false,
         })
         .unwrap()
     };
@@ -883,6 +888,7 @@ fn task_evidence_changes_leave_policy_bytes_and_tool_gating_stable() {
                                 worked_example: false,
                                 prefer_subagents,
                                 reasoning_strategy: Default::default(),
+                                unattended: false,
                             })
                             .unwrap()
                         };
@@ -992,6 +998,7 @@ fn context_files_cannot_break_out_of_their_data_wrapper() {
         worked_example: false,
         prefer_subagents: false,
         reasoning_strategy: Default::default(),
+        unattended: false,
     };
     assert!(
         system_prompt(&inputs(), &[], None)
@@ -1057,6 +1064,7 @@ fn lean_mcp_discovery_has_bounded_untrusted_capability_hints() {
             concise_guidance: false,
             prefer_subagents: false,
             reasoning_strategy: Default::default(),
+            unattended: false,
             one_call,
             worked_example: false,
         };
@@ -1121,6 +1129,7 @@ fn lean_native_inventory_has_bounded_one_line_descriptions_and_lists_every_name(
         concise_guidance: false,
         prefer_subagents: false,
         reasoning_strategy: Default::default(),
+        unattended: false,
         one_call: false,
         worked_example: false,
     };
@@ -1206,6 +1215,7 @@ fn concise_mcp_inventory_is_bounded_without_hiding_native_tools_or_operator_cata
                 concise_guidance: concise,
                 prefer_subagents: false,
                 reasoning_strategy: Default::default(),
+                unattended: false,
                 one_call: false,
                 worked_example: false,
             },
@@ -1283,6 +1293,7 @@ fn template_inputs<'a>(
         worked_example: false,
         prefer_subagents: false,
         reasoning_strategy: Default::default(),
+        unattended: false,
     }
 }
 
@@ -1410,6 +1421,7 @@ fn visual_selection_preserves_the_rest_of_each_presentation() {
             lean,
             one_call,
             concise,
+            unattended: false,
         };
         let without = full_guidance(presentation, &|_| true);
         let with = full_guidance(
@@ -1800,6 +1812,7 @@ fn template_inputs_without_template<'a>(
         worked_example: false,
         prefer_subagents: false,
         reasoning_strategy: Default::default(),
+        unattended: false,
     }
 }
 
@@ -1834,6 +1847,7 @@ fn lean_concise_mcp_inventory_uses_one_line_summary() {
                 concise_guidance: true,
                 prefer_subagents: false,
                 reasoning_strategy: Default::default(),
+                unattended: false,
                 one_call: false,
                 worked_example: false,
             },

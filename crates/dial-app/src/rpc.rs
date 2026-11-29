@@ -60,6 +60,14 @@ const MAX_SEED_ENTRY_BYTES: usize = 1024 * 1024;
 const MAX_MEMORY_COMMAND_BYTES: usize = 8192;
 const MESSAGES_PAGE_DEFAULT: u64 = 50;
 const MESSAGES_PAGE_MAX: u64 = 500;
+/// Serialized bytes one `messages_page` reply may carry. A page stops before the record that would
+/// exceed it, so pages of large records stay far inside the client's frame limit. The first record
+/// of a page is always admitted, so every page makes progress.
+const MESSAGES_PAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Largest record a page can carry. The client reads at most 64 MiB per frame; this is the same
+/// budget the recovery snapshot is held to. A larger record is refused by name (`refused`), never
+/// clipped, stubbed or silently skipped.
+const MESSAGE_RECORD_MAX_BYTES: usize = live_snapshot::MAX_RECOVERY_SNAPSHOT_BYTES;
 /// `tool_result` events clip their text to this many bytes (the model-visible result is unchanged).
 const TOOL_RESULT_EVENT_BYTES: usize = 24 * 1024;
 
@@ -68,6 +76,8 @@ fn request_limit(acp: bool) -> usize {
     if acp { MAX_ACP_REQUEST } else { MAX_REQUEST }
 }
 
+mod client_context;
+mod identity_context;
 mod type_context;
 
 /// Capabilities a transport lacks: ACP has no custom question input, no live voice, no host tool or
@@ -145,7 +155,7 @@ pub(crate) fn ready_frame(
         "model":model,
         "tools":tools,
         "image_input":image_input,
-        "features":{"type_context":true,"prepare_local_model":true},
+        "features":{"type_context":true,"client_context":true,"identity_context":true,"prepare_local_model":true},
         "methods":methods,
         "capabilities":capabilities,
         "limits":{
@@ -156,6 +166,8 @@ pub(crate) fn ready_frame(
             "max_memory_command_bytes":MAX_MEMORY_COMMAND_BYTES,
             "messages_page_default":MESSAGES_PAGE_DEFAULT,
             "messages_page_max":MESSAGES_PAGE_MAX,
+            "messages_page_max_bytes":MESSAGES_PAGE_BYTES,
+            "message_record_max_bytes":MESSAGE_RECORD_MAX_BYTES,
             "tool_result_event_bytes":TOOL_RESULT_EVENT_BYTES,
         },
         "question_input":question_input,
@@ -701,6 +713,12 @@ impl Ui for RpcUi {
             }
         });
     }
+    fn completion(&mut self, summary: &Value) {
+        if summary["file_changes"].is_object() {
+            self.out
+                .emit(json!({"event":"turn_files", "file_changes":summary["file_changes"]}));
+        }
+    }
     fn text_delta(&mut self, text: &str) {
         self.out.emit(json!({"event":"text","delta":text}));
     }
@@ -1103,6 +1121,29 @@ fn schema_document() -> Result<Value> {
     serde_json::from_str(SCHEMA_JSON).context("embedded RPC schema is invalid")
 }
 
+fn changelog_result(params: &Value) -> Result<Value> {
+    use crate::changelog;
+
+    let args = match params {
+        Value::Null => "",
+        Value::Object(fields) if fields.is_empty() => "",
+        Value::Object(fields) if fields.len() == 1 => fields
+            .get("args")
+            .and_then(Value::as_str)
+            .ok_or_else(|| coded(ErrorCode::InvalidParams, "changelog expects an args string"))?,
+        _ => {
+            return Err(coded(
+                ErrorCode::InvalidParams,
+                "changelog expects an args string",
+            ));
+        }
+    };
+    let view =
+        changelog::parse_view(args).map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+    let entries = changelog::parse(changelog::CHANGELOG);
+    Ok(json!({"entries": changelog::select(&entries, view)}))
+}
+
 /// Native controller methods that never touch the agent: session administration, the offline
 /// model listing, settings and the protocol schema. Reads run off the controller thread; writes
 /// run on it, so a later request observes an earlier write. `current` is the active session and
@@ -1150,6 +1191,7 @@ impl Admin {
         matches!(
             method,
             "list_sessions"
+                | "resolve_session"
                 | "search_sessions"
                 | "session_messages"
                 | "read_image_artifact"
@@ -1164,10 +1206,13 @@ impl Admin {
                 | "get_schema"
                 | "code_history"
                 | "stats"
+                | "project_understanding"
+                | "project_experience"
                 | "doctor"
                 | "list_hooks"
                 | "ssh_hosts"
                 | "list_worktrees"
+                | "list_changes"
                 | "commit_preview"
                 | "import_candidates"
                 | "computer_status"
@@ -1187,6 +1232,7 @@ impl Admin {
         let layout = self.layout();
         match method {
             "list_sessions" => sessions::list(&layout, session.as_deref(), params),
+            "resolve_session" => sessions::resolve(&layout, params),
             "search_sessions" => sessions::search(&layout, params),
             "session_messages" => sessions::messages(&layout, params),
             "read_image_artifact" => images::artifact(&layout.state_dir.join("artifacts"), params),
@@ -1298,11 +1344,14 @@ impl Admin {
             "list_skills" => skills::list(&layout, &config.skills.registries, params),
             "code_history" => reports::code_history(&layout, &config, params),
             "stats" => reports::stats(&layout, params),
+            "project_understanding" => reports::understanding(&layout, params),
+            "project_experience" => reports::experience(&layout, params),
             "doctor" => integrations::doctor(&layout, self.saved_config().ok().as_ref(), params),
             // Saved, not running, configuration: an edit made with `set_setting` shows at once.
             "list_hooks" => integrations::hooks(&self.saved_config()?),
             "ssh_hosts" => integrations::ssh_hosts(&self.saved_config()?),
             "list_worktrees" => integrations::worktrees(&layout.project_root),
+            "list_changes" => integrations::changes(&layout.project_root, params),
             "commit_preview" => {
                 integrations::commit_preview(&layout, &self.saved_config()?, params)
             }
@@ -1325,7 +1374,7 @@ fn query_snapshot(agent: &Agent<'_>, projection: &mut QueryProjection) {
 /// History for clients is the active branch's conversation as it happened, not the model's
 /// compacted view: compaction summaries and carried context never replace what the user said.
 fn refresh_messages(session: &Session, projection: &mut QueryProjection) {
-    let delta = session.message_delta(&mut projection.cursor, true);
+    let delta = session.client_message_delta(&mut projection.cursor);
     let messages = projection
         .messages
         .as_array_mut()
@@ -1397,9 +1446,34 @@ fn messages_page(messages: &[Value], params: &Value) -> Result<Value> {
     }
     .clamp(1, MESSAGES_PAGE_MAX) as usize;
     anyhow::ensure!(offset <= messages.len(), "message offset is past the end");
-    let end = offset + limit.min(messages.len() - offset);
+    let mut page = Vec::new();
+    let mut bytes = 0;
+    let mut end = offset;
+    while end < messages.len() && page.len() < limit {
+        let record = &messages[end];
+        let Some(size) = live_snapshot::serialized_within(record, MESSAGE_RECORD_MAX_BYTES) else {
+            // Never clipped or replaced by a stand-in: a record that cannot fit one frame is refused
+            // by name. A page that already has records ends before it, so the refusal comes only
+            // from the request whose first record it is.
+            if page.is_empty() {
+                return Err(coded(
+                    ErrorCode::Refused,
+                    format!(
+                        "message {end} is larger than the {MESSAGE_RECORD_MAX_BYTES}-byte frame limit and cannot be paged; history was not truncated. To get its exact stored bytes, call session_diagnostic with action \"dump_all\" for this session: it writes a private archive of the raw journal, which can contain secrets, so do not share it blindly"
+                    ),
+                ));
+            }
+            break;
+        };
+        if !page.is_empty() && bytes + size > MESSAGES_PAGE_BYTES {
+            break;
+        }
+        bytes += size;
+        page.push(record.clone());
+        end += 1;
+    }
     Ok(
-        json!({"messages":&messages[offset..end],"offset":offset,"total":messages.len(),
+        json!({"messages":page,"offset":offset,"total":messages.len(),
         "next_offset":(end < messages.len()).then_some(end)}),
     )
 }
@@ -1836,7 +1910,12 @@ fn run_control(
                                     .context("RPC message snapshot is unavailable")?,
                                 &request["params"],
                             )
-                            .map_err(|error| coded(ErrorCode::InvalidParams, error)),
+                            .map_err(|error| {
+                                match error.downcast_ref::<RequestError>() {
+                                    Some(_) => error,
+                                    None => coded(ErrorCode::InvalidParams, error),
+                                }
+                            }),
                         }
                     })();
                     out.result(&id, result);
@@ -2392,9 +2471,11 @@ fn run_control(
                     };
                     out.result(&id, result);
                 }
+                "changelog" if !acp => out.result(&id, changelog_result(&request["params"])),
                 "list_jobs"
                 | "stop_job"
                 | "list_sessions"
+                | "resolve_session"
                 | "delete_session"
                 | "pin_session"
                 | "list_models"
@@ -2416,10 +2497,13 @@ fn run_control(
                 | "session_messages"
                 | "code_history"
                 | "stats"
+                | "project_understanding"
+                | "project_experience"
                 | "doctor"
                 | "list_hooks"
                 | "ssh_hosts"
                 | "list_worktrees"
+                | "list_changes"
                 | "commit_preview"
                 | "import_candidates"
                 | "import_session"

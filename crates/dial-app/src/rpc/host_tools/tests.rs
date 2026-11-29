@@ -36,6 +36,32 @@ fn invalid_declarations_are_refused() {
 }
 
 #[test]
+fn host_tool_limit_accommodates_full_desktop_surface_and_rejects_overflow() {
+    let make = |count: usize| -> Value {
+        Value::Array(
+            (0..count)
+                .map(|i| {
+                    json!({
+                        "name": format!("host_tool_{i}"),
+                        "description": "Host tool",
+                        "parameters": {"type": "object"}
+                    })
+                })
+                .collect(),
+        )
+    };
+    assert_eq!(parse_specs(&make(44)).unwrap().len(), 44);
+    assert_eq!(
+        parse_specs(&make(MAX_HOST_TOOLS)).unwrap().len(),
+        MAX_HOST_TOOLS
+    );
+    let err = parse_specs(&make(MAX_HOST_TOOLS + 1))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(&format!("at most {MAX_HOST_TOOLS}")), "{err}");
+}
+
+#[test]
 fn host_answer_completes_the_call() {
     let bridge = HostBridge::default();
     let interrupt = AtomicBool::new(false);

@@ -43,6 +43,7 @@ fn session(id: &str, title: &str, summary: &str) -> UnifiedEntry {
             path: format!("/private/{id}.jsonl").into(),
             started: "2026-01-01T00:00:00Z".into(),
             updated: "2026-01-01T00:00:00Z".into(),
+            journal_updated_at: "2026-01-01T00:00:00Z".into(),
             messages: 2,
             user_messages: 1,
             model: "test/model".into(),

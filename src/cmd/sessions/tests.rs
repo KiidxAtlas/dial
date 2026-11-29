@@ -7,6 +7,7 @@ fn info(id: &str, title: &str, messages: usize, project: &str) -> SessionInfo {
         path: Default::default(),
         started: "2020-01-01T00:00:00.000Z".to_owned(),
         updated: "2020-01-01T00:00:00.000Z".to_owned(),
+        journal_updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
         title: title.to_owned(),
         messages,
         model: String::new(),

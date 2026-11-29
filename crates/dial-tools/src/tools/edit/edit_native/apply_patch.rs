@@ -34,6 +34,18 @@ fn parse_with_options(
 ) -> Result<Vec<ApplyPatchEntry>, EditError> {
     let mut lines = js_trim(patch_text).split('\n').collect::<Vec<_>>();
     if lines.len() >= 2
+        && lines[0].trim().starts_with("```")
+        && lines[lines.len() - 1].trim() == "```"
+    {
+        lines = lines[1..lines.len() - 1].to_vec();
+        while lines.first().is_some_and(|l| l.trim().is_empty()) {
+            lines.remove(0);
+        }
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+    }
+    if lines.len() >= 2
         && matches!(lines[0], "<<EOF" | "<<'EOF'" | "<<\"EOF\"")
         && js_trim(lines[lines.len() - 1]) == "EOF"
     {
@@ -44,6 +56,9 @@ fn parse_with_options(
             .first()
             .is_none_or(|line| js_trim(line) != BEGIN_PATCH_MARKER)
     {
+        if !streaming && let Some(entries) = parse_bare_unified_diff(&lines) {
+            return Ok(entries);
+        }
         return if streaming {
             Ok(Vec::new())
         } else {
@@ -170,4 +185,105 @@ pub fn parse_apply_patch(patch_text: &str) -> Result<Vec<ApplyPatchEntry>, EditE
 /// Best-effort parser for a partially streamed envelope.
 pub fn parse_apply_patch_streaming(patch_text: &str) -> Result<Vec<ApplyPatchEntry>, EditError> {
     parse_with_options(patch_text, true)
+}
+
+fn clean_unified_path(raw: &str) -> String {
+    let path = raw.split('\t').next().unwrap_or(raw).trim();
+    let path = if path.len() >= 2 && path.starts_with('"') && path.ends_with('"') {
+        serde_json::from_str::<String>(path).unwrap_or_else(|_| path.to_owned())
+    } else {
+        path.to_owned()
+    };
+    if let Some(stripped) = path.strip_prefix("a/").or_else(|| path.strip_prefix("b/")) {
+        stripped.to_owned()
+    } else {
+        path
+    }
+}
+
+/// Accept bare standard unified diffs (`--- a/path` / `+++ b/path` / `@@ ... @@`) without
+/// requiring the `*** Begin Patch` / `*** End Patch` envelope.
+fn parse_bare_unified_diff(lines: &[&str]) -> Option<Vec<ApplyPatchEntry>> {
+    let mut index = 0;
+    let mut entries = Vec::new();
+    let is_meta = |line: &str| {
+        line.starts_with("diff --git ")
+            || line.starts_with("index ")
+            || line.starts_with("old mode ")
+            || line.starts_with("new mode ")
+            || line.starts_with("new file mode ")
+            || line.starts_with("deleted file mode ")
+            || line.starts_with("similarity index ")
+            || line.starts_with("dissimilarity index ")
+            || line.starts_with("rename from ")
+            || line.starts_with("rename to ")
+    };
+    while index < lines.len() {
+        while index < lines.len() && (lines[index].trim().is_empty() || is_meta(lines[index])) {
+            index += 1;
+        }
+        if index >= lines.len() {
+            break;
+        }
+        let old_raw = lines[index].strip_prefix("--- ")?;
+        let new_raw = lines.get(index + 1)?.strip_prefix("+++ ")?;
+        index += 2;
+        let old_path = clean_unified_path(old_raw);
+        let new_path = clean_unified_path(new_raw);
+        let body_start = index;
+        let mut has_hunk = false;
+        while index < lines.len() {
+            let line = lines[index];
+            if line.starts_with("diff --git ") {
+                break;
+            }
+            if line.starts_with("--- ")
+                && lines.get(index + 1).is_some_and(|n| n.starts_with("+++ "))
+                && lines.get(index + 2).is_some_and(|n| n.starts_with("@@"))
+            {
+                break;
+            }
+            if line.starts_with("@@") {
+                has_hunk = true;
+            }
+            index += 1;
+        }
+        if !has_hunk {
+            return None;
+        }
+        let body = &lines[body_start..index];
+        if old_path == "/dev/null" && new_path != "/dev/null" {
+            let mut content = String::new();
+            for line in body {
+                if let Some(added) = line.strip_prefix('+') {
+                    content.push_str(added);
+                    content.push('\n');
+                }
+            }
+            entries.push(ApplyPatchEntry {
+                path: new_path,
+                op: Operation::Create,
+                rename: None,
+                diff: Some(content),
+            });
+        } else if new_path == "/dev/null" && old_path != "/dev/null" {
+            entries.push(ApplyPatchEntry {
+                path: old_path,
+                op: Operation::Delete,
+                rename: None,
+                diff: None,
+            });
+        } else if !old_path.is_empty() && !new_path.is_empty() {
+            let rename = (old_path != new_path).then_some(new_path);
+            entries.push(ApplyPatchEntry {
+                path: old_path,
+                op: Operation::Update,
+                rename,
+                diff: Some(body.join("\n")),
+            });
+        } else {
+            return None;
+        }
+    }
+    (!entries.is_empty()).then_some(entries)
 }

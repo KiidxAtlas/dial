@@ -6,6 +6,7 @@ use crate::agent::*;
 mod admission;
 mod context;
 mod continuation;
+mod file_changes;
 mod settlement;
 
 /// The hook-admitted text and its optional model draft have distinct provenance.
@@ -47,6 +48,26 @@ impl<'a> Agent<'a> {
     /// Set the Type the next turn was written in. The caller clears it once the turn returns.
     pub fn set_type_context(&mut self, context: Option<TypeContext>) {
         self.pending_type = context;
+    }
+    /// Set transient client UI context (e.g. from Dial Desktop) for the active turn only.
+    pub fn set_client_context(&mut self, context: Option<ClientContext>) {
+        self.active_client_context = context.filter(|ctx| !ctx.is_empty());
+    }
+    /// Set the active Identity persona for the active turn only, temporarily mounting its
+    /// resource directory (if any) read-only for native file tools (`read`, `grep`, `glob`).
+    pub fn set_identity_context(&mut self, context: Option<IdentityContext>) {
+        if let Some(prev) = self.identity_read_only_root.take() {
+            self.workspace.remove_read_only_root(&prev);
+        }
+        if let Some(dir) = context
+            .as_ref()
+            .and_then(|ctx| ctx.resources_dir.as_deref())
+            .filter(|dir| dir.is_dir())
+            && let Ok(true) = self.workspace.add_read_only_root(dir)
+        {
+            self.identity_read_only_root = Some(dir.to_path_buf());
+        }
+        self.active_identity_context = context;
     }
     /// ACP has already resolved explicit content blocks. Do not interpret resource bodies as
     /// terminal @file syntax: a referenced document must not attach other local files implicitly.
@@ -157,6 +178,7 @@ impl<'a> Agent<'a> {
         self.live_tasks.bind(self.session.runtime());
         let turn_clock = Instant::now();
         self.coordination_phase("working", Some(user_text));
+        let before_files = file_changes::Snapshot::capture(&self.workspace);
         let result = self.turn_inner(user_text, &mut observed, reset_interrupt, prepared, origin);
         self.coordination_phase("idle", None);
         if let Err(error) = self.flush_local_evidence() {
@@ -198,6 +220,11 @@ impl<'a> Agent<'a> {
                     .map(|checkpoints| checkpoints.changed_files(turn))
             })
             .unwrap_or_default();
+        let file_changes = before_files.changes(
+            file_changes::Snapshot::capture(&self.workspace),
+            self.workspace.root(),
+            &changed_files,
+        );
         if let (Some(cp), Some(turn)) = (&self.checkpoints, self.step_checks.turn)
             && let Err(error) = cp.seal_review(turn)
         {
@@ -287,18 +314,17 @@ impl<'a> Agent<'a> {
         };
         let summary = json!({"outcome":outcome,"steps":steps,"error":error,"error_class":error_class,"checkpoint_turn":self.step_checks.turn,"changed_files":changed_files,"open_tasks":self.todo.tasks().iter().filter(|task| task.status.is_open()).count(),"recorded_checks":recorded_checks,"checks_current":checks_current,"effects_unknown":self.step_checks.effects_unknown,"evidence":state["completion_evidence"],"uncheckpointed_shell_commands":edit["uncheckpointed_shell_commands"],"uncheckpointed_extension_calls":edit["uncheckpointed_extension_calls"],"review":"/review-file","undo":"/undo"});
         let mut summary = summary;
+        summary["file_changes"] = json!(file_changes);
         summary["main_request_receipt"] = self.route.turn_receipt(self.session.path().is_some());
         summary["step_limit"] = json!(
             result
                 .as_ref()
                 .is_ok_and(|r| r.reached_step_limit(self.config.harness.max_steps))
         );
-        observed.completion(&summary);
-        let mut control = self.session.control_state();
-        control["turn_summary"] = summary;
-        if let Err(error) = self.session.set_control_state(control) {
+        if let Err(error) = self.session.settle_turn(summary.clone()) {
             observed.diagnostic(&format!("Turn summary not saved: {error:#}"));
         }
+        observed.completion(&summary);
         observed.finish(!result.as_ref().is_ok_and(|turn| !turn.interrupted));
         let result = match (result, self.session.flush_runtime()) {
             (Err(error), Err(journal)) => {

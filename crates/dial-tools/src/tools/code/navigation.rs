@@ -532,7 +532,13 @@ fn path_find(ws: &Workspace, args: &Value) -> Result<String, String> {
         }
     }
     let (query, limit) = query_and_limit(args)?;
-    crate::tools::fs::search::find_paths(ws, args, query, limit, MAX_OUTPUT)
+    let mut out = crate::tools::fs::search::find_paths(ws, args, query, limit, MAX_OUTPUT)?;
+    if out.starts_with("no matches") && query.contains(['*', '?']) {
+        out.push_str(
+            "[hint: find(mode=\"path\") matches space-separated path words, not glob wildcards; use `glob` for wildcard patterns]\n",
+        );
+    }
+    Ok(out)
 }
 
 fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, String> {

@@ -307,6 +307,21 @@ fn tool_result_keeps_effects_and_structured_data() {
 }
 
 #[test]
+fn replay_keeps_tool_paths_and_effects_from_execution_metadata() {
+    let mut view = Conversation::new();
+    view.load_history(None, &[
+        json!({"role":"assistant","tool_calls":[{"id":"c1","function":{"name":"edit","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"c1","content":"edited","dial_execution":{"effects":"known","changed_paths":["/w/a.rs"]}}),
+    ]);
+    let Entry::Tool(tool) = &view.entries()[0] else {
+        panic!("tool row expected")
+    };
+    let result = tool.result.as_ref().expect("settled");
+    assert_eq!(result.changed_paths, ["/w/a.rs"]);
+    assert_eq!(result.effects.as_deref(), Some("known"));
+}
+
+#[test]
 fn a_session_switch_forgets_tool_rows_so_call_ids_do_not_reattach() {
     let mut view = Conversation::new();
     feed(
@@ -832,7 +847,7 @@ fn harness_written_user_records_never_show_as_the_users_words() {
     let hidden = json!({"role":"user","dial_portable_rules":true,"content":"rules"});
     let reminder = json!({"role":"user","dial_reminder":true,
         "content":"<dial-notice kind=\"x\">Check the build</dial-notice>"});
-    let typed = json!({"role":"user","content":"fix the bug"});
+    let typed = json!({"role":"user","content":"Your tool call was unreadable: my example", "dial_structured_text":true});
     let messages = [summary, legacy, carry, files, hidden, reminder, typed];
     view.load_history(None, &messages);
     let users: Vec<&str> = view
@@ -843,7 +858,7 @@ fn harness_written_user_records_never_show_as_the_users_words() {
             _ => None,
         })
         .collect();
-    assert_eq!(users, ["fix the bug"]);
+    assert_eq!(users, ["Your tool call was unreadable: my example"]);
     let notices: Vec<(&str, Option<&str>)> = view
         .entries()
         .iter()

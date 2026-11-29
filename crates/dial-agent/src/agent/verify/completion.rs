@@ -303,11 +303,14 @@ impl crate::agent::Agent<'_> {
         }
         // A passing check that only restates values this run printed: asked once, independent of
         // the single verification nudge, which often fires first and asks for exactly such a check.
+        let current_revision = self.step_checks.revision();
         if delivery
-            && !self.step_checks.self_confirming_noted
+            && self.step_checks.self_confirming_noted_at != Some(current_revision)
+            && self.step_checks.self_confirming_nudges < 2
             && let Some(reason) = self.self_confirming_gap()
         {
-            self.step_checks.self_confirming_noted = true;
+            self.step_checks.self_confirming_noted_at = Some(current_revision);
+            self.step_checks.self_confirming_nudges += 1;
             ui.notice(&format!("Completion deferred: {reason}"));
             return Decision::Continue(format!("\n[Dial completion] {reason}"));
         }

@@ -309,6 +309,7 @@ impl Agent<'_> {
                         .map(ControlFlow::Break);
                 }
                 turn.compaction_succeeded();
+                self.reset_ephemeral_orientation();
                 turn.context_compacted(engine, |id| self.holds_full_result(id));
                 turn.budget.give_back();
                 return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));

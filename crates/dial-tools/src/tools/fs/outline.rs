@@ -394,8 +394,40 @@ fn resolve_in(
                 found.strong
             }
             0 if found.weak.is_empty() => {
+                let needle = name.to_ascii_lowercase();
+                let mut suggestions: Vec<String> = declarations
+                    .iter()
+                    .filter_map(|(start, end, kind)| {
+                        let sig = signature(&lines, *start, 80);
+                        sig.to_ascii_lowercase()
+                            .contains(&needle)
+                            .then(|| format!("  {start}-{end} {} {sig}", kind_label(kind)))
+                    })
+                    .take(5)
+                    .collect();
+                if suggestions.is_empty() {
+                    suggestions = declarations
+                        .iter()
+                        .take(5)
+                        .map(|(start, end, kind)| {
+                            format!(
+                                "  {start}-{end} {} {}",
+                                kind_label(kind),
+                                signature(&lines, *start, 80)
+                            )
+                        })
+                        .collect();
+                }
+                let hint = if suggestions.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "\nAvailable declarations in {rel}:\n{}",
+                        suggestions.join("\n")
+                    )
+                };
                 return Err(format!(
-                    "no declaration named {name:?} in {rel}; see `{rel}:outline`, or `grep` the name"
+                    "no declaration named {name:?} in {rel}; see `{rel}:outline`, or `grep` the name{hint}"
                 ));
             }
             _ => {

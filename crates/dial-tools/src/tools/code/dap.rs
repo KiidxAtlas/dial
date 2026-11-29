@@ -201,6 +201,177 @@ impl Tool for DapTool {
     }
 }
 
+const DAP_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] = &[
+    crate::tools::surface::action_contract::ActionContract {
+        action: "initialize",
+        required: &[],
+        optional: &["adapter"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "launch",
+        required: &["program"],
+        optional: &["cwd", "args", "arguments", "adapter"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "attach",
+        required: &[],
+        optional: &["arguments", "adapter"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "setBreakpoints",
+        required: &["source", "breakpoints"],
+        optional: &[],
+        note: "source: {path}, breakpoints: [{line, condition?, logMessage?}]",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "removeBreakpoint",
+        required: &["source", "line"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "setFunctionBreakpoints",
+        required: &["breakpoints"],
+        optional: &[],
+        note: "breakpoints: [{name}]",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "removeFunctionBreakpoint",
+        required: &["name"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "setExceptionBreakpoints",
+        required: &["filters"],
+        optional: &["filterOptions", "exceptionOptions"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "exceptionInfo",
+        required: &["threadId"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "configurationDone",
+        required: &[],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "threads",
+        required: &[],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "continue",
+        required: &["threadId"],
+        optional: &["arguments"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "next",
+        required: &["threadId"],
+        optional: &["arguments"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "stepIn",
+        required: &["threadId"],
+        optional: &["arguments"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "stepOut",
+        required: &["threadId"],
+        optional: &["arguments"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "pause",
+        required: &["threadId"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "stackTrace",
+        required: &["threadId"],
+        optional: &["arguments"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "scopes",
+        required: &["frameId"],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "variables",
+        required: &["variablesReference"],
+        optional: &["arguments"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "evaluate",
+        required: &["expression"],
+        optional: &["frameId", "arguments"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "readMemory",
+        required: &["memoryReference", "count"],
+        optional: &["offset"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "disassemble",
+        required: &["memoryReference", "instructionCount"],
+        optional: &["offset", "instructionOffset", "resolveSymbols"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "disconnect",
+        required: &[],
+        optional: &["terminateDebuggee"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "terminate",
+        required: &[],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "restart",
+        required: &[],
+        optional: &["arguments"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "status",
+        required: &[],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "output",
+        required: &[],
+        optional: &[],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "sessions",
+        required: &[],
+        optional: &[],
+        note: "",
+    },
+];
+
 impl DapTool {
     fn new(
         name: String,
@@ -380,7 +551,13 @@ impl DapTool {
             }
         }
         if failed {
-            ToolOutput::err(text)
+            ToolOutput::err(crate::tools::surface::action_contract::append_contract(
+                &self.name,
+                &self.schema(),
+                args,
+                DAP_CONTRACTS,
+                text,
+            ))
         } else {
             ToolOutput::ok(text)
         }

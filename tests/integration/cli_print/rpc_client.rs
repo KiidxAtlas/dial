@@ -546,7 +546,7 @@ fn saved_settings_apply_by_restarting_into_the_same_session() {
 }
 
 #[test]
-fn a_session_has_one_writer_process_and_a_second_resume_forks() {
+fn a_session_has_one_writer_process_and_only_an_explicit_fork_copies_it() {
     let env = Env::new();
     let server = Server::new(vec![text("one"), text("two")]);
     let launch = launch(&env, &server);
@@ -565,7 +565,29 @@ fn a_session_has_one_writer_process_and_a_second_resume_forks() {
         .cloned()
         .unwrap();
     assert_eq!(row["open_elsewhere"], true, "{row}");
-    let resumed = other.resume(&session, WAIT).unwrap();
+    assert_eq!(code(other.resume(&session, WAIT).unwrap_err()), "busy");
+    // A diagnostic can read the exact journal even when its writer is a different process.
+    let dump = other
+        .call(
+            "session_diagnostic",
+            json!({"session_id":session,"action":"dump"}),
+            WAIT,
+        )
+        .unwrap();
+    assert_eq!(dump["session_id"], session.as_str());
+    let path = dump["path"].as_str().unwrap();
+    let report = std::fs::read_to_string(path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(report.contains("first"));
+    assert_eq!(
+        other
+            .call("list_sessions", json!({"include_empty":true}), WAIT)
+            .unwrap()["total"],
+        2
+    );
+    let resumed = other
+        .call("fork_session", json!({"session_id":session}), WAIT)
+        .unwrap();
     assert_eq!(resumed["forked_from"], session.as_str(), "{resumed}");
     assert_ne!(resumed["session_id"], session.as_str());
     assert_eq!(

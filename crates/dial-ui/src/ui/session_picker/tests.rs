@@ -5,6 +5,7 @@ fn session(id: &str, title: &str, requests: usize) -> SessionInfo {
         path: format!("/{id}.jsonl").into(),
         started: "2026-01-01T00:00:00Z".into(),
         updated: "2026-01-02T00:00:00Z".into(),
+        journal_updated_at: "2026-01-02T00:00:00Z".into(),
         title: title.into(),
         messages: requests * 2,
         user_messages: requests,

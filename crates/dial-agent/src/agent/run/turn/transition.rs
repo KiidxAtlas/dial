@@ -54,6 +54,7 @@ impl TurnState<'_> {
             unpriced_cap_noted: _,
             turn_cost_warn: _,
             wrap_up_noted: _,
+            context_pressure_noted,
             time_marks: _,
             turn_effort: _,
             pending_thinking: _,
@@ -146,6 +147,7 @@ impl TurnState<'_> {
         }
         if rewritten {
             *pace = Default::default();
+            *context_pressure_noted = false;
         }
     }
 
@@ -181,6 +183,7 @@ impl Agent<'_> {
     ) -> Result<()> {
         use crate::agent::run::engine::RecoveryTransition;
         if transition == Transition::ContextRewritten {
+            self.reset_ephemeral_orientation();
             turn.context_rewritten(engine);
             return Ok(());
         }

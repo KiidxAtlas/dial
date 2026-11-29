@@ -297,6 +297,9 @@ pub struct BundledModel {
     pub max_output_tokens: Option<u32>,
     pub reasoning: bool,
     pub vision: bool,
+    /// Native audio and video input (`a` bit 1 and 2 in `models.json`).
+    pub audio: bool,
+    pub video: bool,
     pub thinking: Option<ThinkingMode>,
     /// Supported reasoning levels, weakest first, exactly as documented for this model.
     pub thinking_efforts: Vec<ReasoningEffort>,
@@ -321,6 +324,8 @@ impl BundledModel {
     pub fn metadata(&self) -> ModelMetadata {
         ModelMetadata {
             vision: Some(self.vision),
+            audio: Some(self.audio),
+            video: Some(self.video),
             reasoning: Some(self.reasoning),
             max_output_tokens: self.max_output_tokens.filter(|n| *n > 0),
             pricing: self.pricing,
@@ -344,6 +349,9 @@ struct Row {
     r: u8,
     #[serde(default)]
     v: u8,
+    /// Native media input: bit 1 audio, bit 2 video.
+    #[serde(default)]
+    a: u8,
     #[serde(default)]
     t: Option<ThinkingMode>,
     #[serde(default)]
@@ -378,6 +386,7 @@ struct Entry {
     max_output_tokens: Option<u32>,
     reasoning: bool,
     vision: bool,
+    media: u8,
     thinking: Option<ThinkingMode>,
     efforts: Vec<ReasoningEffort>,
     default_effort: Option<ReasoningEffort>,
@@ -388,8 +397,9 @@ struct Entry {
 }
 struct ProviderModels {
     entries: Vec<Entry>,
-    /// Lowercased model id -> entry index.
+    /// Folded ID to the first entry; case collisions retain all their spellings separately.
     index: HashMap<String, usize>,
+    collisions: HashMap<String, Vec<usize>>,
 }
 
 fn list_price(row: &Row) -> Option<ListPrice> {
@@ -455,11 +465,19 @@ static MODELS: LazyLock<HashMap<String, ProviderModels>> = LazyLock::new(|| {
         .into_iter()
         .map(|(provider, rows)| {
             let mut index = HashMap::with_capacity(rows.len());
+            let mut collisions = HashMap::new();
             let entries: Vec<Entry> = rows
                 .into_iter()
                 .enumerate()
                 .map(|(i, row)| {
-                    index.entry(row.id.to_ascii_lowercase()).or_insert(i);
+                    let folded = row.id.to_ascii_lowercase();
+                    let first = *index.entry(folded.clone()).or_insert(i);
+                    if first != i {
+                        collisions
+                            .entry(folded)
+                            .or_insert_with(|| vec![first])
+                            .push(i);
+                    }
                     validate_effort_wire(&row)
                         .expect("bundled models.json effort wire map is valid");
                     assert!(
@@ -473,6 +491,7 @@ static MODELS: LazyLock<HashMap<String, ProviderModels>> = LazyLock::new(|| {
                         max_output_tokens: row.o.filter(|n| *n > 0),
                         reasoning: row.r != 0,
                         vision: row.v != 0,
+                        media: row.a,
                         thinking: row.t,
                         efforts: row.e,
                         default_effort: row.d,
@@ -483,7 +502,14 @@ static MODELS: LazyLock<HashMap<String, ProviderModels>> = LazyLock::new(|| {
                     }
                 })
                 .collect();
-            (provider, ProviderModels { entries, index })
+            (
+                provider,
+                ProviderModels {
+                    entries,
+                    index,
+                    collisions,
+                },
+            )
         })
         .collect()
 });
@@ -509,6 +535,8 @@ fn to_bundled(provider: &'static str, entry: &'static Entry) -> BundledModel {
         max_output_tokens: entry.max_output_tokens,
         reasoning: entry.reasoning,
         vision: entry.vision,
+        audio: entry.media & 1 != 0,
+        video: entry.media & 2 != 0,
         thinking: entry.thinking,
         thinking_efforts: entry.efforts.clone(),
         effort_wire: entry.effort_wire.clone(),
@@ -545,9 +573,10 @@ fn fireworks_public_id(model: &str) -> Option<String> {
 fn find(provider: &str, model: &str) -> Option<BundledModel> {
     let (key, models) = catalog().get_key_value(catalog_id(provider))?;
     let lower = model.trim().to_ascii_lowercase();
-    let mut candidates = vec![lower.clone()];
+    let model = model.trim();
+    let mut candidates = vec![model.to_owned()];
     if let Some(stripped) = lower.strip_prefix("models/") {
-        candidates.push(stripped.to_owned());
+        candidates.push(model[model.len() - stripped.len()..].to_owned());
     }
     if let Some(public) = fireworks_public_id(&lower) {
         candidates.push(public);
@@ -557,12 +586,22 @@ fn find(provider: &str, model: &str) -> Option<BundledModel> {
         && suffix.starts_with("20")
         && suffix.bytes().all(|byte| byte.is_ascii_digit())
     {
-        candidates.push(base.to_owned());
+        candidates.push(model[..base.len()].to_owned());
     }
     candidates
         .iter()
-        .find_map(|id| models.index.get(id))
-        .map(|&i| to_bundled(key.as_str(), &models.entries[i]))
+        .find_map(|id| {
+            let folded = id.to_ascii_lowercase();
+            if let Some(indices) = models.collisions.get(&folded) {
+                indices
+                    .iter()
+                    .copied()
+                    .find(|&i| models.entries[i].id == *id)
+            } else {
+                models.index.get(&folded).copied()
+            }
+        })
+        .map(|i| to_bundled(key.as_str(), &models.entries[i]))
 }
 
 /// The bundled row for `model` as served by `provider` (a Dial or catalog provider id).
@@ -655,10 +694,12 @@ fn unqualified(model: &str) -> Option<BundledModel> {
 pub fn model_capabilities(model: &str) -> Option<BundledModel> {
     let model = model.trim();
     if let Some((provider, rest)) = model.split_once('/')
-        && catalog().contains_key(catalog_id(provider))
-        && let Some(found) = bundled_model(provider, rest)
+        && let Some(models) = catalog().get(catalog_id(provider))
     {
-        return Some(found);
+        let found = bundled_model(provider, rest);
+        if found.is_some() || models.collisions.contains_key(&rest.to_ascii_lowercase()) {
+            return found;
+        }
     }
     unqualified(model).or_else(|| {
         // `vendor/model` ids (OpenRouter style) also match the vendor's own bare id.
@@ -753,6 +794,8 @@ pub(super) fn complete_capabilities(
     metadata.kind = known_kind(selection, metadata.kind);
     if let Some(model) = selection_model(selection) {
         metadata.vision = metadata.vision.or(Some(model.vision));
+        metadata.audio = metadata.audio.or(Some(model.audio));
+        metadata.video = metadata.video.or(Some(model.video));
         metadata.reasoning = metadata.reasoning.or(Some(model.reasoning));
         metadata.max_output_tokens = metadata.max_output_tokens.or(model.max_output_tokens);
     }

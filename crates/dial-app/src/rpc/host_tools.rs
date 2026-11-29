@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
-pub(super) const MAX_HOST_TOOLS: usize = 32;
+pub(super) const MAX_HOST_TOOLS: usize = 64;
 const MAX_NAME_CHARS: usize = 64;
 const MAX_DESCRIPTION_CHARS: usize = 1024;
 const MAX_SCHEMA_BYTES: usize = 16 * 1024;

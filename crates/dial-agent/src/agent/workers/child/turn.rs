@@ -1845,7 +1845,6 @@ impl<'a> ChildTurn<'a> {
                 );
                 if let Err(error) = crate::agent::window::file_handles::expand(env.workspace, call)
                 {
-                    call.malformed_arguments = true;
                     approver.notice(&format!("File reference refused: {error}"));
                 }
             }

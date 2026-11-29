@@ -75,6 +75,26 @@ fn valid_ref(text: &str) -> Result<&str, String> {
     }
 }
 
+/// Valid `git show` target: either a ref (`HEAD~1`) or a workspace-relative `<ref>:<path>`.
+fn valid_show_target(text: &str) -> Result<(&str, bool), String> {
+    if let Some((rev, path)) = text.split_once(':') {
+        valid_ref(rev)?;
+        let ok = !path.is_empty()
+            && path.len() <= 500
+            && !path.starts_with('/')
+            && !path.starts_with('-')
+            && !path.contains('\0')
+            && !path.chars().any(char::is_control)
+            && !Path::new(path)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+        if ok {
+            return Ok((text, true));
+        }
+        return Err(format!("invalid show path in {text:?}"));
+    }
+    valid_ref(text).map(|r| (r, false))
+}
 /// One ref or a two-ref range (`a..b` / `a...b`), never an option.
 fn valid_rev_range(text: &str) -> Result<&str, String> {
     if let Some((a, b)) = text.split_once("...") {
@@ -104,22 +124,35 @@ fn number(args: &Value) -> Result<String, String> {
 }
 
 fn paths(ws: &Workspace, root: &Path, args: &Value) -> Result<Vec<String>, String> {
-    let list = args
-        .get("paths")
-        .and_then(Value::as_array)
-        .ok_or("missing required array argument \"paths\"")?;
-    if list.is_empty() || list.len() > 200 {
-        return Err("`paths` needs 1..200 entries".into());
+    if let Some(list) = args.get("paths").and_then(Value::as_array) {
+        if list.is_empty() || list.len() > 200 {
+            return Err("`paths` needs 1..200 entries".into());
+        }
+        return list
+            .iter()
+            .map(|p| {
+                one_path(
+                    ws,
+                    root,
+                    p.as_str().ok_or("`paths` entries must be strings")?,
+                )
+            })
+            .collect();
     }
-    list.iter()
-        .map(|p| {
-            one_path(
-                ws,
-                root,
-                p.as_str().ok_or("`paths` entries must be strings")?,
-            )
-        })
-        .collect()
+    if let Some(single) = opt_str(args, "path")? {
+        return Ok(vec![one_path(ws, root, single)?]);
+    }
+    Err("missing required array argument \"paths\"".into())
+}
+
+fn optional_paths(ws: &Workspace, root: &Path, args: &Value) -> Result<Vec<String>, String> {
+    if let Some(single) = opt_str(args, "path")? {
+        return Ok(vec![one_path(ws, root, single)?]);
+    }
+    if args.get("paths").is_some_and(|v| !v.is_null()) {
+        return paths(ws, root, args);
+    }
+    Ok(Vec::new())
 }
 
 /// Workspace-confined repository directory (`cwd`, or workspace root when omitted).
@@ -1120,9 +1153,10 @@ fn dispatch(
                     (Some(b), None) => a.push(valid_ref(b)?.to_owned()),
                     (None, _) => {}
                 }
-                if let Some(path) = opt_str(args, "path")? {
+                let filter_paths = optional_paths(ws, root, args)?;
+                if !filter_paths.is_empty() {
                     a.push("--".into());
-                    a.push(one_path(ws, root, path)?);
+                    a.extend(filter_paths);
                 }
                 git(a, LOCAL_TIMEOUT)?
             }
@@ -1149,9 +1183,10 @@ fn dispatch(
                 if let Some(rev) = opt_str(args, "rev")? {
                     a.push(valid_rev_range(rev)?.to_owned());
                 }
-                if let Some(path) = opt_str(args, "path")? {
+                let filter_paths = optional_paths(ws, root, args)?;
+                if !filter_paths.is_empty() {
                     a.push("--".into());
-                    a.push(one_path(ws, root, path)?);
+                    a.extend(filter_paths);
                 }
                 git(a, LOCAL_TIMEOUT)?
             }
@@ -1169,18 +1204,21 @@ fn dispatch(
                     LOCAL_TIMEOUT,
                 )?
             }
-            "show" => git(
-                vec![
+            "show" => {
+                let (target, is_blob) = valid_show_target(req_str(args, "rev")?)?;
+                let mut a = vec![
                     "show".into(),
                     "--no-color".into(),
                     "--no-ext-diff".into(),
                     "--no-textconv".into(),
-                    "--stat".into(),
-                    "--patch".into(),
-                    valid_ref(req_str(args, "rev")?)?.into(),
-                ],
-                LOCAL_TIMEOUT,
-            )?,
+                ];
+                if !is_blob {
+                    a.push("--stat".into());
+                    a.push("--patch".into());
+                }
+                a.push(target.into());
+                git(a, LOCAL_TIMEOUT)?
+            }
             "blame" => {
                 let mut a = strings(&["blame", "-w", "--date=short"]);
                 let start = opt_u64(args, "start")?;
@@ -1460,8 +1498,15 @@ impl Tool for Git {
     }
 
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
-        dispatch(ctx.workspace, args, self.bypass_hooks, &NEVER_CANCELLED)
-            .unwrap_or_else(ToolOutput::err)
+        dispatch(ctx.workspace, args, self.bypass_hooks, &NEVER_CANCELLED).unwrap_or_else(|e| {
+            ToolOutput::err(crate::tools::surface::action_contract::append_contract(
+                "git",
+                &self.schema(),
+                args,
+                GIT_CONTRACTS,
+                e,
+            ))
+        })
     }
 
     fn call_streaming(
@@ -1471,9 +1516,164 @@ impl Tool for Git {
         _on_event: &(dyn Fn(ToolEvent) + Sync),
         cancel: &AtomicBool,
     ) -> ToolOutput {
-        dispatch(ctx.workspace, args, self.bypass_hooks, cancel).unwrap_or_else(ToolOutput::err)
+        dispatch(ctx.workspace, args, self.bypass_hooks, cancel).unwrap_or_else(|e| {
+            ToolOutput::err(crate::tools::surface::action_contract::append_contract(
+                "git",
+                &self.schema(),
+                args,
+                GIT_CONTRACTS,
+                e,
+            ))
+        })
     }
 }
+
+const GIT_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] = &[
+    crate::tools::surface::action_contract::ActionContract {
+        action: "status",
+        required: &[],
+        optional: &["path", "vcs", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "diff",
+        required: &[],
+        optional: &[
+            "staged",
+            "stat",
+            "name_only",
+            "base",
+            "head",
+            "path",
+            "paths",
+            "vcs",
+            "cwd",
+        ],
+        note: "head requires base",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "log",
+        required: &[],
+        optional: &[
+            "limit", "stat", "grep", "author", "rev", "path", "paths", "vcs", "cwd",
+        ],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "reflog",
+        required: &[],
+        optional: &["limit", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "show",
+        required: &["rev"],
+        optional: &["cwd"],
+        note: "rev may be a ref or <ref>:<path>",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "blame",
+        required: &["path"],
+        optional: &["rev", "start", "end", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "branches",
+        required: &[],
+        optional: &["cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "stash_list",
+        required: &[],
+        optional: &["limit", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "stash_show",
+        required: &[],
+        optional: &["rev", "stat", "name_only", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "tags",
+        required: &[],
+        optional: &["limit", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "remotes",
+        required: &[],
+        optional: &["cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "rev_parse",
+        required: &[],
+        optional: &["rev", "base", "head", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "add",
+        required: &["paths"],
+        optional: &["path", "cwd"],
+        note: "paths array or single path",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "unstage",
+        required: &["paths"],
+        optional: &["path", "cwd"],
+        note: "paths array or single path",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "commit",
+        required: &["message"],
+        optional: &["all", "vcs", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "branch_create",
+        required: &["name"],
+        optional: &["from", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "switch",
+        required: &["name"],
+        optional: &["cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "push",
+        required: &[],
+        optional: &["remote", "branch", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "pr_create",
+        required: &["title"],
+        optional: &["body", "base", "draft", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "pr_view",
+        required: &[],
+        optional: &["number", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "pr_checks",
+        required: &[],
+        optional: &["number", "cwd"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "issue_view",
+        required: &["number"],
+        optional: &["cwd"],
+        note: "",
+    },
+];
 
 #[cfg(test)]
 mod tests;

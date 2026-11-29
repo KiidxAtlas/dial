@@ -735,6 +735,16 @@ fn a_provider_failure_without_a_fallback_keeps_its_cause_in_the_turn_summary() {
     assert_eq!(server.requests.lock().len(), 1);
 }
 
+const ONE_SHOT_NOTICE_KINDS: [&str; 7] = [
+    "latest_user_request",
+    "runtime_limits",
+    "workspace_vcs",
+    "active_jobs",
+    "date_rollover",
+    "session_mode",
+    "client_context",
+];
+
 /// Request-local contract/task guidance and the request-tail latest-user note are deliberately
 /// outside the reusable history prefix.
 fn conversation_messages(request: &Value) -> Vec<Value> {
@@ -743,10 +753,15 @@ fn conversation_messages(request: &Value) -> Vec<Value> {
         .unwrap()
         .iter()
         .filter(|message| {
+            // One-shot notes ride at the request tail and are re-derived each request (runtime
+            // limits, VCS snapshot, running jobs, date rollover, mode and client context); the
+            // provider request carries no marker for them, so match by kind.
             !(message["role"] == "user"
                 && message["content"].as_str().is_some_and(|text| {
                     text.contains("[Current executable tool contract]")
-                        || text.contains("<dial-notice kind=\"latest_user_request\">")
+                        || ONE_SHOT_NOTICE_KINDS
+                            .iter()
+                            .any(|kind| text.contains(&format!("<dial-notice kind=\"{kind}\">")))
                 }))
         })
         .cloned()
@@ -4161,14 +4176,6 @@ fn task_items_receive_shared_context_goal_and_their_skill_body() {
     assert!(result.contains("small"), "{result}");
 }
 
-fn has_message_starting(request: &Value, prefix: &str) -> bool {
-    request["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m["content"].as_str().is_some_and(|c| c.starts_with(prefix)))
-}
-
 #[test]
 fn prewalk_switches_to_small_after_the_first_write_and_keeps_it_for_later_turns() {
     let main = serve(vec![
@@ -4207,10 +4214,14 @@ fn prewalk_switches_to_small_after_the_first_write_and_keeps_it_for_later_turns(
             2,
             "main plans and writes; the third request goes to small"
         );
-        assert!(has_message_starting(
-            &main_requests[0],
-            "Before implementation,"
-        ));
+        // The request's one-shot notes share a message; runtime limits may precede the nudge.
+        assert!(
+            main_requests[0]["messages"]
+                .to_string()
+                .contains("Before implementation,"),
+            "{}",
+            main_requests[0]["messages"]
+        );
     }
     {
         let side_requests = side.requests.lock();
@@ -8188,7 +8199,7 @@ fn explicit_loading_affects_the_next_request_and_invalid_names_are_rejected_atom
     assert!(
         server.requests.lock()[1]["messages"]
             .to_string()
-            .contains("unknown or unavailable tool: web_search")
+            .contains("`web_search` is a loadable tool not yet active in this turn")
     );
 }
 

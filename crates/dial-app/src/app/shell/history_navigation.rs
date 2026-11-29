@@ -1,5 +1,5 @@
 //! Actionable full-text results reuse normal resume; inspection never selects a branch.
-use super::{Shell, sessions::open_resumed};
+use super::Shell;
 use crate::agent::Agent;
 use crate::app::{core::App, drive::Step, overlay::Which};
 use crate::config::paths::Layout;
@@ -117,7 +117,7 @@ impl Shell {
             .map_err(anyhow::Error::msg)?;
         self.poll_input_recovery(app);
         self.prepare_input_session_change()?;
-        let (session, forked) = open_resumed(&layout, &destination.path)?;
+        let session = Session::open_exact(&layout, &destination.path)?;
         let origin = agent.session().id().to_owned();
         // Bind the source before its change hook checkpoints and clears conversation-local input.
         self.poll_input_recovery(app);
@@ -132,14 +132,6 @@ impl Shell {
         if back {
             self.restore_input_recovery_if_empty();
             self.search.clear_origin();
-        }
-        if let Some(source) = forked {
-            self.note(
-                "Search",
-                format!(
-                    "Conversation is open elsewhere; resumed as an independent fork of {source}."
-                ),
-            );
         }
         self.note("Resume", Self::resume_note(agent.session()));
         Ok(())

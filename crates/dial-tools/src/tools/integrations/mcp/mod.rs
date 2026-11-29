@@ -833,6 +833,28 @@ impl Connecting {
             .collect()
     }
 
+    /// Enabled servers that finished startup without a live session (`failed` or `disconnected`).
+    /// Non-blocking: returns empty while startup has not settled.
+    pub fn unavailable_servers(&self) -> Vec<(String, &'static str)> {
+        let Some(loaded) = self.loaded.get() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (name, server) in &self.config.mcp {
+            if !server.enabled {
+                continue;
+            }
+            match loaded.sessions.iter().find(|s| s.name == *name) {
+                None => out.push((name.clone(), "failed")),
+                Some(session) if session.current().is_closed() => {
+                    out.push((name.clone(), "disconnected"));
+                }
+                Some(_) => {}
+            }
+        }
+        out
+    }
+
     /// `mcp_servers` before the pass finished: its first call waits for the real state.
     pub fn inventory_tool(self: &Arc<Self>) -> Arc<dyn Tool> {
         Arc::new(inventory::Inventory::connecting(self.clone()))

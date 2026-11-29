@@ -673,7 +673,22 @@ impl Agent<'_> {
                         candidates.push(check);
                     }
                 },
-                Err(reason) => refused.push(reason),
+                Err(reason) => {
+                    let looks_like_shell = name.contains(' ')
+                        && [
+                            "cargo ", "pytest", "npm ", "pnpm ", "yarn ", "bun ", "go ", "python",
+                            "node ", "make ", "sh ", "bash ", "./",
+                        ]
+                        .iter()
+                        .any(|prefix| name.starts_with(prefix));
+                    if looks_like_shell {
+                        refused.push(format!(
+                            "{reason} (looks like a shell command; pass a test file/filter like `path/to/test` or `file::test` in `targets`, or use `repro` / `acceptance` with `{{name, command}}`)"
+                        ));
+                    } else {
+                        refused.push(reason);
+                    }
+                }
             }
         }
         if refused.is_empty() {

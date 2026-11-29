@@ -240,7 +240,8 @@ pub fn wire_parts(message: &serde_json::Value) -> WireParts {
     WireParts {
         portable,
         native,
-        images: images * IMAGE_ESTIMATE_TOKENS * 4,
+        images: images * IMAGE_ESTIMATE_TOKENS * 4
+            + super::media::message_tokens(message) as usize * 4,
     }
 }
 

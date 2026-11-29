@@ -38,7 +38,7 @@ pub(super) enum Claimed {
 
 pub(super) fn busy_session_error(path: &Path, error: io::Error) -> anyhow::Error {
     anyhow::Error::new(error).context(format!(
-        "session {} is already open for writing; close its owning Dial session before resuming or renaming it",
+        "session {} is already open for writing; close its owner to resume or rename it, use `dial attach ID` to join it, or `dial --fork ID` for a copy",
         path.display()
     ))
 }

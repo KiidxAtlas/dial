@@ -300,6 +300,16 @@ pub(crate) struct Cli {
     pub(crate) no_ui: bool,
 }
 
+impl Cli {
+    pub(crate) fn interactive_chat(&self) -> bool {
+        use std::io::IsTerminal;
+        !self.print
+            && self.output_format == OutputFormat::Text
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+    }
+}
+
 #[derive(Subcommand)]
 pub(crate) enum SteeringCommand {
     Status {
@@ -1271,7 +1281,7 @@ pub(crate) enum SessionCommand {
         output: Option<PathBuf>,
     },
     /// Unpack a session archive into this project. Refuses anything that would overwrite an
-    /// existing file, and records the transfer so the original path forks if reopened.
+    /// existing file, and records the transfer so resume can direct users to the destination.
     Unpack {
         /// Archive written by `dial sessions pack`.
         file: PathBuf,

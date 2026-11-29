@@ -465,6 +465,11 @@ fn claude_subscription_keeps_cached_models_selectable_when_model_listing_is_unav
             .iter()
             .any(|model| model.selection.model == "claude-sonnet-5-5" && model.available)
     );
+    assert!(
+        models
+            .iter()
+            .any(|m| m.selection.model == "claude-fable-5-2")
+    );
 
     let mut cached = ModelEntry {
         selection: ModelSelection {
@@ -3105,6 +3110,26 @@ fn local_server_table_has_unique_ids_and_valid_default_urls() {
 }
 
 #[test]
+fn cold_metadata_uses_the_selected_endpoint() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let mut selection = ModelSelection {
+        provider: "anthropic".into(),
+        model: "claude-fable-5-2".into(),
+        ..Default::default()
+    };
+    assert!(model_metadata(&layout, &selection).pricing.is_some());
+    selection.base_url = Some("https://custom.example/v1".into());
+    let metadata = model_metadata(&layout, &selection);
+    assert!(
+        metadata.pricing.is_none()
+            && metadata.vision.is_none()
+            && metadata.max_output_tokens.is_none()
+    );
+}
+
+#[test]
 fn unbundled_claude_models_take_thinking_controls_from_the_live_listing() {
     use crate::llm::profiles::{ReasoningApi, ReasoningEffort};
     let model = "claude-unreleased-test-9";
@@ -3161,10 +3186,19 @@ fn unbundled_claude_models_take_thinking_controls_from_the_live_listing() {
         declared_reasoning(home.path(), &entries[0].selection),
         Some(declared)
     );
+    let mut other = entries[0].selection.clone();
+    other.account_id = Some("different-account".into());
+    assert!(declared_reasoning(home.path(), &other).is_none());
+    other = entries[0].selection.clone();
+    other.base_url = Some("https://other.example/v1".into());
+    assert!(declared_reasoning(home.path(), &other).is_none());
     let config = crate::config::types::Config {
         user_dir: home.path().to_owned(),
         provider: Some("anthropic".into()),
         model: model.into(),
+        endpoint: Some(
+            serde_json::from_value(serde_json::json!({"base_url": probe.spec.base_url})).unwrap(),
+        ),
         ..Default::default()
     };
     let profile = crate::config::thinking::reasoning_profile(&config)
@@ -3176,12 +3210,11 @@ fn unbundled_claude_models_take_thinking_controls_from_the_live_listing() {
     );
     assert_eq!(profile.capabilities.reasoning_efforts, declared.efforts());
     assert_eq!(profile.thinking, Some(true));
-    // Request builders read the listing this process last parsed; parallel tests parse others.
-    assert!((0..100).any(|_| {
-        cached(home.path());
-        crate::llm::profiles::default_anthropic_thinking(model)
-            == Some(ReasoningApi::AnthropicAdaptive)
-    }));
+    // A request without route metadata cannot borrow this declaration.
+    assert_eq!(
+        crate::llm::profiles::default_anthropic_thinking(model),
+        None
+    );
     assert_eq!(
         crate::llm::profiles::default_anthropic_thinking("claude-no-thinking"),
         None

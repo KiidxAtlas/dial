@@ -202,7 +202,11 @@ pub fn effective_mode(configured: EditMode, args: &Value) -> EditMode {
         return EditMode::Replace;
     }
     if let Some(input) = args.get("input").and_then(Value::as_str) {
-        let mut lines = input.lines().map(str::trim).filter(|line| !line.is_empty());
+        let unwrapped = strip_outer_markdown_fence(input);
+        let mut lines = unwrapped
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty());
         let wrapped = lines.next();
         let first_non_empty = if wrapped == Some("*** Begin Patch") {
             lines.next()
@@ -219,7 +223,7 @@ pub fn effective_mode(configured: EditMode, args: &Value) -> EditMode {
             return EditMode::ApplyPatch;
         }
         if configured != EditMode::ApplyPatch
-            && super::edit_native::apply_patch::parse_apply_patch(input).is_ok()
+            && super::edit_native::apply_patch::parse_apply_patch(unwrapped).is_ok()
         {
             return EditMode::ApplyPatch;
         }
@@ -412,20 +416,35 @@ pub fn targets(mode: EditMode, args: &Value) -> Result<Vec<String>, String> {
     out.dedup();
     Ok(out)
 }
+fn strip_outer_markdown_fence(input: &str) -> &str {
+    let trimmed = input.trim();
+    let Some((first, rest)) = trimmed.split_once('\n') else {
+        return input;
+    };
+    if !first.trim().starts_with("```") {
+        return input;
+    }
+    let Some((inner, last)) = rest.rsplit_once('\n') else {
+        return input;
+    };
+    if last.trim() == "```" { inner } else { input }
+}
+
 pub fn declared_targets(args: &Value) -> Result<Vec<String>, String> {
     let mode = if let Some(input) = args["input"].as_str() {
+        let unwrapped = strip_outer_markdown_fence(input);
         // A sloppy payload that fails to compile stays sloppy so its parse error is reported.
-        if !matches!(super::edit_native::sloppy::parse::split_sloppy_sections(input), Ok(sections) if sections.is_empty())
+        if !matches!(super::edit_native::sloppy::parse::split_sloppy_sections(unwrapped), Ok(sections) if sections.is_empty())
         {
             EditMode::Sloppy
-        } else if input
+        } else if unwrapped
             .lines()
             .map(str::trim)
             .find(|line| !line.is_empty() && *line != "*** Begin Patch")
             .is_some_and(|line| line.starts_with('['))
         {
             EditMode::Hashline
-        } else if super::edit_native::apply_patch::parse_apply_patch(input).is_ok() {
+        } else if super::edit_native::apply_patch::parse_apply_patch(unwrapped).is_ok() {
             EditMode::ApplyPatch
         } else {
             return Err("unrecognized edit input grammar".into());

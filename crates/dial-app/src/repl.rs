@@ -183,6 +183,8 @@ pub struct PrintUi {
     /// `--output-schema`: the raw answer is held back from stdout; the validated JSON is printed.
     structured_mode: bool,
     structured: Option<serde_json::Value>,
+    /// `--output-schema` rejection reason: reported in the result's `error` field without changing the exit code.
+    schema_error: Option<String>,
 }
 
 impl PrintUi {
@@ -217,6 +219,7 @@ impl PrintUi {
             reasoning: String::new(),
             structured_mode: false,
             structured: None,
+            schema_error: None,
         }
     }
     /// `--print-thoughts`: write the turn's reasoning to stdout ahead of the answer (text mode only).
@@ -228,6 +231,9 @@ impl PrintUi {
     }
     pub fn set_structured(&mut self, value: serde_json::Value) {
         self.structured = Some(value);
+    }
+    pub fn set_schema_error(&mut self, why: String) {
+        self.schema_error = Some(why);
     }
     pub fn set_interrupt(&mut self, interrupt: Arc<AtomicBool>) {
         self.terminal.set_interrupt(interrupt);
@@ -338,8 +344,13 @@ impl PrintUi {
                 "efficiency":self.efficiency,
                 "duration_ms":duration.as_millis(), "tool_calls":self.calls, "session_id":session,
             });
-            if let Some(error) = error {
+            if let Some(error) = error.or(self.schema_error.as_deref()) {
                 result["error"] = error.into();
+                // A report and an error together mean the turn finished but delivery to -o failed.
+                // Clients can save `text` themselves instead of running the turn a second time.
+                if report.is_some() && self.schema_error.is_none() {
+                    result["error_kind"] = "output_file".into();
+                }
             }
             if let Some(value) = &self.structured {
                 result["structured"] = value.clone();

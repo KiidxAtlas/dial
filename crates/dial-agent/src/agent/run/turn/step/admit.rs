@@ -135,13 +135,14 @@ impl Agent<'_> {
                 ));
             }
         }
+        let mut file_handle_errors = std::collections::HashMap::new();
         if !self.hermetic {
             for call in &mut reply.tool_calls {
                 if let Err(error) =
                     crate::agent::window::file_handles::expand(&self.workspace, call)
                 {
-                    call.malformed_arguments = true;
                     ui.notice(&format!("File reference refused: {error}"));
+                    file_handle_errors.insert(call.id.clone(), error);
                 }
             }
         }
@@ -252,6 +253,7 @@ impl Agent<'_> {
             seed: sent.seed,
             compatibility_loaded,
             argument_routes,
+            file_handle_errors,
             repeat_streak: sent.repeat_streak,
             streamed: sent.streamed,
             outcome: ToolOutcome::default(),

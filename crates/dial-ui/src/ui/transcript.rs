@@ -2833,6 +2833,9 @@ impl Replay {
         if let Some((_, kind)) = marked {
             return Ok(kind.map(|kind| UiEvent::new(kind, strip_notice_tags(text))));
         }
+        if message[crate::storage::session::STRUCTURED_TEXT_KEY] == true {
+            return Err(());
+        }
         let trimmed = text.trim_start();
         if HARNESS_PREFIXES.iter().any(|p| trimmed.starts_with(p)) {
             return Ok(Some(UiEvent::new(
@@ -2866,6 +2869,11 @@ impl Replay {
                     match Self::harness(message, &text) {
                         Ok(Some(event)) => transcript.event(&event),
                         Ok(None) => {}
+                        Err(())
+                            if message[crate::storage::session::STRUCTURED_TEXT_KEY] == true =>
+                        {
+                            transcript.push_user(&text)
+                        }
                         Err(()) => match text.strip_prefix(RECOVERY_DIRECTION) {
                             Some(rest) => transcript.push_user(rest.lines().next().unwrap_or("")),
                             None => transcript.push_user(&text),

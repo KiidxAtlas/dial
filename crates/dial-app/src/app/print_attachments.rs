@@ -33,7 +33,7 @@ pub(super) fn prepare_turn(
     stdin_image: Option<&[u8]>,
     interrupt: &AtomicBool,
 ) -> Result<PreparedTurn> {
-    prepare_attached_turn(root, prompt, images, stdin_image.as_slice(), interrupt)
+    prepare_attached_turn(root, prompt, images, stdin_image.as_slice(), &[], interrupt)
 }
 
 /// One user turn with explicit image files and inline image bytes, shared by `--image` print runs
@@ -43,6 +43,7 @@ pub(crate) fn prepare_attached_turn(
     prompt: &str,
     images: &[PathBuf],
     inline: &[&[u8]],
+    media: &[PathBuf],
     interrupt: &AtomicBool,
 ) -> Result<PreparedTurn> {
     let (mut message, warnings) = expand_message(root, prompt, interrupt);
@@ -74,6 +75,16 @@ pub(crate) fn prepare_attached_turn(
     }
     if !attached.is_empty() {
         message["dial_images"] = Value::Array(attached);
+    }
+    let media = media
+        .iter()
+        .map(|path| {
+            crate::llm::media::attachment(root, path)
+                .with_context(|| format!("attaching {}", path.display()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !media.is_empty() {
+        message["dial_media"] = Value::Array(media);
     }
     let text = message
         .get("content")
