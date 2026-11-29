@@ -117,8 +117,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond({"error": "fixture endpoint not found"}, 404)
             return
         messages = request.get("messages", [])
-        # The request-tail latest-user note is runtime context, not the scenario prompt.
-        last = next((text_of(m.get("content")) for m in reversed(messages) if m.get("role") == "user" and "Latest admitted user request" not in text_of(m.get("content"))), "")
+        # Request-tail context (latest-user note, VCS snapshot) is runtime context, not the prompt.
+        last = next((text_of(m.get("content")) for m in reversed(messages) if m.get("role") == "user" and not text_of(m.get("content")).startswith("<dial-notice ") and "Latest admitted user request" not in text_of(m.get("content"))), "")
         context = json.dumps(messages)
         m = server.markers
         if last == m["main"]:
