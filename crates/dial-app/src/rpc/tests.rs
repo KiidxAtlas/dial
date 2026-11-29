@@ -986,7 +986,7 @@ fn records_at_the_frame_limit_are_kept_whole_and_larger_ones_are_refused_by_name
             Some(error) => {
                 let error = error.downcast_ref::<RequestError>().unwrap();
                 assert_eq!(error.code, ErrorCode::Refused, "extra={extra}");
-                assert_eq!(seen, [before.clone()], "extra={extra}");
+                assert_eq!(seen, std::slice::from_ref(&before), "extra={extra}");
                 assert!(
                     error.message.contains("cannot be paged"),
                     "{}",

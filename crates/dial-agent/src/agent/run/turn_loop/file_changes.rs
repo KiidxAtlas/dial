@@ -3,6 +3,7 @@ use crate::tools::Workspace;
 use dial_core::workspace_copy::{
     DEPENDENCY_DIRS, ROOT_GENERATED_DIRS, SECRET_DIRS, is_secret_file,
 };
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,6 +11,7 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 const MAX_ENTRIES: usize = 100_000;
@@ -30,6 +32,46 @@ pub(super) struct Snapshot {
     roots: BTreeSet<PathBuf>,
     files: Files,
     complete: bool,
+}
+
+/// A repository's own ignore rules, used only to skip whole directories such as experiment output
+/// or generated trees (the scan already skips `target/` and `node_modules/` the same way).
+/// Ignored files inside scanned directories still count, so the list stays independent of Git.
+#[derive(Clone, Default)]
+struct IgnoredDirs(Arc<Mutex<Vec<(PathBuf, Gitignore)>>>);
+
+impl IgnoredDirs {
+    /// Load `dir`'s root ignore rules when it is a repository root. Nested `.gitignore` files are
+    /// not read; directories they alone exclude are scanned within the usual limits.
+    fn register(&self, dir: &Path) {
+        if !dir.join(".git").exists() {
+            return;
+        }
+        let mut repos = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if repos.iter().any(|(root, _)| root == dir) {
+            return;
+        }
+        let mut builder = GitignoreBuilder::new(dir);
+        // A malformed pattern line is skipped; the remaining rules still apply.
+        let _ = builder.add(dir.join(".gitignore"));
+        let _ = builder.add(dir.join(".git/info/exclude"));
+        if let Ok(rules) = builder.build() {
+            repos.push((dir.to_owned(), rules));
+        }
+    }
+
+    fn register_ancestors(&self, root: &Path) {
+        for dir in root.ancestors() {
+            self.register(dir);
+        }
+    }
+
+    fn is_ignored(&self, dir: &Path) -> bool {
+        let repos = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        repos.iter().any(|(root, rules)| {
+            dir != root && dir.starts_with(root) && rules.matched(dir, true).is_ignore()
+        })
+    }
 }
 
 impl Snapshot {
@@ -66,16 +108,31 @@ impl Snapshot {
                 .standard_filters(false)
                 .follow_links(false)
                 .sort_by_file_path(Path::cmp);
+            let ignored = IgnoredDirs::default();
+            ignored.register_ancestors(root);
             let exclusions = exclusions.clone();
             builder.filter_entry(move |entry| {
+                if entry.depth() == 0 {
+                    return true;
+                }
                 let name = entry.file_name().to_string_lossy();
-                entry.depth() == 0
-                    || !(exclusions.iter().any(|path| entry.path().starts_with(path))
-                        || SECRET_DIRS.contains(&name.as_ref())
-                        || is_secret_file(&name)
-                        || (entry.file_type().is_some_and(|t| t.is_dir())
-                            && (DEPENDENCY_DIRS.contains(&name.as_ref())
-                                || ROOT_GENERATED_DIRS.contains(&name.as_ref()))))
+                let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+                if exclusions.iter().any(|path| entry.path().starts_with(path))
+                    || SECRET_DIRS.contains(&name.as_ref())
+                    || is_secret_file(&name)
+                    || (is_dir
+                        && (DEPENDENCY_DIRS.contains(&name.as_ref())
+                            || ROOT_GENERATED_DIRS.contains(&name.as_ref())))
+                {
+                    return false;
+                }
+                if is_dir {
+                    if ignored.is_ignored(entry.path()) {
+                        return false;
+                    }
+                    ignored.register(entry.path());
+                }
+                true
             });
             for entry in builder.build() {
                 entries += 1;

@@ -921,15 +921,12 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
             return false;
         }
         let indented = raw.starts_with([' ', '\t']);
-        if !indented
-            && (t.starts_with('-')
+        // Only an unindented unified-diff marker ends the body; indented lines stay content.
+        indented
+            || !(t.starts_with('-')
                 || t.starts_with('+')
                 || t.starts_with("@@")
                 || t.starts_with("***"))
-        {
-            return false;
-        }
-        true
     };
     for (offset, raw) in rows.iter().enumerate() {
         let line_no = start + offset + 1;
