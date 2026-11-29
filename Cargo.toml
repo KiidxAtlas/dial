@@ -54,7 +54,7 @@ base64 = "0.23"
 encoding_rs = "0.8"
 tempfile = "3"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
-sha2 = "0.10"
+sha2 = "0.11"
 safetensors = "0.8"
 half = "2"
 ring = "0.17"
