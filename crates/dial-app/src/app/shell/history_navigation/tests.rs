@@ -198,7 +198,7 @@ fn refused_targets_and_current_session_leave_origin_input_and_journal_unchanged(
 }
 
 #[test]
-fn busy_writer_opens_independent_fork_without_mutating_source() {
+fn busy_writer_refuses_the_open_without_forking_or_mutating_source() {
     let (_home, _project, app, mut shell) = super::super::testkit::shell();
     let current = session(&app, "current");
     let origin = current.id().to_owned();
@@ -207,11 +207,12 @@ fn busy_writer_opens_independent_fork_without_mutating_source() {
     let before = fs::read(&path).unwrap();
     let mut agent = agent(&app, current);
     shell.set_session_id(&origin);
+    // Resume keeps the requested identity: a journal another writer holds is refused, never
+    // resumed as a sibling fork.
     shell
         .search_command(&app, &mut agent, &format!("open {}", held.id()))
         .unwrap();
+    assert_eq!(agent.session().id(), origin);
     assert_ne!(agent.session().id(), held.id());
-    assert_ne!(agent.session().id(), origin);
-    assert_eq!(shell.search.origin(), Some(origin.as_str()));
     assert_eq!(fs::read(path).unwrap(), before);
 }
