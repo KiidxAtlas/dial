@@ -167,6 +167,14 @@ impl<'a> Agent<'a> {
             .is_some_and(Backend::accepts_image_input)
     }
 
+    /// Native audio/video the active route sends (none without a backend).
+    pub fn accepts_media_input(&self) -> crate::llm::media::MediaInput {
+        self.backend
+            .as_ref()
+            .map(Backend::accepts_media_input)
+            .unwrap_or_default()
+    }
+
     /// Move the main backend's resident local server out so the agent rebuilt after a settings
     /// change in this session can adopt it instead of reloading the weights.
     pub fn take_resident_server(&mut self) -> Option<crate::llm::server::ModelServer> {

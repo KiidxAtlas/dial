@@ -96,47 +96,8 @@ impl Git {
         let Some(root) = self.bind_root(root) else {
             return Vec::new();
         };
-        self.files.refresh(GIT_TTL, move || {
-            let mut files = git_output(
-                &root,
-                &[
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--numstat",
-                    "-z",
-                    "HEAD",
-                ],
-            )
-            .map(|s| parse_file_diffs(&s))
-            .unwrap_or_else(|| {
-                // A newly initialized repository has no HEAD; show staged files without invented counts.
-                git_output(&root, &["ls-files", "-z"])
-                    .unwrap_or_default()
-                    .split('\0')
-                    .filter(|p| !p.is_empty())
-                    .map(|p| crate::ui::rail::FileDiff {
-                        path: p.into(),
-                        untracked: true,
-                        ..Default::default()
-                    })
-                    .collect()
-            });
-            for path in git_output(&root, &["ls-files", "--others", "--exclude-standard", "-z"])
-                .unwrap_or_default()
-                .split('\0')
-                .filter(|p| !p.is_empty())
-            {
-                files.push(crate::ui::rail::FileDiff {
-                    path: path.into(),
-                    untracked: true,
-                    ..Default::default()
-                });
-            }
-            files.sort_by(|a, b| a.path.cmp(&b.path));
-            files.dedup_by(|a, b| a.path == b.path);
-            files
-        });
+        self.files
+            .refresh(GIT_TTL, move || changed_files(&root).unwrap_or_default());
         self.files.value.clone()
     }
 
@@ -165,6 +126,51 @@ impl Git {
         });
         self.cache.value.clone()
     }
+}
+
+/// The workspace snapshot used by both the terminal rail and native RPC.
+pub(crate) fn changed_files(root: &Path) -> anyhow::Result<Vec<crate::ui::rail::FileDiff>> {
+    use crate::ui::rail::FileDiff;
+
+    let new_file = |path: &str| FileDiff {
+        path: path.into(),
+        untracked: true,
+        ..Default::default()
+    };
+    let mut files = if let Some(diff) = git_output(
+        root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--numstat",
+            "-z",
+            "HEAD",
+        ],
+    ) {
+        parse_file_diffs(&diff)
+    } else if git_output(root, &["rev-parse", "--verify", "HEAD"]).is_none() {
+        // An unborn repository still has an index; staged files have no baseline counts.
+        git_output(root, &["ls-files", "-z"])
+            .ok_or_else(|| anyhow::anyhow!("could not read the Git index"))?
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(new_file)
+            .collect()
+    } else {
+        anyhow::bail!("could not read the Git diff against HEAD");
+    };
+    let untracked = git_output(root, &["ls-files", "--others", "--exclude-standard", "-z"])
+        .ok_or_else(|| anyhow::anyhow!("could not list untracked Git files"))?;
+    files.extend(
+        untracked
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(new_file),
+    );
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
+    Ok(files)
 }
 
 /// (staged, modified, untracked) from `git status --porcelain=v1`.

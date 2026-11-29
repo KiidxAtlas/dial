@@ -188,6 +188,15 @@ impl<'a> Agent<'a> {
         if let Some(notice) = self.mode_notice() {
             messages.push(json!({"role":"user","content":notice,"dial_transient":true,"dial_mode_notice":true}));
         }
+        if let Some(ctx) = self.active_client_context.as_ref()
+            && let Some(notice) = crate::agent::window::workspace_state::format_client_context(ctx)
+        {
+            messages.push(json!({"role":"user","content":notice,"dial_transient":true,"dial_client_context":true}));
+        }
+        if let Some(identity) = self.active_identity_context.as_ref() {
+            let notice = crate::agent::window::identity::format_identity_context(identity);
+            messages.push(json!({"role":"user","content":notice,"dial_transient":true,"dial_identity_context":true}));
+        }
         Ok(sent_messages)
     }
 

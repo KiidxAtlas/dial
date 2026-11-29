@@ -55,7 +55,6 @@ pub(crate) use metadata::{CacheWriteSplit, ONE_HOUR_WRITE_INPUT_MULTIPLIER, mode
 pub use metadata::{
     DeclaredReasoning, LoraCheck, ModelEntry, ModelKind, ModelMetadata, TokenPricing,
     declared_reasoning, image_generation_api, list_pricing, model_metadata,
-    remembered_declared_reasoning,
 };
 use probe::{Probe, prepare, probe_models, status};
 pub use probe::{UNREACHABLE_DETAIL, verify_and_save_credential};

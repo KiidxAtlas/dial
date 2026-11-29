@@ -39,14 +39,28 @@ fn working_directory(
     {
         // Retain the bash convenience of accepting an initial `cd path && ...`; PowerShell
         // commands stay untouched and use the explicit `cwd` argument/current directory.
+        // Retain the bash convenience of accepting an initial `cd path && ...` or `cd "path" && ...`
+        // (and `;`-separated form); PowerShell stays untouched and uses explicit `cwd`.
         let trimmed = command.trim_start();
         if let Some(rest) = trimmed.strip_prefix("cd ")
-            && let Some((target, script)) = rest.split_once(" && ")
+            && let Some((raw_target, script)) =
+                rest.split_once(" && ").or_else(|| rest.split_once("; "))
         {
-            let target = target.trim();
-            if !target.is_empty() && !target.contains(['\'', '"', '`', '$', ';', '|']) {
+            let raw_target = raw_target.trim();
+            let unquoted = raw_target
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| {
+                    raw_target
+                        .strip_prefix('\'')
+                        .and_then(|s| s.strip_suffix('\''))
+                })
+                .unwrap_or(raw_target);
+            if !unquoted.is_empty()
+                && !unquoted.contains(['\'', '"', '`', '$', ';', '|', '&', '<', '>'])
+            {
                 // Relative targets are relative to the effective cwd, not the primary root.
-                let candidate = cwd.join(target);
+                let candidate = cwd.join(unquoted);
                 if let Some(path) = candidate
                     .to_str()
                     .and_then(|candidate| ws.resolve(candidate).ok())
@@ -1183,6 +1197,7 @@ fn with_bash_interceptor(
         return Ok(ToolOutput::err(message).with_effects(crate::runtime::execution::Effects::None));
     }
     use crate::tools::exec::bash_interceptor::{self, Verdict};
+    let is_check = args.get("check").and_then(Value::as_bool).unwrap_or(false);
     let interceptor = ws.bash_interceptor().map(|(config, offered)| {
         (
             config,
@@ -1206,8 +1221,8 @@ fn with_bash_interceptor(
                     return Ok(ToolOutput::err(message)
                         .with_effects(crate::runtime::execution::Effects::None));
                 }
-                Some(Verdict::Hint(line)) => Some(line),
-                None => None,
+                Some(Verdict::Hint(line)) if !is_check => Some(line),
+                _ => None,
             }
         }
         None => None,
@@ -1223,7 +1238,8 @@ fn with_bash_interceptor(
         output.text.push('\n');
         output.text.push_str(note);
     }
-    if let Some((config, offered, _)) = interceptor
+    if !is_check
+        && let Some((config, offered, _)) = interceptor
         && let Some(line) = hint
             .or_else(|| bash_interceptor::ci_poll_hint(config, &offered, command, &output.text))
             .or_else(|| bash_interceptor::trim_hint(config, command))

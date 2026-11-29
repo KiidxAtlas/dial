@@ -1,4 +1,90 @@
 use super::*;
+
+#[test]
+fn changelog_rpc_selects_the_same_sections_as_the_terminal() {
+    for args in ["", "last", "last 2", "full"] {
+        let report = changelog_result(&json!({"args": args})).unwrap();
+        let entries = report["entries"].as_array().unwrap();
+        let markdown: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                assert!(entry["title"].is_string());
+                assert!(entry["released"].is_boolean());
+                assert!(entry.get("date").is_some());
+                entry["markdown"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(markdown.join("\n\n"), crate::changelog::render(args));
+    }
+    let default = changelog_result(&Value::Null).unwrap();
+    assert_eq!(default, changelog_result(&json!({})).unwrap());
+    assert_eq!(default["entries"][0]["title"], "Unreleased");
+    for params in [
+        json!({"args": "last 0"}),
+        json!({"args": 2}),
+        json!({"unknown": "full"}),
+        json!([]),
+    ] {
+        let error = changelog_result(&params).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<RequestError>().unwrap().code,
+            ErrorCode::InvalidParams
+        );
+    }
+}
+
+#[test]
+fn list_changes_reports_git_snapshot_and_refuses_invalid_requests() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    let error = integrations::changes(root, &json!({"path": "."})).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<RequestError>().unwrap().code,
+        ErrorCode::InvalidParams
+    );
+    assert!(integrations::changes(root, &Value::Null).is_err());
+    git(&["init", "--quiet"]);
+    std::fs::write(root.join("tracked.txt"), "before\n").unwrap();
+    git(&["add", "tracked.txt"]);
+    assert_eq!(
+        integrations::changes(root, &Value::Null).unwrap(),
+        json!({"files": [{"path":"tracked.txt","added":null,"removed":null,"untracked":true}]}),
+    );
+    git(&[
+        "-c",
+        "user.name=Dial Test",
+        "-c",
+        "user.email=dial@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "baseline",
+    ]);
+    assert_eq!(
+        integrations::changes(root, &json!({})).unwrap(),
+        json!({"files": []})
+    );
+    std::fs::write(root.join("tracked.txt"), "after\nsecond\n").unwrap();
+    std::fs::write(root.join("new file.txt"), "untracked\n").unwrap();
+    assert_eq!(
+        integrations::changes(root, &json!({})).unwrap(),
+        json!({"files": [
+            {"path":"new file.txt","added":null,"removed":null,"untracked":true},
+            {"path":"tracked.txt","added":2,"removed":1,"untracked":false}
+        ]}),
+    );
+}
+
 #[test]
 fn oversized_request_is_drained_without_consuming_the_next_request() {
     let mut bytes = vec![b'x'; MAX_REQUEST + 100];
@@ -264,7 +350,10 @@ fn dispatched_methods() -> std::collections::BTreeSet<String> {
                 continue;
             }
             // Native-only arms are still dispatched methods.
-            let pattern = pattern.strip_suffix(" if !acp").unwrap_or(pattern);
+            let pattern = pattern
+                .strip_suffix(" if !acp")
+                .or_else(|| pattern.strip_suffix(" if !self.acp"))
+                .unwrap_or(pattern);
             let quoted: Option<Vec<&str>> = pattern
                 .split(" | ")
                 .map(|part| {
@@ -382,6 +471,8 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
     assert_eq!(rpc["methods"].as_array().unwrap().len(), METHODS.len());
     // A client negotiates the structured Type context on this flag, not on the engine version.
     assert_eq!(rpc["features"]["type_context"], json!(true));
+    assert_eq!(rpc["features"]["client_context"], json!(true));
+    assert_eq!(rpc["features"]["identity_context"], json!(true));
 
     let acp = ready_frame("s1", "m", json!([]), false, true);
     assert_eq!(acp["limits"]["max_request_bytes"], MAX_ACP_REQUEST);
@@ -774,6 +865,7 @@ fn a_failed_turn_replies_with_its_diagnostic_and_not_the_guidance_written_for_th
 #[test]
 fn cached_ui_queries_do_not_require_the_actor_busy_slot() {
     assert!(Admin::reads("get_available_commands"));
+    assert!(Admin::reads("list_changes"));
     assert!(Admin::reads("training_status"));
     assert!(workflows::is_goal_get(&json!({"action": "get"})));
     for non_get in [
@@ -830,4 +922,78 @@ fn cached_ui_queries_do_not_require_the_actor_busy_slot() {
         diagnostics::cached(&projection.evidence, &json!({"action": "checks"})).unwrap(),
         json!({"checks_current": false, "recorded_checks": []})
     );
+}
+
+#[test]
+fn history_pages_stay_within_the_byte_budget_and_cover_every_record() {
+    // About 1 MiB per record: the count limit alone would answer with ~120 MiB in one frame.
+    let messages: Vec<_> = (0..120)
+        .map(|n| json!({"role":"user","content":format!("{n}:{}", "x".repeat(1 << 20))}))
+        .collect();
+    let mut next = Some(0);
+    let mut seen = Vec::new();
+    while let Some(offset) = next {
+        let page = messages_page(&messages, &json!({"offset":offset,"limit":500})).unwrap();
+        let bytes = serde_json::to_vec(&page).unwrap().len();
+        assert!(
+            bytes <= MESSAGES_PAGE_BYTES + 1024,
+            "page at {offset} is {bytes} bytes"
+        );
+        let items = page["messages"].as_array().unwrap();
+        assert!(!items.is_empty(), "page at {offset} made no progress");
+        seen.extend(items.iter().cloned());
+        next = page["next_offset"].as_u64().map(|n| n as usize);
+    }
+    assert_eq!(seen, messages);
+}
+
+#[test]
+fn records_at_the_frame_limit_are_kept_whole_and_larger_ones_are_refused_by_name() {
+    let envelope =
+        live_snapshot::serialized_within(&json!({"role":"user","content":""}), usize::MAX).unwrap();
+    let before = json!({"role":"user","content":"before"});
+    let after = json!({"role":"assistant","content":"after"});
+    // Exactly at the limit the record is carried whole; one byte more is refused, never clipped.
+    for extra in [0usize, 1] {
+        let whole = json!({"role":"user","content":"x".repeat(MESSAGE_RECORD_MAX_BYTES - envelope + extra)});
+        let messages = vec![before.clone(), whole.clone(), after.clone()];
+        // The page before the record ends at it, so no record is skipped.
+        let page = messages_page(&messages, &json!({})).unwrap();
+        assert_eq!(page["messages"], json!([before]), "extra={extra}");
+        assert_eq!(page["next_offset"], 1);
+        let mut next = Some(1);
+        let mut seen = vec![before.clone()];
+        let mut refusal = None;
+        while let Some(offset) = next {
+            match messages_page(&messages, &json!({"offset":offset})) {
+                Ok(page) => {
+                    seen.extend(page["messages"].as_array().unwrap().iter().cloned());
+                    next = page["next_offset"].as_u64().map(|n| n as usize);
+                }
+                Err(error) => {
+                    refusal = Some(error);
+                    break;
+                }
+            }
+        }
+        assert_eq!(refusal.is_some(), extra != 0, "extra={extra}");
+        match refusal {
+            None => assert_eq!(
+                seen,
+                [before.clone(), whole, after.clone()],
+                "extra={extra}"
+            ),
+            Some(error) => {
+                let error = error.downcast_ref::<RequestError>().unwrap();
+                assert_eq!(error.code, ErrorCode::Refused, "extra={extra}");
+                assert_eq!(seen, [before.clone()], "extra={extra}");
+                assert!(
+                    error.message.contains("cannot be paged"),
+                    "{}",
+                    error.message
+                );
+                assert!(error.message.contains("dump_all"), "{}", error.message);
+            }
+        }
+    }
 }

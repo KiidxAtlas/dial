@@ -178,6 +178,9 @@ fn retry_witnesses_pin_notebook_raw_revision_even_when_source_matches() {
     fs::write(&path, &raw).unwrap();
     let current = super::super::edit_source::Source::load(&path, Some(&raw)).unwrap();
     assert_eq!(source.text, current.text);
+    let err = edit(&ws, "[a.ipynb#343]\nPUT 1.=1:\n+x").unwrap_err();
+    assert!(err.contains("file has changed"), "{err}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), raw);
     assert!(!native_edit_retry_ready(&ws, &retry));
     assert!(!read().is_error);
     assert!(!native_edit_retry_ready(&ws, &retry));
@@ -422,7 +425,7 @@ fn parser_rejects_malformed_patches_with_actionable_messages() {
     let cases: &[(&str, &str)] = &[
         ("", "empty patch"),
         ("PUT 1.=1:\n+x\n", "section header"),
-        ("[a.rs]\nPUT 1.=1:\n+x\n", "no #TAG"),
+        ("[]\nPUT 1.=1:\n+x\n", "empty path"),
         (
             "[a.rs#1234]\nPUT 1.=1:\nPUT 2.=2:\n+x\n",
             "at least one `+` row",
@@ -488,42 +491,71 @@ fn empty_put_bodies_and_sections_name_the_corrected_operation() {
 }
 
 #[test]
-fn an_empty_or_malformed_tag_quotes_the_latest_read_without_applying_the_edit() {
-    for patch in [
-        "[a.txt#]\nPUT 1.=1:\n+ONE\n",
-        "[a.txt#auto]\nPUT 1.=1:\n+ONE\n",
-        "[a.txt#12]\nPUT 1.=1:\n+ONE\n",
-    ] {
-        a_tagless_edit_quotes_the_latest_read(patch);
+fn malformed_tag_recovers_only_from_the_latest_unchanged_snapshot() {
+    for bad_tag in ["", "auto", "343"] {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let path = ws.root().join("a.txt");
+        let text = "one\ntwo\nthree\n";
+        fs::write(&path, text).unwrap();
+        let handle = ws.file_handle("a.txt").unwrap();
+        let patch = format!("[{handle}#{bad_tag}]\nPUT 2.=2:\n  TWO\n  more\n");
+        let unread = edit(&ws, &patch).unwrap_err();
+        assert!(
+            unread.contains("no read of this file is recorded"),
+            "{unread}"
+        );
+        ws.store().record(&path, text, &[(2, 2)]);
+        let changed = "new\none\ntwo\nthree\n";
+        fs::write(&path, changed).unwrap();
+        let stale = edit(&ws, &patch).unwrap_err();
+        assert!(stale.contains("file has changed"), "{stale}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+        fs::write(&path, text).unwrap();
+        let result = edit(&ws, &patch).unwrap();
+        assert!(result.contains("repaired malformed header"), "{result}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "one\n  TWO\n  more\nthree\n"
+        );
     }
 }
 
-fn a_tagless_edit_quotes_the_latest_read(patch: &str) {
+#[test]
+fn malformed_tag_requires_witnesses_even_with_seen_checks_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::new(dir.path()).unwrap();
+    ws.edit_settings.enforce_seen_lines = false;
+    let path = ws.root().join("a.txt");
+    let text = "one\ntwo\nthree\n";
+    fs::write(&path, text).unwrap();
+    let tag = ws.store().record(&path, text, &[(1, 1)]);
+    let patch = format!("[a.txt#{tag}]\nPUT 1.=1:\n+ONE\n[a.txt#343]\nPUT 2.=3:\n+X\n");
+    let err = edit(&ws, &patch).unwrap_err();
+    assert!(err.contains("2-3") && err.contains(&tag), "{err}");
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+}
+
+#[test]
+fn malformed_tag_rejects_a_short_hash_collision_and_file_operations() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::new(dir.path()).unwrap();
     let path = ws.root().join("a.txt");
-    fs::write(&path, "one\n").unwrap();
-    let unread = edit(&ws, patch).unwrap_err();
-    assert!(
-        unread.contains("no read of this file is recorded"),
-        "{unread}"
-    );
-
-    let tag = ws.store().record_all(&path, "one\n");
-    let fresh = edit(&ws, patch).unwrap_err();
-    assert!(fresh.contains(&format!("[a.txt#{tag}]")), "{fresh}");
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        "one\n",
-        "never resolved silently"
-    );
-
-    fs::write(&path, "changed\n").unwrap();
-    let stale = edit(&ws, patch).unwrap_err();
-    assert!(
-        stale.contains(&format!("#{tag}")) && stale.contains(&tag_of("changed\n")),
-        "{stale}"
-    );
+    let (older, latest) = ("one\n95\n", "one\n321\n");
+    assert_eq!(tag_of(older), tag_of(latest));
+    ws.store().record_all(&path, older);
+    ws.store().record_all(&path, latest);
+    fs::write(&path, older).unwrap();
+    let err = edit(&ws, "[a.txt#343]\nCUT 1.=1").unwrap_err();
+    assert!(err.contains("file has changed"), "{err}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), older);
+    fs::write(&path, latest).unwrap();
+    for op in ["REM", "MV b.txt"] {
+        let err = edit(&ws, &format!("[a.txt#343]\n{op}")).unwrap_err();
+        assert!(err.contains("explicit snapshot tag"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), latest);
+        assert!(!ws.root().join("b.txt").exists());
+    }
 }
 
 #[test]
@@ -1223,4 +1255,50 @@ fn replacement_of_a_partly_shown_range_is_still_refused() {
             "{operation:?}"
         );
     }
+}
+
+#[test]
+fn hashline_accepts_dash_and_dot_ranges_and_tagless_headers_and_fences_and_missing_colon() {
+    // 1. Dash, `..`, and `..=` ranges match `.=` ranges.
+    for target in ["2-4", "2..4", "2..=4"] {
+        assert_eq!(
+            parse_anchor(target).unwrap(),
+            Anchor::Range(2, 4),
+            "{target}"
+        );
+    }
+
+    // 2. Tagless `[path]` header recovers from unchanged snapshot with witnessed lines.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.js");
+    let original = "/**\n * doc\n */\nconst arr = [\n  1,\n];\n";
+    fs::write(&path, original).unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    read(&ws, "sample.js", &Selector::default(), 1, 50, 64 * 1024).unwrap();
+
+    // 3. Fenced patch + missing `:` + unprefixed body with indented `*`, `-`, and `[a, b]`.
+    let patch = concat!(
+        "```diff\n",
+        "[sample.js]\n",
+        "PUT 1-6\n",
+        "/**\n",
+        " * updated doc\n",
+        " */\n",
+        "const [a, b] = [\n",
+        "  -1,\n",
+        "];\n",
+        "```\n",
+    );
+    let out = edit(&ws, patch).unwrap();
+    assert!(out.contains("repaired malformed header"), "{out}");
+    assert!(out.contains("inferred missing `:`"), "{out}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "/**\n * updated doc\n */\nconst [a, b] = [\n  -1,\n];\n"
+    );
+
+    // 4. Tagless header still refuses unread or changed files.
+    fs::write(&path, "changed externally\n").unwrap();
+    let err = edit(&ws, "[sample.js]\nPUT 1.=1:\n+x\n").unwrap_err();
+    assert!(err.contains("file has changed"), "{err}");
 }

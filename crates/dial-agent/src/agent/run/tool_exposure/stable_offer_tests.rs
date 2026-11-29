@@ -300,10 +300,10 @@ fn unattended_hosted_runs_defer_session_helpers_but_keep_them_loadable() {
         agent.modes.launch.unattended = true;
         let offered = agent.offered();
         let discoverable = agent.discoverable_tools(&offered);
-        for deferred in ["bg", "todo", "verify", "finish", "task", "message"] {
+        for deferred in ["bg", "todo", "verify", "finish", "task", "message", "find"] {
             assert!(!offered.iter().any(|name| name == deferred), "{offered:?}");
         }
-        for loadable in ["bg", "todo", "verify", "finish", "task"] {
+        for loadable in ["bg", "todo", "verify", "finish", "task", "find"] {
             assert!(
                 discoverable.iter().any(|(name, _)| name == loadable),
                 "{loadable}: {discoverable:?}"
@@ -316,7 +316,6 @@ fn unattended_hosted_runs_defer_session_helpers_but_keep_them_loadable() {
             "bash",
             "grep",
             "glob",
-            "find",
             "tool_search",
         ] {
             assert!(offered.iter().any(|name| name == core), "{offered:?}");

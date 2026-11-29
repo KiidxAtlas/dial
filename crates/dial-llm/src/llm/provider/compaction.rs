@@ -93,6 +93,12 @@ impl Backend {
         request: &Chat,
         notice: &mut dyn FnMut(&str),
     ) -> Option<Chat> {
+        let media = llm::media::prepare(
+            request,
+            self.media_input_for(self.compaction_profile()),
+            notice,
+        );
+        let request = media.as_ref().unwrap_or(request);
         llm::images::prepare_for_target(
             request,
             self.image_input_for(self.compaction_profile()),
@@ -100,6 +106,7 @@ impl Backend {
             &self.image_notices,
             notice,
         )
+        .or(media)
     }
     pub fn compaction_anthropic_family(&self) -> bool {
         matches!(
@@ -460,6 +467,12 @@ impl Backend {
         };
         let headers = llm::model_config::resolve_validated_headers(&self.headers)?;
         let mut notices = Vec::new();
+        let media = llm::media::prepare(
+            request,
+            self.media_input_for(self.compaction_profile()),
+            &mut |text| notices.push(text.to_owned()),
+        );
+        let request = media.as_ref().unwrap_or(request);
         let prepared = llm::images::prepare_for_target(
             request,
             self.image_input_for(self.compaction_profile()),

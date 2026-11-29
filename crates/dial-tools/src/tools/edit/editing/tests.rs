@@ -497,6 +497,35 @@ fn hashline_default_accepts_every_edit_method_without_extra_tools() {
 }
 
 #[test]
+fn edit_accepts_fenced_hashline_and_bare_unified_diff() {
+    let (_dir, ws, path, _) = workspace("alpha\nbeta\ngamma\n");
+    let read_out = execute(&ws, "read", &json!({"path": "a.txt"}), 20);
+    let header = read_out.text.lines().next().unwrap();
+
+    let fenced_hashline = json!({
+        "input": format!("```patch\n{header}\nPUT 2-2:\n+BETA\n```")
+    });
+    assert_eq!(
+        effective_mode(EditMode::Hashline, &fenced_hashline),
+        EditMode::Hashline
+    );
+    let out = edit_output(&ws, &fenced_hashline).unwrap();
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "alpha\nBETA\ngamma\n");
+
+    let bare_unified = json!({
+        "input": "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n alpha\n-BETA\n+BETA2\n gamma\n"
+    });
+    assert_eq!(
+        effective_mode(EditMode::Hashline, &bare_unified),
+        EditMode::ApplyPatch
+    );
+    let out = edit_output(&ws, &bare_unified).unwrap();
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "alpha\nBETA2\ngamma\n");
+}
+
+#[test]
 fn preferred_edit_style_still_allows_a_witnessed_hashline_edit() {
     for mode in [
         EditMode::Replace,

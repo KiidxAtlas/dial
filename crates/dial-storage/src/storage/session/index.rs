@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// Bump when `SessionInfo` or the summary rules change, so older summaries are recomputed.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const FILE: &str = "session-index.json";
 
 /// The identity a summary was computed for. Appends change the length; rewrites change the

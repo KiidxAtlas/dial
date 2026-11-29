@@ -883,8 +883,14 @@ fn tool_outcome(body: &Value, text: String) -> ToolOutcome {
             || status_error.unwrap_or(false)
             || !outcome_known,
         status,
-        effects: body["effects"].as_str().map(str::to_owned),
-        changed_paths: strings(&body["changed_paths"]),
+        effects: body["effects"]
+            .as_str()
+            .or_else(|| body["dial_execution"]["effects"].as_str())
+            .map(str::to_owned),
+        changed_paths: strings(
+            body.get("changed_paths")
+                .unwrap_or(&body["dial_execution"]["changed_paths"]),
+        ),
         data: body.get("data").filter(|data| !data.is_null()).cloned(),
     }
 }
@@ -961,6 +967,9 @@ fn harness_kind(message: &Value, text: &str) -> Option<Harness> {
             Some("compaction") => Harness::Compaction,
             Some(kind) => Harness::Notice(kind),
         });
+    }
+    if message["dial_structured_text"] == true {
+        return None; // Explicitly admitted human text, even if it quotes a harness frame.
     }
     if text.starts_with(COMPACTION_FRAME) {
         return Some(Harness::Compaction);

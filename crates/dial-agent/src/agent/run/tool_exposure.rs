@@ -152,15 +152,16 @@ impl<'a> Agent<'a> {
     /// Initial tool budget under the lean local profile. A configured 0 (unlimited) becomes this bound.
     const LEAN_INITIAL_TOOL_LIMIT: usize = 8;
 
-    /// Helpers for a long, steerable session that an unattended run (`Launch::unattended`) keeps
-    /// loadable: delegation (`message` follows `task`), progress bookkeeping, cross-session
-    /// `memory`, background job control (`bash` names `bg` as loadable), the optional
-    /// structured `finish` (a plain answer ends the turn), on-demand `verify` (the completion gate
-    /// still runs its checks) and `git` (`bash` covers it). In native Harbor print runs (94
-    /// requests) none of these was called. A run that needs one pays a single `tool_load` round.
-    const UNATTENDED_DEFERRED: &[&str] =
-        &["task", "todo", "memory", "bg", "finish", "verify", "git"];
-
+    /// Helpers for a long, steerable session or alternate search that an unattended run
+    /// (`Launch::unattended`) keeps loadable: delegation (`message` follows `task`), progress
+    /// bookkeeping, cross-session `memory`, background job control (`bash` names `bg` as loadable),
+    /// the optional structured `finish` (a plain answer ends the turn), on-demand `verify` (the
+    /// completion gate still runs its checks), `git` (`bash` covers it) and `find` (`grep`+`glob`
+    /// cover search). In native Harbor print runs none of these was called; a run that needs one
+    /// pays a single `tool_search` load round. Runnable `eval` stays up front for code-heavy work.
+    const UNATTENDED_DEFERRED: &[&str] = &[
+        "task", "todo", "memory", "bg", "finish", "verify", "git", "find",
+    ];
     /// Lean local profile (`assistance.lean_local`): compact tool interface, a bounded initial tool
     /// budget, omitted optional prompt sections and, on a single-request server, no up-front delegation.
     /// It applies only when the main model is served locally (no endpoint, or a loopback or LAN host,
@@ -1134,7 +1135,12 @@ impl<'a> Agent<'a> {
     /// Contract identities ignore descriptions, so recorded sessions are unaffected.
     pub(in crate::agent) fn schemas(&self, names: &[String]) -> Result<Vec<Value>> {
         let mut schemas = self.full_schemas(names)?;
-        bare_schemas(&mut schemas, self.config, &self.ext);
+        bare_schemas_for(
+            &mut schemas,
+            self.config,
+            &self.ext,
+            self.modes.launch.unattended,
+        );
         Ok(schemas)
     }
 
@@ -1144,10 +1150,14 @@ impl<'a> Agent<'a> {
         let mut schemas = self
             .full_schemas_with(&[name.to_owned()], Some(bg_note))
             .ok()?;
-        bare_schemas(&mut schemas, self.config, &self.ext);
+        bare_schemas_for(
+            &mut schemas,
+            self.config,
+            &self.ext,
+            self.modes.launch.unattended,
+        );
         schemas.pop().map(|schema| schema.to_string().len() + 1)
     }
-
     /// Complete parameter explanations for one offered tool, for argument-error feedback.
     pub(in crate::agent) fn parameter_help(&self, name: &str) -> Option<String> {
         parameter_help(&self.full_schemas(&[name.to_owned()]).ok()?.pop()?)
@@ -1283,10 +1293,10 @@ impl<'a> Agent<'a> {
                     json!({"type":"function","function":{"name":other,"description":description,"parameters":parameters}})
                 }
             });
-            // Lean and local routes take shorter texts for the most-used tools; each keeps the
-            // facts a first call depends on (regex dialect, output format, scopes, paging, the
-            // sandbox). Hosted routes keep the tools' own descriptions.
-            if self.tool_discovery() && !self.hosted_route() {
+            // Lean, local and unattended routes take shorter texts for the most-used tools; each
+            // keeps the facts a first call depends on (regex dialect, output format, scopes,
+            // paging, the sandbox). Attended hosted routes keep the tools' own descriptions.
+            if self.tool_discovery() && (!self.hosted_route() || self.modes.launch.unattended) {
                 let description = match name.as_str() {
                     "write" => Some(
                         "Write complete files using path + content/source, or files for a local UTF-8 batch (1 MiB/file, 8 MiB total). Existing files must be read first; use edit for small changes. Artifact sources require SHA-256. Optional destination preconditions, idempotent retries and compact receipts; normal approvals apply.".to_owned(),
@@ -1702,6 +1712,11 @@ fn foreign_tool(
 const DESCRIBED_PARAMETER_TOOLS: &[&str] = &[
     "read", "edit", "bash", "grep", "glob", "todo", "verify", "bg", "lsp",
 ];
+/// In unattended runs, omit per-parameter explanations on self-explanatory read/search tools
+/// (`read`, `grep`, `glob`) while keeping `bash` (e.g. `check`, `cwd`, `timeout`) and `edit`
+/// described. Full explanations still return on any argument error (`parameter_help`).
+const UNATTENDED_DESCRIBED_PARAMETER_TOOLS: &[&str] =
+    &["edit", "bash", "todo", "verify", "bg", "lsp"];
 /// Longest parameter explanation kept in an offered schema, in words.
 const PARAMETER_DESCRIPTION_WORDS: usize = 15;
 
@@ -1716,6 +1731,20 @@ pub(in crate::agent) fn bare_schemas(
     config: &config::types::Config,
     ext: &crate::tools::integrations::ext::Registry,
 ) {
+    bare_schemas_for(schemas, config, ext, false);
+}
+
+fn bare_schemas_for(
+    schemas: &mut [Value],
+    config: &config::types::Config,
+    ext: &crate::tools::integrations::ext::Registry,
+    unattended: bool,
+) {
+    let described = if unattended {
+        UNATTENDED_DESCRIBED_PARAMETER_TOOLS
+    } else {
+        DESCRIBED_PARAMETER_TOOLS
+    };
     for schema in schemas {
         let name = schema["function"]["name"]
             .as_str()
@@ -1727,7 +1756,7 @@ pub(in crate::agent) fn bare_schemas(
         let Some(parameters) = schema.pointer_mut("/function/parameters") else {
             continue;
         };
-        let kept: Vec<(String, String)> = if DESCRIBED_PARAMETER_TOOLS.contains(&name.as_str()) {
+        let kept: Vec<(String, String)> = if described.contains(&name.as_str()) {
             parameters["properties"]
                 .as_object()
                 .into_iter()

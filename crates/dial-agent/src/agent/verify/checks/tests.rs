@@ -94,6 +94,8 @@ fn pipefail_must_apply_to_the_checked_foreground_pipeline() {
         "set -o pipefail; cd /app && pytest -q | tail -20",
         "set -o pipefail; chmod -R a+rX /tmp/t; su git -c 'git push' && [ \"$(curl -sk https://localhost:8443/index.html)\" = \"ok\" ] && ssh-keyscan -p 22 localhost 2>&1 | grep -q ssh-",
         "set -o pipefail && cd /app && make test | tail -5 > summary",
+        "cd /app; set -o pipefail; pmars -b -r 50 -f flashpaper.red rave.red | tail -n 1 | grep -Eq '^Results:'",
+        "cd /app\nset -o pipefail\npytest -q | tail -20",
         "set -o pipefail; cmd1 | grep -q a && cmd2 | grep -q b",
         "set -o pipefail; printf 'Results: 12 30 8\\n' | tail -n 1 | grep -Eq '^Results: [0-9]+ [0-9]+ [0-9]+$' && echo ok",
     ] {
@@ -158,8 +160,14 @@ fn requested_functions_are_names_the_request_asks_for() {
     );
     assert!(requested_functions("Write a function that sorts the list.").is_empty());
     assert!(requested_functions("the \"d\" function family").is_empty());
+    assert!(
+        requested_functions(
+            "Implement a Python function `async def run_tasks(tasks)` that cancels on error."
+        )
+        .is_empty()
+    );
+    assert!(requested_functions("Write a function `async` or method `static`.").is_empty());
 }
-
 #[test]
 fn display_only_and_test_excluding_checks_are_not_counted() {
     let none = std::collections::BTreeSet::new();
@@ -249,6 +257,22 @@ fn membership_only_checks_are_flagged_for_exhaustive_requests() {
         Some(vec!["amber".into()]),
     );
     assert_eq!(
+        self_confirming_values("test \"$(cat /app/move.txt)\" = g2g4", &printed, exhaustive),
+        Some(vec!["g2g4".into()]),
+    );
+    assert_eq!(
+        self_confirming_values(
+            "[ \"$(cat /app/move.txt)\" = 'g2g4' ]",
+            &printed,
+            exhaustive
+        ),
+        Some(vec!["g2g4".into()]),
+    );
+    assert_eq!(
+        self_confirming_values("[[ $(cat /app/move.txt) == g2g4 ]]", &printed, exhaustive),
+        Some(vec!["g2g4".into()]),
+    );
+    assert_eq!(
         self_confirming_values(
             "grep -qx amber out.txt",
             &printed,
@@ -269,6 +293,22 @@ fn masked_check_note_names_the_accepted_pipefail_shape() {
     let note = masked_check_note(misplaced);
     assert!(note.contains("very first statement"), "{note}");
     assert!(note.contains("`cwd` argument"), "{note}");
+    let negated = "set -o pipefail; cd /app && ! ldd /usr/local/bin/pmars | grep -q X11 && pmars -b | tail -n 1";
+    assert!(exit_status_masked(negated));
+    let negated_note = masked_check_note(negated);
+    assert!(
+        negated_note.contains("`!` negates exit codes"),
+        "{negated_note}"
+    );
+    assert!(
+        negated_note.contains("awk '/pattern/{exit 1}'"),
+        "{negated_note}"
+    );
+    assert!(negated_note.contains("grep -c"), "{negated_note}");
+    let or_masked = "set -o pipefail; false | true || true";
+    assert!(exit_status_masked(or_masked));
+    let or_note = masked_check_note(or_masked);
+    assert!(or_note.contains("`||` can mask"), "{or_note}");
     let plain = masked_check_note("python3 run.py | tail -5");
     assert!(plain.contains("Rerun without the pipe"), "{plain}");
     assert!(!plain.contains("very first statement"), "{plain}");

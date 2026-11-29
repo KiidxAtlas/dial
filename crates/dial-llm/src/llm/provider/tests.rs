@@ -602,6 +602,69 @@ fn anthropic_request_returns_a_parallel_batch_in_one_user_message() {
 }
 
 #[test]
+fn anthropic_replay_repairs_missing_text_without_disturbing_tools_or_thinking() {
+    let blocks = json!([
+        {"type":"text"},
+        {"type":"thinking","thinking":"checked","signature":"signed"},
+        {"type":"tool_use","id":"a","name":"read","input":{}}
+    ]);
+    // The reply parser accepts a textless placeholder next to a real tool call.
+    let reply = anthropic_reply(&json!({"content":blocks,"stop_reason":"tool_use"})).unwrap();
+    let mut req = request();
+    req.messages.extend([
+        llm::assistant_message(&reply),
+        llm::tool_message("a", "saved result"),
+        json!({"role":"user","content":"continue"}),
+    ]);
+    for portable in [None, Some("Reading now.")] {
+        req.messages[1]["content"] = json!(portable);
+        let body = anthropic_request("claude-test", &req).unwrap();
+        let mut expected = blocks.as_array().unwrap()[1..].to_vec();
+        if let Some(text) = portable {
+            expected.insert(0, json!({"type":"text","text":text}));
+        }
+        assert_eq!(body["messages"][1]["content"], json!(expected));
+        assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "a");
+        assert_eq!(body["messages"][2]["content"][0]["content"], "saved result");
+        assert_eq!(body["messages"][3]["content"], "continue");
+        assert_eq!(req.messages[1]["dial_provider_content"], blocks);
+    }
+}
+
+#[test]
+fn anthropic_replay_restores_only_an_unambiguous_text_gap() {
+    let mut req = request();
+    req.messages.push(
+        json!({"role":"assistant","content":"a雪z","dial_provider_content":[
+            {"type":"text","text":"a"},{"type":"text","text":null},{"type":"text","text":"z"}
+        ]}),
+    );
+    let body = anthropic_request("claude-test", &req).unwrap();
+    assert_eq!(body["messages"][1]["content"][1]["text"], "雪");
+    req.messages[1]["dial_provider_content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"text"}));
+    let err = anthropic_request("claude-test", &req).unwrap_err();
+    assert!(err.to_string().contains("messages[1].content[1]"));
+}
+
+#[test]
+fn anthropic_replay_rejects_unrecoverable_wire_text_before_sending() {
+    let bad = json!([{"type":"text","text":null}]);
+    for message in [
+        json!({"role":"user","content":bad}),
+        json!({"role":"assistant","dial_anthropic_compaction":{"history":[{"role":"user","content":bad}]}}),
+        json!({"role":"tool","tool_call_id":"a","content":bad}),
+    ] {
+        let mut req = request();
+        req.messages.push(message);
+        let err = anthropic_request("claude-test", &req).unwrap_err();
+        assert!(err.to_string().contains("messages[1].content[0]"));
+    }
+}
+
+#[test]
 fn provider_switch_replays_responses_history_as_claude_text_and_tools() {
     let items = json!([
         {"type":"reasoning","id":"r1","encrypted_content":"responses-only","summary":[]},
@@ -2885,6 +2948,11 @@ fn native_anthropic_stalls_and_ping_only_streams_retry() {
     let events = thinking_tool_events();
     let ping = anthropic_sse(&[json!({"type":"ping"})]);
     for first in [None, Some(anthropic_sse(&events[..1]))] {
+        let phase = if first.is_some() {
+            "after message start"
+        } else {
+            "before message start"
+        };
         let mut pieces = vec![first.unwrap_or_default()];
         // Long enough to outlast the setup budget, so a ping-only stream ends by the idle limit, not EOF.
         pieces.extend(std::iter::repeat_n(ping.clone(), 250));
@@ -2910,6 +2978,12 @@ fn native_anthropic_stalls_and_ping_only_streams_retry() {
         assert_eq!(reply.tool_calls.len(), 1);
         assert!(
             notices.iter().any(|n| n.contains("idle limit")),
+            "{notices:?}"
+        );
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.contains(phase) && n.contains("ping received")),
             "{notices:?}"
         );
         assert_eq!(server.requests().len(), 2);
@@ -4297,12 +4371,15 @@ fn explicit_sampling_is_never_sent_where_the_record_says_it_was_removed() {
 
 #[test]
 fn thinking_summaries_are_requested_only_where_the_record_omits_thinking_text() {
-    let mut body = anthropic_request_body("claude-opus-5-5", &request(), false, None).unwrap();
-    request_thinking_summaries("claude-opus-5-5", &mut body);
-    assert_eq!(
-        body["thinking"],
-        json!({"type":"adaptive","display":"summarized"})
-    );
+    for model in ["claude-opus-5-5", "claude-fable-5-2"] {
+        let mut body = anthropic_request_body(model, &request(), false, None).unwrap();
+        request_thinking_summaries(model, &mut body);
+        assert_eq!(
+            body["thinking"],
+            json!({"type":"adaptive","display":"summarized"}),
+            "{model}"
+        );
+    }
     // Opus 4.6 already summarizes by default; unknown models are left alone.
     for model in ["claude-opus-4-6", "claude-test"] {
         let mut body = anthropic_request_body(model, &request(), false, None).unwrap();
@@ -4615,6 +4692,26 @@ fn tool_exposure_follows_exact_first_party_hosts_and_documented_models() {
         backend(endpoint("https://api.openai.com/v1")).tool_exposure(),
         Exposure::Plain
     );
+}
+
+#[test]
+fn claude_52_first_party_requests_defer_unloaded_tools() {
+    for model in ["claude-fable-5-2", "claude-mythos-5-2"] {
+        let server = fake::serve(vec![anthropic_ok()]);
+        let _first_party = llm::anthropic::test_first_party(&server.url);
+        first_party_anthropic(&server, model)
+            .chat(None, &tool_surface_request(false), 5, None)
+            .unwrap();
+        let body = fake::body(&server.requests()[0]);
+        assert!(
+            body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "git" && t["defer_loading"] == true),
+            "{model}"
+        );
+    }
 }
 
 #[test]

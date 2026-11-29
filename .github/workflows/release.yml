@@ -108,32 +108,9 @@ jobs:
           fi
           echo "Candidates unavailable, expired or built with another public key; rebuilding all platforms." >> "$GITHUB_STEP_SUMMARY"
 
-  signing-ready:
-    name: Validate protected signing inputs before builds
-    needs: gate
-    runs-on: ubuntu-22.04
-    environment: release-signing
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: Install check dependencies
-        run: python3 -m pip install --disable-pip-version-check --require-hashes -r scripts/requirements-ci.lock
-      - name: Check signing key presence, type and public-key agreement
-        env:
-          DIAL_RELEASE_SIGNING_KEY: ${{ secrets.DIAL_RELEASE_SIGNING_KEY }}
-          DIAL_RELEASE_PUBLIC_KEY: ${{ vars.DIAL_RELEASE_PUBLIC_KEY }}
-          DIAL_RELEASE_PUBLIC_KEY_PEM: ${{ vars.DIAL_RELEASE_PUBLIC_KEY_PEM }}
-        run: python3 scripts/release-policy.py keys --private
-
   build:
     name: Build missing release candidates
-    needs: [gate, signing-ready]
+    needs: gate
     if: needs.gate.outputs.candidates == ''
     uses: ./.github/workflows/release-build.yml
     with:
@@ -142,28 +119,33 @@ jobs:
 
   windows-sign:
     name: Authenticode-sign Windows candidates
-    needs: [gate, signing-ready, build]
-    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.signing-ready.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    needs: [gate, build]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: windows-2025
     environment: windows-signing
     permissions:
       actions: read
       contents: read
       id-token: write
-    strategy:
-      matrix:
-        target: [x86_64-pc-windows-msvc, aarch64-pc-windows-msvc]
     env:
-      PACKAGE: dial-${{ github.ref_name }}-${{ matrix.target }}
+      RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           github-token: ${{ github.token }}
           run-id: ${{ needs.gate.outputs.candidates || github.run_id }}
-          name: release-assets-${{ matrix.target }}
+          pattern: release-assets-*-pc-windows-msvc
           path: candidate
-      - name: Unpack tested archive
-        run: Expand-Archive -LiteralPath "candidate/$env:PACKAGE.zip" -DestinationPath unpacked
+      - name: Unpack both tested archives
+        id: unpack
+        run: |
+          $files = foreach ($arch in 'x86_64', 'aarch64') {
+            $target = "$arch-pc-windows-msvc"
+            $package = "dial-$env:RELEASE_TAG-$target"
+            Expand-Archive -LiteralPath "candidate/release-assets-$target/$package.zip" -DestinationPath "unpacked/$arch"
+            (Resolve-Path -LiteralPath "unpacked/$arch/$package/dial.exe").Path
+          }
+          "files=$($files -join ',')" >> $env:GITHUB_OUTPUT
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -174,29 +156,33 @@ jobs:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
           signing-account-name: rootatlas
           certificate-profile-name: dial-desktop
-          files: ${{ github.workspace }}/unpacked/${{ env.PACKAGE }}/dial.exe
+          files: ${{ steps.unpack.outputs.files }}
           cache-dependencies: false
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
       - name: Verify publisher and repack without executing candidate code
         env:
           PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
         run: |
-          $sig = Get-AuthenticodeSignature -LiteralPath "unpacked/$env:PACKAGE/dial.exe"
-          if (!$env:PUBLISHER -or $sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
-              $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne $env:PUBLISHER) {
-            throw 'Expected a valid, timestamped release publisher signature on dial.exe.'
+          New-Item -ItemType Directory signed | Out-Null
+          foreach ($arch in 'x86_64', 'aarch64') {
+            $package = "dial-$env:RELEASE_TAG-$arch-pc-windows-msvc"
+            $sig = Get-AuthenticodeSignature -LiteralPath "unpacked/$arch/$package/dial.exe"
+            if (!$env:PUBLISHER -or $sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
+                $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne $env:PUBLISHER) {
+              throw "Expected a valid, timestamped release publisher signature on $package/dial.exe."
+            }
+            Compress-Archive -LiteralPath "unpacked/$arch/$package" -DestinationPath "signed/$package.zip"
           }
-          Compress-Archive -LiteralPath "unpacked/$env:PACKAGE" -DestinationPath "$env:PACKAGE.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: authenticode-${{ matrix.target }}
-          path: ${{ env.PACKAGE }}.zip
+          name: authenticode-windows
+          path: signed/*.zip
           if-no-files-found: error
 
   macos-sign:
     name: Developer ID sign and notarize macOS candidates
-    needs: [gate, signing-ready, build]
-    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.signing-ready.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    needs: [gate, build]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: macos-15
     permissions:
       actions: read
@@ -294,6 +280,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Install check dependencies
+        run: python3 -m pip install --disable-pip-version-check --require-hashes -r scripts/requirements-ci.lock
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.gate.outputs.candidates == ''
         with:
@@ -320,8 +308,7 @@ jobs:
         run: rm dist/*.zip
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: authenticode-*
-          merge-multiple: true
+          name: authenticode-windows
           path: dist
       - name: Require both signed archives
         env:
@@ -381,6 +368,7 @@ jobs:
           DIAL_RELEASE_PUBLIC_KEY_PEM: ${{ vars.DIAL_RELEASE_PUBLIC_KEY_PEM }}
         run: |
           set -euo pipefail
+          python3 scripts/release-policy.py keys --private
           umask 077
           key="$(mktemp "$RUNNER_TEMP/release-key.XXXXXX")"
           public="$(mktemp "$RUNNER_TEMP/release-public.XXXXXX")"

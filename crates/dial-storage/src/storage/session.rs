@@ -61,6 +61,7 @@ pub use message::{STRUCTURED_TEXT_KEY, TURN_DRAFT_KEY, TYPE_KEY, typed_text};
 use message::{
     apply_control_entry, collect_strings, content_text, control_entry_field,
     is_conversation_message, is_original_record, role_of, set_string, truncate_chars,
+    turn_file_changes,
 };
 pub use metrics::SessionIoMetrics;
 use metrics::{add_elapsed, bump};
@@ -167,6 +168,7 @@ struct ActiveView {
     branch: Vec<usize>,
     messages: Vec<usize>,
     archived: Vec<usize>,
+    client_messages: Vec<usize>,
     revision: u64,
     compaction: Option<usize>,
     control: Option<usize>,
@@ -666,10 +668,14 @@ impl Session {
                 Kind::Message(m) if m["role"] == "dial_state" => {
                     self.active.control = Some(i);
                     apply_control_entry(&mut self.active.control_state, m);
+                    if turn_file_changes(m).is_some() {
+                        self.active.client_messages.push(i);
+                    }
                 }
                 Kind::Message(_) => {
                     self.active.messages.push(i);
                     self.active.archived.push(i);
+                    self.active.client_messages.push(i);
                 }
                 Kind::Compaction { .. } | Kind::ContextReset { .. } => self.rebuild_view(),
                 _ => {}
@@ -799,8 +805,20 @@ impl Session {
     /// Journals only the top-level keys that changed since the merged branch state. A full
     /// snapshot every step made these entries 70-95% of a session file; readers fold both forms.
     pub fn set_control_state(&mut self, state: Value) -> Result<()> {
+        self.set_control_state_inner(state, false)
+    }
+
+    /// Publish the turn's summary and mark this entry as the source of its replay receipt.
+    /// Restored control snapshots may carry the same summary but are not new turn settlements.
+    pub fn settle_turn(&mut self, summary: Value) -> Result<()> {
+        let mut state = self.control_state();
+        state["turn_summary"] = summary;
+        self.set_control_state_inner(state, true)
+    }
+
+    fn set_control_state_inner(&mut self, state: Value, settled_turn: bool) -> Result<()> {
         let started = Instant::now();
-        let result = self.publish_control_state(state);
+        let result = self.publish_control_state(state, settled_turn);
         bump(&mut self.io.control_publication_attempts);
         let micros = add_elapsed(&mut self.io.control_publication_micros, started);
         match result {
@@ -833,9 +851,12 @@ impl Session {
     }
 
     /// Appends the `dial_state` record; returns whether its patch was empty (state already equal).
-    fn publish_control_state(&mut self, state: Value) -> Result<bool> {
+    fn publish_control_state(&mut self, state: Value, settled_turn: bool) -> Result<bool> {
         let state = self.with_history_generation_floor(state);
         let mut message = json!({"role":"dial_state"});
+        if settled_turn {
+            message["settled_turn"] = json!(true);
+        }
         let mut equal = false;
         match (self.active.control_state.as_object(), state.as_object()) {
             (Some(previous), Some(next)) if self.active.extendable => {
@@ -844,6 +865,9 @@ impl Session {
                     if previous.get(key) != Some(value) {
                         patch.insert(key.clone(), value.clone());
                     }
+                }
+                if settled_turn {
+                    patch.insert("turn_summary".into(), next["turn_summary"].clone());
                 }
                 for key in previous.keys() {
                     if !next.contains_key(key) {

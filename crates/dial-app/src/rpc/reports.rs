@@ -99,6 +99,38 @@ pub(super) fn stats(layout: &Layout, params: &Value) -> Result<Value> {
     Ok(json!({"range":range,"report":report}))
 }
 
+/// Inspect saved understanding without rebuilding the index or invoking a model.
+pub(super) fn understanding(layout: &Layout, params: &Value) -> Result<Value> {
+    report_params(params, Some("query"))?;
+    let query = optional_text(params, "query")?.unwrap_or_default();
+    crate::tools::knowledge::codebase::Codebase::open(layout)
+        .and_then(|store| store.understanding(&query, &std::sync::atomic::AtomicBool::new(false)))
+        .map_err(|error| coded(ErrorCode::Failed, error))
+}
+
+/// Inspect the same project experience report as the CLI and terminal.
+pub(super) fn experience(layout: &Layout, params: &Value) -> Result<Value> {
+    report_params(params, None)?;
+    crate::storage::experience::Experience::open(layout)
+        .and_then(|store| store.inspect())
+        .map_err(|error| coded(ErrorCode::Failed, error))
+}
+
+fn report_params(params: &Value, key: Option<&str>) -> Result<()> {
+    if params.is_null()
+        || params
+            .as_object()
+            .is_some_and(|p| p.keys().all(|k| Some(k.as_str()) == key))
+    {
+        Ok(())
+    } else {
+        Err(coded(
+            ErrorCode::InvalidParams,
+            "unexpected report parameters",
+        ))
+    }
+}
+
 fn open(layout: &Layout) -> Result<ChangeHistory> {
     ChangeHistory::open(layout).map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))
 }

@@ -67,6 +67,13 @@ pub(super) fn control_entry_field<'a>(message: &'a Value, key: &str) -> Option<&
         .filter(|value| !value.is_null())
 }
 
+pub(super) fn turn_file_changes(message: &Value) -> Option<&Value> {
+    (role_of(message) == "dial_state" && message["settled_turn"] == true)
+        .then(|| control_entry_field(message, "turn_summary")?.get("file_changes"))
+        .flatten()
+        .filter(|receipt| receipt["paths"].is_array())
+}
+
 pub(super) fn role_of(message: &Value) -> &str {
     message.get("role").and_then(Value::as_str).unwrap_or("")
 }

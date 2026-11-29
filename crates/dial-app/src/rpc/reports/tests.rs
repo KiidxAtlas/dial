@@ -22,6 +22,34 @@ fn history_on() -> Config {
 }
 
 #[test]
+fn project_reports_match_the_cli_owners_and_validate_parameters() {
+    let (_project, _home, layout) = layout();
+    let expected = crate::storage::experience::Experience::open(&layout)
+        .unwrap()
+        .inspect()
+        .unwrap();
+    assert_eq!(experience(&layout, &Value::Null).unwrap(), expected);
+    let expected = crate::tools::knowledge::codebase::Codebase::open(&layout)
+        .unwrap()
+        .understanding("parser", &std::sync::atomic::AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(
+        understanding(&layout, &json!({"query": " parser "})).unwrap(),
+        expected
+    );
+    for params in [json!([]), json!({"query": 3}), json!({"build": true})] {
+        assert_eq!(
+            code(understanding(&layout, &params).unwrap_err()),
+            ErrorCode::InvalidParams
+        );
+    }
+    assert_eq!(
+        code(experience(&layout, &json!({"ledger": true})).unwrap_err()),
+        ErrorCode::InvalidParams
+    );
+}
+
+#[test]
 fn code_history_is_refused_while_the_setting_is_off() {
     let (_project, _home, layout) = layout();
     let mut config = history_on();

@@ -790,6 +790,13 @@ fn verified_artifact_completion_adds_no_self_review_to_either_surface() {
                     std::fs::read_to_string(agent.workspace.root().join("result.txt")).unwrap(),
                     "delivered\n"
                 );
+                let history = agent.session.client_messages();
+                let receipt = history.last().expect("settled turn receipt");
+                assert_eq!(receipt["role"], "dial_turn_files");
+                assert_eq!(
+                    receipt["file_changes"],
+                    json!({"paths":["result.txt"],"incomplete":null})
+                );
             });
             let requests = completion_requests(&server);
             assert_eq!(

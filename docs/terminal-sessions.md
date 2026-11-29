@@ -11,7 +11,7 @@ turn finishes. See [Session coordination](session-coordination.md) for delivery,
 
 - `/sessions` and `/resume` open the current project's conversation picker. Pinned sessions lead,
   then date groups (Pinned, Today, Yesterday, This week, Older; headers are not selectable), each
-  ordered by journal activity rather than creation time. Empty sessions are hidden unless pinned;
+  ordered by the last conversation message, not journal maintenance. Empty sessions are hidden unless pinned;
   **Tab** includes them, and the hidden count appears only when some are hidden. Titles take priority
   over IDs and model details; the selected conversation shows its latest prompt and answer, and in
   wide terminals (100+ columns, 18+ rows) a preview pane shows its first and last turns instead.
@@ -30,8 +30,8 @@ turn finishes. See [Session coordination](session-coordination.md) for delivery,
   resumes; **F1** shows the picker's key help. **Up/Down**, **PageUp/PageDown** and **Home/End**
   scroll that help on short terminals; **Esc**, **Enter** or **F1** returns to the unchanged picker.
   Picker navigation follows your keymap (`/hotkeys`).
-  A session another Dial process has open is marked `[open elsewhere]`; choosing it creates
-  an independent sibling fork and identifies the source, without taking over its writer or changing its bytes.
+  A session another process owns is marked `[open elsewhere]`. Resume never opens a copy:
+  close its owner, use `dial attach ID` to join it, or explicitly fork it with **Ctrl-F** or `dial --fork ID`.
   `/resume <id-prefix>` opens a unique ID directly, including empty sessions; an ambiguous prefix
   opens the picker with that prefix as its search. Choosing the current session notes
   `Already in session`. After a resume, the note shows the title, model, last activity and the
@@ -135,8 +135,7 @@ turn finishes. See [Session coordination](session-coordination.md) for delivery,
   current project. Unpacking verifies every member and artifact before anything is written, refuses path
   traversal, absolute or backslash names, symlinks, oversized members, corrupt bytes, and archives whose
   format or journal schema is newer than this Dial, and never overwrites an existing file. The transfer is
-  recorded, so reopening the original path after the session moved away forks a sibling instead of
-  reattaching to it.
+  recorded, so resuming the original path after the session moved away is refused; open it at its destination.
   Worker-only artifact references are included. Orphan side/stream/transcript destinations are
   conflicts even when absent from the archive. If transfer-ledger publication may already have
   happened, the installed destination is retained and the error reports uncertainty; inspect it

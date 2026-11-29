@@ -18,6 +18,7 @@ impl Agent<'_> {
             reply,
             compatibility_loaded,
             argument_routes,
+            file_handle_errors,
         } = *request;
         let call = &reply.tool_calls[index];
         let provenance = crate::agent::safety::approval::CallProvenance::from_reply(reply);
@@ -46,7 +47,8 @@ impl Agent<'_> {
                     &self.ext,
                     &first.name,
                     &first.arguments,
-                ) && call_form_error(first, schemas, &turn.names).is_none()
+                ) && !file_handle_errors.contains_key(&first.id)
+                    && call_form_error(first, schemas, &turn.names).is_none()
                     && engine.rejection_at(&self.workspace, first).is_none()
             });
         let mut retry_barrier = false;
@@ -59,11 +61,20 @@ impl Agent<'_> {
                 } else {
                     "This request permits one tool call. The entire batch is rejected without executing it; choose one action and await its result.".into()
                 }))
+            } else if let Some(error) = file_handle_errors.get(&call.id) {
+                Some(("invalid_arguments", format!("File reference refused: {error}")))
             } else { call_form_error(call, schemas, &turn.names) }).map(|(kind, why)| {
                 if planning_required && call.name != "todo" && kind == "unknown_tool" {
                     (kind, format!("{} is temporarily withheld until a plan exists. This request offers only todo and finish. Create a plan with todo before requesting read, grep, bash or other tools; they return in the next round after a valid plan. If the request is already answered, call finish.", call.name))
                 } else if kind == "unknown_tool" && compatibility_loaded.contains(&call.name) {
                     (kind, format!("{} is available and has been loaded for the next request. This call was not executed. Retry using its newly supplied schema; normal approvals and sandbox restrictions still apply.", call.name))
+                } else if kind == "unknown_tool"
+                    && !self.hermetic
+                    && !self.plan_mode
+                    && turn.names.iter().any(|n| n == "tool_search")
+                    && self.catalog().iter().any(|n| n == &call.name)
+                {
+                    (kind, format!("`{}` is a loadable tool not yet active in this turn. Call `tool_search` with `names: [\"{}\"]` first, then call `{}` on the next turn.", call.name, call.name, call.name))
                 } else if kind == "schema" && let Some((keys, owners)) = argument_routes.get(&call.id) {
                     let keys = keys.iter().map(|key| format!("`{key}`")).collect::<Vec<_>>().join(", ");
                     let owners = owners.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(" or ");
@@ -182,7 +193,8 @@ impl Agent<'_> {
                 let mut plan = self.dependency_wave(&reply.tool_calls[index..]);
                 let mut admitted = 0;
                 for candidate in &plan.calls {
-                    if call_form_error(candidate, schemas, &turn.names).is_some()
+                    if file_handle_errors.contains_key(&candidate.id)
+                        || call_form_error(candidate, schemas, &turn.names).is_some()
                         || engine.rejection_at(&self.workspace, candidate).is_some()
                         || prerequisites
                             .rejection(&self.workspace, self.edit_mode(), &self.ext, candidate)

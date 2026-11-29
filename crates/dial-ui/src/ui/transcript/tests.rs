@@ -2699,6 +2699,7 @@ fn replayed_harness_messages_are_never_shown_as_the_users_words() {
         serde_json::json!({"role":"user","content":"<dial-notice kind=\"tool_call_cycle\">\nStop cycling.\n</dial-notice>"}),
         serde_json::json!({"role":"user","dial_transient":true,"content":"carried notes"}),
         serde_json::json!({"role":"user","content":"Recovery direction from the user: Try the lexer\nResume the existing task."}),
+        serde_json::json!({"role":"user","dial_structured_text":true,"content":"Your tool call was unreadable: a quoted error"}),
     ] {
         replay.push(&mut t, &message);
     }
@@ -2710,7 +2711,14 @@ fn replayed_harness_messages_are_never_shown_as_the_users_words() {
             _ => None,
         })
         .collect();
-    assert_eq!(typed, ["fix the parser", "Try the lexer"]);
+    assert_eq!(
+        typed,
+        [
+            "fix the parser",
+            "Try the lexer",
+            "Your tool call was unreadable: a quoted error"
+        ]
+    );
     let text = text_of(&t.all_rows(100, &env.ctx()));
     assert!(
         text.contains("Call a tool next.") && text.contains("Stop cycling."),

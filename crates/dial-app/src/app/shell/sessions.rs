@@ -23,20 +23,6 @@ const PICKER_SESSION_LIMIT: usize = 200;
 /// A preview being loaded off the UI thread: the session id and the channel its lines arrive on.
 type PendingPreview = (String, mpsc::Receiver<Vec<(String, String)>>);
 
-/// Opens a journal to resume it. When another live process holds the writer, the session resumes
-/// as a fork of it; the source id is returned so the caller can say so.
-pub(crate) fn open_resumed(
-    layout: &Layout,
-    path: &std::path::Path,
-) -> Result<(Session, Option<String>)> {
-    Ok(match Session::open_or_fork(layout, path)? {
-        crate::storage::session::Resumed::Owned(session) => (session, None),
-        crate::storage::session::Resumed::Forked { source_id, session } => {
-            (session, Some(source_id))
-        }
-    })
-}
-
 impl Shell {
     /// Preserve the current editor immediately before the authoritative session swap.
     pub(in crate::app) fn swap_agent_session(
@@ -92,11 +78,7 @@ impl Shell {
                     return Ok(None);
                 }
                 [only] => {
-                    let (session, forked) = open_resumed(&layout, &only.path)?;
-                    if let Some(source) = forked {
-                        self.note("Session", format!("resumed as a fork of {source}"));
-                    }
-                    return Ok(Some(session));
+                    return Ok(Some(Session::open_exact(&layout, &only.path)?));
                 }
                 // No match, or an ambiguous prefix: the picker opens with the prefix as its search.
                 _ => {}
@@ -178,13 +160,8 @@ impl Shell {
                         ));
                         continue;
                     }
-                    match open_resumed(&layout, &path) {
-                        Ok((session, forked)) => {
-                            if let Some(source) = forked {
-                                self.note("Session", format!("resumed as a fork of {source}"));
-                            }
-                            return Ok(Some(session));
-                        }
+                    match Session::open_exact(&layout, &path) {
+                        Ok(session) => return Ok(Some(session)),
                         // The picker stays open so another session can be chosen.
                         Err(error) => picker.set_notice(format!("{error:#}")),
                     }

@@ -24,7 +24,8 @@ impl Agent<'_> {
             && engine.pending_refusal().is_none()
         {
             for call in reply.tool_calls.iter().skip(1) {
-                if call_form_error(call, schemas, &turn.names).is_none()
+                if !round.file_handle_errors.contains_key(&call.id)
+                    && call_form_error(call, schemas, &turn.names).is_none()
                     && engine.rejection_at(&self.workspace, call).is_none()
                 {
                     self.warm_speculative_read(call);
@@ -58,6 +59,7 @@ impl Agent<'_> {
                 .take(32)
                 .filter_map(|call| {
                     if !matches!(call.name.as_str(), "edit" | "write" | "ast_edit")
+                        || round.file_handle_errors.contains_key(&call.id)
                         || call_form_error(call, schemas, &turn.names).is_some()
                         || engine.rejection_at(&self.workspace, call).is_some()
                         || crate::agent::safety::hooks::wanted_for_tool(

@@ -32,6 +32,13 @@ fn expansion_is_exact_and_preserves_selectors_without_interpolation() {
     assert_eq!(ws.expand_file_handle("@f1#6687").unwrap(), "src.rs");
     assert_eq!(ws.expand_file_handle("@f1#3FA9:1-9").unwrap(), "src.rs:1-9");
     assert_eq!(ws.expand_file_handle("@f1#zz").unwrap(), "@f1#zz");
+    // A copied discovery label `@f1(src.rs)` expands only when it matches `@f1`'s registered path.
+    assert_eq!(ws.expand_file_handle("@f1(src.rs)").unwrap(), "src.rs");
+    assert_eq!(
+        ws.expand_file_handle("@f1(src.rs):1-9").unwrap(),
+        "src.rs:1-9"
+    );
+    assert_eq!(ws.expand_file_handle("@f1(src.rs)#3FA9").unwrap(), "src.rs");
     for literal in [
         "./@f1",
         "@f1/x",

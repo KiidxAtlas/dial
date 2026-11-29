@@ -37,6 +37,9 @@ struct Round {
     /// Offered calls refused for arguments another catalog tool declares, by call id: the
     /// rejected keys and the tools loaded for the next round that accept them.
     argument_routes: std::collections::HashMap<String, (Vec<String>, Vec<String>)>,
+    /// File-handle expansion failures recorded at admission, by call id, so dispatch reports
+    /// the real handle error instead of masking it as malformed JSON arguments.
+    file_handle_errors: std::collections::HashMap<String, String>,
     repeat_streak: Option<crate::agent::safety::guard::RepeatedToolCall>,
     streamed: Option<crate::agent::run::streaming_dispatch::StreamingDispatch>,
     outcome: ToolOutcome,
@@ -101,6 +104,8 @@ pub(in crate::agent) struct TurnState<'a> {
     turn_cost_warn: cost_warn::Crossing,
     /// The model was told once that most of the time or cost budget is used.
     wrap_up_noted: bool,
+    /// The model was told once before compaction that most of the active context budget is used.
+    context_pressure_noted: bool,
     /// `--max-time` marks already announced to the model (see `begin::time_left_notice`).
     time_marks: u8,
     /// The current step is the round's last: it must answer, not start tools.
@@ -187,6 +192,7 @@ impl TurnState<'_> {
         self.compaction_failed = false;
         self.compaction_retry_floor = None;
         self.compacted_without_reply = true;
+        self.context_pressure_noted = false;
     }
 
     /// Blocking compaction could not make room for a request of `request_context` tokens; it is
@@ -439,6 +445,7 @@ impl Agent<'_> {
             unpriced_cap_noted: false,
             turn_cost_warn: cost_warn::Crossing::new(true),
             wrap_up_noted: false,
+            context_pressure_noted: false,
             time_marks: 0,
             final_step: false,
             max_tokens,

@@ -208,6 +208,15 @@ fn reasoning_effort_wire_reaches_gemini_thinking_level_and_none_keeps_zero_budge
     let thinking = &body["generationConfig"]["thinkingConfig"];
     assert_eq!(thinking["thinkingBudget"], 0);
     assert!(thinking.get("thinkingLevel").is_none());
+    profile.reasoning_effort = None;
+    for api in [ReasoningApi::GeminiLevel, ReasoningApi::GeminiBudget] {
+        profile.capabilities.reasoning = api;
+        let body = request(&endpoint, &chat, Some(&profile), "main").unwrap();
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"],
+            json!({"includeThoughts": true})
+        );
+    }
 }
 
 #[test]

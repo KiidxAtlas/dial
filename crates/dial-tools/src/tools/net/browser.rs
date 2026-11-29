@@ -282,10 +282,182 @@ impl Tool for BrowserTool {
                 let captures = capture::native_receipt(args, &v).into_iter().collect();
                 ToolOutput::structured(v).with_captures(captures)
             }
-            Err(e) => ToolOutput::err(e),
+            Err(e) => ToolOutput::err(crate::tools::surface::action_contract::append_contract(
+                "browser",
+                &self.schema(),
+                args,
+                BROWSER_CONTRACTS,
+                e,
+            )),
         }
     }
 }
+
+const BROWSER_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] = &[
+    crate::tools::surface::action_contract::ActionContract {
+        action: "open",
+        required: &["url"],
+        optional: &["viewport", "user_agent", "ignore_https_errors", "timeout"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "navigate",
+        required: &["url"],
+        optional: &["tab", "frame", "timeout", "observe"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "click",
+        required: &["selector"],
+        optional: &["tab", "frame", "button", "timeout", "observe"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "fill",
+        required: &["selector", "text"],
+        optional: &["tab", "frame", "timeout", "observe"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "type",
+        required: &["selector", "text"],
+        optional: &["tab", "frame", "timeout", "observe"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "press",
+        required: &["key"],
+        optional: &["selector", "tab", "frame", "timeout", "observe"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "select",
+        required: &["selector"],
+        optional: &["values", "text", "tab", "frame", "timeout"],
+        note: "pass values or text",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "wait",
+        required: &[],
+        optional: &[
+            "selector", "state", "text", "url", "response", "duration", "tab", "frame", "timeout",
+        ],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "screenshot",
+        required: &[],
+        optional: &[
+            "selector",
+            "full_page",
+            "format",
+            "quality",
+            "annotate",
+            "if_changed",
+            "tab",
+            "frame",
+        ],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "evaluate",
+        required: &["expression"],
+        optional: &["tab", "frame", "timeout"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "run",
+        required: &[],
+        optional: &["code", "fn", "args", "tab", "frame", "timeout"],
+        note: "pass code or fn",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "call",
+        required: &["chain"],
+        optional: &["tab", "frame", "timeout"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "snapshot",
+        required: &[],
+        optional: &["max_nodes", "tab", "frame"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "upload",
+        required: &["selector", "files"],
+        optional: &["tab", "frame", "timeout"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "download",
+        required: &["selector", "path"],
+        optional: &["tab", "frame", "timeout"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "drag",
+        required: &["selector", "target"],
+        optional: &["tab", "frame", "timeout"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "click_at",
+        required: &["x", "y"],
+        optional: &["button", "tab", "observe"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "scroll",
+        required: &[],
+        optional: &["dx", "dy", "selector", "tab", "frame"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "attr",
+        required: &["selector", "name"],
+        optional: &["tab", "frame"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "storage",
+        required: &["area", "operation"],
+        optional: &["name", "value", "tab"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "set_cookies",
+        required: &["cookies"],
+        optional: &["tab"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "route",
+        required: &["pattern"],
+        optional: &[
+            "route_action",
+            "status",
+            "headers",
+            "content_type",
+            "body",
+            "resource_type",
+            "tab",
+        ],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "locate",
+        required: &["description"],
+        optional: &["tab"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "dialog",
+        required: &["dialog_mode"],
+        optional: &["text", "once", "tab"],
+        note: "",
+    },
+];
 impl BrowserTool {
     fn run(&self, ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         let mut notes = Vec::new();

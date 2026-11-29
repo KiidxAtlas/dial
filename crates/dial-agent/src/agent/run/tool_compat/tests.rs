@@ -114,6 +114,58 @@ fn bash_async_alias_maps_onto_background() {
 }
 
 #[test]
+fn compat_wraps_singletons_converts_read_end_line_and_coerces_case_insensitive_bools() {
+    let read_schema = json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "paths": {"type": "array", "items": {"type": "string"}},
+            "offset": {"type": "integer", "minimum": 1},
+            "limit": {"type": "integer", "minimum": 1}
+        },
+        "additionalProperties": false
+    });
+    let mut read_range = json!({"path": "a.rs", "start_line": 10, "end_line": 25});
+    normalize("read", &read_schema, &mut read_range);
+    assert_eq!(
+        read_range,
+        json!({"path": "a.rs", "offset": 10, "limit": 16})
+    );
+
+    let mut read_singleton = json!({"paths": "a.rs"});
+    normalize("read", &read_schema, &mut read_singleton);
+    assert_eq!(read_singleton, json!({"paths": ["a.rs"]}));
+
+    let grep_schema = json!({
+        "type": "object",
+        "properties": {
+            "pattern": {"type": "string"},
+            "path": {"type": "string"},
+            "ignore_case": {"type": "boolean"},
+            "literal": {"type": "boolean"}
+        },
+        "additionalProperties": false
+    });
+    let mut grep_args = json!({
+        "pattern": "foo",
+        "dir": "src",
+        "case_insensitive": "True",
+        "fixed_strings": "FALSE"
+    });
+    normalize("grep", &grep_schema, &mut grep_args);
+    assert_eq!(
+        grep_args,
+        json!({"pattern": "foo", "path": "src", "ignore_case": true, "literal": false})
+    );
+
+    let catalog = vec!["read".into(), "edit".into(), "glob".into(), "bash".into()];
+    assert_eq!(canonical_name("view_file", &catalog), "read");
+    assert_eq!(canonical_name("str_replace", &catalog), "edit");
+    assert_eq!(canonical_name("list_files", &catalog), "glob");
+    assert_eq!(canonical_name("execute_command", &catalog), "bash");
+}
+
+#[test]
 fn extension_scalars_are_recursive_but_strings_are_not_array_guesses() {
     let schema = json!({"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"investigation":{"type":"boolean"}}}},"evidence":{"type":"array","items":{"type":"string"}}}});
     let mut args = json!({"tasks":[{"investigation":"true"}],"evidence":"a:1"});

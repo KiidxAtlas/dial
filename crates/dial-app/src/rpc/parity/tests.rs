@@ -32,6 +32,8 @@ fn surfaces_serialize_with_their_method_or_reason() {
         json!({"surface":"method","method":"set_approval"})
     );
     assert_eq!(parity("theme").unwrap().json()["surface"], "client");
+    assert_eq!(parity("wt"), Some(Parity::Method("list_worktrees")));
+    assert_eq!(parity("changes"), Some(Parity::Method("list_changes")));
     assert_eq!(parity("commit").unwrap().json()["surface"], "terminal");
     assert!(parity("not-a-command").is_none());
 }
@@ -42,15 +44,11 @@ fn surfaces_serialize_with_their_method_or_reason() {
 const TERMINAL_BASELINE: &[&str] = &[
     "anonymize",
     "autoresearch",
-    "changelog",
-    "changes",
     "cleanse",
     "commit",
     "compute",
     "contract",
     "debug",
-    "dump",
-    "experience",
     "fresh",
     "gc",
     "git",
@@ -79,11 +77,8 @@ const TERMINAL_BASELINE: &[&str] = &[
     "steering",
     "tan",
     "todo",
-    "trace",
-    "understanding",
     "update",
     "weights",
-    "wt",
 ];
 
 #[test]

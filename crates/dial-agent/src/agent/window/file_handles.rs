@@ -8,11 +8,22 @@ pub(in crate::agent) const GUIDANCE: &str = "File references: use issued @fN han
 /// text, shell scripts and search patterns must never be rewritten.
 fn path_fields(name: &str) -> &'static [&'static str] {
     match name {
-        "read" | "write" | "grep" | "glob" | "find" | "ast_search" | "ast_edit" => &["path"],
+        "read" | "write" | "grep" | "glob" | "ast_search" | "ast_edit" | "lsp" | "data"
+        | "document" | "evidence" | "inspect" | "dap" => &["path"],
+        "find" => &["path", "lsp_path"],
         "edit" => &["path"],
         "bash" | "bg" => &["cwd"],
-        "lsp" => &["path"],
-        "git" => &["path"],
+        "git" => &["path", "cwd"],
+        _ => &[],
+    }
+}
+
+fn path_array_fields(name: &str) -> &'static [&'static str] {
+    match name {
+        "read" | "git" => &["paths"],
+        "edit" | "write" => &["verify"],
+        "verify" => &["targets"],
+        "bash" => &["check_paths"],
         _ => &[],
     }
 }
@@ -41,8 +52,8 @@ fn map_paths(
 ) -> Result<(), String> {
     for key in path_fields(name) {
         if let Some(Value::String(path)) = args.get_mut(*key) {
-            // grep/glob/find accept several roots in one string.
-            *path = if matches!(name, "grep" | "glob" | "find") {
+            // grep/glob/find accept several roots in one `path` string.
+            *path = if *key == "path" && matches!(name, "grep" | "glob" | "find") {
                 path.split(';')
                     .map(&mut *map)
                     .collect::<Result<Vec<_>, _>>()?
@@ -58,14 +69,12 @@ fn map_paths(
     {
         *path = map(path)?;
     }
-    let array = match name {
-        "read" | "git" => "paths",
-        _ => "",
-    };
-    if let Some(paths) = args.get_mut(array).and_then(Value::as_array_mut) {
-        for value in paths {
-            if let Some(path) = value.as_str() {
-                *value = json!(map(path)?);
+    for array in path_array_fields(name) {
+        if let Some(paths) = args.get_mut(*array).and_then(Value::as_array_mut) {
+            for value in paths {
+                if let Some(path) = value.as_str() {
+                    *value = json!(map(path)?);
+                }
             }
         }
     }
@@ -93,18 +102,43 @@ fn map_paths(
             let trimmed = body.trim();
             let leading = &body[..body.len() - body.trim_start().len()];
             let trailing = &body[body.trim_end().len()..];
-            if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
-                && let Some((path, tag)) = inner.rsplit_once('#')
-            {
-                result.push_str(leading);
-                result.push_str(&format!(
-                    "[{}#{tag}]",
-                    displayed_path(map(&decoded_path(path)?)?)
-                ));
-                result.push_str(trailing);
+            if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                if let Some((path, tag)) = inner.rsplit_once('#') {
+                    result.push_str(leading);
+                    result.push_str(&format!(
+                        "[{}#{tag}]",
+                        displayed_path(map(&decoded_path(path)?)?)
+                    ));
+                    result.push_str(trailing);
+                } else if inner.trim_start().starts_with("@f")
+                    || inner.trim_start().starts_with("\"@f")
+                {
+                    result.push_str(leading);
+                    result.push_str(&format!(
+                        "[{}]",
+                        displayed_path(map(&decoded_path(inner)?)?)
+                    ));
+                    result.push_str(trailing);
+                } else {
+                    result.push_str(body);
+                }
             } else if let Some(path) = trimmed.strip_prefix("MV ") {
                 result.push_str(leading);
                 result.push_str("MV ");
+                result.push_str(&displayed_path(map(&decoded_path(path)?)?));
+                result.push_str(trailing);
+            } else if let Some((prefix, path)) = [
+                "*** Edit File: ",
+                "*** Update File: ",
+                "*** Add File: ",
+                "*** Delete File: ",
+                "*** Move to: ",
+            ]
+            .into_iter()
+            .find_map(|prefix| trimmed.strip_prefix(prefix).map(|p| (prefix, p)))
+            {
+                result.push_str(leading);
+                result.push_str(prefix);
                 result.push_str(&displayed_path(map(&decoded_path(path)?)?));
                 result.push_str(trailing);
             } else {

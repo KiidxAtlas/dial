@@ -6,7 +6,6 @@ use crate::overlay::overlay;
 use anyhow::{Result, bail};
 use dial::config::paths::Layout;
 use dial::config::types::Config;
-use dial::repl::OutputFormat;
 use dial::setup;
 use std::io::IsTerminal;
 
@@ -277,10 +276,7 @@ pub(crate) fn real_main(mut cli: Cli) -> Result<()> {
     let mode = dial::cli::mode_flags::resolve(
         &cli.mode_args,
         dial::cli::mode_flags::LaunchContext {
-            interactive: std::io::stdin().is_terminal()
-                && std::io::stdout().is_terminal()
-                && !cli.print
-                && cli.output_format == OutputFormat::Text,
+            interactive: cli.interactive_chat(),
             resumes_session: cli.continue_session || cli.restore || cli.resume.is_some(),
             has_positional_prompt: !cli.prompt.is_empty(),
             has_piped_input: !std::io::stdin().is_terminal(),

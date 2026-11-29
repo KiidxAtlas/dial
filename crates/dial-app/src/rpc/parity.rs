@@ -104,12 +104,18 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "computer" => Method("computer_status"),
         "tree" => Method("session_tree"),
         "doctor" => Method("doctor"),
+        "changelog" => Method("changelog"),
         "setup" => Terminal("interactive repair and setup flows; use `dial doctor`"),
         "update" => Terminal("installs a new binary; use `dial update`"),
         "providers" => Terminal("provider setup wizard; use set_setting, login and remove_api_key"),
-        "commit" | "git" | "wt" | "changes" => Terminal(GIT),
-        "learn" | "improve" | "weights" | "steering" | "experience" | "autoresearch"
-        | "ratchet" | "outcome" | "laya" => Terminal(LEARNING),
+        "commit" | "git" => Terminal(GIT),
+        // Listing is native; worktree mutations still use the terminal workflow.
+        "wt" => Method("list_worktrees"),
+        "changes" => Method("list_changes"),
+        "understanding" => Method("project_understanding"),
+        "experience" => Method("project_experience"),
+        "learn" | "improve" | "weights" | "steering" | "autoresearch" | "ratchet" | "outcome"
+        | "laya" => Terminal(LEARNING),
         "peers" => Method("list_peers"),
         // `/ssh add|remove` and hook edits are `set_setting`/`reset_setting` writes.
         "hooks" => Method("list_hooks"),
@@ -117,10 +123,11 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "relay" => Terminal(COLLAB),
         "accounts" => Method("auth_accounts"),
         "share" => Method("share_session"),
-        "compute" | "review" | "seance" | "profile" | "todo" | "understanding" | "dump"
-        | "trace" | "security" | "graphify" | "image" | "modelpreset" | "changelog" | "loop"
-        | "fresh" | "shake" | "tan" | "debug" | "rule" | "plan-review" | "contract" | "cleanse"
-        | "gc" | "anonymize" | "images" | "marketplace" | "inbox" => Terminal(PANEL),
+        "dump" | "trace" => Method("session_diagnostic"),
+        "compute" | "review" | "seance" | "profile" | "todo" | "security" | "graphify"
+        | "image" | "modelpreset" | "loop" | "fresh" | "shake" | "tan" | "debug" | "rule"
+        | "plan-review" | "contract" | "cleanse" | "gc" | "anonymize" | "images"
+        | "marketplace" | "inbox" => Terminal(PANEL),
         _ => return None,
     })
 }

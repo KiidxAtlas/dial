@@ -356,13 +356,15 @@ impl Actor {
                         sides.bind(&agent, None)?;
                     }
                     if fresh {
-                        worker_out.emit(ready_frame(
+                        let mut ready = ready_frame(
                             agent.session().id(),
                             &config.model,
                             json!(agent.tool_names()),
                             image_input,
                             acp,
-                        ));
+                        );
+                        ready["media_input"] = media_input_json(agent.accepts_media_input());
+                        worker_out.emit(ready);
                         worker_out.attribute(agent.session().id(), Value::Null);
                         if let Some(reason) = unavailable {
                             worker_out.emit(json!({"event":"notice", "message":reason}));
@@ -386,6 +388,7 @@ impl Actor {
                         result["tools"] = json!(agent.tool_names());
                         result["model"] = json!(agent.effective_config().model);
                         result["image_input"] = json!(agent.accepts_image_input());
+                        result["media_input"] = media_input_json(agent.accepts_media_input());
                         result["state"] = workflows::modes(&agent);
                         *in_flight = None;
                         active.store(false, Ordering::SeqCst);
@@ -1118,7 +1121,7 @@ impl ActorRuntime<'_> {
                     .envelope
                     .live
                     .snapshot(Some(self.agent.session().id()), output.envelope.seq);
-                snapshot["messages"] = Value::Array(self.agent.session().archived_messages());
+                snapshot["messages"] = Value::Array(self.agent.session().client_messages());
                 snapshot["busy"] = json!(false);
                 snapshot["todo"] = json!(self.agent.todo().snapshot());
                 self.recovery_reply = Some(self.worker_out.reserve_reply(&output)?);
@@ -1196,7 +1199,7 @@ impl ActorRuntime<'_> {
                 )
             }
             "send" | "live_listen" => self.send(request, params),
-            "retry" => self.retry(),
+            "retry" => self.retry(params),
             "state" => Ok(state_projection(&self.agent)),
             "plan" => {
                 self.agent.set_plan_mode(
@@ -1341,6 +1344,7 @@ impl ActorRuntime<'_> {
                 Ok(json!({"warmed": warmed, "resident": self.agent.local_model_resident()}))
             }
             "export" => self.export(params),
+            "session_diagnostic" if !self.acp => super::sessions::diagnostic(self.layout, params),
             "set_host_tools" => self.set_host_tools(params),
             "set_host_uri_schemes" => self.set_host_uri_schemes(params),
             "new_session" => self.new_session(),
@@ -1392,7 +1396,7 @@ impl ActorRuntime<'_> {
             "fork_session" => self.fork_session(params),
             "close_session" if self.acp => self.close_session(params),
             "list_sessions" if self.acp => self.list_sessions(params),
-            "messages" => Ok(json!({"messages":self.agent.session().archived_messages()})),
+            "messages" => Ok(json!({"messages":self.agent.session().client_messages()})),
             "rename" => {
                 self.agent.session_mut().rename(
                     params["title"]
@@ -1542,18 +1546,28 @@ impl ActorRuntime<'_> {
         Ok(result)
     }
 
-    /// `retry`: guest admission has already run before this point. Rewind and replay the
-    /// recorded text, whose frontend command expansion happened on the original send.
-    fn retry(&mut self) -> Result<Value> {
-        let text = crate::app::failed_prompt(&self.agent.session().messages())
+    /// Guest admission runs before retry. Preserve partial work, or replay the originally
+    /// expanded text when the failed turn only recorded its prompt.
+    fn retry(&mut self, params: &Value) -> Result<Value> {
+        let client_context = super::client_context::parse(params)
+            .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+        let identity_context = super::identity_context::parse(params)
+            .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+        let prompt = crate::app::failed_prompt(self.agent.session())
             .map_err(|reason| coded(ErrorCode::InvalidParams, reason))?;
-        self.agent.cancel_background_compaction();
-        crate::rewind::rewind(self.config, &self.flag, &mut self.agent, 1)
-            .map_err(|error| coded(ErrorCode::InvalidParams, format!("rewind: {error:#}")))?;
+        if matches!(prompt, crate::app::RetryPrompt::Replay(_)) {
+            crate::rewind::rewind_for_retry(&mut self.agent)
+                .map_err(|error| coded(ErrorCode::InvalidParams, format!("rewind: {error:#}")))?;
+        }
+        let text = prompt.into_text();
         // As before, retry is text-only: request-supplied images are not newly attached.
-        self.turn_prompt(&Value::Null, text, None, None)
+        self.agent.set_client_context(client_context);
+        self.agent.set_identity_context(identity_context);
+        let result = self.turn_prompt(&Value::Null, text, None, None);
+        self.agent.set_identity_context(None);
+        self.agent.set_client_context(None);
+        result
     }
-
     fn send(&mut self, request: &Value, params: &Value) -> Result<Value> {
         if !self.acp
             && let Some(result) =
@@ -1563,6 +1577,10 @@ impl ActorRuntime<'_> {
         }
         let mut attached = None;
         let mut type_context = None;
+        let mut client_context = super::client_context::parse(params)
+            .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+        let identity_context = super::identity_context::parse(params)
+            .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
         let (spoken, transcript) = if request["method"] == "live_listen" {
             let session = live_state(&self.worker_live)
                 .session
@@ -1573,6 +1591,10 @@ impl ActorRuntime<'_> {
                 let rms = (f64::from(level.rms) * 1000.0).round() / 1000.0;
                 out.emit(json!({"event":"live_level","level":rms,"speech":level.speech}));
             })?;
+            // Spoken live_listen turns are always voice mode, even if a client omitted client_context.
+            client_context
+                .get_or_insert_with(dial_agent::agent::ClientContext::default)
+                .voice_mode = true;
             // Shown before the turn runs, so the user sees what was heard while Dial works.
             self.worker_out
                 .emit(json!({"event":"live_transcript","text":heard}));
@@ -1595,8 +1617,12 @@ impl ActorRuntime<'_> {
         };
         // The Type applies to this turn only; it never outlives the request.
         self.agent.set_type_context(type_context);
+        self.agent.set_client_context(client_context);
+        self.agent.set_identity_context(identity_context);
         let result = self.turn_prompt(params, spoken, transcript, attached);
+        self.agent.set_identity_context(None);
         self.agent.set_type_context(None);
+        self.agent.set_client_context(None);
         result
     }
 
@@ -1683,6 +1709,22 @@ impl ActorRuntime<'_> {
         };
         let images: Vec<std::path::PathBuf> =
             strings("images")?.into_iter().map(Into::into).collect();
+        // Project-relative audio/video for native input; refused for a route that cannot take it.
+        let media: Vec<std::path::PathBuf> =
+            strings("media")?.into_iter().map(Into::into).collect();
+        let accepts = self.agent.accepts_media_input();
+        for path in &media {
+            let kind = crate::llm::media::media_type(path).map(|(kind, _)| kind);
+            if !kind.is_some_and(|kind| accepts.accepts(kind)) {
+                return Err(coded(
+                    ErrorCode::InvalidParams,
+                    format!(
+                        "the active model does not accept {} input",
+                        kind.map_or("this media", |kind| kind.as_str())
+                    ),
+                ));
+            }
+        }
         let inline = strings("inline_images")?
             .iter()
             .map(|data| {
@@ -1694,10 +1736,10 @@ impl ActorRuntime<'_> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        if images.is_empty() && inline.is_empty() {
+        if images.is_empty() && inline.is_empty() && media.is_empty() {
             return Ok(None);
         }
-        if !self.agent.accepts_image_input() {
+        if (!images.is_empty() || !inline.is_empty()) && !self.agent.accepts_image_input() {
             return Err(coded(
                 ErrorCode::InvalidParams,
                 "the active model does not accept image input",
@@ -1709,6 +1751,7 @@ impl ActorRuntime<'_> {
             text,
             &images,
             &inline,
+            &media,
             &self.flag,
         )
         .map(Some)
@@ -1899,7 +1942,6 @@ impl ActorRuntime<'_> {
                 )
                 .map_err(|error| coded(ErrorCode::Refused, error))?;
         }
-        let mut forked_from: Option<String> = None;
         if self.acp {
             if !self.current || self.agent.session().id() != wanted {
                 let workspace = self
@@ -1944,7 +1986,7 @@ impl ActorRuntime<'_> {
             }
             self.publish_activation();
             if params["_replay"] == true {
-                for message in self.agent.session().archived_messages() {
+                for message in self.agent.session().client_messages() {
                     if self.flag.load(Ordering::SeqCst)
                         || self.worker_out.failed.load(Ordering::SeqCst)
                     {
@@ -1955,34 +1997,24 @@ impl ActorRuntime<'_> {
                 }
             }
             Ok(
-                json!({"session_id":self.agent.session().id(),"plan_mode":self.agent.plan_mode(),"forked_from":forked_from}),
+                json!({"session_id":self.agent.session().id(),"plan_mode":self.agent.plan_mode(),"forked_from":null}),
             )
         } else {
-            let matching = Session::find_prefix(self.layout, wanted)?;
-            match matching.len() {
-                0 => {
-                    return Err(coded(
-                        ErrorCode::NotFound,
-                        "session id not found in launched project",
-                    ));
-                }
-                1 => {}
-                _ => {
-                    return Err(coded(
-                        ErrorCode::InvalidParams,
-                        "session id prefix is ambiguous",
-                    ));
-                }
-            }
-            if self.agent.session().id() != matching[0].id {
-                let (session, source) = match Session::open_or_fork(self.layout, &matching[0].path)?
-                {
-                    crate::storage::session::Resumed::Owned(session) => (session, None),
-                    crate::storage::session::Resumed::Forked { source_id, session } => {
-                        (session, Some(source_id))
-                    }
-                };
-                forked_from = source;
+            let target = super::sessions::unique_prefix(self.layout, wanted)?;
+            if self.agent.session().id() != target.id {
+                let session = Session::open_exact(self.layout, &target.path).map_err(|error| {
+                    let busy = error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
+                    coded(
+                        if busy {
+                            ErrorCode::Busy
+                        } else {
+                            ErrorCode::Refused
+                        },
+                        error,
+                    )
+                })?;
                 let workspace = self.agent.prepare_session_workspace(&session)?;
                 stop_owned_tasks(&mut self.agent, &mut self.ui);
                 drop_host_tools(&mut self.agent, &self.worker_host, &self.worker_uris);
@@ -1990,7 +2022,7 @@ impl ActorRuntime<'_> {
                 self.agent.set_plan_mode(false);
                 self.publish_activation();
             }
-            Ok(json!({"session_id":self.agent.session().id(),"forked_from":forked_from}))
+            Ok(json!({"session_id":self.agent.session().id(),"forked_from":null}))
         }
     }
 
@@ -2145,3 +2177,8 @@ mod tests;
 
 #[cfg(test)]
 mod research_tests;
+
+/// `ready.media_input` / send results: native audio and video the active route accepts.
+fn media_input_json(input: crate::llm::media::MediaInput) -> Value {
+    json!({"audio":input.audio,"video":input.video})
+}

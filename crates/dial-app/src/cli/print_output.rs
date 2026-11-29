@@ -31,16 +31,19 @@ pub fn structured_answer(text: &str, schema: &Value) -> Result<Value, String> {
 }
 
 /// Outcome of [`enforce`]. A valid answer carries its report (text replaced by the compact JSON)
-/// and the parsed value. A rejected answer carries the report with its text cleared, so the run
-/// reports no answer, plus the validation error.
+/// and the parsed value. A rejected turn carries its report and the reason no structured answer
+/// exists. Its text is cleared, except that a blocked or needs-input turn keeps its question or
+/// blocker there.
 pub enum Checked {
     Valid(TurnReport, Value),
     Rejected(TurnReport, String),
 }
 
 /// Validate `report`'s answer; on rejection ask for a corrected answer up to `retries` times.
-/// `correct` runs one more turn with the correction message. An interrupted turn stops the loop
-/// at once rather than spending the budget.
+/// A turn that ends without an answer (blocked, needs input, incomplete, failed or interrupted) is
+/// neither validated nor corrected, including when a correction turn ends that way. `correct` runs
+/// one more turn with the correction message. An interrupted turn stops the loop at once rather
+/// than spending the budget.
 pub fn enforce(
     mut report: TurnReport,
     schema: &Value,
@@ -49,6 +52,9 @@ pub fn enforce(
 ) -> Result<Checked> {
     let mut attempt = 0;
     loop {
+        if !is_answer(report.outcome) {
+            return Ok(without_answer(report));
+        }
         match structured_answer(&report.text, schema) {
             Ok(value) => {
                 report.text = value.to_string();
@@ -63,16 +69,37 @@ pub fn enforce(
             }
             Err(why) => {
                 report.text.clear();
-                if matches!(
-                    report.outcome,
-                    TurnOutcome::Completed | TurnOutcome::Answered
-                ) {
-                    report.outcome = TurnOutcome::Incomplete;
-                }
+                report.outcome = TurnOutcome::Incomplete;
                 return Ok(Checked::Rejected(report, why));
             }
         }
     }
+}
+
+/// Only a delivered answer may be validated: `Completed` and `Answered`.
+fn is_answer(outcome: TurnOutcome) -> bool {
+    matches!(outcome, TurnOutcome::Completed | TurnOutcome::Answered)
+}
+
+/// A turn with no answer is rejected without validation. A blocker or question is the turn's own
+/// text, so it is kept; any other unfinished text is not an answer and is cleared.
+fn without_answer(mut report: TurnReport) -> Checked {
+    let label = match report.outcome {
+        TurnOutcome::Blocked => "blocked",
+        TurnOutcome::NeedsInput => "waiting for input",
+        TurnOutcome::Incomplete => "incomplete",
+        TurnOutcome::Failed => "failed",
+        TurnOutcome::Interrupted => "interrupted",
+        TurnOutcome::Running | TurnOutcome::Completed | TurnOutcome::Answered => "unfinished",
+    };
+    if !matches!(
+        report.outcome,
+        TurnOutcome::Blocked | TurnOutcome::NeedsInput
+    ) {
+        report.text.clear();
+    }
+    let why = format!("the turn ended as {label}, so no structured answer was produced");
+    Checked::Rejected(report, why)
 }
 
 /// Write the final answer to `path` atomically (temporary file, then rename). An empty answer

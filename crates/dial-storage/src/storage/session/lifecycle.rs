@@ -131,8 +131,8 @@ impl Session {
         }
     }
 
-    /// Resume only the requested journal identity. Unlike interactive resume, contention or a
-    /// recorded move is refused without creating a sibling or mutating the stale source.
+    /// Resume only the requested journal identity. Contention or a recorded move is refused
+    /// without creating a sibling or mutating the stale source.
     pub fn open_exact(layout: &Layout, path: &Path) -> Result<Session> {
         ensure!(
             Self::moved_snapshot(layout, path)?.is_none(),
@@ -155,8 +155,8 @@ impl Session {
         Ok(None)
     }
 
-    /// Interactive resume. An owned journal opens for appending exactly as `open` does. Only when
-    /// another live writer holds the journal lock does the caller get a sibling fork of the active
+    /// Legacy open-with-copy policy. A free journal opens for appending exactly as `open` does. When
+    /// another live writer holds the journal lock the caller gets a sibling fork of the active
     /// branch: a new file whose header names this session as `forked_from`, carrying the branch's
     /// runtime streams. The owner's files are never repaired, rewritten, or truncated, and any
     /// integrity finding (malformed or oversized line, missing parent) is an error, never a fork.

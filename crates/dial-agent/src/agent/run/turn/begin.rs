@@ -45,6 +45,77 @@ impl Agent<'_> {
         }
         let step = turn.iteration;
         turn.iteration = turn.iteration.saturating_add(1);
+        self.image_input_supported = backend.accepts_image_input();
+        if step == 0 && !self.hermetic {
+            let today = crate::agent::window::workspace_state::current_date_value();
+            if today != self.session_date {
+                self.session_date = today.clone();
+                turn.notices.push_protocol(
+                    crate::agent::window::workspace_state::date_rollover_notice(&today),
+                );
+            }
+            if let Some(vcs) =
+                crate::agent::window::workspace_state::vcs_orientation(self.workspace.root())
+                && self.last_vcs_notice.as_deref() != Some(vcs.as_str())
+            {
+                self.last_vcs_notice = Some(vcs.clone());
+                turn.notices.push_protocol(vcs);
+            }
+            let running_jobs: Vec<(String, String, bool)> = self
+                .ext
+                .get("bg")
+                .and_then(|bg| bg.jobs_view(None))
+                .map(|view| {
+                    view.jobs
+                        .into_iter()
+                        .filter(|job| job.running)
+                        .map(|job| (job.name, job.command, job.terminal))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let has_watches = self.ext.has_monitors();
+            if let Some(jobs_note) = crate::agent::window::workspace_state::active_jobs_notice(
+                &running_jobs,
+                has_watches,
+            ) {
+                if self.last_jobs_notice.as_deref() != Some(jobs_note.as_str()) {
+                    self.last_jobs_notice = Some(jobs_note.clone());
+                    turn.notices.push_protocol(jobs_note);
+                }
+            } else {
+                self.last_jobs_notice = None;
+            }
+            let selection = self.auth_config.selection();
+            let deadline_secs = self
+                .modes
+                .launch
+                .deadline
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()).as_secs());
+            let thinking = turn
+                .turn_effort
+                .or_else(|| {
+                    self.auth_config
+                        .model_profile
+                        .as_deref()
+                        .and_then(|name| self.auth_config.model_profiles.get(name))
+                        .and_then(|profile| profile.reasoning_effort)
+                })
+                .map(|effort| format!("{effort:?}").to_lowercase())
+                .or_else(|| self.last_auto_thinking.clone());
+            let limits_note = crate::agent::window::workspace_state::runtime_limits_notice(
+                &selection.provider,
+                &selection.model,
+                self.budget_window(),
+                turn.max_tokens,
+                thinking.as_deref(),
+                turn.harness.max_steps,
+                deadline_secs,
+            );
+            if self.last_route_notice.as_deref() != Some(limits_note.as_str()) {
+                self.last_route_notice = Some(limits_note.clone());
+                turn.notices.push_protocol(limits_note);
+            }
+        }
         if turn.budget.stalled_without_reply() {
             self.record(
                 step,

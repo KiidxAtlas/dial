@@ -72,8 +72,8 @@ use std::sync::{Arc, Mutex, MutexGuard, atomic::AtomicBool};
 /// system prompt lists them under "Loadable tools" and `tool_load` (or `tool_search`) enables them
 /// for the next round; schemas and historical contracts are unchanged. Each is either an
 /// overlapping variant of a tool that stays offered (`ast_search` is the structural variant of
-/// `grep`/`find`; `git` overlaps `bash`) or a specialist most turns never call (language servers,
-/// MCP runtime status,
+/// `grep`/`find`; `git` overlaps `bash`, though hosted interactive routes auto-offer `git` inside
+/// Git/jj repositories) or a specialist most turns never call (language servers,
 /// archived-session search, independent-session coordination and side questions). `working_state`,
 /// the record that survives compaction, stays offered so a long task does not pay a discovery round
 /// to keep it. `codebase_memory`, `experience` and `edit_preview` are not in the default harness
@@ -502,6 +502,25 @@ impl Workspace {
         self
     }
 
+    /// Concise human-readable summary of the active shell sandbox and network posture.
+    pub fn sandbox_summary(&self) -> String {
+        if self.unsandboxed {
+            return "off (unsandboxed)".to_owned();
+        }
+        let (mode, allow_network) = match self.sandbox_policy() {
+            exec::sandbox::Policy::Strict { allow_network, .. } => ("strict", allow_network),
+            exec::sandbox::Policy::Dev { allow_network, .. } => ("dev", allow_network),
+        };
+        let network = if !allow_network {
+            "network blocked"
+        } else if self.network_rules.is_some() {
+            "network filtered"
+        } else {
+            "network allowed"
+        };
+        format!("{mode} ({network})")
+    }
+
     /// Whether sandboxed shell commands are refused `path` because it lies under a `deny_read`
     /// or protected-storage entry. The path itself is matched as well as its resolved form: running
     /// a symlinked interpreter reads the link even when its target is visible.
@@ -896,6 +915,14 @@ impl Workspace {
             .chain(self.read_only_roots.iter().map(PathBuf::as_path))
     }
 
+    /// Exclusions for automatic workspace scans, even when a sensitive native grant is active.
+    pub fn file_tracking_exclusions(&self) -> impl Iterator<Item = &Path> {
+        self.protected_paths
+            .iter()
+            .chain(&self.credential_paths)
+            .map(PathBuf::as_path)
+    }
+
     /// Exclude private trees from native tools, including when the shell sandbox is off.
     /// Missing tails are retained so protection also covers state created later.
     pub fn with_protected_paths(mut self, paths: &[PathBuf]) -> Self {
@@ -1288,6 +1315,34 @@ impl Workspace {
     /// Extra roots attached to this workspace, in the order they were added.
     pub fn additional_roots(&self) -> &[PathBuf] {
         &self.additional_roots
+    }
+
+    /// Extra read-only roots granted to native file tools, in the order they were added.
+    pub fn read_only_roots(&self) -> &[PathBuf] {
+        &self.read_only_roots
+    }
+
+    /// Attach one read-only directory at run time for native read/search tools only.
+    /// Returns `false` when already attached. Refuses filesystem roots and protected storage.
+    pub fn add_read_only_root(&mut self, dir: &Path) -> Result<bool> {
+        let canonical = self.directory_request(dir, false)?;
+        ensure!(
+            !self.is_protected(&canonical),
+            "read-only directory enters protected Dial storage"
+        );
+        if self.read_only_roots.contains(&canonical) {
+            return Ok(false);
+        }
+        self.read_only_roots.push(canonical);
+        Ok(true)
+    }
+
+    /// Detach a runtime read-only root. Returns `false` when it was not attached.
+    pub fn remove_read_only_root(&mut self, dir: &Path) -> bool {
+        let target = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let before = self.read_only_roots.len();
+        self.read_only_roots.retain(|root| *root != target);
+        self.read_only_roots.len() != before
     }
 
     /// Attach one directory at run time. Returns `false` when it is already a root and

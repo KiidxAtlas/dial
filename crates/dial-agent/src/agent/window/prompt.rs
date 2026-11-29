@@ -44,6 +44,9 @@ pub struct Inputs<'a> {
     pub worked_example: bool,
     /// Optional guidance for built-in prompts; replacements and custom templates opt out.
     pub reasoning_strategy: crate::config::types::ReasoningStrategy,
+    /// Unattended (`-p`) run: omits interactive-only sections (asking the user, live progress
+    /// updates, visual verification without UI tools, background-wait advice without `bg`/`task`).
+    pub unattended: bool,
 }
 
 /// The configured tool offer used for policy assembly. Loading tools does not rewrite it;
@@ -70,6 +73,7 @@ pub fn guidance(visual: bool) -> String {
             lean: false,
             one_call: false,
             concise: false,
+            unattended: false,
         },
         &every,
     )
@@ -82,6 +86,7 @@ struct Presentation {
     lean: bool,
     one_call: bool,
     concise: bool,
+    unattended: bool,
 }
 
 /// `has` decides which tool-specific sentences are included.
@@ -91,12 +96,29 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
         lean,
         one_call,
         concise,
+        unattended,
     } = presentation;
     let visual = if visual { VISUAL_VERIFICATION } else { "" };
     let lean = lean || one_call;
     // Compact prose applies to the lean profile and to efficiency-enabled hosted sessions alike.
     let compact = lean || concise;
-    let mut policy = String::from(TOOL_POLICY);
+    let header = if unattended {
+        HEADER_UNATTENDED
+    } else {
+        HEADER
+    };
+    let ask_ambiguity = if unattended { "" } else { ASK_AMBIGUITY_RULE };
+    let progress_updates = if unattended {
+        ""
+    } else {
+        PROGRESS_UPDATES_RULE
+    };
+    let waiting = if !unattended || has("bg") || has("task") {
+        LEAN_WAITING
+    } else {
+        ""
+    };
+    let mut policy = format!("{TOOL_POLICY_PREFIX}{ask_ambiguity}{TOOL_POLICY_SUFFIX}");
     if one_call {
         // The limit is stated only while the presentation imposes one; request-scoped limits
         // carry their own transient contract.
@@ -170,23 +192,34 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
         String::new()
     };
     format!(
-        "{HEADER}\n\n# Execution\n{FOCUSED_WORK}{policy}{rules}{LEAN_WAITING}{helper}{TESTING_DECISIONS}{visual}{DELIVERY}"
+        "{header}\n\n# Execution\n{FOCUSED_WORK}{policy}{rules}{waiting}{helper}{TESTING_DECISIONS}{visual}{DELIVERY_PREFIX}{progress_updates}{DELIVERY_SUFFIX}"
     )
 }
 
 /// Scope optional workflow prose to the configured catalog, not per-request tool
 /// loading, so the system prefix remains stable throughout a turn.
+#[cfg(test)]
 fn scoped_guidance(offer: &Offer<'_>, concise: bool, prefer_subagents: bool) -> String {
+    scoped_guidance_for(offer, concise, prefer_subagents, false)
+}
+
+fn scoped_guidance_for(
+    offer: &Offer<'_>,
+    concise: bool,
+    prefer_subagents: bool,
+    unattended: bool,
+) -> String {
     let has = |name: &str| offer.has(name);
     let lean = offer.lean || offer.one_call;
     // Compact prose must not change tool policy, capability scoping or visual rules.
-    let visual = !lean || has("browser") || has("computer");
+    let visual = (!lean && !unattended) || has("browser") || has("computer");
     let mut out = full_guidance(
         Presentation {
             visual,
             lean,
             one_call: offer.one_call,
             concise,
+            unattended,
         },
         &has,
     );
@@ -289,7 +322,12 @@ fn policy_prompt(
                     lean: i.lean,
                     one_call: i.one_call,
                 };
-                let mut guidance = scoped_guidance(&offer, i.concise_guidance, i.prefer_subagents);
+                let mut guidance = scoped_guidance_for(
+                    &offer,
+                    i.concise_guidance,
+                    i.prefer_subagents,
+                    i.unattended,
+                );
                 if i.worked_example
                     && let Some(example) = worked_example(&offer, i.edit_mode)
                 {

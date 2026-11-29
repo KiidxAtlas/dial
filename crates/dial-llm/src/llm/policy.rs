@@ -76,6 +76,9 @@ pub struct ResolvedModel {
     /// `None` when `max_output_tokens` is only the context-derived fallback.
     pub stated_max_output_tokens: Option<u32>,
     pub vision: Option<bool>,
+    /// Native audio/video input; `None` is unknown, which never sends media natively.
+    pub audio: Option<bool>,
+    pub video: Option<bool>,
     pub tools: Option<bool>,
 }
 impl ResolvedModel {
@@ -109,6 +112,12 @@ impl ResolvedModel {
                 .and_then(|profile| profile.capabilities.vision)
                 .or(metadata.vision)
                 .or_else(|| exact.as_ref().map(|model| model.vision)),
+            audio: metadata
+                .audio
+                .or_else(|| exact.as_ref().map(|model| model.audio)),
+            video: metadata
+                .video
+                .or_else(|| exact.as_ref().map(|model| model.video)),
             tools: profile
                 .and_then(|profile| profile.capabilities.tools)
                 .or(metadata.tools)

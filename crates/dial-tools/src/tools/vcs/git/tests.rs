@@ -1112,3 +1112,48 @@ fn extended_read_actions_and_diff_log_options_work() {
         assert!(!tool.needs_approval(&json!({"action": action})), "{action}");
     }
 }
+
+#[test]
+fn git_show_blob_singular_path_and_action_contract() {
+    let (dir, ws) = repo();
+    let sh = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out);
+    };
+    std::fs::write(dir.path().join("hello.txt"), "hello world\n").unwrap();
+    // Singular `path` works on `add` as well as `paths`.
+    let added = call(&ws, json!({"action": "add", "path": "hello.txt"}));
+    assert!(!added.is_error, "{}", added.text);
+    sh(&["commit", "-q", "-m", "add hello"]);
+
+    // `show` accepts `<ref>:<path>` for blob inspection.
+    let blob = call(&ws, json!({"action": "show", "rev": "HEAD:hello.txt"}));
+    assert!(!blob.is_error, "{}", blob.text);
+    assert!(blob.text.contains("hello world"), "{}", blob.text);
+
+    // Parent-dir escape in `<ref>:<path>` stays refused.
+    let escape = call(&ws, json!({"action": "show", "rev": "HEAD:../secret"}));
+    assert!(escape.is_error);
+
+    // Missing required argument through Tool::call appends per-action contract.
+    let config = crate::config::types::Config::default();
+    let ctx = ToolContext {
+        workspace: &ws,
+        config: &config,
+        mutation_authorizer: None,
+        confirm: None,
+    };
+    let missing = Git::default().call(&ctx, &json!({"action": "commit"}));
+    assert!(missing.is_error);
+    assert!(
+        missing
+            .text
+            .contains("Contract for git(action=\"commit\"): required: message"),
+        "{}",
+        missing.text
+    );
+}

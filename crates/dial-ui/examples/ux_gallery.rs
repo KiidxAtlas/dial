@@ -1218,6 +1218,7 @@ fn main() -> anyhow::Result<()> {
             path: format!("/{id}.jsonl").into(),
             started: updated.into(),
             updated: updated.into(),
+            journal_updated_at: updated.into(),
             title: title.into(),
             messages: requests * 2,
             user_messages: requests,

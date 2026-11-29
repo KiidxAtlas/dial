@@ -413,7 +413,23 @@ impl Tool for EvalTool {
             Err(EvalError::Invalid(error)) => ToolOutput::err(error)
                 .with_effects(crate::runtime::execution::Effects::None),
             Err(EvalError::Runtime(error)) => {
-                let output = code_output(Err(error));
+                let mut output = code_output(Err(error));
+                let is_default_js = args
+                    .get("language")
+                    .and_then(Value::as_str)
+                    .unwrap_or("js")
+                    == "js";
+                if is_default_js
+                    && output.text.contains("SyntaxError")
+                    && args
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .is_some_and(looks_like_python_code)
+                {
+                    output.text.push_str(
+                        "\nHint: this eval cell ran as JavaScript (default); pass `language: \"py\"` to run Python.",
+                    );
+                }
                 if uncertain {
                     output.with_effects(crate::tools::surface::outcome::Effects::Unknown)
                 } else {
@@ -549,6 +565,21 @@ fn python_unavailable_hint(error: String, ctx: &ToolContext) -> String {
     } else {
         error
     }
+}
+
+/// Heuristic: true when `code` has unmistakable Python-only top-level syntax so a JavaScript
+/// `SyntaxError` under the default `language: "js"` can suggest `language: "py"`.
+fn looks_like_python_code(code: &str) -> bool {
+    code.lines().any(|line| {
+        let trimmed = line.trim_start();
+        (trimmed.starts_with("def ") && trimmed.contains(':'))
+            || trimmed.starts_with("import ")
+            || (trimmed.starts_with("from ") && trimmed.contains(" import "))
+            || trimmed.starts_with("elif ")
+            || (trimmed.starts_with("class ") && trimmed.ends_with(':'))
+            || (trimmed.starts_with("for ") && trimmed.contains(" in ") && trimmed.ends_with(':'))
+            || trimmed.starts_with("print(")
+    })
 }
 
 #[cfg(test)]

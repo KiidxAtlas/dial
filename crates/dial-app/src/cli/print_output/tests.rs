@@ -153,3 +153,72 @@ fn last_message_is_written_only_when_there_is_an_answer() {
     assert!(write_last_message(&path, "final answer").unwrap());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "final answer\n");
 }
+
+#[test]
+fn a_turn_without_an_answer_is_never_validated_or_corrected() {
+    let schema = answer_schema();
+    // A blocker or question is kept as the text; other unfinished text is not an answer.
+    for (outcome, text, kept) in [
+        (TurnOutcome::Blocked, "Blocked: no key\n\nWhich key?", true),
+        (
+            TurnOutcome::NeedsInput,
+            "Needs input: which db?\n\nwhich db",
+            true,
+        ),
+        (TurnOutcome::Incomplete, "partial", false),
+        (TurnOutcome::Failed, "partial", false),
+        (TurnOutcome::Interrupted, "partial", false),
+    ] {
+        let report = TurnReport {
+            outcome,
+            ..turn(text)
+        };
+        let checked = enforce(report, &schema, 3, |_| {
+            panic!("a turn without an answer is not corrected")
+        })
+        .unwrap();
+        match checked {
+            Checked::Rejected(report, why) => {
+                assert_eq!(report.outcome, outcome);
+                assert_eq!(report.text, if kept { text } else { "" }, "{outcome:?}");
+                assert!(why.contains("no structured answer"), "{why}");
+            }
+            Checked::Valid(..) => panic!("{outcome:?} must not produce a structured value"),
+        }
+    }
+}
+
+#[test]
+fn a_correction_that_ends_blocked_or_needs_input_stops_with_its_question() {
+    let schema = answer_schema();
+    for (outcome, text) in [
+        (TurnOutcome::Blocked, "Blocked: no key\n\nWhich key?"),
+        (
+            TurnOutcome::NeedsInput,
+            "Needs input: which db?\n\nwhich db",
+        ),
+    ] {
+        let calls = Cell::new(0);
+        let checked = enforce(turn("nope"), &schema, 2, |message| {
+            calls.set(calls.get() + 1);
+            assert!(message.contains("Schema correction attempt 1 of 2"));
+            Ok(TurnReport {
+                outcome,
+                ..turn(text)
+            })
+        })
+        .unwrap();
+        match checked {
+            Checked::Rejected(report, _) => {
+                assert_eq!(report.outcome, outcome);
+                assert_eq!(report.text, text, "the question or blocker is the result");
+            }
+            Checked::Valid(..) => panic!("{outcome:?} must not produce a structured value"),
+        }
+        assert_eq!(
+            calls.get(),
+            1,
+            "the blocker ends the correction loop at once"
+        );
+    }
+}

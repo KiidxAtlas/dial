@@ -61,6 +61,14 @@ pub(super) fn with_runtime(
     configure: impl FnOnce(&mut Config),
     f: impl FnOnce(&mut ActorRuntime<'_>),
 ) {
+    with_runtime_at("http://127.0.0.1:9/v1", configure, f);
+}
+
+fn with_runtime_at(
+    url: &str,
+    configure: impl FnOnce(&mut Config),
+    f: impl FnOnce(&mut ActorRuntime<'_>),
+) {
     // Actor prompt routing consults the process-wide room. Keep fixture sessions isolated from
     // collaboration's guest/host fixtures, including the guest retry admission regression.
     let _room = collaboration::TEST_ROOM.lock().unwrap();
@@ -81,7 +89,7 @@ pub(super) fn with_runtime(
     let (store, _) = serving_setup(&config).unwrap();
     let backend = crate::llm::provider::Backend::new(
         crate::llm::provider::ProviderKind::Endpoint {
-            base_url: "http://127.0.0.1:9/v1".into(),
+            base_url: url.into(),
             model: "test".into(),
             api_key: None,
         },
@@ -1076,6 +1084,112 @@ fn retry_refuses_when_there_is_no_unanswered_prompt() {
                 .unwrap_err();
             assert_eq!(code(&error), ErrorCode::InvalidParams);
             assert!(error.to_string().contains("session is empty"), "{error:#}");
+        },
+    );
+}
+
+#[test]
+fn retry_rewind_needs_no_summary_provider() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            let session = runtime.agent.session_mut();
+            session
+                .append(json!({"role":"assistant","content":"Previous answer"}))
+                .unwrap();
+            session
+                .append(json!({"role":"user","content":"Unanswered"}))
+                .unwrap();
+            let rewound = crate::rewind::rewind_for_retry(&mut runtime.agent).unwrap();
+            assert_eq!(rewound.dropped, 1);
+            assert!(
+                rewound.note.is_none(),
+                "unexpected summary fallback: {:?}",
+                rewound.note
+            );
+            assert_eq!(
+                runtime.agent.session().messages(),
+                [json!({"role":"assistant","content":"Previous answer"})]
+            );
+        },
+    );
+}
+
+#[test]
+fn retry_after_tool_result_keeps_work_and_allows_the_next_send() {
+    retry_after_tool_result("failed");
+}
+
+#[test]
+fn retry_after_interruption_keeps_work_and_allows_the_next_send() {
+    retry_after_tool_result("interrupted");
+}
+
+fn retry_after_tool_result(outcome: &str) {
+    use crate::llm::fake;
+    let reply = |text: &str| {
+        fake::Script::Sse(format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}]})
+        ))
+    };
+    // The loopback endpoint is also probed for /props after the first reply.
+    let server = fake::serve(vec![
+        reply("Recovered."),
+        fake::json(
+            200,
+            &json!({"total_slots":1,"default_generation_settings":{"n_ctx":131072}}),
+        ),
+        reply("Next."),
+    ]);
+    with_runtime_at(
+        &format!("{}/v1", server.url),
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let session = runtime.agent.session_mut();
+            let id = session.id().to_owned();
+            session.append(json!({"role":"user","content":"Inspect the file","dial_checkpoint":{"session":id,"turn":1}})).unwrap();
+            session.append(json!({"role":"assistant","tool_calls":[{"id":"call1","type":"function","function":{"name":"read","arguments":"{}"}}]})).unwrap();
+            session
+                .append(json!({"role":"tool","tool_call_id":"call1","content":"saved tool result"}))
+                .unwrap();
+            session
+                .settle_turn(json!({"outcome":outcome,"checkpoint_turn":1}))
+                .unwrap();
+            runtime
+                .handle_request(&json!({"method":"retry","params":{}}))
+                .unwrap();
+            runtime
+                .handle_request(&json!({"method":"send","params":{"text":"Next question"}}))
+                .unwrap();
+            assert_eq!(
+                runtime.agent.session().messages().last().unwrap()["content"],
+                "Next."
+            );
+            assert!(
+                fake::body(&server.requests()[0])["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["role"] == "tool" && m["tool_call_id"] == "call1")
+            );
+            assert_eq!(
+                server
+                    .requests()
+                    .iter()
+                    .filter(|r| fake::request_line(r).starts_with("POST "))
+                    .count(),
+                2
+            );
+            assert_eq!(
+                code(
+                    &runtime
+                        .handle_request(&json!({"method":"retry","params":{}}))
+                        .unwrap_err()
+                ),
+                ErrorCode::InvalidParams
+            );
         },
     );
 }

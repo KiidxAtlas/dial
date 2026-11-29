@@ -24,6 +24,9 @@ pub fn validate(parameters: &Value, args: &Value) -> Result<(), String> {
         {
             error.push_str(" (empty `{}` arguments often mean the tool call was truncated at the output token limit; split large patches or writes into smaller calls)");
         }
+        if let Some(hint) = unknown_key_suggestions(parameters, args) {
+            error.push_str(&format!(" ({hint})"));
+        }
         let guide = argument_guide(parameters);
         if guide.is_empty() {
             error
@@ -31,6 +34,57 @@ pub fn validate(parameters: &Value, args: &Value) -> Result<(), String> {
             format!("{error}. {guide}")
         }
     })
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0; b.len() + 1];
+    for (i, &ac) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in b.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
+fn normalized_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn unknown_key_suggestions(parameters: &Value, args: &Value) -> Option<String> {
+    let properties = parameters.get("properties").and_then(Value::as_object)?;
+    let object = args.as_object()?;
+    let mut hints = Vec::new();
+    for key in object.keys() {
+        if properties.contains_key(key) {
+            continue;
+        }
+        let key_norm = normalized_key(key);
+        let best = properties
+            .keys()
+            .filter_map(|candidate| {
+                let cand_norm = normalized_key(candidate);
+                let dist = edit_distance(&key_norm, &cand_norm);
+                let max_dist = if cand_norm.len() <= 4 { 1 } else { 2 };
+                (dist <= max_dist).then_some((dist, candidate.as_str()))
+            })
+            .min_by_key(|(dist, _)| *dist);
+        if let Some((_, candidate)) = best {
+            hints.push(format!("did you mean `{candidate}` instead of `{key}`?"));
+            if hints.len() >= 3 {
+                break;
+            }
+        }
+    }
+    (!hints.is_empty()).then(|| hints.join("; "))
 }
 
 /// Describe the offered form without echoing submitted values or inventing an executable call.
@@ -52,8 +106,25 @@ fn argument_guide(parameters: &Value) -> String {
             .and_then(Value::as_str)
             .unwrap_or("JSON value");
         let kind = kind.chars().take(24).collect::<String>();
+        let enum_hint = schema
+            .get("enum")
+            .and_then(Value::as_array)
+            .filter(|values| !values.is_empty())
+            .map(|values| {
+                let shown: Vec<String> = values.iter().take(6).map(Value::to_string).collect();
+                let mut text = shown.join("|");
+                if values.len() > 6 {
+                    text.push_str("|…");
+                }
+                if text.len() > 80 {
+                    text.truncate(text.floor_char_boundary(80));
+                    text.push('…');
+                }
+                format!(" [{text}]")
+            })
+            .unwrap_or_default();
         fields.push(format!(
-            "{name}: {kind} ({})",
+            "{name}: {kind}{enum_hint} ({})",
             if mandatory { "required" } else { "optional" }
         ));
     }

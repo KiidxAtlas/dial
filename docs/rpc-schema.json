@@ -15,6 +15,121 @@
     }
   ],
   "$defs": {
+    "clientContext": {
+      "description": "Transient UI state from a client (such as Dial Desktop) for this turn only: voice mode, active panel, focused file/diff, and active browser tab. Display metadata is framed as untrusted data and never grants authority. Clients send this field only when ready.features.client_context is true.",
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "voice_mode": {"type": "boolean"},
+            "active_panel": {"type": ["string", "null"], "maxLength": 64},
+            "active_file": {
+              "oneOf": [
+                {"type": "null"},
+                {
+                  "type": "object",
+                  "properties": {
+                    "path": {"type": "string", "minLength": 1, "maxLength": 512},
+                    "lines": {
+                      "type": ["array", "null"],
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "items": {"type": "integer", "minimum": 1}
+                    },
+                    "selection": {"type": ["string", "null"], "maxLength": 2048},
+                    "dirty": {"type": ["boolean", "null"]}
+                  },
+                  "required": ["path"],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "browser": {
+              "oneOf": [
+                {"type": "null"},
+                {
+                  "type": "object",
+                  "properties": {
+                    "url": {"type": "string", "minLength": 1, "maxLength": 1024},
+                    "title": {"type": ["string", "null"], "maxLength": 256},
+                    "visible": {"type": ["boolean", "null"]}
+                  },
+                  "required": ["url"],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "identityContext": {
+      "description": "Active Identity persona and reference resources attached by a client (such as Dial Desktop) for this turn only. Carries name, optional AGENTS.md alignment rules, read-only reference files (including PDFs), internalized site links, and stack/project documentation. Clients send this field only when ready.features.identity_context is true.",
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string", "pattern": "^[a-z0-9-]+$", "maxLength": 64},
+            "name": {"type": "string", "minLength": 1, "maxLength": 120},
+            "description": {"type": ["string", "null"], "maxLength": 1024},
+            "agents_md": {"type": ["string", "null"], "maxLength": 65536},
+            "resources_dir": {"type": ["string", "null"], "maxLength": 1024},
+            "files": {
+              "type": ["array", "null"],
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {"type": "string", "minLength": 1, "maxLength": 256},
+                  "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+                  "kind": {"type": ["string", "null"], "maxLength": 32},
+                  "note": {"type": ["string", "null"], "maxLength": 1024},
+                  "excerpt": {"type": ["string", "null"], "maxLength": 16384}
+                },
+                "required": ["name", "path"],
+                "additionalProperties": false
+              }
+            },
+            "links": {
+              "type": ["array", "null"],
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "url": {"type": "string", "minLength": 1, "maxLength": 2048},
+                  "title": {"type": ["string", "null"], "maxLength": 256},
+                  "usage": {"type": ["string", "null"], "maxLength": 1024},
+                  "content": {"type": ["string", "null"], "maxLength": 32768},
+                  "cache_path": {"type": ["string", "null"], "maxLength": 1024}
+                },
+                "required": ["url"],
+                "additionalProperties": false
+              }
+            },
+            "docs": {
+              "type": ["array", "null"],
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": {"type": "string", "minLength": 1, "maxLength": 256},
+                  "topic": {"type": ["string", "null"], "maxLength": 128},
+                  "content": {"type": ["string", "null"], "maxLength": 32768},
+                  "cache_path": {"type": ["string", "null"], "maxLength": 1024}
+                },
+                "required": ["title"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["id", "name"],
+          "additionalProperties": false
+        }
+      ]
+    },
     "id": {
       "description": "Opaque correlation id echoed in the response; null when absent.",
       "type": [
@@ -43,6 +158,20 @@
           },
           "required": ["method", "params"],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Diagnose the exact named session without resuming it. Dumps return {session_id,path,message}; trace returns {session_id,url}.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "session_diagnostic"},
+            "params": {
+              "type": "object",
+              "properties": {"session_id": {"type":"string","minLength":1}, "action": {"enum":["dump","dump_all","dump_anon","trace"]}},
+              "required": ["session_id", "action"], "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"], "additionalProperties": false
         },
         {
           "type": "object",
@@ -1402,6 +1531,14 @@
                     "minLength": 1
                   }
                 },
+                "media": {
+                  "type": "array",
+                  "description": "Project-relative audio or video files sent natively (native dial rpc only). Rejected unless ready.media_input or the last send result reports that kind.",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
                 "type_context": {
                   "description": "The Type the prompt was written in. Null: a modern prompt that names no Type; its text is the user's own words, even when it looks like legacy framing. Object: the Type; `id` is kept on the stored user message and `briefing` is model-only context, never part of `text`. Absent: a client that predates this field; a `[[type:ID]]` line on its own at the start of `text`, optionally followed by a complete `<type-context>` block, is read as framing. Clients send this field only when ready.features.type_context is true.",
                   "oneOf": [
@@ -1416,6 +1553,13 @@
                       "additionalProperties": false
                     }
                   ]
+                }
+                ,
+                "client_context": {
+                  "$ref": "#/$defs/clientContext"
+                },
+                "identity_context": {
+                  "$ref": "#/$defs/identityContext"
                 }
               },
               "additionalProperties": false,
@@ -2072,7 +2216,14 @@
             },
             "params": {
               "type": "object",
-              "properties": {},
+              "properties": {
+                "client_context": {
+                  "$ref": "#/$defs/clientContext"
+                },
+                "identity_context": {
+                  "$ref": "#/$defs/identityContext"
+                }
+              },
               "additionalProperties": false
             }
           },
@@ -2182,7 +2333,7 @@
                 "tools": {
                   "type": "array",
                   "minItems": 1,
-                  "maxItems": 32,
+                  "maxItems": 64,
                   "items": {
                     "type": "object",
                     "properties": {
@@ -2404,6 +2555,17 @@
         },
         {
           "type": "object",
+          "description": "Resolve one non-empty session ID prefix across the launched project, including empty journals, without opening the session. Returns {session_id}; ambiguous prefixes are invalid_params and missing prefixes are not_found.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "resolve_session"},
+            "params": {"type": "object", "properties": {"prefix": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["prefix"]}
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "fork_session"},
@@ -2582,7 +2744,7 @@
         },
         {
           "type": "object",
-          "description": "Undoes the last user turns like /undo: restores their checkpointed files, then rewinds the conversation keeping the abandoned branch as a summary. Result: {turns,files,rollback_error,dropped,note,rewind_error,cleanup_error,conversation_kept}; files is {restored,removed,warnings,unrestorable}, where unrestorable names files too large to checkpoint that keep the turn's content without stopping the undo.",
+          "description": "Undoes the last user turns like /undo: restores their checkpointed files, then rewinds the conversation keeping the abandoned branch as a summary. Result: {turns,files,rollback_error,dropped,note,rewind_error,cleanup_error,conversation_kept,outcome}; outcome is complete (everything was done), partial (something changed but a file was not restored, a file was too large to restore, or the rewind or its cleanup failed) or no_change (no file was restored or removed and no turn was rewound). files is {restored,removed,warnings,unrestorable}, where unrestorable names files too large to checkpoint that keep the turn's content without stopping the undo.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "undo"},
@@ -2978,7 +3140,7 @@
         },
         {
           "type": "object",
-          "description": "Rewind the unanswered last prompt and send it again, as /retry does. Result: the same shape as send. Refused (invalid_params) when the last message is not an unanswered prompt.",
+          "description": "Retry an unanswered prompt, or continue a recorded failed or interrupted turn with its tool work intact, as /retry does. Result: the same shape as send. Refused (invalid_params) when there is no eligible turn.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -2988,7 +3150,14 @@
             },
             "params": {
               "type": "object",
-              "properties": {},
+              "properties": {
+                "client_context": {
+                  "$ref": "#/$defs/clientContext"
+                },
+                "identity_context": {
+                  "$ref": "#/$defs/identityContext"
+                }
+              },
               "additionalProperties": false
             }
           },
@@ -3437,6 +3606,28 @@
         },
         {
           "type": "object",
+          "description": "Inspect saved project understanding without rebuilding it or running a model. Returns the structured dial understanding --json report.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "project_understanding" },
+            "params": { "type": "object", "properties": { "query": { "type": "string", "maxLength": 1000 } }, "additionalProperties": false }
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Inspect saved project recipes and tool outcomes. Returns the structured dial experience --json report. Session investigation ledgers are not included.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "project_experience" },
+            "params": { "type": "object", "properties": {}, "additionalProperties": false }
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Lifecycle hooks from the saved configuration, in order, as /hooks lists them, with the canonical event names a hook may use. Each hook is {event, matcher?, command, timeout_secs, fail_closed?, fails_closed}; fails_closed is the effective mode. Edit the list with set_setting/reset_setting key hooks. Read-only; runs off the agent. Result: {hooks, events}.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
@@ -3463,6 +3654,17 @@
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "list_worktrees" },
+            "params": { "type": "object", "properties": {}, "additionalProperties": false }
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "The current workspace Git snapshot used by /changes. Counts are relative to HEAD and null for binary or new files. Read-only; runs off the agent. Result: {files: [{path, added, removed, untracked}]}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "list_changes" },
             "params": { "type": "object", "properties": {}, "additionalProperties": false }
           },
           "required": ["method"],
@@ -3544,6 +3746,21 @@
             "params": {
               "type": "object",
               "properties": { "all": { "type": "boolean" } },
+              "additionalProperties": false
+            }
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Read the bundled Engine changelog. Result: {entries: [{title, date, released, markdown}]}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "changelog" },
+            "params": {
+              "type": "object",
+              "properties": { "args": { "type": "string" } },
               "additionalProperties": false
             }
           },
@@ -4221,6 +4438,14 @@
             "image_input": {
               "type": "boolean"
             },
+            "media_input": {
+              "type": "object",
+              "description": "Native audio and video input the active model and route accept.",
+              "properties": {
+                "audio": {"type": "boolean"},
+                "video": {"type": "boolean"}
+              }
+            },
             "methods": {
               "type": "array",
               "items": {
@@ -4243,6 +4468,8 @@
               "type": "object",
               "description": "Optional request features this engine accepts; a missing key means unsupported.",
               "properties": {
+                "client_context": {"type": "boolean"},
+                "identity_context": {"type": "boolean"},
                 "prepare_local_model": {"type": "boolean"},
                 "type_context": {"type": "boolean"}
               }
@@ -4481,6 +4708,26 @@
             "request_id": {"type": ["string", "integer", "null"]}
           },
           "required": ["event"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "Settled filesystem change receipt for the turn, independent of Git and undo.",
+          "properties": {
+            "event": {"const": "turn_files"},
+            "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
+            "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
+            "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "file_changes": {
+              "type": "object",
+              "properties": {
+                "paths": {"type": "array", "items": {"type": "string"}},
+                "incomplete": {"type": ["null", "string"]}
+              },
+              "required": ["paths", "incomplete"]
+            }
+          },
+          "required": ["event", "file_changes"],
           "additionalProperties": true
         },
         {
@@ -5069,6 +5316,12 @@
         "messages_page_max": {
           "type": "integer"
         },
+        "messages_page_max_bytes": {
+          "type": "integer"
+        },
+        "message_record_max_bytes": {
+          "type": "integer"
+        },
         "tool_result_event_bytes": {
           "type": "integer"
         }
@@ -5081,6 +5334,8 @@
         "max_memory_command_bytes",
         "messages_page_default",
         "messages_page_max",
+        "messages_page_max_bytes",
+        "message_record_max_bytes",
         "tool_result_event_bytes"
       ],
       "additionalProperties": false

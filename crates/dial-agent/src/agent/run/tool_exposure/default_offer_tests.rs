@@ -393,14 +393,14 @@ fn unattended_launch_defers_session_helpers_but_lists_them_as_loadable() {
         for helper in helpers {
             assert!(!offered.iter().any(|name| name == helper), "{offered:?}");
         }
-        for loadable in ["task", "todo", "bg", "finish", "verify"] {
+        for loadable in ["task", "todo", "bg", "finish", "verify", "find"] {
             assert!(
                 !offered.iter().any(|name| name == loadable),
                 "{loadable}: {offered:?}"
             );
             assert!(
                 discoverable.iter().any(|(name, _)| name == loadable),
-                "{discoverable:?}"
+                "{loadable}: {discoverable:?}"
             );
         }
         for core in [
@@ -410,7 +410,6 @@ fn unattended_launch_defers_session_helpers_but_lists_them_as_loadable() {
             "bash",
             "grep",
             "glob",
-            "find",
             "tool_search",
         ] {
             assert!(
@@ -420,12 +419,49 @@ fn unattended_launch_defers_session_helpers_but_lists_them_as_loadable() {
         }
         // With `bg` deferred, the shell text says it is a Dial tool to load, not a shell builtin.
         assert!(agent.bg_loadable());
+        // Unattended schemas keep `bash` parameter hints (e.g. `check`) while stripping
+        // self-explanatory read/search parameter descriptions.
+        let unattended_schemas = agent.schemas(&offered).unwrap();
+        let bash = unattended_schemas
+            .iter()
+            .find(|s| s["function"]["name"] == "bash")
+            .unwrap();
+        assert!(
+            bash["function"]["parameters"]["properties"]["check"]["description"].is_string(),
+            "{bash}"
+        );
+        let read_schema = unattended_schemas
+            .iter()
+            .find(|s| s["function"]["name"] == "read")
+            .unwrap();
+        assert!(
+            !read_schema["function"]["parameters"]
+                .to_string()
+                .contains("\"description\""),
+            "{read_schema}"
+        );
         let (before, after) = (
             schema_bytes(agent, &attended),
             schema_bytes(agent, &offered),
         );
         eprintln!("unattended tool schemas: {before} -> {after} bytes");
         assert!(after < before);
+        assert!(
+            after < 13_000,
+            "expected compact unattended schemas, got {after} bytes"
+        );
+        // Unattended system prompt omits interactive-only sections and unrelated notices.
+        agent.rebuild_system();
+        let prompt = system_text(agent);
+        assert!(!prompt.contains("# Visual verification"), "{prompt}");
+        assert!(!prompt.contains("Ask before destructive"), "{prompt}");
+        assert!(!prompt.contains("Ask one question only"), "{prompt}");
+        assert!(!prompt.contains("Give progress updates"), "{prompt}");
+        assert!(!prompt.contains("While jobs or tests run"), "{prompt}");
+        assert!(
+            !prompt.contains("Configured MCP servers are not connection evidence"),
+            "{prompt}"
+        );
     });
     with_agent(
         "[assistance]\nlean_local=false\n[task]\nprefer_subagents=true",

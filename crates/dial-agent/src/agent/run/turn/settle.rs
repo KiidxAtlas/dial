@@ -142,6 +142,7 @@ impl Agent<'_> {
                     *schemas = self.schemas(&turn.names)?;
                     turn.compaction_failed = true;
                     turn.compaction_retry_floor = None;
+                    self.reset_ephemeral_orientation();
                     turn.context_rewritten(engine);
                     return Ok(crate::agent::run::engine::Tick::Again);
                 }
@@ -164,6 +165,7 @@ impl Agent<'_> {
                 Ok(_) => {
                     turn.compaction_failed = true;
                     turn.compaction_retry_floor = None;
+                    self.reset_ephemeral_orientation();
                     turn.context_rewritten(engine);
                     turn.names = self.offered();
                     *schemas = self.schemas(&turn.names)?;

@@ -58,7 +58,9 @@ pub(super) fn list(layout: &Layout, current: Option<&str>, params: &Value) -> Re
                 "session_id": s.id,
                 "title": s.title,
                 "started": s.started,
-                "updated": s.updated,
+                "updated": s.journal_updated_at,
+                "journal_updated_at": s.journal_updated_at,
+                "last_conversation_activity": s.updated,
                 "messages": s.messages,
                 "user_messages": s.user_messages,
                 "model": s.model,
@@ -119,6 +121,37 @@ pub(super) fn search(layout: &Layout, params: &Value) -> Result<Value> {
     Ok(json!({"query": query, "limit": limit, "hits": hits, "has_more": has_more}))
 }
 
+/// Resolve before routing a tab, using the same whole-project lookup as native resume.
+pub(super) fn unique_prefix(
+    layout: &Layout,
+    prefix: &str,
+) -> Result<crate::storage::session::SessionInfo> {
+    if prefix.is_empty() {
+        return Err(invalid("session id prefix must not be empty"));
+    }
+    let mut found = Session::find_prefix(layout, prefix)?.into_iter();
+    let first = found.next().ok_or_else(|| {
+        coded(
+            ErrorCode::NotFound,
+            "session id not found in launched project",
+        )
+    })?;
+    if found.next().is_some() {
+        return Err(invalid("session id prefix is ambiguous; use a longer id"));
+    }
+    Ok(first)
+}
+
+pub(super) fn resolve(layout: &Layout, params: &Value) -> Result<Value> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Params {
+        prefix: String,
+    }
+    let Params { prefix } = serde_json::from_value(params.clone()).map_err(invalid)?;
+    Ok(json!({"session_id": unique_prefix(layout, &prefix)?.id}))
+}
+
 /// The one journal of this project whose id is exactly `wanted`.
 fn find(layout: &Layout, wanted: &str) -> Result<crate::storage::session::SessionInfo> {
     if wanted.is_empty() {
@@ -135,6 +168,31 @@ fn find(layout: &Layout, wanted: &str) -> Result<crate::storage::session::Sessio
         })
 }
 
+/// Never switch the active session or start a writer for a diagnostic.
+pub(super) fn diagnostic(layout: &Layout, params: &Value) -> Result<Value> {
+    use crate::storage::dump::{DumpKind, write_dump};
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Params {
+        session_id: String,
+        action: String,
+    }
+    let Params { session_id, action } = serde_json::from_value(params.clone()).map_err(invalid)?;
+    let info = find(layout, &session_id)?;
+    let kind = match action.as_str() {
+        "trace" => {
+            let url = crate::stats::trace_url(&layout.user_dir, &info.path)?;
+            return Ok(json!({"session_id":session_id,"url":url}));
+        }
+        "dump" => None,
+        "dump_all" => Some(DumpKind::All),
+        "dump_anon" => Some(DumpKind::Anon),
+        _ => return Err(invalid("unknown session diagnostic")),
+    };
+    let (path, message) = write_dump(layout, &Session::read(&info.path)?, kind)?;
+    Ok(json!({"session_id":session_id,"path":path,"message":message}))
+}
+
 /// The saved conversation of one session of this project, read without resuming it or taking its
 /// writer lock, so a client can show it at once (also while another writer holds it).
 pub(super) fn messages(layout: &Layout, params: &Value) -> Result<Value> {
@@ -144,7 +202,18 @@ pub(super) fn messages(layout: &Layout, params: &Value) -> Result<Value> {
     let info = find(layout, wanted)?;
     let session = Session::read(&info.path)
         .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
-    Ok(json!({"session_id": wanted, "messages": session.archived_messages()}))
+    bounded_preview(
+        wanted,
+        session.client_messages(),
+        super::live_snapshot::MAX_RECOVERY_SNAPSHOT_BYTES,
+    )
+}
+
+// Desktop asks for this optional preview before resume. A too-large reply must not tear down
+// the transport that is about to load the actual conversation via recovery_snapshot/messages_page.
+fn bounded_preview(id: &str, messages: Vec<Value>, limit: usize) -> Result<Value> {
+    super::live_snapshot::bounded(json!({"session_id": id, "messages": messages}), limit)
+        .map_err(|_| coded(ErrorCode::Refused, "Session preview exceeds the response budget; resume the session to load paged history"))
 }
 
 /// Deletes another session of this project: its journal, stream supplement, side thread and pin.

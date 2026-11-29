@@ -463,6 +463,22 @@ fn unattended_completion_on_a_self_confirming_check_is_deferred_once() {
             _ => panic!("expected one deferral"),
         }
         assert!(matches!(decide(agent), Decision::Accept(_)));
+        // Editing to a new revision and running another self-confirming check defers once more,
+        // then caps at two deferrals per turn so it can never loop.
+        agent.step_checks.mutations += 1;
+        let next = agent.step_checks.revision();
+        agent.step_checks.shell_check_passed = Some(next);
+        agent.step_checks.self_confirming_check = Some((next, vec!["g2g4".into()]));
+        match decide(agent) {
+            Decision::Continue(reason) => assert!(reason.contains("(g2g4)"), "{reason}"),
+            _ => panic!("expected deferral for new self-confirming revision"),
+        }
+        assert!(matches!(decide(agent), Decision::Accept(_)));
+        agent.step_checks.mutations += 1;
+        let third = agent.step_checks.revision();
+        agent.step_checks.shell_check_passed = Some(third);
+        agent.step_checks.self_confirming_check = Some((third, vec!["e2e4".into()]));
+        assert!(matches!(decide(agent), Decision::Accept(_)));
     });
 }
 #[test]

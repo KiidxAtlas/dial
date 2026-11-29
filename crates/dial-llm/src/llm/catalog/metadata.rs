@@ -1,11 +1,11 @@
 //! Model metadata types and resolution: kinds, prices, reasoning declarations and context windows.
 
+use super::ThinkingMode;
 use super::bundled;
-use super::cache::{PARSED, cached, same_model, selection_cache_key};
+use super::cache::{cached, same_model, selection_cache_key};
 use super::local_models::{local_model_metadata, read_json, resolve_local_model};
 use super::local_servers::declared_kind;
 use super::probe::context;
-use super::{ThinkingMode, bundled_model};
 use crate::config::paths::Layout;
 use crate::llm::local_format::LocalFormat;
 use crate::llm::model_config::{ApiProtocol, ModelSelection};
@@ -87,6 +87,11 @@ impl ModelEntry {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct ModelMetadata {
     pub vision: Option<bool>,
+    /// Native audio and video input, as the provider declares it (`input_modalities`).
+    #[serde(default)]
+    pub audio: Option<bool>,
+    #[serde(default)]
+    pub video: Option<bool>,
     /// Declared image-output transport; image-input support does not imply this capability.
     #[serde(default)]
     pub image_generation: Option<crate::llm::profiles::ImageGenerationApi>,
@@ -422,6 +427,9 @@ pub(super) fn metadata(row: &Value) -> ModelMetadata {
             row.pointer("/capabilities/image_input/supported")
                 .and_then(Value::as_bool)
         });
+    // Only an explicit `input_modalities` list declares native audio or video input.
+    let declares = |kind: &str| modalities.map(|items| items.iter().any(|item| item == kind));
+    let (audio, video) = (declares("audio"), declares("video"));
     let capability = |name: &str, parameters: &[&str]| {
         row.pointer(&format!("/capabilities/{name}"))
             .and_then(Value::as_bool)
@@ -480,6 +488,8 @@ pub(super) fn metadata(row: &Value) -> ModelMetadata {
         });
     ModelMetadata {
         vision,
+        audio,
+        video,
         image_generation: image_generation_api(row),
         tools,
         reasoning,
@@ -535,9 +545,7 @@ pub fn model_metadata(layout: &Layout, selection: &ModelSelection) -> ModelMetad
                 .find(|entry| same_model(&entry.selection, selection))
         })
         .map(|entry| entry.metadata)
-        .or_else(|| {
-            bundled_model(&selection.provider, &selection.model).map(|model| model.metadata())
-        })
+        .or_else(|| bundled::selection_model(selection).map(|model| model.metadata()))
         .unwrap_or_default();
     bundled::complete_metadata(selection, metadata)
 }
@@ -554,16 +562,14 @@ pub fn declared_reasoning(
     selection: &ModelSelection,
 ) -> Option<DeclaredReasoning> {
     let cache = cached(user_dir);
-    let exact = find_declared_reasoning(
-        cache.values().flatten(),
-        &selection.provider,
-        &selection.model,
-        |entry| {
-            let trim = |url: Option<&str>| url.map(|url| url.trim_end_matches('/').to_owned());
-            selection.base_url.is_none()
-                || trim(entry.base_url.as_deref()) == trim(selection.base_url.as_deref())
-        },
-    );
+    let exact = cache
+        .get(&selection_cache_key(selection))
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| same_model(&entry.selection, selection))
+                .and_then(|entry| entry.metadata.declared_reasoning)
+        });
     if exact.is_some() || selection.provider != "google-antigravity" {
         return exact;
     }
@@ -573,30 +579,6 @@ pub fn declared_reasoning(
         .iter()
         .find(|entry| entry.represents_selection(selection))
         .and_then(|entry| entry.metadata.declared_reasoning)
-}
-/// Like [`declared_reasoning`], from the listing this process last read. Request builders that
-/// know only the model id use it; backend construction reads the listing first.
-pub fn remembered_declared_reasoning(provider: &str, model: &str) -> Option<DeclaredReasoning> {
-    let parsed = PARSED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|(_, parsed)| parsed.clone())?;
-    find_declared_reasoning(parsed.values().flatten(), provider, model, |_| true)
-}
-fn find_declared_reasoning<'a>(
-    entries: impl Iterator<Item = &'a ModelEntry>,
-    provider: &str,
-    model: &str,
-    endpoint: impl Fn(&ModelSelection) -> bool,
-) -> Option<DeclaredReasoning> {
-    entries
-        .filter(|entry| {
-            entry.selection.provider == provider
-                && entry.selection.model == model
-                && endpoint(&entry.selection)
-        })
-        .find_map(|entry| entry.metadata.declared_reasoning)
 }
 pub(super) fn documented_context_window(selection: &ModelSelection) -> Option<u32> {
     if selection.provider == "anthropic"

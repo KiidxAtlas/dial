@@ -617,38 +617,59 @@ fn dropped_on_rewind(agent: &Agent<'_>, n: usize) -> usize {
         .map_or(0, |(index, _)| messages.len() - index)
 }
 
-/// The unanswered prompt `/retry` (and RPC `retry`) sends again, or why nothing can be retried.
-pub(crate) fn failed_prompt(messages: &[Value]) -> Result<String, &'static str> {
+pub(crate) enum RetryPrompt {
+    Replay(String),
+    Continue,
+}
+
+impl RetryPrompt {
+    pub(crate) fn into_text(self) -> String {
+        match self {
+            Self::Replay(text) => text,
+            Self::Continue => "Continue the unfinished turn from the saved conversation. Use the existing tool results; do not repeat completed work.".into(),
+        }
+    }
+}
+
+/// A partial turn can end with committed tool work rather than the original user prompt.
+pub(crate) fn failed_prompt(session: &Session) -> Result<RetryPrompt, &'static str> {
+    let messages = session.messages();
     let Some(last) = messages.last() else {
         return Err("Nothing to retry: the session is empty.");
     };
-    if last["role"].as_str() != Some("user") {
-        return Err("No failed turn: the last message is not an unanswered prompt.");
+    if last["role"] == "user" && last["dial_compaction_summary"] != true {
+        return Ok(RetryPrompt::Replay(message_text(last)));
     }
-    Ok(message_text(last))
+    // A prior failed turn must not authorize continuing a newer, answered prompt.
+    let summary = &session.control_state()["turn_summary"];
+    if matches!(summary["outcome"].as_str(), Some("failed" | "interrupted"))
+        && let Some(turn) = summary["checkpoint_turn"].as_u64()
+        && let Some(prompt) = messages.iter().rev().find(|m| m["role"] == "user")
+        && prompt["dial_checkpoint"]["turn"].as_u64() == Some(turn)
+        && prompt["dial_checkpoint"]["session"].as_str() == Some(session.id())
+    {
+        return Ok(RetryPrompt::Continue);
+    }
+    Err("No failed turn: the last message is not an unanswered prompt.")
 }
 
 fn retry(shell: &mut Shell, app: &App, agent: &mut Agent<'_>) -> Result<Step> {
-    let text = match failed_prompt(&agent.session().messages()) {
+    let prompt = match failed_prompt(agent.session()) {
         Ok(text) => text,
         Err(reason) => {
             shell.note("Retry", reason);
             return Ok(Step::Done);
         }
     };
-    agent.cancel_background_compaction();
-    let rewound = match super::branch::rewind(app, agent, 1) {
-        Ok(rewound) => rewound,
-        Err(error) => {
-            shell.note("Retry", format!("rewind: {error:#}"));
-            return Ok(Step::Done);
-        }
-    };
-    if let Some(note) = rewound.note {
-        shell.note("Retry", note);
+    if matches!(prompt, RetryPrompt::Continue) {
+        return shell.run_turn(app, agent, &prompt.into_text());
+    }
+    if let Err(error) = crate::rewind::rewind_for_retry(agent) {
+        shell.note("Retry", format!("rewind: {error:#}"));
+        return Ok(Step::Done);
     }
     shell.show_session(agent.session());
-    shell.run_turn(app, agent, &text)
+    shell.run_turn(app, agent, &prompt.into_text())
 }
 
 fn session(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &str) -> Result<Step> {

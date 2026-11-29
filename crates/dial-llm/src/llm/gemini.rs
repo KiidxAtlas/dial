@@ -114,6 +114,11 @@ fn content(value: &Value, vision: bool) -> Result<Vec<Value>> {
                 );
                 parts.push(json!({"inlineData":{"mimeType":mime,"data":data}}));
             }
+            Some("input_audio" | "video_url") => {
+                let (mime, data) = super::media::inline_data(block)?;
+                ensure!(!data.is_empty(), "Gemini inline media is empty");
+                parts.push(json!({"inlineData":{"mimeType":mime,"data":data}}));
+            }
             _ => bail!("unsupported Gemini message content block"),
         }
     }
@@ -446,9 +451,7 @@ fn request(
     }
     if let Some(profile) = profile {
         match profile.capabilities.reasoning {
-            ReasoningApi::GeminiBudget
-                if profile.thinking.is_some() || profile.thinking_budget.is_some() =>
-            {
+            ReasoningApi::GeminiBudget => {
                 let mut thinking = json!({"includeThoughts":profile.thinking != Some(false)});
                 if profile.thinking == Some(false) {
                     thinking["thinkingBudget"] = json!(0);
@@ -461,9 +464,7 @@ fn request(
                 }
                 generation["thinkingConfig"] = thinking;
             }
-            ReasoningApi::GeminiLevel
-                if profile.thinking.is_some() || profile.reasoning_effort.is_some() =>
-            {
+            ReasoningApi::GeminiLevel => {
                 let effort = profile
                     .reasoning_effort
                     .or_else(|| (profile.thinking == Some(false)).then_some(ReasoningEffort::None));

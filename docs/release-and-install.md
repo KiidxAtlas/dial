@@ -26,8 +26,8 @@
 
 ### Windows publisher signing
 
-CI candidates remain unsigned. On release tags the protected `windows-signing` environment
-signs each candidate's `dial.exe` before the final ZIP checksums and Ed25519 manifest.
+CI candidates remain unsigned. On release tags one job in the protected `windows-signing`
+environment signs and verifies both Windows architectures before their ZIPs enter the manifest.
 Restrict that GitHub environment to `v*` tags and configure required reviewers. On the Entra
 release app add a GitHub federated credential for this repository and that environment;
 assign **Artifact Signing Certificate Profile Signer** on `rootatlas` / `dial-desktop`.
@@ -629,10 +629,11 @@ requests, other trees, incomplete or expired sets and identities with a changed 
 be promoted; those cases rebuild every platform with the same shared workflow. Released binaries
 built on a pull request report its head commit in `dial --version`; that commit is in main's
 history and has the tagged tree. Authentication/API errors fail visibly rather than silently
-bypassing admission. The protected `release-signing` input check and final signing approval
-remain mandatory when configured. The final job rechecks the candidate tree, tag and public key
-before signing; build jobs never receive the private key. Workflow source alone cannot establish
-hosted repository protections.
+bypassing admission. Public keys are checked before builds. Only the final manifest job requests
+the `release-signing` environment: it rechecks the candidate identity and validates the private
+key before signing. A bad private key thus fails at signing, not at build admission. This approval
+is separate from `windows-signing`; build jobs never receive either credential. The number of
+review prompts depends on the hosted environment protection rules.
 
 Release in one path: either push the prepared commit to main and tag it after main CI passes, or
 open a release PR, merge it once its checks pass, and tag the merge commit right away. Doing both

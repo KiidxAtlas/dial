@@ -551,6 +551,8 @@ fn describe(config: &Config, row: Row, current: bool) -> Value {
     if let Some(bundled) = &bundled {
         value["max_output_tokens"] = json!(bundled.max_output_tokens);
         value["vision"] = json!(bundled.vision);
+        value["audio"] = json!(bundled.audio);
+        value["video"] = json!(bundled.video);
         value["reasoning"] = json!(bundled.reasoning);
         value["default_thinking"] = json!(bundled.default_effort.map(|effort| effort.as_str()));
         value["pricing"] = json!(bundled.pricing);
@@ -608,6 +610,12 @@ fn describe(config: &Config, row: Row, current: bool) -> Value {
         }
         if let Some(vision) = metadata.vision {
             value["vision"] = json!(vision);
+        }
+        if let Some(audio) = metadata.audio {
+            value["audio"] = json!(audio);
+        }
+        if let Some(video) = metadata.video {
+            value["video"] = json!(video);
         }
         if let Some(reasoning) = metadata.reasoning {
             value["reasoning"] = json!(reasoning);

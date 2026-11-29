@@ -537,6 +537,20 @@ the generic request.
 
 `claude-haiku-4-5` declares no effort levels: the model rejects `output_config.effort`.
 
+Bundled IDs are case-sensitive when a provider lists multiple spellings. Use the exact ID; case-insensitive lookup is available for unambiguous spellings. The Fable 5.2 card follows Anthropic’s [model specifications](https://platform.claude.com/docs/en/models/fable-5-2/overview) and [migration guide](https://platform.claude.com/docs/en/models/fable-5-2/migration-guide).
+
+When no live row is cached, Dial resolves bundled metadata by the selected endpoint, not just the provider label. Live reasoning declarations apply only on the route and account that listed the model. The Claude subscription fallback includes Fable 5.2; a fallback entry is not a guarantee of account access.
+
+### Review inconsistent token limits
+
+Some upstream cards publish a maximum output (`o`) greater than their reported context (`c`). To list every affected provider and exact model ID, with both values, run this from the repository root:
+
+```sh
+jq -r '.models | to_entries[] | .key as $provider | .value[] | select(.c > 0 and .o > .c) | [$provider, .id, .c, .o] | @tsv' crates/dial-llm/src/llm/catalog/models.json
+```
+
+Treat these rows as review candidates, not automatic corrections: check whether the provider reports an input-only limit or a combined window before changing either value.
+
 ## Reasoning effort wire mapping
 
 A model's `m` (`reasoning_effort_wire`) map sends a declared effort under a provider-specific name, for example Inception's `minimal` → `instant`. The mapping applies to every request that carries an effort value: chat-completions `reasoning_effort`, Responses `reasoning.effort`, Gemini `thinkingLevel`, Bedrock `output_config.effort` and Ollama `think`. Efforts without an entry send their Dial name unchanged.

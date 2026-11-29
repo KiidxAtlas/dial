@@ -139,6 +139,7 @@ struct PromptParts {
     overrides: (Option<String>, Option<String>),
     context: Vec<window::context::ContextFile>,
     workspace_map: String,
+    date_line: String,
     skills: String,
     memory: String,
     system_template: Option<window::prompt_template::Template>,
@@ -235,8 +236,10 @@ struct StepChecks {
     /// The latest passing shell check whose expected values all came from this turn's own
     /// output: its revision and those values. An unattended completion is deferred once for it.
     self_confirming_check: Option<(verify::evidence::Revision, Vec<String>)>,
-    /// The self-confirming-check deferral already fired this turn.
-    self_confirming_noted: bool,
+    /// Revision where the self-confirming-check deferral last fired, and total deferrals this turn
+    /// (capped so finishing again on the same revision is accepted and loops cannot occur).
+    self_confirming_noted_at: Option<verify::evidence::Revision>,
+    self_confirming_nudges: u8,
     /// The unattended-check hint was appended to a tool result this turn.
     unattended_check_noted: bool,
     /// The request-asks-for-speed deferral already fired this turn.
@@ -378,6 +381,8 @@ pub struct TypeContext {
     pub id: String,
     pub briefing: Option<String>,
 }
+pub use window::identity::{IdentityContext, IdentityDocRef, IdentityFileRef, IdentityLinkRef};
+pub use window::workspace_state::{ClientBrowserFocus, ClientContext, ClientFileFocus};
 
 pub struct Agent<'a> {
     cancellation: crate::runtime::cancellation::SessionCancellation,
@@ -528,6 +533,22 @@ pub struct Agent<'a> {
     legacy_memory_migrated: bool,
     /// The Type the next user turn was written in; set by the RPC layer for that turn only.
     pending_type: Option<TypeContext>,
+    /// Transient UI state attached by a client (e.g. Dial Desktop) for the active turn only.
+    active_client_context: Option<ClientContext>,
+    /// Active Identity persona attached by a client (e.g. Dial Desktop) for the active turn only.
+    active_identity_context: Option<IdentityContext>,
+    /// Read-only resource root temporarily mounted for `active_identity_context`.
+    identity_read_only_root: Option<PathBuf>,
+    /// Last workspace VCS snapshot announced to the model, so unchanged state is not repeated.
+    last_vcs_notice: Option<String>,
+    /// Local date string embedded in the cached system prompt; checked at turn start for midnight rollover.
+    session_date: String,
+    /// Last active background jobs/watches snapshot announced to the model; reset on compaction.
+    last_jobs_notice: Option<String>,
+    /// Last active route/runtime-limits snapshot announced to the model; reset on compaction.
+    last_route_notice: Option<String>,
+    /// Cached capability of the active backend while `self.backend` is borrowed by the turn loop.
+    image_input_supported: bool,
     /// Live steering the server accepted for the reply in flight; journaled after that reply.
     accepted_live_steering: Vec<(Value, String)>,
     pending_tool_steering: Vec<String>,

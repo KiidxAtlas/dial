@@ -50,6 +50,7 @@ pub mod local_runtime;
 pub mod local_sampling;
 pub mod local_server;
 mod markup;
+pub mod media;
 pub mod messages;
 pub mod model_config;
 pub mod model_sampling;

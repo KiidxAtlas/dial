@@ -1433,6 +1433,33 @@ impl Backend {
             }
     }
 
+    /// Native audio/video this route sends: the model must declare it, and only Gemini-family and
+    /// Chat Completions wires carry inline media (Responses, Anthropic and the rest do not).
+    fn media_input_for(
+        &self,
+        profile: Option<&llm::profiles::ModelProfile>,
+    ) -> llm::media::MediaInput {
+        let carries = matches!(
+            (
+                &self.kind,
+                self.protocol.unwrap_or(ApiProtocol::ChatCompletions)
+            ),
+            (
+                ProviderKind::Endpoint { .. },
+                ApiProtocol::ChatCompletions | ApiProtocol::Gemini | ApiProtocol::Vertex
+            )
+        );
+        let model = self.resolved_model(profile);
+        llm::media::MediaInput {
+            audio: carries && model.audio == Some(true),
+            video: carries && model.video == Some(true),
+        }
+    }
+
+    pub fn accepts_media_input(&self) -> llm::media::MediaInput {
+        self.media_input_for(self.profile.as_ref())
+    }
+
     pub fn chat_with_control_events(
         &mut self,
         adapter: Option<&Path>,
@@ -1582,6 +1609,23 @@ impl Backend {
         // A gateway can serve the same model over another wire. Enforce the upstream
         // sampling restriction even for bounded side requests and explicit profile pins.
         let model = self.model_label();
+        if let Some(reasoning) = self
+            .metadata
+            .declared_reasoning
+            .and_then(|d| llm::profiles::anthropic_reasoning_api(d.mode))
+            && llm::catalog::model_capabilities(model).is_none()
+            && profile.is_none()
+            && (self.protocol == Some(ApiProtocol::Anthropic)
+                || matches!(
+                    self.kind,
+                    ProviderKind::AnthropicEndpoint { .. }
+                        | ProviderKind::AnthropicSubscription { .. }
+                ))
+        {
+            let mut scoped = llm::profiles::ModelProfile::minimal("anthropic", model);
+            scoped.capabilities.reasoning = reasoning;
+            profile = Some(scoped);
+        }
         if llm::identity::Identity::new(model)
             .anthropic_catalog_id()
             .is_some_and(|id| {
@@ -1613,6 +1657,8 @@ impl Backend {
         let interrupted = || interrupt.load(Ordering::SeqCst);
         let timeout_secs = self.response_timeout(timeout_secs);
         let vision = self.image_input_for(profile.as_ref());
+        let media = llm::media::prepare(req, self.media_input_for(profile.as_ref()), on_notice);
+        let req = media.as_ref().unwrap_or(req);
         let prepared = llm::images::prepare_for_target(
             req,
             vision,
@@ -2490,9 +2536,8 @@ pub(super) fn anthropic_exchange_shaped(
         )
         .map_err(|error| {
             if error.downcast_ref::<llm::stream::StalledStream>().is_some() {
-                llm::stream::IncompleteStream(
-                    "chat stream was silent until the idle limit; the server may be stuck or overloaded",
-                ).into()
+                anyhow::Error::new(llm::stream::IncompleteStream("incomplete Anthropic stream"))
+                    .context(progress.stall_detail())
             } else {
                 llm::response_error(error, api_key)
             }
@@ -2582,6 +2627,39 @@ fn anthropic_request(model: &str, req: &Chat) -> Result<serde_json::Value> {
     anthropic_request_variant(model, req, false)
 }
 
+/// Native blocks retain their order (including signed thinking and tool use). The portable
+/// assistant text is the concatenation of its text blocks, not a replacement for each one.
+fn repair_anthropic_text(blocks: &mut Vec<serde_json::Value>, message: &serde_json::Value) {
+    let missing = |b: &serde_json::Value| b["type"] == "text" && b["text"].is_null();
+    let Some(first) = blocks.iter().position(missing) else {
+        return;
+    };
+    let portable = match message["content"].as_str() {
+        Some(text) => text,
+        None if message["content"].is_null() && message["tool_calls"].is_array() => "",
+        _ => return,
+    };
+    let visible = |blocks: &[serde_json::Value]| -> String {
+        blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect()
+    };
+    let (before, rest) = blocks.split_at(first);
+    let Some(gap) = portable
+        .strip_prefix(&visible(before))
+        .and_then(|s| s.strip_suffix(&visible(&rest[1..])))
+    else {
+        return; // Inconsistent copies: let wire validation identify the block, don't guess.
+    };
+    if gap.is_empty() {
+        blocks.retain(|b| !missing(b));
+    } else if !rest[1..].iter().any(missing) {
+        blocks[first]["text"] = serde_json::json!(gap);
+    }
+}
+
 fn anthropic_request_variant(
     model: &str,
     req: &Chat,
@@ -2639,9 +2717,13 @@ fn anthropic_request_variant(
                             })
                     }) =>
             {
-                let mut content = message["dial_provider_content"].clone();
+                let mut content = message["dial_provider_content"].as_array().unwrap().clone();
+                repair_anthropic_text(&mut content, message);
+                if content.is_empty() {
+                    continue;
+                }
                 if claude_code_oauth {
-                    for block in content.as_array_mut().into_iter().flatten() {
+                    for block in &mut content {
                         if block["type"] == "tool_use"
                             && let Some(name) =
                                 block["name"].as_str().filter(|name| !name.starts_with('_'))
@@ -2740,6 +2822,34 @@ fn anthropic_request_variant(
         if message["dial_transient"] == true {
             for converted in &mut messages[before..] {
                 converted["dial_transient"] = json!(true);
+            }
+        }
+    }
+    // Compacted wire history and user content arrays bypass native assistant replay. Check
+    // the assembled messages too, without modifying the transcript or exposing its contents.
+    for (i, message) in messages.iter().enumerate() {
+        for (j, block) in message["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            ensure!(
+                block["type"] != "text" || block["text"].is_string(),
+                "Cannot reconstruct text at messages[{i}].content[{j}]. Start a new chat; the saved transcript is unchanged."
+            );
+            if block["type"] == "tool_result" {
+                for (k, part) in block["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    ensure!(
+                        part["type"] != "text" || part["text"].is_string(),
+                        "Cannot reconstruct text at messages[{i}].content[{j}].content[{k}]. Start a new chat; the saved transcript is unchanged."
+                    );
+                }
             }
         }
     }
@@ -2912,7 +3022,17 @@ fn anthropic_request_body(
     // or an unknown model keeps the provider default. Thinking excludes temperature and top_p.
     let default_thinking = profile
         .is_none_or(|p| p.thinking.is_none() && p.top_p.is_none())
-        .then(|| llm::profiles::default_anthropic_thinking(model))
+        .then(|| {
+            llm::profiles::default_anthropic_thinking(model).or_else(|| {
+                profile.map(|p| p.capabilities.reasoning).filter(|api| {
+                    matches!(
+                        api,
+                        llm::profiles::ReasoningApi::AnthropicAdaptive
+                            | llm::profiles::ReasoningApi::AnthropicBudget
+                    )
+                })
+            })
+        })
         .flatten()
         .and_then(|api| match api {
             llm::profiles::ReasoningApi::AnthropicAdaptive => {

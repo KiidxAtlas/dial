@@ -26,6 +26,7 @@ struct RoundRequest<'a> {
     reply: &'a llm::Reply,
     compatibility_loaded: &'a HashSet<String>,
     argument_routes: &'a std::collections::HashMap<String, (Vec<String>, Vec<String>)>,
+    file_handle_errors: &'a std::collections::HashMap<String, String>,
 }
 
 /// Operational batch state, not a second copy of the round's outcome.
@@ -211,6 +212,7 @@ impl Agent<'_> {
             reply: &round.reply,
             compatibility_loaded: &round.compatibility_loaded,
             argument_routes: &round.argument_routes,
+            file_handle_errors: &round.file_handle_errors,
         };
         let mut context = DispatchContext {
             engine,

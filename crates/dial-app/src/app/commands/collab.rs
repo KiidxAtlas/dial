@@ -341,36 +341,9 @@ fn dump(shell: &mut Shell, app: &App, agent: &Agent<'_>, args: &str) -> Result<S
             return Ok(Step::Done);
         }
     };
-    let session = agent.session();
-    if session.message_count() == 0 {
-        shell.note("Dump", "No messages to dump yet.");
-        return Ok(Step::Done);
-    }
-    if let Some(kind) = kind {
-        let Some(path) = session.path() else {
-            shell.note("Dump", "No session file to dump (in-memory session).");
-            return Ok(Step::Done);
-        };
-        match crate::storage::dump::dump_session(&app.layout, path, kind, &std::env::temp_dir()) {
-            Ok(report) => shell.note("Dump", report.to_string()),
-            Err(error) => shell.note("Dump", format!("Failed to write archive: {error:#}")),
-        }
-        return Ok(Step::Done);
-    }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let path = std::env::temp_dir().join(format!("dial-dump-{}-{stamp}.md", session.id()));
-    match session.export(&app.layout, &path, false) {
-        Ok(()) => shell.note(
-            "Dump",
-            format!(
-                "Transcript written to {}\nThis file persists on disk and may contain raw context and secrets; treat it accordingly.",
-                path.display()
-            ),
-        ),
-        Err(error) => shell.note("Dump", format!("Failed to write transcript: {error:#}")),
+    match crate::storage::dump::write_dump(&app.layout, agent.session(), kind) {
+        Ok((_, message)) => shell.note("Dump", message),
+        Err(error) => shell.note("Dump", format!("{error:#}")),
     }
     Ok(Step::Done)
 }

@@ -12,6 +12,8 @@ pub const BASE_URL: &str = "https://api.anthropic.com/v1";
 /// compatibility" and "Custom tool search implementation"; stable, no beta header). The dated
 /// 4.5 snapshots also match their undated aliases.
 const DEFERRED_TOOL_MODELS: &[&str] = &[
+    "claude-fable-5-2",
+    "claude-mythos-5-2",
     "claude-fable-5-1",
     "claude-mythos-5-1",
     "claude-fable-5",
@@ -166,9 +168,26 @@ pub(super) const OPEN_TOOL_CALL_PATIENCE: std::time::Duration = std::time::Durat
 pub(super) struct ReplyProgress {
     open_blocks: std::collections::BTreeSet<u64>,
     last_progress: Option<std::time::Instant>,
+    message_started: bool,
+    ping_since_progress: bool,
 }
 
 impl ReplyProgress {
+    /// Payload-free evidence from this attempt, not a diagnosis of the provider.
+    pub(super) fn stall_detail(&self) -> String {
+        let phase = if self.message_started {
+            "after message start"
+        } else {
+            "before message start"
+        };
+        let activity = if self.ping_since_progress {
+            "ping received"
+        } else {
+            "no ping observed"
+        };
+        format!("Anthropic stream reached the idle limit {phase}; {activity} since last progress")
+    }
+
     pub(super) fn advances(&mut self, data: &str) -> bool {
         self.advances_at(data, std::time::Instant::now())
     }
@@ -177,6 +196,7 @@ impl ReplyProgress {
         let Ok(event) = serde_json::from_str::<Value>(data) else {
             return false;
         };
+        self.message_started |= event["type"] == "message_start";
         match (event["type"].as_str(), event["index"].as_u64()) {
             (Some("content_block_start"), Some(index))
                 if matches!(
@@ -192,9 +212,11 @@ impl ReplyProgress {
             _ => {}
         }
         if advances_event(&event) {
+            self.ping_since_progress = false;
             self.last_progress = Some(now);
             return true;
         }
+        self.ping_since_progress |= event["type"] == "ping";
         event["type"] == "ping"
             && !self.open_blocks.is_empty()
             && self

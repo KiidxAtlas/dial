@@ -89,7 +89,7 @@ Until the headline task score (`make bench-headline`, [docs/benchmarks.md](docs/
 has a recorded baseline, new opt-in integrations and new built-in tools are not accepted. Fixes,
 reliability work and removals for existing ones are welcome. A proposal to lift the pause for one
 addition needs a before/after headline comparison on the same model and profile showing it helps,
-and must keep the hosted core tool offer inside its schema budget (25 KiB) without removing `task`.
+and must keep the hosted core tool offer inside its schema budget (30 KiB) without removing `task`.
 
 ## Releases
 

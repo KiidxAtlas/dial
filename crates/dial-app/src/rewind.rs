@@ -39,6 +39,23 @@ pub(crate) fn preflight_rewind(agent: &Agent<'_>, user_turns: usize) -> Result<R
     Ok(RewindApproval { user_turns })
 }
 
+/// Replaying the same unanswered prompt abandons no work to summarize. In particular, do
+/// not contact the provider that just failed before the actual retry gets to run.
+pub(crate) fn rewind_for_retry(agent: &mut Agent<'_>) -> Result<Rewound> {
+    let approval = preflight_rewind(agent, 1)?;
+    agent.cancel_background_compaction();
+    let dropped = agent.session_mut().rewind(approval.user_turns)?;
+    anyhow::ensure!(
+        dropped > 0,
+        "unanswered prompt is no longer available to rewind"
+    );
+    crate::collab::room::sync_host(agent.session());
+    Ok(Rewound {
+        dropped,
+        note: None,
+    })
+}
+
 /// Drops `user_turns` user turns from the session. When the abandoned branch has content, it is
 /// summarized first and the summary is appended as a branch-summary message.
 pub(crate) fn rewind(
@@ -95,6 +112,50 @@ impl UndoOutcome {
     /// Whether the conversation was left unchanged.
     pub(crate) fn conversation_kept(&self) -> bool {
         self.dropped.is_none()
+    }
+
+    /// How far the undo got. `NoChange`: no file was restored or removed and no turn was rewound
+    /// (any error is still reported on its own field). `Complete`: everything the undo set out to
+    /// do happened. `Partial`: something changed, but a file was not restored, a file was too large
+    /// to restore, or the rewind or its cleanup failed.
+    pub(crate) fn status(&self) -> UndoStatus {
+        let files_changed = self
+            .files
+            .as_ref()
+            .is_some_and(|report| !report.restored.is_empty() || !report.removed.is_empty());
+        let rewound = self.dropped.is_some_and(|dropped| dropped > 0);
+        if !files_changed && !rewound {
+            return UndoStatus::NoChange;
+        }
+        let trouble = self.rollback_error.is_some()
+            || self.rewind_error.is_some()
+            || self.cleanup_error.is_some()
+            || self.files.as_ref().is_some_and(|report| {
+                !report.warnings.is_empty() || !report.unrestorable.is_empty()
+            });
+        if trouble {
+            UndoStatus::Partial
+        } else {
+            UndoStatus::Complete
+        }
+    }
+}
+
+/// The wire value of [`UndoOutcome::status`]; clients branch on it, so these strings are stable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UndoStatus {
+    Complete,
+    Partial,
+    NoChange,
+}
+
+impl UndoStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Partial => "partial",
+            Self::NoChange => "no_change",
+        }
     }
 }
 

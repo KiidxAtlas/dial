@@ -87,9 +87,115 @@ impl Tool for DataTool {
         serde_json::from_value(args.clone())
             .map_err(anyhow::Error::from)
             .and_then(|args| run(ctx.workspace, args, cancel))
-            .unwrap_or_else(|e| ToolOutput::err(format!("{e:#}")))
+            .unwrap_or_else(|e| {
+                ToolOutput::err(crate::tools::surface::action_contract::append_contract(
+                    "data",
+                    &self.schema(),
+                    args,
+                    DATA_CONTRACTS,
+                    format!("{e:#}"),
+                ))
+            })
     }
 }
+
+const DATA_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] = &[
+    crate::tools::surface::action_contract::ActionContract {
+        action: "profile",
+        required: &["path"],
+        optional: &[
+            "format",
+            "sheet",
+            "columns",
+            "filters",
+            "offset",
+            "limit",
+            "whole_source",
+            "json_pointers",
+            "conversions",
+            "dates",
+            "dictionary",
+            "decimal_columns",
+            "join",
+            "retain_source",
+        ],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "select",
+        required: &["path"],
+        optional: &[
+            "format",
+            "sheet",
+            "columns",
+            "filters",
+            "row_ids",
+            "order_by",
+            "offset",
+            "limit",
+            "whole_source",
+            "json_pointers",
+            "join",
+        ],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "aggregate",
+        required: &["path"],
+        optional: &[
+            "format",
+            "sheet",
+            "columns",
+            "group_by",
+            "filters",
+            "offset",
+            "limit",
+            "whole_source",
+            "decimal_columns",
+            "join",
+        ],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "chart",
+        required: &["path"],
+        optional: &[
+            "format",
+            "sheet",
+            "columns",
+            "filters",
+            "brush",
+            "offset",
+            "limit",
+            "whole_source",
+        ],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "histogram",
+        required: &["path", "columns"],
+        optional: &["format", "sheet", "bins", "filters", "whole_source"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "trend",
+        required: &["path", "columns"],
+        optional: &["format", "sheet", "order_by", "filters", "whole_source"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "correlation",
+        required: &["path", "columns"],
+        optional: &["format", "sheet", "filters", "whole_source"],
+        note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "inspect",
+        required: &["path"],
+        optional: &["format", "sheet"],
+        note: "XLSX structure/formulas",
+    },
+];
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

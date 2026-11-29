@@ -144,6 +144,7 @@ pub fn message_tokens(provider: &str, model: &str, message: &Value) -> u64 {
         .max(native)
         .max(floor)
         .saturating_add(images.saturating_mul(IMAGE_ESTIMATE_TOKENS as u64))
+        .saturating_add(crate::llm::media::message_tokens(message))
 }
 
 /// Tokens of tool definitions. They are counted in full, including any `dial_*` key, because the

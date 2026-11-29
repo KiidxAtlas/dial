@@ -220,6 +220,7 @@ pub(super) fn undo_result(
         "rewind_error": outcome.rewind_error,
         "cleanup_error": outcome.cleanup_error,
         "conversation_kept": outcome.conversation_kept(),
+        "outcome": outcome.status().as_str(),
     }))
 }
 

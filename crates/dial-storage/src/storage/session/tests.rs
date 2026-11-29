@@ -44,6 +44,34 @@ fn recorded_turns_follow_active_branch_and_do_not_link_a_forks_files() {
 }
 
 #[test]
+fn client_file_receipts_survive_reload_and_follow_the_active_branch() {
+    let e = env();
+    let mut session = new_session(&e);
+    let mut cursor = MessageCursor::default();
+    for path in ["first", "second"] {
+        session.append(user(path)).unwrap();
+        session
+            .settle_turn(json!({"file_changes":{"paths":[path],"incomplete":null}}))
+            .unwrap();
+        let delta = session.client_message_delta(&mut cursor);
+        assert_eq!(delta.messages.len(), 2);
+        assert_eq!(delta.messages[1]["file_changes"]["paths"], json!([path]));
+    }
+    assert_eq!(session.archived_messages().len(), 2);
+    let path = session.path().unwrap().to_owned();
+    assert_eq!(
+        Session::read(&path).unwrap().client_messages(),
+        session.client_messages()
+    );
+    session.rewind(1).unwrap();
+    let delta = session.client_message_delta(&mut cursor);
+    assert!(delta.reset);
+    assert_eq!(delta.messages.len(), 2);
+    assert_eq!(delta.messages[1]["role"], "dial_turn_files");
+    assert_eq!(delta.messages[1]["file_changes"]["paths"], json!(["first"]));
+}
+
+#[test]
 fn writer_claim_rejects_a_replaced_inode() {
     let e = env();
     let mut session = new_session(&e);
@@ -1225,11 +1253,15 @@ fn picker_activity_pins_and_separate_empty_budget() {
     let last_ts = old.entries.last().unwrap().ts.clone();
     let rows = Session::list_for_picker(&e.layout, 1).unwrap();
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].id, old.id());
-    assert_eq!(rows[0].updated, last_ts);
-    assert_eq!(rows[1].id, empty_id);
-    assert_eq!(rows[1].user_messages, 0);
-    assert!(rows[1].last_message.is_empty());
+    assert_eq!(rows[1].id, newer.id());
+    let all = Session::list_by_activity(&e.layout, usize::MAX).unwrap();
+    assert_eq!(latest_conversation(&all).unwrap().id, newer.id());
+    let renamed = all.iter().find(|row| row.id == old.id()).unwrap();
+    assert_eq!(renamed.journal_updated_at, last_ts);
+    assert_ne!(renamed.updated, last_ts);
+    assert_eq!(rows[0].id, empty_id);
+    assert_eq!(rows[0].user_messages, 0);
+    assert!(rows[0].last_message.is_empty());
     assert_eq!(Session::list_newest(&e.layout, 1).unwrap()[0].id, empty_id);
     session_pins::toggle(&e.layout.user_dir, newer.id()).unwrap();
     let rows = Session::list_for_picker(&e.layout, 1).unwrap();

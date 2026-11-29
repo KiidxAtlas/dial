@@ -196,12 +196,15 @@ impl Env {
         env
     }
     fn run(&self, server: &Server, args: &[&str], stdin: &str) -> Output {
+        self.run_args(server, &[&["-p"][..], args].concat(), stdin)
+    }
+
+    fn run_args(&self, server: &Server, args: &[&str], stdin: &str) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_dial"))
             .env("DIAL_HOME", self.home.path())
             .env("NO_COLOR", "1")
             .current_dir(self.project.path())
             .args([
-                "-p",
                 "--endpoint",
                 &server.url,
                 "--model",
@@ -545,6 +548,32 @@ fn stdin_is_prompt_or_fenced_context_and_resume_reuses_conversation() {
 }
 
 #[test]
+fn implicit_one_shot_honors_continue_and_output_file() {
+    let e = Env::new();
+    let server = Server::new(vec![text("saved answer")]);
+    let missing = e.run_args(&server, &["-c"], "next");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no earlier conversation"));
+    assert!(server.requests.lock().is_empty());
+    let ok = e.run_args(
+        &server,
+        &["--output-format", "json", "-o", "answer.txt"],
+        "hello",
+    );
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(e.project.path().join("answer.txt"))
+            .unwrap()
+            .trim(),
+        "saved answer"
+    );
+}
+
+#[test]
 fn errors_and_empty_answers_have_distinct_exit_statuses_and_json_results() {
     // One original empty stop plus EMPTY_STOP_MAX_RETRIES (3) retries reaches the cap.
     for (replies, code) in [
@@ -595,6 +624,145 @@ fn errors_and_empty_answers_have_distinct_exit_statuses_and_json_results() {
     );
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("invalid value 'invalid'"));
+}
+
+#[test]
+fn schema_blocker_is_delivered_without_a_retry_or_an_output_file_write() {
+    for outcome in ["blocked", "needs_input"] {
+        let env = Env::new();
+        std::fs::write(
+            env.project.path().join("schema.json"),
+            r#"{"type":"object"}"#,
+        )
+        .unwrap();
+        let output_file = env.project.path().join("answer.json");
+        std::fs::write(&output_file, "previous valid answer").unwrap();
+        let server = Server::new(vec![call(
+            "finish",
+            json!({"outcome":outcome,"summary":"No answer yet.","reason":"Which destination?"}),
+        )]);
+        let output = env.run(
+            &server,
+            &[
+                "--output-format",
+                "json",
+                "--output-schema",
+                "schema.json",
+                "-o",
+                "answer.json",
+                "choose",
+            ],
+            "",
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let rows = events(&output);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["outcome"], outcome);
+        assert!(
+            rows[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Which destination?")
+        );
+        assert!(rows[0].get("structured").is_none());
+        assert!(rows[0].get("error_kind").is_none());
+        assert_eq!(
+            std::fs::read_to_string(output_file).unwrap(),
+            "previous valid answer"
+        );
+        assert_eq!(server.requests.lock().len(), 1);
+    }
+}
+
+#[test]
+fn rejected_schema_and_failed_output_file_keep_the_result_in_json() {
+    let schema = json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}},"additionalProperties":false});
+    let e = Env::new();
+    std::fs::write(e.project.path().join("schema.json"), schema.to_string()).unwrap();
+    // A prose answer never validates; the scripted fallback replies are not JSON either.
+    let server = Server::new(vec![text("plain prose")]);
+    let out = e.run(
+        &server,
+        &[
+            "--output-format",
+            "json",
+            "--output-schema",
+            "schema.json",
+            "hello",
+        ],
+        "",
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows = events(&out);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["ok"], false);
+    assert_eq!(rows[0]["text"], "");
+    assert!(
+        rows[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("not valid JSON"),
+        "the validator's reason must reach the result: {}",
+        rows[0]
+    );
+    assert!(rows[0].get("structured").is_none());
+
+    // The answer is valid text, but its file cannot be written: the result keeps the answer, the
+    // error names the failed write, and the exit status is 1.
+    let e = Env::new();
+    let server = Server::new(vec![text("saved answer")]);
+    let out = e.run(
+        &server,
+        &[
+            "--output-format",
+            "json",
+            "-o",
+            "missing-dir/answer.txt",
+            "hello",
+        ],
+        "",
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows = events(&out);
+    assert_eq!(
+        rows.len(),
+        1,
+        "the failed write must still finish the result once"
+    );
+    assert_eq!(rows[0]["ok"], false);
+    assert_eq!(rows[0]["text"], "saved answer");
+    assert_eq!(rows[0]["error_kind"], "output_file");
+    assert!(
+        rows[0]["session_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
+    assert!(rows[0]["usage"].is_object());
+    assert_eq!(server.requests.lock().len(), 1);
+    assert!(
+        rows[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("--output-last-message"),
+        "{}",
+        rows[0]
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--output-last-message"));
 }
 
 #[test]
