@@ -37,7 +37,7 @@ anyhow = "1"
 csv = "1"
 bigdecimal = "0.4"
 time = { version = "0.3", features = ["parsing", "formatting"] }
-vt100 = "0.15"
+vt100 = "0.18"
 thiserror = "2"
 unicode-normalization = "0.1"
 clap = { version = "4", features = ["derive"] }
