@@ -50,6 +50,91 @@ fn prepared_gguf_generates_on_the_same_resident_server() {
     assert_eq!(backend.server.as_ref().unwrap().base_url(), origin);
 }
 
+/// Whether `text` still holds a call frame in `dialect`'s syntax. An opener alone is not one:
+/// `pythonic` opens with `[` and `fenced-json` with a code fence, which ordinary answers use too,
+/// so each occurrence is classified the way the streaming path classifies a candidate call.
+fn holds_call_frame(dialect: llm::tool_dialect::ToolDialect, text: &str) -> bool {
+    dialect.openers().iter().any(|marker| {
+        text.match_indices(marker)
+            .any(|(at, _)| dialect.call_start(&text[at..]) == Some(true))
+    })
+}
+
+#[test]
+fn final_answer_check_accepts_markdown_that_shares_a_dialect_opener() {
+    use llm::tool_dialect::ToolDialect::{FencedJson, Pythonic, Qwen3};
+    for (dialect, text, frame) in [
+        (Pythonic, "The code is [APRICOT-739].", false),
+        (Pythonic, "[APRICOT-739]", false),
+        (Pythonic, "Again: [lookup_code()]", true),
+        (FencedJson, "```\nAPRICOT-739\n```", false),
+        (FencedJson, "```text\nAPRICOT-739\n```", false),
+        (
+            FencedJson,
+            "```json\n{\"name\":\"lookup_code\",\"arguments\":{}}\n```",
+            true,
+        ),
+        (Qwen3, "The code is APRICOT-739.", false),
+        (
+            Qwen3,
+            "APRICOT-739 <tool_call>\n{\"name\":\"lookup_code\",\"arguments\":{}}\n</tool_call>",
+            true,
+        ),
+    ] {
+        assert_eq!(
+            holds_call_frame(dialect, text),
+            frame,
+            "{dialect:?}: {text}"
+        );
+    }
+}
+
+/// Opt-in live acceptance: the second answer must use a value the model couldn't know before
+/// the tool result. No filesystem tool is executed; only the inference server is real.
+#[test]
+#[ignore = "requires DIAL_TEST_GGUF, DIAL_TEST_TOOL_DIALECT, and llama-server"]
+fn live_tool_dialect_result_round_trip() {
+    let model_dir = std::env::var("DIAL_TEST_GGUF").expect("path to local GGUF");
+    let dialect: llm::tool_dialect::ToolDialect = serde_json::from_value(json!(
+        std::env::var("DIAL_TEST_TOOL_DIALECT").expect("wire format for this checkpoint")
+    ))
+    .unwrap();
+    let mut profile = llm::profiles::ModelProfile::minimal("llama-cpp", &model_dir);
+    profile.tool_dialect = Some(dialect);
+    let mut backend =
+        Backend::new(ProviderKind::Local { model_dir }, python(), 180).with_profile(profile);
+    let mut request = ask(
+        "Use lookup_code once to get the secret code. Then tell me the code you received.",
+        vec![
+            json!({"type":"function","function":{"name":"lookup_code","description":"Returns the secret code.","parameters":{"type":"object","properties":{}}}}),
+        ],
+        512,
+    );
+    let reply = backend
+        .chat(None, &request, 120, Some(&mut |_| true))
+        .unwrap();
+    assert_eq!(reply.tool_calls.len(), 1, "expected one call: {reply:?}");
+    assert_eq!(reply.tool_calls[0].name, "lookup_code");
+    assert!(reply.text_calls_lifted);
+    // Keep the inference fixture reproducible. The code appears only in the tool result,
+    // never in the prompt, function description or example call.
+    let code = "APRICOT-739";
+    request.messages.push(llm::assistant_message(&reply));
+    request
+        .messages
+        .push(llm::tool_message(&reply.tool_calls[0].id, code));
+    let answer = backend.chat(None, &request, 120, None).unwrap();
+    assert!(
+        answer.tool_calls.is_empty()
+            && answer
+                .text
+                .split(|c: char| !(c.is_alphanumeric() || c == '-'))
+                .any(|word| word == code)
+            && !holds_call_frame(dialect, &answer.text),
+        "expected {code} in the final answer without another call; got {answer:?}"
+    );
+}
+
 #[test]
 #[ignore = "loads a downloaded vision model; set DIAL_TEST_VISION_MODEL and DIAL_TEST_VISION_IMAGE (a red square)"]
 fn sees_images_and_streams_tools_from_the_real_vlm_server() {

@@ -14,7 +14,7 @@
 //! tell the model its call was unreadable instead of dropping it silently.
 
 pub(super) mod inkling;
-mod pythonic;
+pub(super) mod pythonic;
 
 use super::{Reply, ToolCall, normalize_arguments};
 use serde_json::Value;
@@ -27,10 +27,7 @@ const FENCE: &str = "```";
 /// such call, so this is true only for text that never went through it (a route that does not run
 /// it) or an opener it could not lift. Section markers alone are not calls.
 pub fn mentions_call_markup(text: &str) -> bool {
-    if matches!(
-        inkling::header(text.trim_start()),
-        inkling::Header::Call { .. }
-    ) {
+    if inkling::find_call(text).is_some_and(|(_, complete)| complete) {
         return true;
     }
     HIDE_OPENERS
@@ -100,8 +97,12 @@ pub(super) fn apply_from_reasoning(reply: &mut Reply) {
 
 /// The remaining text and the calls found, or `None` when there are none.
 pub(super) fn extract(text: &str) -> Option<(String, Vec<ToolCall>)> {
-    if let inkling::Header::Call { name, body, end } = inkling::header(text.trim_start()) {
-        return Some((String::new(), vec![inkling::parse(name, body, end)?]));
+    let trimmed = text.trim_start();
+    if let Some((prose, calls)) = inkling::extract(trimmed) {
+        return Some((prose.trim().to_string(), calls));
+    }
+    if matches!(inkling::header(trimmed), inkling::Header::Call { .. }) {
+        return None;
     }
     let (segments, calls) = extract_markup(text);
     let (segments, calls) = if calls.is_empty() {
@@ -164,6 +165,8 @@ const CALL_END: &str = "<|call|>";
 const MESSAGE: &str = "<|message|>";
 /// Longest harmony header (up to `<|message|>`) that can still be a call.
 const HEADER_MAX: usize = 256;
+/// Every marker [`next_opener`] looks for.
+const OPENER_COUNT: usize = HIDE_OPENERS.len() + HARMONY_OPENERS.len();
 
 /// Scans for every supported call form in order. A marker that does not open a
 /// readable call stays in the text, and scanning resumes just after it.
@@ -172,7 +175,8 @@ fn extract_markup(text: &str) -> (Vec<&str>, Vec<ToolCall>) {
     let mut calls = Vec::new();
     let mut kept_from = 0;
     let mut cursor = 0;
-    while let Some(at) = next_opener(text, cursor) {
+    let mut next = [None; OPENER_COUNT];
+    while let Some(at) = next_opener(text, cursor, &mut next) {
         match parse_at(&text[at..], calls.len()) {
             Some((parsed, consumed)) => {
                 segments.push(&text[kept_from..at]);
@@ -187,13 +191,24 @@ fn extract_markup(text: &str) -> (Vec<&str>, Vec<ToolCall>) {
     (segments, calls)
 }
 
-fn next_opener(text: &str, from: usize) -> Option<usize> {
-    HIDE_OPENERS
-        .iter()
-        .chain(HARMONY_OPENERS.iter())
-        .filter_map(|marker| text[from..].find(marker))
-        .min()
-        .map(|rel| from + rel)
+/// The first opener at or after `from`, which only ever moves forward. `next` keeps each marker's
+/// last match (the text length when none is left), and a marker is searched again only once `from`
+/// has passed that match: a reply full of openers that are not calls is scanned once per marker,
+/// not once per opener.
+fn next_opener(text: &str, from: usize, next: &mut [Option<usize>; OPENER_COUNT]) -> Option<usize> {
+    let markers = HIDE_OPENERS.iter().chain(HARMONY_OPENERS.iter());
+    let mut first = text.len();
+    for (marker, slot) in markers.zip(next.iter_mut()) {
+        let at = match *slot {
+            Some(at) if at >= from => at,
+            _ => text[from..]
+                .find(marker)
+                .map_or(text.len(), |rel| from + rel),
+        };
+        *slot = Some(at);
+        first = first.min(at);
+    }
+    (first < text.len()).then_some(first)
 }
 
 /// Parses the call form that starts at `s`, which begins with an opener. Returns
@@ -716,6 +731,9 @@ pub(super) struct Hider<'a> {
     at_message_start: bool,
     /// False passes every delta through untouched.
     hide_tags: bool,
+    dialect: Option<super::tool_dialect::ToolDialect>,
+    /// Bytes already sent to the visible callback before a candidate whole-answer frame.
+    visible_prefix: usize,
 }
 
 impl<'a> Hider<'a> {
@@ -731,7 +749,16 @@ impl<'a> Hider<'a> {
             hiding: false,
             at_message_start: true,
             hide_tags,
+            dialect: None,
+            visible_prefix: 0,
         }
+    }
+
+    /// For an explicitly selected dialect only a whole-answer tool frame can be lifted. Don't
+    /// hide inline examples or other dialects in ordinary prose.
+    pub(super) fn for_dialect(mut self, dialect: Option<super::tool_dialect::ToolDialect>) -> Self {
+        self.dialect = dialect;
+        self
     }
 
     /// False when the consumer asked to stop.
@@ -743,6 +770,25 @@ impl<'a> Hider<'a> {
             return delta.is_empty() || (self.hidden)(delta);
         }
         self.held.push_str(delta);
+        if let Some(dialect) = self.dialect {
+            let text = self.held.trim_start();
+            let candidate = dialect.call_start(text);
+            if candidate == Some(true) {
+                self.hiding = true;
+                return (self.hidden)(&std::mem::take(&mut self.held));
+            }
+            if candidate == Some(false) {
+                // Keep just the partial marker, not an unbounded whitespace prefix.
+                let prefix = self.held.len() - text.len();
+                let ok = prefix == 0 || (self.out)(&self.held[..prefix]);
+                self.visible_prefix += prefix;
+                self.held.drain(..prefix);
+                return ok;
+            }
+            self.hide_tags = text.is_empty();
+            self.visible_prefix += self.held.len();
+            return (self.out)(&std::mem::take(&mut self.held));
+        }
         if self.at_message_start {
             let text = self.held.trim_start();
             match inkling::header(text) {
@@ -773,7 +819,12 @@ impl<'a> Hider<'a> {
             return keep_going;
         }
         // Keep back a tail that might be the start of a marker split across deltas.
-        let markers = || HIDE_OPENERS.iter().chain(HARMONY_OPENERS.iter());
+        let markers = || {
+            HIDE_OPENERS
+                .iter()
+                .chain(HARMONY_OPENERS.iter())
+                .chain(inkling::STARTS.iter())
+        };
         let longest = markers().map(|m| m.len()).max().unwrap_or(0);
         let keep = (1..=self.held.len().min(longest))
             .rev()
@@ -802,6 +853,12 @@ impl<'a> Hider<'a> {
         keep_going
     }
 
+    /// If a whole-answer candidate was withheld but ultimately was not a valid call, deliver it
+    /// as ordinary text. The accumulated reply already owns the bytes; no second buffer is needed.
+    pub(super) fn reveal_rejected(&mut self, text: &str) -> bool {
+        self.dialect.is_none() || !self.hiding || (self.out)(&text[self.visible_prefix..])
+    }
+
     /// The earliest point in `held` that must not be emitted, paired with
     /// whether everything from there on is call markup (`true`) or a harmony
     /// header still waiting for its `<|message|>` (`false`).
@@ -812,6 +869,8 @@ impl<'a> Hider<'a> {
             .filter_map(|m| held.find(m))
             .min()
             .map(|at| (at, true));
+        // An Inkling call frame after prose. One still streaming in holds back until it is known.
+        let inkling = inkling::find_call(held);
         let header = HARMONY_OPENERS
             .iter()
             .flat_map(|m| held.match_indices(m).map(|(at, _)| at))
@@ -826,7 +885,7 @@ impl<'a> Hider<'a> {
                 }
             })
             .min();
-        hide.into_iter().chain(header).min()
+        hide.into_iter().chain(header).chain(inkling).min()
     }
 }
 

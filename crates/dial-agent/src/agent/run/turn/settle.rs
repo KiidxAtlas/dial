@@ -501,21 +501,26 @@ impl Agent<'_> {
         } else if !execution_failed
             && let (Some(failed), Some(store), Some((id, _, _))) =
                 (turn.pending.take(), self.store, &self.trajectory)
+            && let Some(sample) = failed.recovery_sample(
+                &request_tools,
+                llm::assistant_message(&reply),
+                &self.workspace.root().to_string_lossy(),
+            )
         {
             // Corrected turn: every call validated and ran without error.
-            match store.tool_recovery(*id, self.version.id, &json!({
-                        "context": failed.context, "tools": request_tools, "corrected": llm::assistant_message(&reply),
-                        "failure_kinds": failed.kinds, "rejected": failed.rejected,
-                        "project_root": self.workspace.root().to_string_lossy(),
-                    })) {
-                    Ok(true) => {
-                        if self.record(step, "tool_recovery", json!({"failure_kinds":failed.kinds})).is_err() {
-                            ui.diagnostic("Tool recovery was captured, but its optional learning event could not be recorded; continuing.");
-                        }
+            match store.tool_recovery(*id, self.version.id, &sample) {
+                Ok(true) => {
+                    if self
+                        .record(step, "tool_recovery", json!({"failure_kinds":failed.kinds}))
+                        .is_err()
+                    {
+                        ui.diagnostic("Tool recovery was captured, but its optional learning event could not be recorded; continuing.");
                     }
-                    Ok(false) => {} // Duplicate or oversized learning sample, not a failed tool call.
-                    Err(_) => ui.diagnostic("Optional tool-recovery capture unavailable; continuing the task."),
                 }
+                Ok(false) => {} // Duplicate or oversized learning sample, not a failed tool call.
+                Err(_) => ui
+                    .diagnostic("Optional tool-recovery capture unavailable; continuing the task."),
+            }
         }
 
         Ok(crate::agent::run::engine::Tick::Again)

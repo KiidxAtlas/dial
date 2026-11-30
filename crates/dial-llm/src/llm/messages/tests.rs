@@ -129,3 +129,173 @@ fn result_origin_is_removed_from_canonical_and_in_place_forms() {
     assert_eq!(canonical(&tool), in_place);
     assert!(tool.get("dial_result_origin").is_some());
 }
+
+#[test]
+fn training_examples_for_plain_forms_record_the_sent_messages_and_target() {
+    let context = vec![
+        json!({"role":"system","content":"policy"}),
+        json!({"role":"developer","content":"workspace"}),
+        json!({"role":"user","content":"inspect","dial_evidence":{"artifact":"a"}}),
+    ];
+    let target = json!({"role":"assistant","content":"done","dial_recall":"notes"});
+    let tools = [json!({"type":"function","function":{"name":"read"}})];
+    for form in [WireForm::Canonical, WireForm::SingleSystemPrefix] {
+        let sent = form.apply(&context).unwrap();
+        let mut expected: Vec<Value> = sent.iter().map(canonical).collect();
+        expected.push(canonical(&target));
+        assert_eq!(
+            form.training_example(&context, &tools, target.clone())
+                .unwrap(),
+            json!({"messages":expected,"tools":tools}),
+            "form={form:?}"
+        );
+    }
+    let wire = WireForm::SingleSystemPrefix
+        .training_example(&context, &[], target)
+        .unwrap();
+    assert_eq!(
+        wire["messages"][0],
+        json!({"role":"system","content":"policy\n\nworkspace"})
+    );
+    assert_eq!(wire["messages"][1]["role"], "user");
+}
+
+#[test]
+fn tool_dialect_routes_capture_only_when_nothing_changes_the_projected_request() {
+    use crate::llm::profiles::ModelProfile;
+    use crate::llm::tool_dialect::ToolDialect;
+    assert_eq!(local_wire_form(None), WireForm::SingleSystemPrefix);
+    let plain = ModelProfile::minimal("llama-cpp", "model");
+    assert_eq!(local_wire_form(Some(&plain)), WireForm::SingleSystemPrefix);
+    type Change = fn(&mut ModelProfile);
+    let changes: [(&str, Change); 5] = [
+        ("forced tool choice", |p| p.force_tool_choice_none = true),
+        ("serial calls", |p| {
+            p.capabilities.parallel_tool_calls = Some(false)
+        }),
+        ("strict schemas", |p| p.capabilities.strict_tools = true),
+        ("native repair", |p| p.tool_repair = true),
+        ("docker schema rewrite", |p| {
+            p.provider = "docker-model-runner".into()
+        }),
+    ];
+    for &dialect in ToolDialect::ALL {
+        let mut profile = ModelProfile::minimal("llama-cpp", "model");
+        profile.tool_dialect = Some(dialect);
+        assert_eq!(local_wire_form(Some(&profile)), WireForm::Dialect(dialect));
+        // `project` reads only `parallel_tool_calls == false`, so an explicit true is the plain request.
+        let mut parallel = profile.clone();
+        parallel.capabilities.parallel_tool_calls = Some(true);
+        assert_eq!(local_wire_form(Some(&parallel)), WireForm::Dialect(dialect));
+        for (case, change) in changes {
+            let mut changed = profile.clone();
+            change(&mut changed);
+            let form = local_wire_form(Some(&changed));
+            assert_eq!(form, WireForm::UncapturedDialect, "case={case}");
+            assert!(
+                form.training_example(&[], &[], json!({"role":"assistant","content":"x"}))
+                    .is_err(),
+                "case={case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn uncaptured_and_non_text_dialect_examples_are_refused() {
+    let context = [json!({"role":"user","content":"task"})];
+    let target = json!({"role":"assistant","content":"answer"});
+    assert!(
+        WireForm::UncapturedDialect
+            .training_example(&context, &[], target.clone())
+            .is_err()
+    );
+    assert_eq!(
+        WireForm::UncapturedDialect.apply(&context).unwrap(),
+        WireForm::SingleSystemPrefix.apply(&context).unwrap()
+    );
+    let structured = [
+        json!({"role":"system","content":[{"type":"text","text":"policy"}]}),
+        json!({"role":"user","content":"task"}),
+    ];
+    assert!(
+        WireForm::Dialect(crate::llm::tool_dialect::ToolDialect::Qwen3)
+            .training_example(&structured, &[], target)
+            .is_err()
+    );
+}
+
+#[test]
+fn dialect_training_examples_extend_the_request_the_profile_projects() {
+    use crate::llm::profiles::ModelProfile;
+    use crate::llm::tool_dialect::ToolDialect;
+    let context = vec![
+        json!({"role":"system","content":"policy"}),
+        json!({"role":"developer","content":"workspace"}),
+        json!({"role":"user","content":"read a","dial_evidence":{"artifact":"a"}}),
+        json!({"role":"assistant","content":null,"dial_provider_content":[{"type":"text","text":"raw"}],
+            "tool_calls":[{"id":"c1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]}),
+        json!({"role":"tool","tool_call_id":"c1","content":"apricot"}),
+    ];
+    let target =
+        json!({"role":"assistant","content":"the file says apricot","dial_recall":"notes"});
+    let tools = [
+        json!({"type":"function","function":{"name":"read","parameters":{
+        "type":"object","properties":{"path":{"type":"string"}}}}}),
+    ];
+    for &dialect in ToolDialect::ALL {
+        let mut profile = ModelProfile::minimal("llama-cpp", "model");
+        profile.tool_dialect = Some(dialect);
+        let form = local_wire_form(Some(&profile));
+        let example = form
+            .training_example(&context, &tools, target.clone())
+            .unwrap();
+        let req = crate::llm::Chat {
+            messages: form.apply(&context).unwrap().into_owned(),
+            tools: tools.to_vec(),
+            temperature: 0.0,
+            max_tokens: 64,
+            seed: None,
+        };
+        let (body, _) = crate::llm::profiled_chat_body(
+            "http://127.0.0.1:8080/v1",
+            "model",
+            &req,
+            5,
+            false,
+            Some(&profile),
+            None,
+        )
+        .unwrap();
+        let sent = body["messages"].as_array().unwrap();
+        let trained = example["messages"].as_array().unwrap();
+        assert_eq!(trained.len(), sent.len() + 1, "dialect={dialect:?}");
+        assert_eq!(
+            &trained[..sent.len()],
+            sent.as_slice(),
+            "dialect={dialect:?}"
+        );
+        assert_eq!(example["tools"], body["tools"], "dialect={dialect:?}");
+        assert_eq!(trained.last().unwrap()["role"], "assistant");
+        assert!(
+            trained
+                .iter()
+                .all(|m| m.get("dial_provider_content").is_none())
+        );
+    }
+}
+
+/// Only plain layouts count as a server-parser fault; every explicit dialect expects its text calls.
+#[test]
+fn text_lifts_signal_a_parser_fault_only_on_plain_layouts() {
+    use crate::llm::tool_dialect::ToolDialect;
+    assert!(WireForm::Canonical.signals_parser_fault());
+    assert!(WireForm::SingleSystemPrefix.signals_parser_fault());
+    assert!(!WireForm::UncapturedDialect.signals_parser_fault());
+    for dialect in ToolDialect::ALL {
+        assert!(
+            !WireForm::Dialect(*dialect).signals_parser_fault(),
+            "{dialect:?}"
+        );
+    }
+}

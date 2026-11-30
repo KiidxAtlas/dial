@@ -22,6 +22,10 @@ pub(in crate::agent) fn enabled(
     profile: Option<&ModelProfile>,
     endpoint: Option<StructuredOutput>,
 ) -> bool {
+    // Don't replace a text dialect with a native structured retry that changes the call's origin.
+    if profile.is_some_and(|p| p.tool_dialect.is_some()) {
+        return false;
+    }
     let default = ModelCapabilities::default();
     let (provider, model, capabilities) = match profile {
         Some(profile) => (

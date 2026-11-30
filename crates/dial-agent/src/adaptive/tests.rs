@@ -528,3 +528,49 @@ fn live_label_is_empty_when_everything_is_delegated_and_diffs_name_only_controls
             .ends_with("output limit 4096 → default")
     );
 }
+
+/// The report names the repetition penalty a request sends and where it came from: a profile pin
+/// first, then the local profile's record (shipped baseline or loop recovery). Unreported reads as
+/// unset, and the sampling source keeps its own position in the line.
+#[test]
+fn request_report_names_the_repetition_penalty_source() {
+    let request = crate::llm::Chat {
+        messages: vec![],
+        tools: vec![],
+        temperature: 0.2,
+        max_tokens: 4096,
+        seed: None,
+    };
+    let mut pinned = ModelProfile::minimal("mlx", "test");
+    pinned.local_sampling = Some(crate::llm::local_sampling::LocalSampling {
+        repetition_penalty: Some(1.4),
+        ..Default::default()
+    });
+    let cases = [
+        (
+            None,
+            json!({"repetition_penalty": 1.25, "repetition_penalty_source": "model"}),
+            "repeat penalty 1.25 (model)",
+        ),
+        (
+            Some(&pinned),
+            json!({"repetition_penalty": 1.25, "repetition_penalty_source": "model"}),
+            "repeat penalty 1.4 (profile)",
+        ),
+        (
+            None,
+            json!({"repetition_penalty": 1.1, "repetition_penalty_source": "loop recovery"}),
+            "repeat penalty 1.1 (loop recovery)",
+        ),
+        (None, json!({}), "repeat penalty unset"),
+    ];
+    for (profile, local, expected) in cases {
+        let settings = local_request_settings(&request, profile, &local, "model metadata");
+        let detail = render_request_settings(&settings, false).unwrap();
+        assert!(detail.contains(expected), "{expected}: {detail}");
+        assert!(
+            detail.contains("Sampling selection: model metadata;"),
+            "{detail}"
+        );
+    }
+}

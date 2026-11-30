@@ -32,12 +32,9 @@ impl Capture {
         target: Value,
         form: crate::llm::messages::WireForm,
     ) {
-        let Ok(sent) = form.apply(context) else {
+        let Ok(example) = form.training_example(context, tools, target) else {
             return;
         };
-        let mut messages: Vec<_> = sent.iter().map(crate::llm::messages::canonical).collect();
-        messages.push(crate::llm::messages::canonical(&target));
-        let example = json!({"messages":messages,"tools":tools});
         let size = example.to_string().len();
         if size > MAX_BYTES {
             return;

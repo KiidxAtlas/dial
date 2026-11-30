@@ -435,6 +435,9 @@ pub struct GgufInfo {
     pub sampling_top_p: Option<f64>,
     pub sampling_top_k: Option<u64>,
     pub sampling_min_p: Option<f64>,
+    /// `general.sampling.penalty_repeat`: the repetition penalty (llama.cpp's `repeat_penalty`;
+    /// 1.0 is neutral).
+    pub sampling_penalty_repeat: Option<f64>,
 }
 
 impl GgufInfo {
@@ -471,6 +474,7 @@ pub fn gguf_info(path: &Path) -> Option<GgufInfo> {
         sampling_top_p: floats.get("general.sampling.top_p").copied(),
         sampling_top_k: numbers.get("general.sampling.top_k").copied(),
         sampling_min_p: floats.get("general.sampling.min_p").copied(),
+        sampling_penalty_repeat: floats.get("general.sampling.penalty_repeat").copied(),
     })
 }
 
@@ -493,10 +497,11 @@ const GGUF_MAX_TEMPLATE_BYTES: u64 = 1 << 20;
 /// String values kept from the header; every other string is skipped without buffering.
 const GGUF_STRINGS: [&str; 2] = ["general.architecture", "tokenizer.chat_template"];
 /// Float keys kept from the header (llama.cpp sampler defaults); other floats are skipped.
-const GGUF_SAMPLING_FLOATS: [&str; 3] = [
+const GGUF_SAMPLING_FLOATS: [&str; 4] = [
     "general.sampling.temp",
     "general.sampling.top_p",
     "general.sampling.min_p",
+    "general.sampling.penalty_repeat",
 ];
 
 /// Strings, integers and the `GGUF_SAMPLING_FLOATS` floats of a header's key/value section.

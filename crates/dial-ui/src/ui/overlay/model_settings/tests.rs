@@ -24,6 +24,60 @@ fn go(overlay: &mut ModelSettingsOverlay, rig: &Rig, path: &str) {
 }
 
 #[test]
+fn every_tool_format_is_offered_saved_rendered_and_reset_for_local_chat_profiles() {
+    use crate::llm::tool_dialect::ToolDialect;
+    let rig = Rig::new();
+    let mut overlay = ModelSettingsOverlay::new("local".into(), mlx());
+    go(&mut overlay, &rig, "tool_dialect");
+    // The offered list is the registry's list, in registry order, with no separate copy in the UI.
+    let field = overlay.fields[overlay.cursor].clone();
+    let offered = overlay.choices(&field);
+    assert_eq!(
+        offered.iter().map(String::as_str).collect::<Vec<_>>(),
+        ToolDialect::NAMES
+    );
+    let ctx = DrawCtx {
+        theme: &rig.theme,
+        keys: &rig.keys,
+        status: &rig.status,
+        preview_status: &status_preview,
+    };
+    // Right from unset walks every name in `ToolDialect::NAMES` order; each save must parse back
+    // into the same profile variant, and the value row must show it.
+    for name in ToolDialect::NAMES {
+        let OverlayEvent::Set { value, .. } = overlay.event(&key(KeyCode::Right), &rig.keys) else {
+            panic!("expected save for {name}")
+        };
+        assert_eq!(value["tool_dialect"].as_str(), Some(*name));
+        let saved: ModelProfile = value.try_into().unwrap();
+        assert!(saved.tool_dialect.is_some(), "{name} did not parse back");
+        overlay.settled(Ok(()));
+        let shown = screen(&render(100, 32, |frame| overlay.draw(frame, &ctx)));
+        assert!(
+            shown
+                .lines()
+                .any(|line| line.contains("Tool call format") && line.contains(name)),
+            "{name} not shown in the value row:\n{shown}"
+        );
+    }
+    // One more step wraps back to the unset server-native default, which saves without the key.
+    assert!(matches!(
+        overlay.event(&key(KeyCode::Right), &rig.keys),
+        OverlayEvent::Set { value, .. } if value.get("tool_dialect").is_none()
+    ));
+    overlay.settled(Ok(()));
+    // Once the unset save settles, the next step restarts the cycle at the first format.
+    let OverlayEvent::Set { value, .. } = overlay.event(&key(KeyCode::Right), &rig.keys) else {
+        panic!("expected save")
+    };
+    assert_eq!(value["tool_dialect"].as_str(), Some("qwen3"));
+    for provider in ["openai", "ollama"] {
+        let other = ModelSettingsOverlay::new("other".into(), ModelProfile::minimal(provider, "m"));
+        assert!(!other.fields.iter().any(|f| f.path == "tool_dialect"));
+    }
+}
+
+#[test]
 fn editor_round_trips_local_values_and_rejects_invalid_ones_with_plain_messages() {
     let overlay = ModelSettingsOverlay::new("local".into(), mlx());
     assert_eq!(

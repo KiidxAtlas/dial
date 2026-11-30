@@ -189,6 +189,80 @@ fn tagged_form_takes_precedence_over_fences() {
     assert!(r.text.contains("fenced"));
 }
 
+#[test]
+fn generic_dialect_openers_release_prose_as_soon_as_it_is_not_a_call() {
+    use super::super::tool_dialect::ToolDialect;
+    use std::cell::RefCell;
+
+    for (dialect, prefix, prose) in [
+        (ToolDialect::Pythonic, "[link", "] to the docs"),
+        (ToolDialect::Pythonic, "[", "1, 2]"),
+        (ToolDialect::Pythonic, "[foo-bar", "](https://example.com)"),
+        (ToolDialect::FencedJson, "```", "rust\nfn main() {}"),
+        (ToolDialect::FencedJson, "```JSON\n", "[1, 2]"),
+    ] {
+        let out = RefCell::new(String::new());
+        let mut sink = |s: &str| {
+            out.borrow_mut().push_str(s);
+            true
+        };
+        let mut hidden = |_: &str| true;
+        let mut hider = Hider::new(&mut sink, &mut hidden, true).for_dialect(Some(dialect));
+        assert!(hider.push(prefix));
+        assert!(hider.push(prose));
+        assert_eq!(*out.borrow(), format!("{prefix}{prose}"));
+    }
+}
+
+#[test]
+fn generic_dialect_call_heads_keep_argument_markup_literal_across_deltas() {
+    use super::super::{markup::Healer, tool_dialect::ToolDialect};
+
+    for (dialect, parts) in [
+        (
+            ToolDialect::Pythonic,
+            ["[write ", "(text='<think>literal</think>')]", ""],
+        ),
+        (
+            ToolDialect::Pythonic,
+            [
+                "[mcp__my-",
+                "server__write",
+                "(text='<think>literal</think>')]",
+            ],
+        ),
+        (
+            ToolDialect::FencedJson,
+            [
+                "```Js",
+                "On\n",
+                "{\"name\":\"write\",\"arguments\":{\"text\":\"<think>literal</think>\"}}\n```",
+            ],
+        ),
+    ] {
+        let mut visible = String::new();
+        let mut hidden = String::new();
+        let mut sink = |s: &str| {
+            visible.push_str(s);
+            true
+        };
+        let mut hidden_sink = |s: &str| {
+            hidden.push_str(s);
+            true
+        };
+        let mut hider = Hider::new(&mut sink, &mut hidden_sink, true).for_dialect(Some(dialect));
+        let mut healer = Healer::for_dialect(Some(dialect));
+        let mut reasoning = |_: &str| panic!("argument markup must stay literal");
+        for part in parts {
+            assert!(healer.push(part, &mut |s| hider.push(s), &mut reasoning));
+        }
+        assert!(healer.finish(&mut |s| hider.push(s), &mut reasoning));
+        assert!(hider.finish());
+        assert!(visible.is_empty());
+        assert_eq!(hidden, parts.concat());
+    }
+}
+
 fn feed(deltas: &[&str]) -> (String, String) {
     let mut out = String::new();
     let mut sink = |s: &str| {
@@ -748,4 +822,64 @@ fn pythonic_calls_are_lifted_only_for_offered_tools_and_whole_replies() {
     let mut none_offered = reply("[read(path=\"a\")]");
     apply_pythonic(&mut none_offered, &[]);
     assert!(none_offered.tool_calls.is_empty());
+}
+
+#[test]
+fn an_orphan_reasoning_close_before_a_refused_dialect_call_reveals_it_exactly_once() {
+    use super::super::{markup::Healer, tool_dialect::ToolDialect};
+
+    let dialect = Some(ToolDialect::Qwen3);
+    let text = "  plan</think>\n<tool_call>not a call";
+    let (rewritten, _) = Healer::for_dialect(dialect).rewrite(text);
+    assert_eq!(rewritten, "  \n<tool_call>not a call");
+    // However the stream was cut, the withheld frame is shown once and never sliced mid-way.
+    for split in 1..text.len() {
+        let mut visible = String::new();
+        let mut sink = |s: &str| {
+            visible.push_str(s);
+            true
+        };
+        let mut hidden_sink = |_: &str| true;
+        let mut hider = Hider::new(&mut sink, &mut hidden_sink, true).for_dialect(dialect);
+        let mut healer = Healer::for_dialect(dialect);
+        let mut reasoning = |_: &str| true;
+        for part in [&text[..split], &text[split..]] {
+            assert!(healer.push(part, &mut |s| hider.push(s), &mut reasoning));
+        }
+        assert!(healer.finish(&mut |s| hider.push(s), &mut reasoning));
+        assert!(hider.finish());
+        assert!(hider.reveal_rejected(&rewritten));
+        assert!(
+            visible.ends_with("\n<tool_call>not a call"),
+            "split {split}: {visible:?}"
+        );
+        assert_eq!(visible.matches("<tool_call>").count(), 1, "split {split}");
+    }
+}
+
+#[test]
+fn inkling_runs_resume_after_a_broken_run_and_a_long_broken_run_is_not_a_call() {
+    let frame = |name: &str| {
+        format!(
+            "<|message_model|>{name}<|content_invoke_tool_json|>{{\"name\":\"{name}\",\"args\":{{}}}}<|end_message|>"
+        )
+    };
+    // The first run breaks off at the prose, so only the run that ends the text counts.
+    let text = format!(
+        "{}{} then\n{}\n{}",
+        frame("a"),
+        frame("a"),
+        frame("b"),
+        frame("c")
+    );
+    let (prose, calls) = inkling::extract(&text).unwrap();
+    assert_eq!(prose, format!("{}{} then\n", frame("a"), frame("a")));
+    let lifted: Vec<(&str, &str)> = calls
+        .iter()
+        .map(|call| (call.id.as_str(), call.name.as_str()))
+        .collect();
+    assert_eq!(lifted, [("call_0", "b"), ("call_1", "c")]);
+    // Many complete frames before trailing text: no start is a run to the end.
+    let broken = format!("{}done", frame("a").repeat(3000));
+    assert!(inkling::extract(&broken).is_none());
 }

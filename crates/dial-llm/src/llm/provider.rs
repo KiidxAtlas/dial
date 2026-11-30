@@ -47,7 +47,7 @@ const RETRY_BACKOFF: Duration = Duration::from_secs(300);
 const RETRY_BACKOFF: Duration = Duration::from_millis(20);
 /// Shown once per conversation when llama.cpp's `/props` `chat_template_caps` say the model's chat
 /// template cannot render tools natively; llama.cpp's own log warns its fallback may do badly.
-const LLAMA_TOOL_TEMPLATE_NOTICE: &str = "llama-server reports this model's chat template has no native tool support (/props chat_template_caps), so tool calls may be unreliable. Restart it with --jinja --chat-template-file <a tool-use template for this model>; see llama.cpp docs/function-calling.md.";
+const LLAMA_TOOL_TEMPLATE_NOTICE: &str = "llama-server reports this model's chat template has no native tool support (/props chat_template_caps), so tool calls may be unreliable. Restart it with --jinja --chat-template-file <a tool-use template for this model>; see llama.cpp docs/function-calling.md. If the checkpoint emits a supported text format, you can instead select its Tool call format in model settings.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum AdapterPhase {
@@ -1759,7 +1759,9 @@ impl Backend {
             };
             profile.local_server = local_server;
         }
-        self.tool_template_notice(req, on_notice);
+        if profile.as_ref().is_none_or(|p| p.tool_dialect.is_none()) {
+            self.tool_template_notice(req, on_notice);
+        }
         let (url, auth, model, wire, codex_account_id) = match &self.kind {
             ProviderKind::Apple | ProviderKind::Unconfigured { .. } => {
                 unreachable!("handled above")
@@ -1803,7 +1805,7 @@ impl Backend {
                 )
             }
             ProviderKind::Local { model_dir } => {
-                let wire_form = llm::messages::WireForm::SingleSystemPrefix;
+                let wire_form = llm::messages::local_wire_form(profile.as_ref());
                 let req = wire_form.chat(req)?;
                 if interrupted() {
                     return Err(llm::Interrupted.into());
@@ -1931,6 +1933,10 @@ impl Backend {
         if let Some(profile) = &profile {
             profile.validate()?;
             ensure!(
+                profile.tool_dialect.is_none() || wire == Wire::ChatCompletions,
+                "tool_dialect requires a local Chat Completions route"
+            );
+            ensure!(
                 profile.openrouter_routing.is_none()
                     || matches!(wire, Wire::ChatCompletions | Wire::Responses),
                 "OpenRouter routing requires Chat Completions or Responses protocol"
@@ -2049,7 +2055,7 @@ impl Backend {
             let wire_form = if matches!(wire, Wire::ChatCompletions)
                 && llm::host_of(url).is_some_and(|host| llm::is_local_host(&host))
             {
-                llm::messages::WireForm::SingleSystemPrefix
+                llm::messages::local_wire_form(state.profile.as_ref())
             } else {
                 llm::messages::WireForm::Canonical
             };

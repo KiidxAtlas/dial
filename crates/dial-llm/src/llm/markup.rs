@@ -8,7 +8,7 @@ enum Channel {
     Think,
     InklingText,
     InklingThinking,
-    InklingCall,
+    ToolPayload,
 }
 
 const FRAME_HEADERS: &[(&str, Channel)] = &[
@@ -24,9 +24,27 @@ const FRAME_HEADERS: &[(&str, Channel)] = &[
 pub(crate) struct Healer {
     pending: String,
     channel: Channel,
+    dialect: Option<super::tool_dialect::ToolDialect>,
+    // In an explicit dialect only a call at the beginning of the visible answer is opaque.
+    answer_started: bool,
+    // A reasoning tag has been read, so a later closing tag is not the first thing in the reply.
+    tagged: bool,
 }
 
 impl Healer {
+    pub(super) fn for_dialect(dialect: Option<super::tool_dialect::ToolDialect>) -> Self {
+        Self {
+            dialect,
+            channel: if dialect.is_some()
+                && dialect != Some(super::tool_dialect::ToolDialect::Inkling)
+            {
+                Channel::Text
+            } else {
+                Channel::FrameStart
+            },
+            ..Default::default()
+        }
+    }
     pub(crate) fn push(
         &mut self,
         chunk: &str,
@@ -59,14 +77,14 @@ impl Healer {
                         self.channel = match inkling::header(&self.pending) {
                             inkling::Header::Incomplete => return true,
                             inkling::Header::Other => Channel::Text,
-                            inkling::Header::Call { .. } => Channel::InklingCall,
+                            inkling::Header::Call { .. } => Channel::ToolPayload,
                         };
                     }
                     continue;
                 }
                 // The tool parser owns this frame. In particular, never rewrite reasoning tags
                 // inside JSON string arguments (e.g. a file's contents).
-                Channel::InklingCall => &[],
+                Channel::ToolPayload => &[],
                 Channel::InklingText | Channel::InklingThinking => {
                     &[("<|end_message|>", Channel::FrameStart)]
                 }
@@ -81,27 +99,85 @@ impl Healer {
                 .iter()
                 .filter_map(|&(tag, channel)| self.pending.find(tag).map(|at| (at, tag, channel)))
                 .min_by_key(|&(at, _, _)| at);
-            if let Some((at, tag, channel)) = next {
+            // An Inkling call frame after unframed prose: the tool parser owns it from here, so
+            // reasoning tags inside its arguments stay literal. Hold one still streaming in.
+            let call = match self.channel {
+                Channel::Text if let Some(dialect) = self.dialect => {
+                    let text = self.pending.trim_start();
+                    if self.answer_started {
+                        None
+                    } else {
+                        dialect
+                            .call_start(text)
+                            .map(|complete| (self.pending.len() - text.len(), complete))
+                    }
+                }
+                Channel::Text => inkling::find_call(&self.pending),
+                _ => None,
+            };
+            if let Some((at, complete)) =
+                call.filter(|&(at, _)| next.is_none_or(|(tag_at, _, _)| at < tag_at))
+            {
                 if at > 0 && !self.emit(&self.pending[..at], visible, reasoning) {
                     return false;
+                }
+                self.pending.drain(..at);
+                if !complete {
+                    return true;
+                }
+                self.channel = Channel::ToolPayload;
+                continue;
+            }
+            if let Some((at, tag, channel)) = next {
+                // An explicit dialect lifts only a whole answer. A closing tag with no opener
+                // means the chat template opened the block, so what leads up to it is reasoning
+                // and the answer, possibly a call, starts after it. Leading whitespace stays
+                // visible so the split does not depend on how the text was chunked.
+                let orphan_close = self.dialect.is_some()
+                    && !self.tagged
+                    && matches!((self.channel, channel), (Channel::Text, Channel::Text));
+                self.tagged = true;
+                if orphan_close {
+                    let lead = at - self.pending[..at].trim_start().len();
+                    if (lead > 0 && !visible(&self.pending[..lead]))
+                        || (at > lead && !reasoning(&self.pending[lead..at]))
+                    {
+                        return false;
+                    }
+                    self.answer_started = false;
+                } else {
+                    if at > 0 && !self.emit(&self.pending[..at], visible, reasoning) {
+                        return false;
+                    }
+                    self.answer_started |= matches!(self.channel, Channel::Text)
+                        && !self.pending[..at].trim().is_empty();
                 }
                 self.pending.drain(..at + tag.len());
                 self.channel = channel;
                 continue;
             }
             // Keep an entire delta when it is itself a proper marker prefix (even just `<`).
+            let call_starts: &[&str] = match self.channel {
+                Channel::Text if self.dialect.is_some() => &[],
+                Channel::Text => &inkling::STARTS,
+                _ => &[],
+            };
             let keep = markers
                 .iter()
-                .map(|(tag, _)| {
+                .map(|(tag, _)| *tag)
+                .chain(call_starts.iter().copied())
+                .map(|tag| {
                     (1..tag.len().min(self.pending.len() + 1))
                         .rev()
-                        .find(|&n| self.pending.ends_with(&tag[..n]))
+                        .find(|&n| tag.is_char_boundary(n) && self.pending.ends_with(&tag[..n]))
                         .unwrap_or(0)
                 })
                 .max()
                 .unwrap_or(0);
             let emit_len = self.pending.len() - keep;
             if emit_len > 0 {
+                self.answer_started |= matches!(self.channel, Channel::Text)
+                    && !self.pending[..emit_len].trim().is_empty();
                 if !self.emit(&self.pending[..emit_len], visible, reasoning) {
                     return false;
                 }
@@ -134,22 +210,28 @@ impl Healer {
             visible(text)
         }
     }
+    pub(super) fn rewrite(mut self, text: &str) -> (String, String) {
+        let mut visible = String::new();
+        let mut reasoning = String::new();
+        let mut push_visible = |part: &str| {
+            visible.push_str(part);
+            true
+        };
+        let mut push_reasoning = |part: &str| {
+            reasoning.push_str(part);
+            true
+        };
+        let _ = self.push(text, &mut push_visible, &mut push_reasoning);
+        let _ = self.finish(&mut push_visible, &mut push_reasoning);
+        (visible, reasoning)
+    }
 }
 
 /// Remove leaked control markup from an already accumulated reply while retaining routed reasoning.
+#[cfg(test)]
 pub(crate) fn rewrite(text: &str) -> (String, String) {
-    let mut healer = Healer::default();
-    let mut visible = String::new();
-    let mut reasoning = String::new();
-    let mut push_visible = |part: &str| {
-        visible.push_str(part);
-        true
-    };
-    let mut push_reasoning = |part: &str| {
-        reasoning.push_str(part);
-        true
-    };
-    let _ = healer.push(text, &mut push_visible, &mut push_reasoning);
-    let _ = healer.finish(&mut push_visible, &mut push_reasoning);
-    (visible, reasoning)
+    Healer::default().rewrite(text)
 }
+
+#[cfg(test)]
+mod tests;

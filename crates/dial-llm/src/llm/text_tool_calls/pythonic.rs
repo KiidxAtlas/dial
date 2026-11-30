@@ -5,24 +5,53 @@
 //! whole text is one bracketed list of keyword-argument calls and every callee is an offered tool.
 //! Arguments are Python literals (strings, numbers, `True`/`False`/`None`, lists, dicts with string
 //! keys); anything else, including positional arguments, rejects the whole reply. Nothing is
-//! evaluated.
+//! evaluated, which is why a callee or keyword may be spelled with the `-` and `.` that tool and
+//! parameter names carry (see [`name_len`]).
 use serde_json::{Map, Number, Value};
 
 /// The calls in `text` as `(name, arguments)`, or `None` unless `text` is exactly a list of calls to
 /// tools in `offered`.
 pub(super) fn parse(text: &str, offered: &[String]) -> Option<Vec<(String, Value)>> {
-    let mut parser = Parser {
-        rest: strip_markers(text.trim()),
-    };
-    let calls = parser.calls(offered)?;
-    parser.skip_space();
-    (parser.rest.is_empty() && !calls.is_empty()).then_some(calls)
+    let (calls, rest) = parse_prefix(strip_markers(text.trim()))?;
+    (rest.trim().is_empty() && calls.iter().all(|(name, _)| offered.contains(name)))
+        .then_some(calls)
+}
+
+/// Parse one literal call list, leaving any following frame to the selected wire protocol.
+/// The enclosing decoder must validate all callees against the active offer.
+pub(in crate::llm) fn parse_prefix(text: &str) -> Option<(Vec<(String, Value)>, &str)> {
+    let mut parser = Parser { rest: text };
+    let calls = parser.calls()?;
+    (!calls.is_empty()).then_some((calls, parser.rest))
 }
 
 /// Llama 4 wraps the list in `<|python_start|>` / `<|python_end|>`.
 fn strip_markers(text: &str) -> &str {
     let text = text.strip_prefix("<|python_start|>").unwrap_or(text);
     text.strip_suffix("<|python_end|>").unwrap_or(text).trim()
+}
+
+/// Bytes of the callee or keyword name that starts `text`, or 0 when none does. A name is a Python
+/// identifier that may also hold `-` and `.` after its first character: remote tool names
+/// (`mcp__my-server__list-items`) and schema property names (`max-results`) use them, and a call
+/// list holds nothing but calls, so the wider spelling cannot be read as an expression.
+pub(in crate::llm) fn name_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    if !bytes
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+    {
+        return 0;
+    }
+    bytes
+        .iter()
+        .position(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')))
+        .unwrap_or(bytes.len())
+}
+
+/// Whether the whole of `name` is a callee or keyword name this reader takes.
+pub(in crate::llm) fn is_name(name: &str) -> bool {
+    !name.is_empty() && name_len(name) == name.len()
 }
 
 /// Deepest list or dict nesting accepted in an argument.
@@ -48,22 +77,19 @@ impl Parser<'_> {
         }
     }
 
-    fn ident(&mut self) -> Option<&str> {
+    /// A callee, keyword or literal name (see [`name_len`]).
+    fn name(&mut self) -> Option<&str> {
         self.skip_space();
-        let first = self.rest.chars().next()?;
-        if !(first.is_ascii_alphabetic() || first == '_') {
+        let end = name_len(self.rest);
+        if end == 0 {
             return None;
         }
-        let end = self
-            .rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(self.rest.len());
-        let (ident, rest) = self.rest.split_at(end);
+        let (name, rest) = self.rest.split_at(end);
         self.rest = rest;
-        Some(ident)
+        Some(name)
     }
 
-    fn calls(&mut self, offered: &[String]) -> Option<Vec<(String, Value)>> {
+    fn calls(&mut self) -> Option<Vec<(String, Value)>> {
         if !self.eat('[') {
             return None;
         }
@@ -72,8 +98,8 @@ impl Parser<'_> {
             if self.eat(']') {
                 return Some(calls);
             }
-            let name = self.ident()?.to_owned();
-            if !offered.contains(&name) || !self.eat('(') {
+            let name = self.name()?.to_owned();
+            if !self.eat('(') {
                 return None;
             }
             let mut arguments = Map::new();
@@ -81,7 +107,7 @@ impl Parser<'_> {
                 if self.eat(')') {
                     break;
                 }
-                let key = self.ident()?.to_owned();
+                let key = self.name()?.to_owned();
                 if !self.eat('=') {
                     return None;
                 }
@@ -134,7 +160,7 @@ impl Parser<'_> {
                 Some(Value::Object(object))
             }
             '-' | '0'..='9' => self.number(),
-            _ => match self.ident()? {
+            _ => match self.name()? {
                 "True" => Some(Value::Bool(true)),
                 "False" => Some(Value::Bool(false)),
                 "None" => Some(Value::Null),
