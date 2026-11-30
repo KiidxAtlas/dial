@@ -278,6 +278,21 @@ fn empty_checks_and_unreviewed_updates_do_not_create_installations() {
     })
     .unwrap_err();
     assert!(error.to_string().contains("review"), "{error:#}");
+    assert_eq!(
+        error.downcast_ref(),
+        Some(&Refusal::NotReviewed("bun".into()))
+    );
+    // An id with no recipe is reported as unknown by review and confirmation alike.
+    for error in [
+        review("no-such-tool", &env).unwrap_err(),
+        update("no-such-tool", &env, &cancel, &mut |_| {
+            panic!("unknown tool install started")
+        })
+        .unwrap_err(),
+    ] {
+        assert_eq!(error.downcast_ref(), Some(&Refusal::UnknownTool));
+        assert_eq!(error.to_string(), "unknown external tool recipe");
+    }
     assert!(!env.user_dir.exists());
     assert!(check(&env, &AtomicBool::new(true)).is_err());
 }
@@ -400,6 +415,41 @@ fn private_package_manifest_cannot_escape_into_an_external_installation() {
     assert!(error.to_string().contains("escapes"), "{error:#}");
 }
 
+#[test]
+fn applying_the_mlx_update_keeps_other_reviewed_plans_valid() {
+    let root = tempfile::tempdir().unwrap();
+    let env = env(root.path());
+    let bun = private_bun(&env, "1.3.0");
+    executable(&env.path[0].join("npm"), "#!/bin/sh\nexit 99\n");
+    let python = crate::config::paths::python_dir(&env.user_dir);
+    fs::create_dir_all(&python).unwrap();
+    fs::write(python.join("pyproject.toml"), "outdated manifest").unwrap();
+    let mlx = recipe("mlx-runtime").unwrap();
+    let review = || {
+        inspect(recipe("bun").unwrap(), &bun, &env, &mut |_| {
+            Ok(response(json!("1.4.0")))
+        })
+        .unwrap()
+    };
+
+    // Both runtimes are reviewed first, then the MLX update is applied: it rewrites the manifest.
+    let reviewed_bun = review();
+    let reviewed_mlx = stamp(mlx, &bun, &env).unwrap();
+    write_runtime_manifest(&python).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(python.join("pyproject.toml")).unwrap(),
+        PYPROJECT
+    );
+    assert_eq!(
+        review(),
+        reviewed_bun,
+        "the other plan is still the reviewed one"
+    );
+    // The MLX plan itself stays bound to the manifest it was planned from.
+    assert_ne!(stamp(mlx, &bun, &env).unwrap(), reviewed_mlx);
+}
+
 #[cfg(unix)]
 #[test]
 fn failed_new_preview_revokes_an_older_review_before_explicit_update() {
@@ -420,6 +470,35 @@ fn failed_new_preview_revokes_an_older_review_before_explicit_update() {
     })
     .unwrap_err();
     assert!(error.to_string().contains("review"), "{error:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plan_that_changed_since_review_is_a_typed_refusal_and_runs_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let env = env(root.path());
+    private_bun(&env, "1.3.0");
+    let npm = env.path[0].join("npm");
+    executable(&npm, "#!/bin/sh\nprintf '\"1.4.0\"'\n");
+    let (_, receipt) = review("bun", &env).unwrap();
+    // The registry publishes another version between the review and the confirmation.
+    executable(&npm, "#!/bin/sh\nprintf '\"1.5.0\"'\n");
+    let error = update_reviewed(
+        "bun",
+        &env,
+        receipt.as_deref(),
+        &AtomicBool::new(false),
+        &mut |_| panic!("changed plan was run"),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.downcast_ref(),
+        Some(&Refusal::PlanChanged("bun".into()))
+    );
+    assert_eq!(
+        error.to_string(),
+        "installation or available update changed; review /setup update bun again before confirming"
+    );
 }
 
 #[test]
@@ -500,4 +579,64 @@ fn brew_third_party_tap_stays_manual_without_querying_the_core_api() {
     assert_eq!(queries, 2);
     assert_eq!(candidate.row.status, Status::Manual);
     assert!(candidate.plan.is_none());
+}
+
+#[test]
+fn mismatched_receipts_never_consume_the_reviewed_candidate() {
+    let root = tempfile::tempdir().unwrap();
+    let key = (root.path().join("user"), "bun".to_owned());
+    let candidate = Candidate {
+        row: Row {
+            id: "bun".into(),
+            status: Status::Available,
+            detail: "1.3.0 → 1.4.0".into(),
+        },
+        plan: None,
+        stamp: "stamp".into(),
+    };
+    reviewed()
+        .lock()
+        .unwrap()
+        .insert(key.clone(), ("token".into(), candidate.clone()));
+    for stale in ["", "stale", "TOKEN"] {
+        let error = take_reviewed(&key, "bun", Some(stale)).unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&Refusal::StaleReceipt));
+        assert_eq!(
+            error.to_string(),
+            "update review expired; review the update again"
+        );
+        assert!(reviewed().lock().unwrap().contains_key(&key));
+    }
+    let (token, taken) = take_reviewed(&key, "bun", Some("token")).unwrap();
+    assert_eq!((token.as_str(), taken), ("token", candidate));
+    let error = take_reviewed(&key, "bun", Some("token")).unwrap_err();
+    assert_eq!(
+        error.downcast_ref(),
+        Some(&Refusal::NotReviewed("bun".into()))
+    );
+    assert_eq!(
+        error.to_string(),
+        "review /setup update bun first, then explicitly confirm with yes"
+    );
+}
+
+#[test]
+fn a_receipt_less_confirmation_consumes_the_reviewed_candidate_once() {
+    let root = tempfile::tempdir().unwrap();
+    let key = (root.path().join("user"), "uv".to_owned());
+    let candidate = Candidate {
+        row: Row {
+            id: "uv".into(),
+            status: Status::Available,
+            detail: String::new(),
+        },
+        plan: None,
+        stamp: String::new(),
+    };
+    reviewed()
+        .lock()
+        .unwrap()
+        .insert(key.clone(), ("token".into(), candidate.clone()));
+    assert_eq!(take_reviewed(&key, "uv", None).unwrap().1, candidate);
+    assert!(take_reviewed(&key, "uv", None).is_err());
 }

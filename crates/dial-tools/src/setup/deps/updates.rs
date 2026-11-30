@@ -51,6 +51,27 @@ impl Report {
     }
 }
 
+/// Why a review or a confirmation was refused before any command ran. It travels inside the
+/// `anyhow` error so a caller that reports coded errors (RPC `runtime_update`) can downcast it and
+/// tell "review again" from a real failure. The texts are shown to users; keep them stable.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    /// The id names no registered recipe.
+    #[error("unknown external tool recipe")]
+    UnknownTool,
+    /// Nothing is under review for this tool: never reviewed, already consumed, or revoked.
+    #[error("review /setup update {0} first, then explicitly confirm with yes")]
+    NotReviewed(String),
+    /// The receipt belongs to an earlier review of this tool.
+    #[error("update review expired; review the update again")]
+    StaleReceipt,
+    /// The installation or the available update no longer matches the reviewed plan.
+    #[error(
+        "installation or available update changed; review /setup update {0} again before confirming"
+    )]
+    PlanChanged(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Candidate {
     row: Row,
@@ -65,7 +86,7 @@ struct Query {
     stderr: String,
 }
 type QueryFn<'a> = dyn FnMut(&Step) -> Result<Query> + 'a;
-type Reviewed = BTreeMap<(PathBuf, String), Candidate>;
+type Reviewed = BTreeMap<(PathBuf, String), (String, Candidate)>;
 static REVIEWED: OnceLock<Mutex<Reviewed>> = OnceLock::new();
 
 fn reviewed() -> &'static Mutex<Reviewed> {
@@ -117,11 +138,16 @@ fn browser_cache_root() -> Option<PathBuf> {
 
 /// Review exact commands and destination, remembering this plan only in this process.
 pub fn preview(id: &str, env: &Env) -> Result<String> {
+    Ok(review(id, env)?.0)
+}
+
+/// The opaque receipt binds a graphical client's confirmation to this specific review.
+pub fn review(id: &str, env: &Env) -> Result<(String, Option<String>)> {
     reviewed()
         .lock()
         .map_err(|_| anyhow::anyhow!("update review lock poisoned"))?
         .remove(&(env.user_dir.clone(), id.into()));
-    let recipe = recipe(id).context("unknown external tool recipe")?;
+    let recipe = recipe(id).ok_or(Refusal::UnknownTool)?;
     let path = locate(recipe, env).context("tool is not installed; use /setup instead")?;
     let candidate = inspect(recipe, &path, env, &mut |step| {
         query(step, &AtomicBool::new(false))
@@ -130,6 +156,7 @@ pub fn preview(id: &str, env: &Env) -> Result<String> {
         "{}: {:?} — {}",
         id, candidate.row.status, candidate.row.detail
     );
+    let mut receipt = None;
     if let Some(plan) = &candidate.plan {
         text.push_str(&format!("\nDestination: {}\n", plan.destination.display()));
         if id == "mlx-runtime" {
@@ -147,12 +174,17 @@ pub fn preview(id: &str, env: &Env) -> Result<String> {
             ));
         }
         text.push_str(&format!("Only if approved: /setup update {id} yes"));
+        let token = format!("{:032x}", rand::random::<u128>());
         reviewed()
             .lock()
             .map_err(|_| anyhow::anyhow!("update review lock poisoned"))?
-            .insert((env.user_dir.clone(), id.into()), candidate);
+            .insert(
+                (env.user_dir.clone(), id.into()),
+                (token.clone(), candidate),
+            );
+        receipt = Some(token);
     }
-    Ok(text)
+    Ok((text, receipt))
 }
 
 /// Execute only an explicitly reviewed plan, after fresh ownership/version/plan checks.
@@ -163,22 +195,24 @@ pub fn update(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
+    update_reviewed(id, env, None, cancel, progress)
+}
+
+pub fn update_reviewed(
+    id: &str,
+    env: &Env,
+    receipt: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<String> {
     ensure!(!cancel.load(Ordering::Acquire), "update cancelled");
+    // An unknown id can have no review; say so instead of asking for one.
+    let recipe = recipe(id).ok_or(Refusal::UnknownTool)?;
     let key = (env.user_dir.clone(), id.to_owned());
-    let approved = reviewed()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("update review lock poisoned"))?
-        .remove(&key)
-        .with_context(|| {
-            format!("review /setup update {id} first, then explicitly confirm with yes")
-        })?;
-    let recipe = recipe(id).context("unknown external tool recipe")?;
+    let (_, approved) = take_reviewed(&key, id, receipt)?;
     let path = locate(recipe, env).context("reviewed tool is no longer installed")?;
     let fresh = inspect(recipe, &path, env, &mut |step| query(step, cancel))?;
-    ensure!(
-        fresh == approved,
-        "installation or available update changed; review /setup update {id} again before confirming"
-    );
+    ensure!(fresh == approved, Refusal::PlanChanged(id.to_owned()));
     let plan = fresh.plan.context("no supported update is available")?;
     ensure!(!cancel.load(Ordering::Acquire), "update cancelled");
     if id == "mlx-runtime" {
@@ -203,6 +237,29 @@ pub fn update(
         verified.row.detail
     );
     Ok(format!("{}: {}", id, verified.row.detail))
+}
+
+/// Takes the reviewed plan for `key` only when `receipt` (if given) is its token. The comparison
+/// and the removal happen under one lock, so a mismatched or stale receipt leaves the valid
+/// candidate in place for its owner instead of consuming it.
+fn take_reviewed(
+    key: &(PathBuf, String),
+    id: &str,
+    receipt: Option<&str>,
+) -> Result<(String, Candidate)> {
+    let mut reviewed = reviewed()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("update review lock poisoned"))?;
+    let (token, _) = reviewed
+        .get(key)
+        .ok_or_else(|| Refusal::NotReviewed(id.to_owned()))?;
+    ensure!(
+        receipt.is_none_or(|r| r == token.as_str()),
+        Refusal::StaleReceipt
+    );
+    reviewed
+        .remove(key)
+        .context("update review disappeared before it was taken")
 }
 
 fn query(step: &Step, cancel: &AtomicBool) -> Result<Query> {
@@ -266,11 +323,18 @@ fn successful(query: Query) -> Result<String> {
 fn json(query: Query) -> Result<serde_json::Value> {
     serde_json::from_str(&successful(query)?).context("invalid package metadata JSON")
 }
-fn stamp(path: &Path, env: &Env) -> Result<String> {
+/// Canonical target, its metadata and, for the recipe planned from it, the private Python
+/// manifest. Only `mlx-runtime` depends on that manifest and applying its update rewrites it, so
+/// another recipe's reviewed plan must not be bound to it.
+fn stamp(recipe: &Recipe, path: &Path, env: &Env) -> Result<String> {
     let real = path.canonicalize().context("resolving installed tool")?;
     let meta = std::fs::metadata(&real)?;
-    let manifest =
-        std::fs::read(crate::config::paths::python_dir(&env.user_dir).join("pyproject.toml")).ok();
+    let manifest = (recipe.id == "mlx-runtime")
+        .then(|| {
+            std::fs::read(crate::config::paths::python_dir(&env.user_dir).join("pyproject.toml"))
+                .ok()
+        })
+        .flatten();
     Ok(format!(
         "{:?}:{:?}:{:?}:{:?}",
         real,
@@ -294,7 +358,7 @@ fn candidate(
             detail,
         },
         plan,
-        stamp: stamp(path, env)?,
+        stamp: stamp(recipe, path, env)?,
     })
 }
 fn private_target(path: &Path, dir: &Path) -> bool {

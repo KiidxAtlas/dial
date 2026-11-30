@@ -2,6 +2,8 @@
 //!
 //! A read runs on its own thread so the controller keeps reading requests. Admission is capped at
 //! [`MAX_CONCURRENT_READS`]: past it a read is refused with a coded `busy` at once, never queued.
+//! `runtime_update` checks are admitted against their own [`MAX_CONCURRENT_RUNTIME_CHECKS`], so a
+//! slow registry probe cannot hold the read slots.
 //! Every job belongs to its connection. [`ReadJobs::close`] runs when the connection ends (EOF,
 //! shutdown or a dead transport): new reads are refused, answers that have not been delivered are
 //! suppressed, and cancellable work sees the connection's cancel token. Work that cannot be
@@ -23,9 +25,17 @@ use std::{
 /// Reads one connection may have in flight at once.
 pub(super) const MAX_CONCURRENT_READS: usize = 4;
 
+/// Runtime update checks one connection may have in flight at once. A check probes package
+/// registries for up to minutes, so it has a lane of its own: checks never take a read slot, and
+/// reads never wait on a check. Two admit a client that restarts a check before the previous one
+/// answered; a third is refused `busy`.
+pub(super) const MAX_CONCURRENT_RUNTIME_CHECKS: usize = 2;
+
 /// The background reads of one control connection.
 pub(super) struct ReadJobs {
     in_flight: Arc<AtomicUsize>,
+    /// Runtime update checks in flight, counted apart from `in_flight`.
+    runtime_checks: Arc<AtomicUsize>,
     /// Connection lifetime. Set once the connection ends; it is also the cancel token that
     /// cancellable work receives.
     closed: Arc<AtomicBool>,
@@ -35,6 +45,7 @@ impl ReadJobs {
     pub(super) fn new() -> Self {
         Self {
             in_flight: Arc::new(AtomicUsize::new(0)),
+            runtime_checks: Arc::new(AtomicUsize::new(0)),
             closed: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -50,15 +61,50 @@ impl ReadJobs {
         work: impl FnOnce(Arc<AtomicBool>) -> Result<Value> + Send + 'static,
         deliver: impl FnOnce(Result<Value>) + Send + 'static,
     ) -> Result<()> {
+        self.spawn_in(
+            &self.in_flight,
+            MAX_CONCURRENT_READS,
+            "reads",
+            work,
+            deliver,
+        )
+    }
+
+    /// [`ReadJobs::spawn`] for a `runtime_update` check, admitted against
+    /// [`MAX_CONCURRENT_RUNTIME_CHECKS`] instead of the read bound. Connection close reaches it
+    /// the same way.
+    ///
+    /// # Errors
+    /// As [`ReadJobs::spawn`], with the check bound in place of the read bound.
+    pub(super) fn spawn_runtime_check(
+        &self,
+        work: impl FnOnce(Arc<AtomicBool>) -> Result<Value> + Send + 'static,
+        deliver: impl FnOnce(Result<Value>) + Send + 'static,
+    ) -> Result<()> {
+        self.spawn_in(
+            &self.runtime_checks,
+            MAX_CONCURRENT_RUNTIME_CHECKS,
+            "runtime update checks",
+            work,
+            deliver,
+        )
+    }
+
+    fn spawn_in(
+        &self,
+        lane: &Arc<AtomicUsize>,
+        limit: usize,
+        what: &str,
+        work: impl FnOnce(Arc<AtomicBool>) -> Result<Value> + Send + 'static,
+        deliver: impl FnOnce(Result<Value>) + Send + 'static,
+    ) -> Result<()> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(coded(ErrorCode::Busy, "the control connection is closing"));
         }
-        let slot = Slot::acquire(&self.in_flight).ok_or_else(|| {
+        let slot = Slot::acquire(lane, limit).ok_or_else(|| {
             coded(
                 ErrorCode::Busy,
-                format!(
-                    "{MAX_CONCURRENT_READS} reads are already running; retry when one finishes"
-                ),
+                format!("{limit} {what} are already running; retry when one finishes"),
             )
         })?;
         let closed = self.closed.clone();
@@ -86,10 +132,10 @@ impl ReadJobs {
         self.closed.store(true, Ordering::SeqCst);
     }
 
-    /// Reads currently holding a slot.
+    /// Reads and runtime update checks currently holding a slot.
     #[cfg(test)]
     pub(super) fn in_flight(&self) -> usize {
-        self.in_flight.load(Ordering::SeqCst)
+        self.in_flight.load(Ordering::SeqCst) + self.runtime_checks.load(Ordering::SeqCst)
     }
 }
 
@@ -97,10 +143,10 @@ impl ReadJobs {
 struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
-    fn acquire(in_flight: &Arc<AtomicUsize>) -> Option<Slot> {
+    fn acquire(in_flight: &Arc<AtomicUsize>, limit: usize) -> Option<Slot> {
         let mut current = in_flight.load(Ordering::SeqCst);
         loop {
-            if current >= MAX_CONCURRENT_READS {
+            if current >= limit {
                 return None;
             }
             match in_flight.compare_exchange_weak(

@@ -75,6 +75,49 @@ fn saturation_refuses_past_the_bound_and_frees_a_slot_when_a_read_finishes() {
 }
 
 #[test]
+fn runtime_checks_and_reads_are_bounded_apart_so_neither_starves_the_other() {
+    let jobs = ReadJobs::new();
+    let gate = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    // A full check lane refuses a further check but leaves every read slot free.
+    for n in 0..MAX_CONCURRENT_RUNTIME_CHECKS {
+        jobs.spawn_runtime_check(parked(&gate, json!(n)), answer_to(&tx))
+            .expect("checks below the bound start");
+    }
+    let refused = jobs
+        .spawn_runtime_check(parked(&gate, json!("extra")), answer_to(&tx))
+        .expect_err("a check past the bound is refused");
+    assert_eq!(refusal_code(&refused), Some(ErrorCode::Busy));
+    assert!(refused.to_string().contains("runtime update checks"));
+    for n in 0..MAX_CONCURRENT_READS {
+        jobs.spawn(parked(&gate, json!(n)), answer_to(&tx))
+            .expect("parked checks hold no read slot");
+    }
+    // And a full read pool does not admit one more read through the check lane's count.
+    let refused = jobs
+        .spawn(parked(&gate, json!("extra")), answer_to(&tx))
+        .expect_err("a read past the bound is refused");
+    assert_eq!(refusal_code(&refused), Some(ErrorCode::Busy));
+    drop(tx);
+
+    gate.store(true, Ordering::SeqCst);
+    let answers = rx.iter().take_while(Result::is_ok).count();
+    assert_eq!(
+        answers,
+        MAX_CONCURRENT_RUNTIME_CHECKS + MAX_CONCURRENT_READS
+    );
+    wait_for_slots_to_free(&jobs);
+
+    // Closing the connection refuses checks like reads.
+    jobs.close();
+    let (tx, _rx) = mpsc::channel();
+    let refused = jobs
+        .spawn_runtime_check(|_| Ok(json!(1)), answer_to(&tx))
+        .expect_err("no check starts on a closed connection");
+    assert_eq!(refusal_code(&refused), Some(ErrorCode::Busy));
+}
+
+#[test]
 fn closing_the_connection_suppresses_late_answers_and_refuses_new_reads() {
     let jobs = ReadJobs::new();
     let gate = Arc::new(AtomicBool::new(false));

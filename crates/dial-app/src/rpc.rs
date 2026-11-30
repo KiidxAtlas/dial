@@ -1186,6 +1186,23 @@ impl Admin {
             .map_err(|error| coded(ErrorCode::InvalidParams, error))
     }
 
+    /// `runtime_update` `check`, run in its own bounded lane. The published configuration is the
+    /// one the actor's agent was built from, so its sandbox gate matches the session's effective
+    /// gate.
+    /// `cancel` is the connection's token: closing the connection cancels the probe.
+    fn runtime_check(
+        &self,
+        params: &Value,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Value> {
+        let config = self
+            .config
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        integrations::runtime_update(&self.layout(), &config, params, cancel)
+    }
+
     /// Whether `method` only reads, so it may run on its own thread.
     fn reads(method: &str) -> bool {
         matches!(
@@ -2472,6 +2489,24 @@ fn run_control(
                     out.result(&id, result);
                 }
                 "changelog" if !acp => out.result(&id, changelog_result(&request["params"])),
+                // A check reads installed runtimes and may probe the network for minutes. It runs
+                // beside the agent in its own bounded lane, so it takes neither the busy slot nor a
+                // read slot. Review and apply still run on the actor, which owns the reviewed
+                // plan's ordering.
+                "runtime_update" if !acp && request["params"]["action"] == "check" => {
+                    let (admin, reply, answer_id, params) = (
+                        admin.clone(),
+                        out.clone(),
+                        id.clone(),
+                        request["params"].clone(),
+                    );
+                    if let Err(error) = read_jobs.spawn_runtime_check(
+                        move |cancel| admin.runtime_check(&params, &cancel),
+                        move |result| reply.result(&answer_id, result),
+                    ) {
+                        out.result(&id, Err(error));
+                    }
+                }
                 "list_jobs"
                 | "stop_job"
                 | "list_sessions"

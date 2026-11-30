@@ -186,6 +186,7 @@ pub const METHODS: &[Method] = &[
     read("schedule_status", "schedules"),
     read("research_status", "research"),
     write("research_action", "research"),
+    write("runtime_update", "settings"),
     read("training_status", "research"),
     write("training_action", "research"),
     read("collaboration_status", "collaboration"),

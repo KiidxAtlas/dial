@@ -1172,6 +1172,12 @@ impl ActorRuntime<'_> {
             "schedule_status" => maintenance::schedule_status(self.layout, params),
             "research_status" => research::inspect(&self.agent),
             "research_action" => self.research_action(params),
+            "runtime_update" => integrations::runtime_update(
+                self.layout,
+                self.agent.effective_config(),
+                params,
+                &self.flag,
+            ),
             "training_status" => training::status(self.layout, self.config, params),
             "training_action" => {
                 training::action(self.layout, self.config, self.agent.session(), params)

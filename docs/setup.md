@@ -144,6 +144,9 @@ the transcript shows failures rather than claiming the tool is current.
 - `/setup updates` checks now, bypassing the daily throttle.
 - `/setup update <id>` reviews the update commands and destination.
 - `/setup update <id> yes` explicitly approves that tool's update as a background job.
+- In Desktop open **Settings → Updates → Runtime updates** with an idle project engine. The page checks on open; **Check again** refreshes the list, including manual-only entries. **Update** or **Update all** shows the plan; **Confirm and update** applies the reviewed plan. Older engines must be upgraded first.
+- Engine `runtime_update` `check` runs in the background in its own bounded lane: a check occupies neither the agent's busy slot nor one of the connection's read slots, so turns and other requests keep running while it probes. At most two checks per control connection run at once; a third is refused `busy` until one finishes. It still needs network access and the same sandbox gate, and closing the control connection cancels it. `review` and `apply` remain ordered on the agent. Parameters, results and error codes are in [rpc-and-acp.md](rpc-and-acp.md).
+- A receipt from `review` is single-use and bound to that review. An `apply` with a missing receipt is refused `invalid_params`, and one with a mismatched receipt `conflict`, without consuming the reviewed plan, so the valid receipt can still be used; a later `apply` after a fresh review with a new receipt replaces it.
 
 Updates never run merely because a check found a newer version. Review the plan first,
 especially for Homebrew: changing a global formula can affect software outside Dial.

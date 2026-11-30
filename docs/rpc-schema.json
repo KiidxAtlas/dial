@@ -1254,6 +1254,18 @@
         },
         {
           "type": "object",
+          "description": "Check installed runtime versions, review an update, or explicitly apply the reviewed plan using its single-use receipt.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" }, "method": { "const": "runtime_update" },
+            "params": { "oneOf": [
+              { "type": "object", "properties": { "action": { "const": "check" } }, "required": ["action"], "additionalProperties": false },
+              { "type": "object", "properties": { "action": { "const": "review" }, "id": { "type": "string" } }, "required": ["action", "id"], "additionalProperties": false },
+              { "type": "object", "properties": { "action": { "const": "apply" }, "id": { "type": "string" }, "receipt": { "type": "string", "minLength": 1 } }, "required": ["action", "id", "receipt"], "additionalProperties": false }
+            ] }
+          }, "required": ["method", "params"], "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Inspect a local training base without switching models, importing examples or loading weights. Returns the format, compatibility guidance, settings, verified turn count, stored version and live job state.",
           "properties": {
             "id": { "$ref": "#/$defs/id" }, "method": { "const": "training_status" },
@@ -2579,7 +2591,7 @@
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "delete_session"},
-            "params": {"type": "object", "properties": {"session_id": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["session_id"]}
+            "params": {"type": "object", "properties": {"session_id": {"type": "string", "minLength": 1}, "missing_ok": {"type": "boolean", "default": false}}, "additionalProperties": false, "required": ["session_id"]}
           },
           "required": ["method", "params"],
           "additionalProperties": false

@@ -206,6 +206,84 @@ pub(super) fn computer_status(config: &Config) -> Value {
     })
 }
 
+/// The `runtime_update` wire value of a check status. Clients match these strings, so they are
+/// spelled out here instead of following the Rust variant names.
+fn runtime_status(status: crate::setup::deps::updates::Status) -> &'static str {
+    use crate::setup::deps::updates::Status;
+    match status {
+        Status::Current => "Current",
+        Status::Available => "Available",
+        Status::Manual => "Manual",
+        Status::Failed => "Failed",
+    }
+}
+
+/// Codes a refused review or confirmation so a client can tell "review again" (`conflict`) and an
+/// unknown id (`not_found`) from a real failure without reading the message. The text is kept.
+fn runtime_refusal(error: anyhow::Error) -> anyhow::Error {
+    use crate::setup::deps::updates::Refusal;
+    let code = match error.downcast_ref::<Refusal>() {
+        Some(Refusal::UnknownTool) => ErrorCode::NotFound,
+        Some(Refusal::NotReviewed(_) | Refusal::StaleReceipt | Refusal::PlanChanged(_)) => {
+            ErrorCode::Conflict
+        }
+        None => return error,
+    };
+    coded(code, error)
+}
+
+/// Interactive runtime maintenance shares the terminal's ownership and revalidation checks.
+pub(super) fn runtime_update(
+    layout: &Layout,
+    config: &Config,
+    params: &Value,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Value> {
+    use crate::setup::deps::{Env, updates};
+    if config.sandbox.mode == crate::config::types::SandboxMode::Strict
+        || !config.sandbox.allow_network
+    {
+        return Err(coded(
+            ErrorCode::Refused,
+            "Runtime updates require network access",
+        ));
+    }
+    let env = Env::current(&layout.user_dir);
+    match params["action"].as_str() {
+        Some("check") => {
+            let report = updates::check(&env, cancel)?;
+            let rows: Vec<_> = report
+                .rows
+                .into_iter()
+                .map(
+                    |r| json!({"id": r.id, "status": runtime_status(r.status), "detail": r.detail}),
+                )
+                .collect();
+            Ok(json!({"rows": rows}))
+        }
+        Some("review") => {
+            let id = params["id"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing runtime id"))?;
+            let (detail, receipt) = updates::review(id, &env).map_err(runtime_refusal)?;
+            Ok(json!({"detail": detail, "receipt": receipt}))
+        }
+        Some("apply") => {
+            let id = params["id"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing runtime id"))?;
+            let receipt = params["receipt"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| invalid("Confirm a reviewed update first"))?;
+            let detail = updates::update_reviewed(id, &env, Some(receipt), cancel, &mut |_| {})
+                .map_err(runtime_refusal)?;
+            Ok(json!({"detail": detail}))
+        }
+        _ => Err(invalid("Choose check, review or apply")),
+    }
+}
+
 /// `doctor`: optional capability installation status and memory configuration notes, matching
 /// `dial doctor --json`.
 pub(super) fn doctor(layout: &Layout, config: Option<&Config>, params: &Value) -> Result<Value> {

@@ -386,6 +386,24 @@ fn emitted_events() -> std::collections::BTreeSet<String> {
 }
 
 #[test]
+fn delete_session_schema_allows_optional_missing_ok() {
+    let schema = schema();
+    let branch = schema["$defs"]["request"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|branch| branch["properties"]["method"]["const"] == "delete_session")
+        .unwrap();
+    let params = &branch["properties"]["params"];
+    assert_eq!(
+        params["properties"]["missing_ok"],
+        json!({"type":"boolean","default":false})
+    );
+    assert_eq!(params["required"], json!(["session_id"]));
+    assert_eq!(params["additionalProperties"], false);
+}
+
+#[test]
 fn schema_requests_match_the_method_table_and_the_dispatchers() {
     let schema = schema();
     let in_schema = schema_consts(&schema["$defs"]["request"]["oneOf"], "method");
