@@ -297,6 +297,75 @@ fn a_template_without_native_tools_starts_at_the_minimal_tool_set() {
     assert_eq!(studio(r#"["tool_use"]"#), 0);
 }
 
+#[test]
+fn external_residency_probe_only_marks_known_cold_models_loading() {
+    use crate::llm::{self, InferencePhase, StreamEvent, fake};
+    use serde_json::json;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    for (instances, expect_loading) in [(json!([]), true), (json!([{"id":"test"}]), false)] {
+        let models = json!({"models":[{"key":"test","type":"llm","loaded_instances":instances}]});
+        let server = fake::serve(vec![
+            fake::json(200, &models),
+            fake::json(200, &models),
+            fake::json(
+                200,
+                &json!({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}),
+            ),
+        ]);
+        with_agent(
+            &format!(
+                "provider='lm-studio'\n[endpoint]\nbase_url='{}/v1'",
+                server.url
+            ),
+            |agent| {
+                let mut backend = Backend::new(
+                    llm::provider::ProviderKind::Endpoint {
+                        base_url: format!("{}/v1", server.url),
+                        model: "test".into(),
+                        api_key: None,
+                    },
+                    Default::default(),
+                    2,
+                );
+                let mut profile = Some(ModelProfile::minimal("lm-studio", "test"));
+                agent.prepare_local_request(&mut backend, &mut profile);
+                backend.next_request_profile(profile);
+                let mut phases = Vec::new();
+                backend
+                    .chat_with_control_events(
+                        None,
+                        &llm::Chat {
+                            messages: vec![json!({"role":"user","content":"hi"})],
+                            tools: vec![],
+                            temperature: 0.0,
+                            max_tokens: 20,
+                            seed: None,
+                        },
+                        llm::Limits {
+                            timeout_secs: 2,
+                            interrupt: Arc::new(AtomicBool::new(false)),
+                        },
+                        None,
+                        &mut |_| {},
+                        &mut |event| {
+                            if let StreamEvent::Progress(progress) = event {
+                                phases.push(progress.phase);
+                            }
+                            true
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(phases.contains(&InferencePhase::Loading), expect_loading);
+            },
+        );
+        let requests = server.requests();
+        assert!(requests[0].starts_with(b"GET /api/v1/models "));
+        assert!(requests[1].starts_with(b"GET /api/v1/models "));
+        assert!(requests[2].starts_with(b"POST /v1/chat/completions "));
+    }
+}
+
 /// Repeated replies whose tool calls Dial read out of text produce one notice naming the fix for
 /// the detected server; a single lift, structured calls and hosted routes produce none.
 #[test]

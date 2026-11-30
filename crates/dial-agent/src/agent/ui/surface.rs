@@ -264,6 +264,10 @@ pub trait Ui {
     fn heartbeat(&mut self) {}
     /// Elapsed time without visible model output while its request is still pending.
     fn model_wait(&mut self, _silence: Duration) {}
+    /// Start a model request, distinct from returning to waiting after startup.
+    fn request_started(&mut self) {
+        self.request_phase(RequestPhase::Waiting);
+    }
     fn request_phase(&mut self, _phase: RequestPhase) {}
     /// Bind the current model request's retry-wait control; `None` unbinds a finished request.
     fn provider_retry_control(&mut self, _control: Option<crate::llm::provider::RetryControl>) {}

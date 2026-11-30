@@ -9,6 +9,7 @@ pub(in crate::agent) enum ChatEvent {
         waiting: bool,
     },
     Progress(llm::ModelProgress),
+    WaitingForResponse,
     Activity,
     HiddenText(String),
     Text(String),
@@ -123,6 +124,32 @@ pub(in crate::agent) fn generation_silence_limit(
         limit_secs.max(BUFFERED_TOOL_ARGUMENTS_PATIENCE_SECS)
     } else {
         limit_secs
+    }
+}
+
+const LOCAL_STALL_NOTICE: Duration = Duration::from_secs(120);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_STALL_ELAPSED: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+#[derive(Default)]
+struct LocalStallNotice {
+    shown: bool,
+}
+
+impl LocalStallNotice {
+    fn poll(&mut self, silence: Duration) -> Option<String> {
+        #[cfg(test)]
+        let silence = TEST_STALL_ELAPSED.with(|elapsed| elapsed.get().unwrap_or(silence));
+        if silence < LOCAL_STALL_NOTICE || std::mem::replace(&mut self.shown, true) {
+            return None;
+        }
+        Some(format!(
+            "The local model server has not responded for {} seconds. You can cancel or keep waiting.",
+            silence.as_secs()
+        ))
     }
 }
 
@@ -384,14 +411,9 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         ui.context_usage(tokens, true);
     }
     let (tx, mut rx) = delivery::channel();
-    let mut progress = backend
-        .local_inference()
-        .then(crate::agent::workflow::progress::RequestProgress::new);
-    if let Some(progress) = &progress {
-        ui.model_progress(&progress.value);
-    }
+    let mut progress = local_model.then(crate::agent::workflow::progress::RequestProgress::new);
     ui.provider_retry_control(Some(backend.retry_control()));
-    ui.request_phase(RequestPhase::Waiting);
+    ui.request_started();
     ui.model_wait(Duration::ZERO);
     // Starting the request publishes its body first. If that (or any earlier) publication
     // failed, the reply could never be shown or recorded: stop before contacting the provider
@@ -421,6 +443,9 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         }
                         llm::StreamEvent::Progress(value) => {
                             let _ = tx.send(ChatEvent::Progress(value.clone()));
+                        }
+                        llm::StreamEvent::WaitingForResponse => {
+                            let _ = tx.send(ChatEvent::WaitingForResponse);
                         }
                         llm::StreamEvent::Activity => {
                             let _ = tx.send(ChatEvent::Activity);
@@ -514,6 +539,8 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         // True while the provider waits out a retry delay (`Retry { waiting: true }`).
         let mut backing_off = false;
         let mut stalled = None;
+        let mut stall_notice = LocalStallNotice::default();
+        let mut last_response = last_progress;
         let mut partial_text = String::new();
         // Text, reasoning or argument previews in this attempt; the boundary fallback needs it.
         let mut streamed_output = false;
@@ -578,6 +605,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     buffering_tool_arguments = false;
                     telemetry = TelemetryProgress::default();
                     backing_off = waiting;
+                    last_response = last_progress;
                     if waiting {
                         let discarded_output = std::mem::take(&mut streamed_output);
                         partial_text.clear();
@@ -614,7 +642,16 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                             .map(|_| crate::agent::workflow::progress::RequestProgress::new());
                     }
                 }
+                Ok(ChatEvent::WaitingForResponse) => {
+                    ui.request_phase(RequestPhase::Waiting);
+                    last_progress = Instant::now();
+                }
+                Ok(ChatEvent::Progress(value))
+                    if generating && value.phase != llm::InferencePhase::Generating => {}
                 Ok(ChatEvent::Progress(value)) => {
+                    if value.phase != llm::InferencePhase::Loading {
+                        last_response = Instant::now();
+                    }
                     ui.request_phase(match value.phase {
                         llm::InferencePhase::Loading => RequestPhase::Loading,
                         llm::InferencePhase::Processing => RequestPhase::Processing,
@@ -635,6 +672,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                 }
                 Ok(ChatEvent::Activity) => {
                     last_progress = Instant::now();
+                    last_response = last_progress;
                 }
                 Ok(ChatEvent::HiddenText(text)) => {
                     if !text.is_empty() {
@@ -900,6 +938,14 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     ui.request_phase(RequestPhase::Cancelling);
                     cancel_request.store(true, Ordering::SeqCst);
                     ui.inference_discarded("Silent inference detected; cancelling only this request. The task and completed work are preserved.");
+                }
+                if local_model
+                    && !generating
+                    && !backing_off
+                    && !cancel_request.load(Ordering::SeqCst)
+                    && let Some(message) = stall_notice.poll(last_response.elapsed())
+                {
+                    ui.notice(&message);
                 }
                 last_tick = Instant::now();
             }

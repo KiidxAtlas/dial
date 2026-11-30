@@ -4922,7 +4922,7 @@
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
-            "progress": {}
+            "progress": {"description": "Request-local model telemetry (loading, processing, or generating). Null clears the last sample and leaves the request waiting for the server."}
           },
           "required": [
             "event"

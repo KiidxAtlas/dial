@@ -290,7 +290,7 @@ pub fn activity_row(
     } else if let Some(progress) = &data.model_progress {
         use crate::llm::InferencePhase;
         match progress.phase {
-            InferencePhase::Loading => "Loading".into(),
+            InferencePhase::Loading => "Loading model".into(),
             InferencePhase::Processing => match (progress.processed_tokens, progress.prompt_tokens)
             {
                 (Some(done), Some(total)) if total > 0 => format!(
@@ -299,7 +299,7 @@ pub fn activity_row(
                     text::compact_count(total)
                 ),
                 (_, Some(total)) => format!("Processing · {} tok", text::compact_count(total)),
-                _ => "Processing".into(),
+                _ => "Processing prompt".into(),
             },
             InferencePhase::Generating => {
                 let prefix = if progress.estimated { "~" } else { "" };
@@ -325,7 +325,9 @@ pub fn activity_row(
         }
     } else {
         let activity = data.activity_label();
-        if activity.trim().is_empty() || activity.trim().eq_ignore_ascii_case("working") {
+        if activity.starts_with("waiting for first response") {
+            sentence(&activity)
+        } else if activity.trim().is_empty() || activity.trim().eq_ignore_ascii_case("working") {
             "Working".into()
         } else {
             format!("Working · {activity}")

@@ -669,7 +669,9 @@ fn local_startup_is_visible_and_does_not_trigger_the_reasoning_gate() {
     .unwrap();
     assert_eq!(reply.text, "pong");
     assert!(ui.phases.contains(&llm::InferencePhase::Loading));
-    assert!(ui.phases.contains(&llm::InferencePhase::Processing));
+    // The fixture answers with one JSON body and never reports prompt processing, so the
+    // engine must not invent that phase between loading and the reply.
+    assert!(!ui.phases.contains(&llm::InferencePhase::Processing));
     assert!(ui.phases.contains(&llm::InferencePhase::Generating));
     assert!(
         ui.heartbeats >= 5,

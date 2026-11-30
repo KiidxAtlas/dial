@@ -557,7 +557,10 @@ pub(in crate::agent) fn chat_with_wrap_up(
     } = sinks;
     backend.next_reasoning_guard(config);
     let cancel = Arc::new(AtomicBool::new(false));
-    let state = Mutex::new(Gate::new());
+    let local = backend.local_inference();
+    let mut gate = Gate::new();
+    gate.preparing = local;
+    let state = Mutex::new(gate);
     let (done, wait) = mpsc::channel::<()>();
     let result = thread::scope(|scope| {
         // Own the sender in this scope so unwinding a provider/callback also wakes the watcher.
@@ -612,7 +615,7 @@ pub(in crate::agent) fn chat_with_wrap_up(
                             false
                         } else {
                             *gate = Gate::new();
-                            gate.preparing = *waiting;
+                            gate.preparing = *waiting || local;
                             true
                         }
                     }
@@ -621,7 +624,7 @@ pub(in crate::agent) fn chat_with_wrap_up(
                         gate.check(config)
                     }
                     // Activity keeps the silence watchdog alive, not the pre-action deadline.
-                    StreamEvent::Activity => gate.check(config),
+                    StreamEvent::WaitingForResponse | StreamEvent::Activity => gate.check(config),
                     StreamEvent::HiddenText(_) => {
                         gate.begin_generation();
                         gate.check(config)

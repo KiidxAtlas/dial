@@ -486,6 +486,8 @@ pub enum StreamEvent {
         waiting: bool,
     },
     Progress(ModelProgress),
+    /// The model is ready, but the server has not acknowledged the real request.
+    WaitingForResponse,
     /// Validated provider activity without displayable content (e.g. signed thinking or block
     /// transitions). Not a keepalive, token estimate, or evidence that generation has started.
     Activity,
@@ -948,6 +950,9 @@ fn chat_stream_at_controlled(
     .for_dialect(lifting_dialect(dialect, req, profile));
     let mut reply = if is_sse {
         let mut accumulator = stream::Accumulator::with_patience(patience.clone());
+        if is_local_url(url) {
+            accumulator.report_first_response();
+        }
         let mut forward = |piece: &str| {
             markup.push(piece, &mut |text| hider.push(text), &mut |text| {
                 (callback.borrow_mut())(&StreamEvent::Reasoning(text.to_owned()))

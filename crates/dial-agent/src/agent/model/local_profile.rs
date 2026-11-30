@@ -185,6 +185,7 @@ pub(in crate::agent) struct LocalSession {
     shown: BTreeSet<&'static str>,
     /// Whether the main model was loaded when this session first asked (`None`: unknown).
     loaded_at_start: Option<bool>,
+    report_initial_load: bool,
     /// The saved record read at this turn's start (`None`: no valid record). The prompt's one-call
     /// rule, the offered contract and the escalation seed all read this one value, so they cannot
     /// disagree.
@@ -752,6 +753,9 @@ impl Agent<'_> {
                 route.token.as_deref(),
                 &route.headers,
             );
+            self.local_session.report_initial_load = self.local_session.loaded_at_start
+                == Some(false)
+                && matches!(server, LocalServer::Ollama | LocalServer::LmStudio);
             if server == LocalServer::Ollama && self.config.assistance.local.context_advice {
                 let kv_bits = None;
                 self.local_session.affordable_context = local_server::affordable_context(
@@ -977,6 +981,9 @@ impl Agent<'_> {
             return None;
         }
         self.probe_local_server();
+        if std::mem::take(&mut self.local_session.report_initial_load) {
+            backend.expect_model_load();
+        }
         let shipped = self.shipped_repetition_penalty(profile.as_ref(), backend.model_profile());
         let base = self.local_base_hints(profile.as_ref(), backend.model_profile());
         backend.set_local_hints(base);
@@ -1048,6 +1055,9 @@ impl Agent<'_> {
             return;
         }
         self.probe_local_server();
+        if std::mem::take(&mut self.local_session.report_initial_load) {
+            backend.expect_model_load();
+        }
         let profile = backend.compaction_profile().cloned();
         backend.set_local_hints(self.local_base_hints(profile.as_ref(), profile.as_ref()));
         let llama = self.local_session.server == Some(LocalServer::LlamaCpp);

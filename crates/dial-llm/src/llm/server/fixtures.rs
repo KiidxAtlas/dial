@@ -48,6 +48,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 print("RuntimeError: test inference allocation failed", file=sys.stderr, flush=True)
                 self.reply(500, {"error": "inference failed"})
                 return
+            if content == "dial-test-exit":
+                # Leave the accepted socket open in the process group. The engine
+                # must notice that the model process died before reading an EOF.
+                subprocess.Popen(["sleep", "30"], pass_fds=(self.connection.fileno(),))
+                os._exit(3)
             if content == "dial-test-stall":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")

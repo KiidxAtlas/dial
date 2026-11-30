@@ -2366,6 +2366,63 @@ fn failed_local_inference_preserves_diagnostics_and_restarts_before_reuse() {
 
 #[cfg(unix)]
 #[test]
+fn managed_process_exit_fails_a_silent_exchange() {
+    let root = tempfile::tempdir().unwrap();
+    let model = root.path().join("model");
+    std::fs::create_dir(&model).unwrap();
+    let mut backend = Backend::new(
+        ProviderKind::Local {
+            model_dir: model.to_string_lossy().into_owned(),
+        },
+        server::fixtures::fake_python(root.path()),
+        10,
+    );
+    let mut request = request();
+    request.messages = vec![json!({"role":"user","content":"dial-test-exit"})];
+    let interrupt = Arc::new(AtomicBool::new(false));
+    // Give a broken monitor a bounded escape hatch, without relying on the HTTP timeout.
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let error = std::thread::scope(|scope| {
+        let guard = Arc::clone(&interrupt);
+        scope.spawn(move || {
+            if wait.recv_timeout(Duration::from_secs(8)).is_err() {
+                guard.store(true, Ordering::SeqCst);
+            }
+        });
+        let mut events = Vec::new();
+        let result = backend.chat_with_control_events(
+            None,
+            &request,
+            llm::Limits {
+                timeout_secs: 0,
+                interrupt,
+            },
+            Some(&mut |_| true),
+            &mut |_| {},
+            &mut |event| {
+                events.push(event.clone());
+                true
+            },
+        );
+        done.send(()).unwrap_or_default();
+        assert_eq!(
+            events,
+            [
+                llm::StreamEvent::Progress(llm::ModelProgress::new(llm::InferencePhase::Loading)),
+                llm::StreamEvent::WaitingForResponse,
+            ]
+        );
+        result.unwrap_err()
+    });
+    assert!(
+        format!("{error:#}").contains("managed model server exited during the request"),
+        "{error:#}"
+    );
+    assert!(!backend.has_resident_server());
+}
+
+#[cfg(unix)]
+#[test]
 fn cancelled_local_prefill_stops_engine_that_ignores_disconnect_before_retry() {
     let root = tempfile::tempdir().unwrap();
     let model = root.path().join("model");

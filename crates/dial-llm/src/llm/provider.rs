@@ -159,6 +159,7 @@ pub struct Backend {
     local_hints: llm::local_hints::LocalHints,
     /// Hints for the next request only (`next_local_hints`), consumed at the request boundary.
     next_local_hints: Option<llm::local_hints::LocalHints>,
+    next_model_loading: bool,
     /// Merged hints the previous request used; the base of a loop-penalty retry.
     last_local_hints: llm::local_hints::LocalHints,
     /// Penalty hints for loop recovery (`set_loop_penalty`); `None` disables retries.
@@ -227,6 +228,7 @@ impl Backend {
             next_profile: None,
             local_hints: Default::default(),
             next_local_hints: None,
+            next_model_loading: false,
             last_local_hints: Default::default(),
             loop_penalty: None,
             loop_penalty_retries: 0,
@@ -824,6 +826,11 @@ impl Backend {
         self.next_local_hints = Some(hints);
     }
     /// Penalty hints for loop recovery on local routes; `None` disables retries.
+    /// Reuse the agent's residency probe instead of polling the serving endpoint again.
+    pub fn expect_model_load(&mut self) {
+        self.next_model_loading = true;
+    }
+
     pub fn set_loop_penalty(&mut self, hints: Option<llm::local_hints::LocalHints>) {
         self.loop_penalty = hints;
     }
@@ -1270,7 +1277,7 @@ impl Backend {
                 on_notice(&notice);
             }
         }
-        let phase = if self.server.as_ref().is_some_and(|server| {
+        let needs_load = !self.server.as_ref().is_some_and(|server| {
             server.ready_for(
                 model_dir,
                 adapter,
@@ -1278,12 +1285,12 @@ impl Backend {
                 &runtime,
                 self.steering_config.as_ref(),
             )
-        }) {
-            llm::InferencePhase::Processing
-        } else {
-            llm::InferencePhase::Loading
-        };
-        if !on_event(&llm::StreamEvent::Progress(llm::ModelProgress::new(phase))) {
+        });
+        if needs_load
+            && !on_event(&llm::StreamEvent::Progress(llm::ModelProgress::new(
+                llm::InferencePhase::Loading,
+            )))
+        {
             return Err(llm::Interrupted.into());
         }
         let started = {
@@ -1308,6 +1315,9 @@ impl Backend {
             return Err(error);
         }
         self.adapter_monitor.lock().phase = AdapterPhase::Loaded;
+        if needs_load && !on_event(&llm::StreamEvent::WaitingForResponse) {
+            return Err(llm::Interrupted.into());
+        }
         Ok(steering.is_some())
     }
 
@@ -1603,6 +1613,7 @@ impl Backend {
         );
         // A marked tool surface reaches only the wires that carry it; every other route gets the
         // callable set it always received. The Anthropic and Responses exchanges re-check.
+        let model_loading = std::mem::take(&mut self.next_model_loading);
         let offered = llm::tool_offer::normalize(req, self.tool_exposure());
         let req = offered.as_ref();
         let mut profile = self.next_profile.take().or_else(|| self.profile.clone());
@@ -1823,33 +1834,29 @@ impl Backend {
                     .server
                     .as_mut()
                     .context("local model server was not started")?;
-                if !on_event(&llm::StreamEvent::Progress(llm::ModelProgress::new(
-                    llm::InferencePhase::Processing,
-                ))) {
-                    self.adapter_monitor.lock().phase = AdapterPhase::Failed;
-                    return Err(server.abort_request(llm::Interrupted.into()));
-                }
                 if let Err(error) = server.begin_request() {
                     self.adapter_monitor.lock().phase = AdapterPhase::Failed;
                     return Err(server.abort_request(error));
                 }
-                let result = exchange(
-                    llm::Endpoint {
-                        headers: &[],
-                        url: &llm::completions_url(server.base_url()),
-                        auth: None,
-                        model: server.request_model(),
-                    },
-                    &req,
-                    timeout_secs,
-                    &mut on_text,
-                    llm::Control {
-                        interrupt: Some(Arc::clone(&interrupt)),
-                        profile: profile.as_ref(),
-                        reasoning_guard: reasoning_guard.as_ref(),
-                        on_event,
-                    },
-                );
+                let result = server.while_running(&interrupt, |request_interrupt| {
+                    exchange(
+                        llm::Endpoint {
+                            headers: &[],
+                            url: &llm::completions_url(server.base_url()),
+                            auth: None,
+                            model: server.request_model(),
+                        },
+                        &req,
+                        timeout_secs,
+                        &mut on_text,
+                        llm::Control {
+                            interrupt: Some(request_interrupt),
+                            profile: profile.as_ref(),
+                            reasoning_guard: reasoning_guard.as_ref(),
+                            on_event,
+                        },
+                    )
+                });
                 let result = if interrupted() {
                     Err(llm::Interrupted.into())
                 } else {
@@ -1945,6 +1952,13 @@ impl Backend {
                 profile.gemini_cache.is_none() || wire == Wire::Gemini,
                 "Gemini explicit caching requires native Gemini protocol"
             );
+        }
+        if model_loading
+            && !on_event(&llm::StreamEvent::Progress(llm::ModelProgress::new(
+                llm::InferencePhase::Loading,
+            )))
+        {
+            return Err(llm::Interrupted.into());
         }
         let model = model.to_owned();
         let retry_policy = llm::retry::Policy::new(

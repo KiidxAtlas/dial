@@ -759,6 +759,19 @@ impl Ui for RpcUi {
         self.out
             .emit(json!({"event":"model_progress","progress":progress}));
     }
+    fn request_phase(&mut self, phase: crate::agent::RequestPhase) {
+        use crate::agent::RequestPhase;
+        if matches!(
+            phase,
+            RequestPhase::Waiting
+                | RequestPhase::Backoff
+                | RequestPhase::Retrying
+                | RequestPhase::Cancelling
+        ) {
+            self.out
+                .emit(json!({"event":"model_progress","progress":null}));
+        }
+    }
     fn context_usage(&mut self, tokens: u64, estimated: bool) {
         self.out
             .emit(json!({"event":"context_usage","tokens":tokens,"estimated":estimated}));
