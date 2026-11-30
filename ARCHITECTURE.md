@@ -181,8 +181,9 @@ connection) are part of the protocol contract; `dial-client` reports them rather
   unchanged baseline failure, or a failure the request only asked to diagnose) are accepted with
   disclosed gaps (`verify/checks.rs::disclosed_failure`). Optional follow-ups remain separate.
 - Default tool exposure selects a stable core under a serialized byte budget (30 KiB on hosted
-  routes, which adds `bg`, repository `git`, `task`, `message` and `ask`; 12 KiB on lean/local routes); only explicit tool
-  loading (`tool_load`, or `tool_search` with `load: true`) adds specialist schemas.
+  routes, which adds `bg`, repository `git`, `task`, `message` and `ask`; 12 KiB on lean/local
+  routes, where `read`, `grep` and `glob` omit per-argument descriptions). Only explicit tool
+  loading (`tool_load`, or `tool_search` with `names` or `load: true`) adds specialist schemas.
   `Agent::wire_tool_surface` is the only producer of per-request tool-offer marks and runs after
   accounting and compaction; `llm::tool_offer` turns them into each wire's form (Anthropic
   `defer_loading` plus `tool_reference` results, Responses `allowed_tools`, or the plain callable

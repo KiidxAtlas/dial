@@ -1109,17 +1109,17 @@ fn discovery_and_a_valid_call_to_the_absent_tool_run_in_the_same_batch() {
 }
 
 #[test]
-fn cloud_tool_economy_preserves_core_and_requires_loading_specialists() {
+fn compact_local_tool_economy_preserves_core_and_requires_loading_specialists() {
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"names":["web_search","grep"]})),
+        Reply::Call("tool_search", json!({"names":["web_search"]})),
         Reply::Text("loaded"),
     ]);
     let mut e = env(&server.url, "auto");
     e.config.integrations = vec!["web_search".into()];
     e.config.sandbox.allow_network = false;
     e.config.assistance.compact_tools = true;
-    // The lean local profile (default On for a local endpoint) offers its own fixed set without `find`.
-    // This cloud-route fixture exercises the non-lean compact offer, so turn that profile off.
+    // The lean local profile (default On for a local endpoint) offers its own fixed set.
+    // This fixture exercises the non-lean compact offer, so turn that profile off.
     e.config.assistance.lean_local = dial::config::types::LeanLocal::Off;
     e.config.assistance.initial_tool_limit = 13;
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
@@ -1134,13 +1134,14 @@ fn cloud_tool_economy_preserves_core_and_requires_loading_specialists() {
             .collect::<Vec<_>>()
     };
     let initial = names(0);
-    // The compact offer keeps basic workspace operations; eligibility and the schema budget
-    // can defer additional discovery tools. Deferred schemas can still be requested explicitly.
+    // Even the larger hashline edit schema leaves room for routine workspace search.
     assert!(initial.len() <= 13, "{initial:?}");
     for core in [
         "read",
         "edit",
         "write",
+        "grep",
+        "glob",
         "find",
         "bash",
         "finish",
@@ -1152,7 +1153,7 @@ fn cloud_tool_economy_preserves_core_and_requires_loading_specialists() {
         assert!(!initial.contains(&deferred), "{deferred}");
     }
     assert!(names(1).contains(&"web_search"));
-    assert!(names(1).contains(&"grep"));
+    assert_eq!(requests.len(), 2);
     let report = a.efficiency_report();
     assert_eq!(
         report["usage"]["by_model"]["openai-compatible/scripted"]["main"]["requests"],

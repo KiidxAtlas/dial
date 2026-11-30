@@ -49,6 +49,34 @@ fn notebook_recovery_is_callable_within_the_stable_budget_and_on_small_window_re
 }
 
 #[test]
+fn local_routine_search_does_not_need_a_tool_load_round() {
+    // The larger hashline schema puts the same 12 KiB offer under more pressure.
+    for edit in ["replace", "hashline"] {
+        with_agent(
+            &format!("[assistance]\nlean_local=false\n[edit]\nmode='{edit}'"),
+            |agent| {
+                let offered = agent.offered_with_eval_readiness(false, || false);
+                // Across three independent workflows, count the ones whose requested tool
+                // would need a separate loading request. This is not a model latency measure.
+                let needs_load = ["grep", "glob", "find"]
+                    .into_iter()
+                    .filter(|tool| !offered.iter().any(|name| name == tool))
+                    .collect::<Vec<_>>();
+                let bytes = serde_json::to_vec(&agent.schemas(&offered).unwrap())
+                    .unwrap()
+                    .len();
+                eprintln!(
+                    "{edit}: {} load rounds across three searches, {bytes} schema bytes",
+                    needs_load.len()
+                );
+                assert!(needs_load.is_empty(), "{edit}: missing {needs_load:?}");
+                assert!(bytes <= Agent::CORE_SCHEMA_BYTES, "{edit}: {bytes} bytes");
+            },
+        );
+    }
+}
+
+#[test]
 fn lean_local_offers_the_edit_loop_without_loading_specialists() {
     with_agent("context_window=128000", |agent| {
         let offered = agent.offered();

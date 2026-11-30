@@ -375,6 +375,11 @@ For `finish(outcome=answered)`, `summary` is the reply shown to the user. Give t
 not just the fact that you investigated. For a version comparison, lead with what changed; use
 tag or changelog status to qualify the findings. This is answer guidance, not a wording check.
 
+When asked to act, do the work rather than promise it. When asked only for a plan, give the plan.
+Routine reports normally need just a sentence or two with the result, the decisive check and any
+material gap. This is a default, not a cap on a requested answer.
+If a `blocked` or `needs_input` summary repeats its reason exactly, the reply shows it only once.
+
 A question for the user is a typed pause when `finish` is offered: `finish(outcome=needs_input)` with
 the question in `reason` and up to 8 `options`. One classifier (`awaiting_input`) reads the plain final
 reply once, before any background-job wait: its last paragraph must end with `?` and either start with an
@@ -493,6 +498,7 @@ that the resulting finding is correct.
 | Gate | Trigger | Extra model rounds | Routes |
 |---|---|---|---|
 | Completion nudge | Open deliverables, unverified edits, failed checks or other completion blockers on a `completed` or `answered` candidate | 1 per instruction (shared by every reason below), then `Incomplete` | All |
+| Unstarted named run | A success claim before any non-bookkeeping tool attempt, with a launch tool available and no higher-priority blocker | Shares the completion nudge; a second claim without the run ends `Incomplete` | All routes tracking requested targets |
 | Hard completion blocker | A blocker with no open steps or deliverables to work on (for example a failure introduced this turn after the nudge) | 0, ends `Incomplete` | All |
 | Disclosed gaps | Environment, permission, timeout, unchanged pre-existing or asked-to-diagnose failures | 0, accepted with a notice | All |
 | Open execution steps | `kind=step` todos still open | Shares the completion nudge | All: `completed` and `answered` refuse; accepted text never closes steps |
@@ -1436,14 +1442,16 @@ Dial's shared agent loop applies these controls to cloud and local models withou
 limits, reasoning budgets, approvals or verification requirements:
 
 - Ordinary hosted and local routes default to a stable core, with separate serialized-schema
-  budgets (27 KiB hosted, 12 KiB local). `tool_search`, `finish`, `read`, `edit`, `write` and
-  `bash` have first priority, followed by `grep`, `glob` and `find` for workspace discovery.
-  Eligibility, the byte ceiling and `initial_tool_limit` can narrow the offer. Lean local routes
-  retain their eight-tool count limit. `tool_search` loads eligible
-  specialists on explicit request; listing alone does not load a schema. Explicit pins survive
-  resume. If pre-dispatch context accounting leaves too little room, Dial can drop optional
-  schemas rather than rebuilding the oversized prefix on the wire. Eligible explicit loads
-  and active mode controls remain. If required tools still do not fit, dispatch is not guaranteed.
+  budgets (30 KiB hosted, 12 KiB local). On compact local routes, Dial omits per-argument
+  descriptions for `read`, `grep` and `glob` to make room for routine workspace search alongside
+  the edit and shell tools. Argument names, types and validation are unchanged; full explanations
+  remain available in argument-error feedback. Eligibility, the byte ceiling and
+  `initial_tool_limit` can narrow the offer. Lean local routes retain their eight-tool count
+  limit. `tool_search` loads eligible specialists on explicit request; listing alone does not
+  load a schema. Explicit pins survive resume. If pre-dispatch context accounting leaves too
+  little room, Dial can drop optional schemas rather than rebuilding the oversized prefix on
+  the wire. Eligible explicit loads and active mode controls remain. If required tools still
+  do not fit, dispatch is not guaranteed.
   The cached system band uses generic schema authority rather than enumerating offered or
   loadable tools. Built-in loading preserves that policy band; explicit MCP loads may add bounded
   server instructions. Mode changes,
@@ -1573,7 +1581,9 @@ limits, reasoning budgets, approvals or verification requirements:
     its reported capacity. Missing loaded metadata remains a planning fallback, not a verified host limit.
   - Loop recovery (`loop_penalty`, default off): keeps host sampling unchanged unless enabled.
     When enabled, a repetition-triggered retry carries presence/repetition penalties of 0.5/1.1;
-    explicit model-profile penalties win. Thinking remains governed independently by its setting.
+    explicit model-profile penalties win. A local server Dial does not recognise has no penalty
+    field, so it is sent none and the request report and the evidence counters record none.
+    Thinking remains governed independently by its setting.
   - Evidence and suggestions (`suggestions`, default on): per-model counters (failing rounds, edit
     outcomes per grammar, measured decode and prefill speed, cache-hit tokens, loads, side-model
     swaps, repetition loops, context overflows) are kept in `local-profile.json`, keyed by provider

@@ -5,7 +5,7 @@ use crate::tools::surface::catalog::Readiness;
 
 // Existing lexical-routing fixtures have no runtime readiness distinction.
 fn select(query: &str, context: &BTreeSet<String>, candidates: &[(String, String)]) -> Vec<String> {
-    super::select(query, context, candidates, &|_| 1)
+    super::select(query, context, candidates, true, &|_| 1)
 }
 
 struct Capability {
@@ -243,6 +243,96 @@ fn source_investigations_offer_eligible_native_tools_for_formats_and_task_verbs(
         ["audio"]
     );
     assert_eq!(select("audio", &BTreeSet::new(), &candidates), ["audio"]);
+}
+
+#[test]
+fn recording_intent_distinguishes_video_reconstruction_from_audio_and_outputs() {
+    let candidates =
+        ["video", "audio", "evidence"].map(|name| (name.to_owned(), "Capability".to_owned()));
+    for (query, expected) in [
+        (
+            "Reconstruct what happened in this screen recording",
+            &["video", "evidence"][..],
+        ),
+        ("Review the video recording", &["video", "evidence"]),
+        ("Review this video", &["video", "evidence"]),
+        (
+            "Reconstruct the actions shown in the video file",
+            &["video", "evidence"],
+        ),
+        (
+            "What appears first in `captures/Bug Repro.MOV`?",
+            &["video", "evidence"],
+        ),
+        (
+            "Create a timeline from the screen recording",
+            &["video", "evidence"],
+        ),
+        (
+            "Analyze demo.webm and transcribe the speech",
+            &["video", "evidence", "audio"],
+        ),
+        (
+            "Review the screencast and cite evidence",
+            &["video", "evidence"],
+        ),
+        ("Analyze the recording", &["audio"]),
+        ("Compare the screen with the audio recording", &["audio"]),
+        ("Transcribe the screen recording's audio track", &["audio"]),
+        ("Transcribe demo.mp4", &["audio"]),
+        (
+            "Inspect the logs and save a screen recording called demo.mp4",
+            &[],
+        ),
+        (
+            "Analyze notes and render a demo video as `Status Update.WEBM`",
+            &[],
+        ),
+        ("Investigate the logs and make a screen-recording", &[]),
+        ("Fix the player to play sample.avi", &[]),
+        ("Inspect src/video.rs", &[]),
+        ("How does video recording work?", &[]),
+        ("Inspect https://example.com/clip.mp4", &[]),
+    ] {
+        assert_eq!(
+            select(query, &BTreeSet::new(), &candidates),
+            expected,
+            "{query}"
+        );
+    }
+    for extension in ["mp4", "m4v", "mov", "webm", "mkv", "avi"] {
+        let query = format!("Inspect captures/demo.{extension}");
+        assert_eq!(
+            select(&query, &BTreeSet::new(), &candidates),
+            ["video", "evidence"],
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn recording_routing_offers_registered_video_through_inspect_without_changing_approval() {
+    for enabled in [false, true] {
+        let overlay =
+            format!("[assistance]\nlean_local=false\n[experimental]\nvideo_analysis={enabled}");
+        with_agent(&overlay, |agent| {
+            let query = "Reconstruct what happened in this screen recording";
+            agent.begin_tool_routing(query);
+            assert!(selected(agent, "evidence"));
+            assert_eq!(selected(agent, "inspect"), enabled);
+            assert!(!selected(agent, "video"));
+            if enabled {
+                assert!(agent.ext.get("inspect").unwrap().needs_approval(&json!({
+                    "kind":"video", "path":"demo.mp4", "start_ms":0, "end_ms":1000,
+                    "seeks_ms":[100], "frame_budget":1
+                })));
+            }
+            agent.modes.launch.tools = Some(["read".into()].into());
+            agent.begin_tool_routing(query);
+            assert!(!selected(agent, "inspect"));
+            assert!(!selected(agent, "evidence"));
+        });
+    }
 }
 
 #[test]

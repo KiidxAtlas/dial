@@ -159,11 +159,13 @@ fn source_tools(query: &str) -> Vec<&'static str> {
     let mut source_file = false;
     let mut supplied_input = false;
     let mut tabular_output = false;
+    let mut video_source = false;
     let mut text = Vec::new();
     // Inspection elsewhere in a request must not turn a deliverable's format into an input.
     // Keep this lexical and conservative: explicit tool names are handled separately by select.
     for clause in query.split(['\n', ';']).flat_map(|line| line.split(". ")) {
         let mut output_only = false;
+        let clause_start = text.len();
         let mut created_output = false;
         let mut previous = "";
         let mut after_comma = false;
@@ -200,7 +202,8 @@ fn source_tools(query: &str) -> Vec<&'static str> {
             // and never a word inside a quoted name.
             let creation_verb = !quoted
                 && [
-                    "write", "export", "save", "create", "generate", "produce", "output",
+                    "write", "export", "save", "create", "generate", "produce", "output", "make",
+                    "render", "record",
                 ]
                 .contains(&word.as_str())
                 && (previous.is_empty()
@@ -233,6 +236,11 @@ fn source_tools(query: &str) -> Vec<&'static str> {
                 "csv" => Some("csv"),
                 "json" | "jsonl" => Some("json"),
                 "wav" | "mp3" | "m4a" | "flac" | "ogg" => Some("audio"),
+                // Match the video file formats recognized by the local media reader. URLs
+                // are not local sources for the video inspector.
+                "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" if !token.contains("://") => {
+                    Some("video")
+                }
                 "png" | "jpg" | "jpeg" | "webp" | "tiff" => Some("image"),
                 "har" => Some("har"),
                 "sqlite" | "sqlite3" | "db" => Some("sqlite"),
@@ -268,6 +276,18 @@ fn source_tools(query: &str) -> Vec<&'static str> {
                         "chart",
                         "image",
                         "audio",
+                        "screen",
+                        "recording",
+                        "recordings",
+                        "video",
+                        "videos",
+                        "screen-recording",
+                        "video-recording",
+                        "screencast",
+                        "screencasts",
+                        "clip",
+                        "demo",
+                        "walkthrough",
                         "data",
                         "dataset",
                     ]
@@ -282,12 +302,32 @@ fn source_tools(query: &str) -> Vec<&'static str> {
             output_only = false;
             if filename {
                 source_file |= format.is_some();
+                video_source |= format == Some("video");
                 if let Some(format) = format {
                     text.push(format);
                 }
             } else if !token.contains(['/', '\\']) {
                 text.push(token);
             }
+        }
+        // Keep the phrase ordered and inside a clause. Separate mentions of a screen and an
+        // audio recording are not a screen recording.
+        let mut previous = "";
+        for word in text[clause_start..]
+            .iter()
+            .flat_map(|token| token.split(|c: char| !c.is_alphanumeric()))
+            .filter(|word| !word.is_empty())
+        {
+            let is = |choices: &[&str]| choices.iter().any(|term| word.eq_ignore_ascii_case(term));
+            video_source |= is(&["screencast", "screencasts"])
+                || (previous.eq_ignore_ascii_case("screen") && is(&["recording", "recordings"]))
+                || (previous.eq_ignore_ascii_case("video")
+                    && is(&["recording", "recordings", "file", "files", "clip", "clips"]))
+                || (is(&["video"])
+                    && ["this", "my", "our", "attached", "provided"]
+                        .iter()
+                        .any(|word| previous.eq_ignore_ascii_case(word)));
+            previous = word;
         }
     }
     let terms = words(&text.join(" "));
@@ -298,7 +338,25 @@ fn source_tools(query: &str) -> Vec<&'static str> {
         || (!coding(&terms)
             && (any(&terms, &["show", "list"])
                 || (source_file && any(&terms, &["what", "which", "where", "why", "how"]))));
+    let recording_investigation = video_source
+        && (system_inspect
+            || supplied_input
+            || any(
+                &terms,
+                &["reconstruct", "review", "watch", "describe", "view"],
+            )
+            || (!coding(&terms)
+                && any(&terms, &["what", "where", "when", "which", "why", "how"])
+                && (source_file
+                    || any(
+                        &terms,
+                        &["this", "the", "my", "our", "attached", "provided"],
+                    ))));
     let mut names = Vec::new();
+    if recording_investigation {
+        names.push("video");
+        names.push("evidence");
+    }
     if system_inspect
         && (any(
             &terms,
@@ -367,10 +425,8 @@ fn source_tools(query: &str) -> Vec<&'static str> {
     }
     if any(&terms, &["transcribe", "transcription"])
         || (inspect
-            && any(
-                &terms,
-                &["audio", "recording", "recordings", "speech", "podcast"],
-            ))
+            && (any(&terms, &["audio", "speech", "podcast"])
+                || (!video_source && any(&terms, &["recording", "recordings"]))))
     {
         names.push("audio");
     }
@@ -396,7 +452,8 @@ fn source_tools(query: &str) -> Vec<&'static str> {
     // tool, and unattended runs then spent requests on `evidence capture` for plain CSV deliverables.
     // A bare "sources" is usually build or package sources ("uses Debian sources"); it routes
     // evidence only alongside citation intent.
-    if inspect
+    if !recording_investigation
+        && inspect
         && (any(&terms, &["evidence", "citations", "citation", "quotes"])
             || (terms.contains("sources") && any(&terms, &["cite", "cited", "claim", "claims"])))
     {
@@ -649,6 +706,7 @@ fn select(
     query: &str,
     context: &BTreeSet<String>,
     candidates: &[(String, String)],
+    video_eligible: bool,
     priority: &impl Fn(&str) -> u8,
 ) -> Vec<String> {
     let terms = words(query);
@@ -660,6 +718,8 @@ fn select(
     selected.extend(
         native(query, &prose_words(query))
             .into_iter()
+            // A facade may be offered for other readers even when video is disabled.
+            .filter(|name| *name != "video" || video_eligible)
             .filter_map(|name| {
                 if candidate(name) {
                     return Some(name);
@@ -972,6 +1032,7 @@ impl Agent<'_> {
             &self.tool_routing.query,
             &self.tool_routing.context,
             &candidates,
+            self.ext.contains("video") && self.tool_eligible("video"),
             &|name| self.tool_readiness(name).routing_priority(),
         );
         // Small contexts keep the core offer and route requested MCP capabilities plus the native

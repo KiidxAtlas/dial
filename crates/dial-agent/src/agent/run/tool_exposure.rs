@@ -1139,7 +1139,7 @@ impl<'a> Agent<'a> {
             &mut schemas,
             self.config,
             &self.ext,
-            self.modes.launch.unattended,
+            self.compact_search_schema_parameters(),
         );
         Ok(schemas)
     }
@@ -1154,10 +1154,15 @@ impl<'a> Agent<'a> {
             &mut schemas,
             self.config,
             &self.ext,
-            self.modes.launch.unattended,
+            self.compact_search_schema_parameters(),
         );
         schemas.pop().map(|schema| schema.to_string().len() + 1)
     }
+
+    fn compact_search_schema_parameters(&self) -> bool {
+        self.modes.launch.unattended || (self.stable_tool_offer() && !self.hosted_route())
+    }
+
     /// Complete parameter explanations for one offered tool, for argument-error feedback.
     pub(in crate::agent) fn parameter_help(&self, name: &str) -> Option<String> {
         parameter_help(&self.full_schemas(&[name.to_owned()]).ok()?.pop()?)
@@ -1712,10 +1717,10 @@ fn foreign_tool(
 const DESCRIBED_PARAMETER_TOOLS: &[&str] = &[
     "read", "edit", "bash", "grep", "glob", "todo", "verify", "bg", "lsp",
 ];
-/// In unattended runs, omit per-parameter explanations on self-explanatory read/search tools
-/// (`read`, `grep`, `glob`) while keeping `bash` (e.g. `check`, `cwd`, `timeout`) and `edit`
-/// described. Full explanations still return on any argument error (`parameter_help`).
-const UNATTENDED_DESCRIBED_PARAMETER_TOOLS: &[&str] =
+/// Under the smaller stable local budget and in unattended runs, omit per-parameter explanations
+/// on read/search tools (`read`, `grep`, `glob`), while keeping `bash` and `edit` described.
+/// Full explanations still return on argument errors (`parameter_help`).
+const COMPACT_SEARCH_DESCRIBED_PARAMETER_TOOLS: &[&str] =
     &["edit", "bash", "todo", "verify", "bg", "lsp"];
 /// Longest parameter explanation kept in an offered schema, in words.
 const PARAMETER_DESCRIPTION_WORDS: usize = 15;
@@ -1738,10 +1743,10 @@ fn bare_schemas_for(
     schemas: &mut [Value],
     config: &config::types::Config,
     ext: &crate::tools::integrations::ext::Registry,
-    unattended: bool,
+    compact_search: bool,
 ) {
-    let described = if unattended {
-        UNATTENDED_DESCRIBED_PARAMETER_TOOLS
+    let described = if compact_search {
+        COMPACT_SEARCH_DESCRIBED_PARAMETER_TOOLS
     } else {
         DESCRIBED_PARAMETER_TOOLS
     };
