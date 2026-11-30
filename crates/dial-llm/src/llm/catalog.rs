@@ -191,6 +191,18 @@ const LOCAL_SERVERS: &[(&str, &str, &str, &str)] = &[
         "OSAURUS_BASE_URL",
         "http://127.0.0.1:1337/v1",
     ),
+    (
+        "koboldcpp",
+        "KoboldCpp",
+        "KOBOLDCPP_BASE_URL",
+        "http://127.0.0.1:5001/v1",
+    ),
+    (
+        "xinference",
+        "Xinference",
+        "XINFERENCE_BASE_URL",
+        "http://127.0.0.1:9997/v1",
+    ),
 ];
 /// The base URL for one local server: its override variable, `OLLAMA_HOST` for Ollama, else the default.
 fn local_server_url(id: &str, variable: &str, default: &str) -> String {

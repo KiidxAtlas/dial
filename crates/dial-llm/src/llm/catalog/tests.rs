@@ -1711,15 +1711,10 @@ fn failed_live_probe_retains_cached_and_configured_models_as_unverified() {
     )
     .unwrap();
     let mut configured = BTreeMap::new();
-    for id in [
-        "lm-studio",
-        "ollama",
-        "llama-cpp",
-        "docker-model-runner",
-        "osaurus",
-    ]
-    .into_iter()
-    .chain(KNOWN.iter().map(|row| row.0))
+    for id in LOCAL_SERVERS
+        .iter()
+        .map(|row| row.0)
+        .chain(KNOWN.iter().map(|row| row.0))
     {
         configured.insert(
             id.into(),
@@ -3106,6 +3101,19 @@ fn local_server_table_has_unique_ids_and_valid_default_urls() {
     for &(id, _, _, default) in LOCAL_SERVERS {
         assert!(ids.insert(id), "duplicate local server {id}");
         assert!(crate::url::parse_url(default).is_ok(), "{id}: {default}");
+    }
+}
+
+#[test]
+fn additional_local_engines_resolve_and_list_chat_models() {
+    for id in ["koboldcpp", "xinference"] {
+        assert!(is_local_provider(id));
+        assert!(local_server_endpoint(id).is_some());
+        let (url, _server) = server(200, r#"{"data":[{"id":"served-model"}]}"#.into());
+        let (_, models) = probe_models(&test_probe(url, id));
+        assert!(models.iter().any(|m| m.selection.provider == id
+            && m.selection.model == "served-model"
+            && m.available));
     }
 }
 

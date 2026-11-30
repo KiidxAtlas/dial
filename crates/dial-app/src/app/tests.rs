@@ -1074,6 +1074,8 @@ fn coding_model_catalog_ignores_learning_records_and_never_starts_python() {
             "llama-cpp",
             "docker-model-runner",
             "osaurus",
+            "koboldcpp",
+            "xinference",
         ])
     {
         config.providers.entry(id.to_owned()).or_default().enabled = false;
