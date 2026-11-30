@@ -33,6 +33,11 @@ This index explains ownership; existing paths remain stable for suites, CI and i
   [Registry discovery](registry-discovery.md) additionally checks ordered trace behavior;
   answer-only `dial benchmark` runs do not establish that behavior.
 - **Codebase-memory A/B pilot:** `codebase_memory_ab.py` runs fresh-session `with`/`without` trials through the real CLI (`dial -p --output-format json`, `dial understanding --json`, `dial stats --json`). The `lexical` target (`--dial-engine <checkout>`) copies only `navigation.rs`, `workflow/investigation.rs` and `run/engine/evidence_tests.rs` into each trial and grades `progress_keys` and its proving test externally; `fixture` is synthetic and for stub tests. `run` makes paid model calls unless `--dial` is a stub; `test_codebase_memory_ab.py` uses a stub that proves plumbing, isolation and grading only, not a measurement.
+- **Role Lab:** `role_lab.py plan` previews synthetic scout/tester trials without a model;
+  `role_lab.py run --mode local` grades local candidates using a loopback API; the hosted modes
+  require explicit quota opt-in and can measure what changes when the fixed hosted main model
+  sees the candidates. `role_lab.py review` tests a local reviewer against checked-in minimized
+  diffs with independent checks. See [Role Lab](../../docs/benchmarks.md#role-lab-testing-local-helpers-with-a-hosted-main-model).
 - **Specialized probes:** `offline_compare.py` uses scripted loopback responses and synthetic
   token counts; `swe_bench.py` is an optional Docker/SWE-bench workflow with downloads and model
   calls; `retrieval_measurements.py` runs Rust retrieval measurements without a model.
