@@ -162,6 +162,25 @@ fn plain_questions_for_the_user_are_classified_and_rhetorical_questions_are_not(
 }
 
 #[test]
+fn finish_shows_identical_summary_and_reason_only_once() {
+    for (outcome, label, reason) in [
+        ("needs_input", "Needs input", "Which output directory?"),
+        ("blocked", "Blocked", "The input file is missing."),
+    ] {
+        let render = |summary: &str| {
+            Finish::parse(&json!({"outcome":outcome,"summary":summary,"reason":reason})).unwrap()
+        };
+        let repeated = render(&format!(" {reason} "));
+        assert_eq!(repeated.text, format!("{label}: {reason}"));
+        assert_eq!(repeated.question.as_deref(), Some(reason));
+        assert_eq!(
+            render("No file was written.").text,
+            format!("{label}: No file was written.\n\n{reason}")
+        );
+    }
+}
+
+#[test]
 fn needs_input_parses_optional_bounded_choices() {
     let finish = Finish::parse(&json!({
         "outcome":"needs_input",

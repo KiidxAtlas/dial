@@ -170,7 +170,7 @@ fn builtin_profiles_share_priority_and_safety_contracts() {
             "`<dial-notice>` blocks are messages from Dial",
             "Dial enforces approvals, the sandbox and budgets",
             "investigation leaves an ambiguity",
-            "For implementation, deliver the working change and its checks",
+            "Do the requested work and check the result",
             "narrowest useful check first",
             "optional follow-ups separate",
             "path:line",
@@ -334,6 +334,7 @@ fn planning_and_delivery_keep_optional_work_separate_in_every_profile() {
             "execution steps with `todo`",
             "finish or block each step",
             "optional follow-ups separate",
+            "If asked only for a plan, stop at the plan",
             "preserve unfinished work and name the missing prerequisite",
             "not after each edit",
             "Wait only when progress or completion needs the result",
@@ -366,6 +367,7 @@ fn response_format_guidance_applies_to_all_prompt_profiles() {
             "for an exact reply send only that",
             "failed/unverified check or safety gap",
             "Lead with the answer or change",
+            "For routine work, a sentence or two",
         ] {
             assert!(
                 guidance.contains(phrase),

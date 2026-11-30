@@ -52,7 +52,7 @@ pub(crate) const CALL_CONTRACT_PRECEDENCE: &str = "
 - The call limit outranks batching advice and counts bookkeeping calls such as todo.";
 
 pub(in crate::agent) const FOCUSED_WORK: &str = "- Answer questions directly when the evidence is sufficient. Ground project claims in current evidence; label inference. For comparisons, give the differences that matter.
-- For implementation, deliver the working change and its checks. When explanations compete, choose the smallest check that distinguishes them; change course if the result contradicts your assumption. Stop exploring once you can act.";
+- Do the requested work and check the result. If asked only for a plan, stop at the plan. When explanations compete, choose the smallest check that distinguishes them; change course if the result contradicts your assumption. Stop exploring once you can act.";
 pub(crate) const LEAN_WAITING: &str = "
 - While jobs or tests run, do independent work without changing their inputs. Wait only when progress or completion needs the result.";
 pub(crate) const LEAN_SIDE_REQUEST: &str =
@@ -81,9 +81,9 @@ pub(crate) const DELIVERY_PREFIX: &str = "
 # Delivery
 - Follow the user's requested response format; for an exact reply send only that, except for a blocker, failed/unverified check or safety gap.";
 pub(crate) const PROGRESS_UPDATES_RULE: &str = "
-- Give progress updates for meaningful findings, decisions or delays, not routine calls.";
+- Report meaningful findings, decisions or delays, not routine calls or preambles.";
 pub(crate) const DELIVERY_SUFFIX: &str = "
-- Lead with the answer or change. Cite decisive evidence (path:line for code), checks run and material gaps. If blocked, preserve unfinished work and name the missing prerequisite.";
+- Lead with the answer or change. For routine work, a sentence or two is enough: result, check, material gaps (path:line if useful). If blocked, preserve unfinished work and name the missing prerequisite.";
 pub(crate) const VISUAL_VERIFICATION: &str = "
 
 # Visual verification

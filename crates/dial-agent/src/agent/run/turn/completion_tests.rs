@@ -528,6 +528,86 @@ fn game_workspace(agent: &mut Agent<'_>, url: &str) {
     connect(agent, url);
 }
 
+/// The reminder is owed for the model's own first tool attempt: Dial's strict requirement check,
+/// which runs at the same completion boundary, is not one.
+#[test]
+fn an_unstarted_run_gets_one_chance_to_execute_before_delivery() {
+    let candidate = "I'll run the script.";
+    let strict = CHECK.replace("test -f ready", "test -f job.sh");
+    for config in ["[compaction]\nenabled=false", strict.as_str()] {
+        for first in [
+            response(candidate, None),
+            response(
+                "",
+                Some(("finish", json!({"outcome":"answered","summary":candidate}))),
+            ),
+        ] {
+            let server = llm::fake::serve(vec![
+                first,
+                llm::fake::json(200, &json!({"total_slots":1})),
+                response("", Some(("bash", json!({"command":"sh job.sh"})))),
+                response("job.sh exited 0.", None),
+            ]);
+            with_agent(config, |agent| {
+                let root = agent.workspace.root().to_path_buf();
+                std::fs::write(root.join("job.sh"), "echo ran >> receipt\n").unwrap();
+                agent.approval = crate::config::types::Approval::Auto;
+                connect(agent, &server.url);
+                let report = agent.turn("Run job.sh", &mut NullUi).unwrap();
+                assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+                assert_eq!(report.text, "job.sh exited 0.");
+                assert_eq!(
+                    std::fs::read_to_string(root.join("receipt")).unwrap(),
+                    "ran\n"
+                );
+            });
+            assert_eq!(completion_requests(&server).len(), 3);
+        }
+    }
+}
+
+#[test]
+fn repeating_a_premature_run_report_stops_without_launching_anything() {
+    let server = llm::fake::serve(vec![
+        response("Done.", None),
+        llm::fake::json(200, &json!({"total_slots":1})),
+        response(
+            "",
+            Some(("finish", json!({"outcome":"completed","summary":"Done."}))),
+        ),
+    ]);
+    with_agent("[compaction]\nenabled=false", |agent| {
+        game_workspace(agent, &server.url);
+        let report = agent.turn(RUN_REQUEST, &mut NullUi).unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Incomplete, "{}", report.text);
+        assert!(
+            report.text.contains("no run naming this path"),
+            "{}",
+            report.text
+        );
+        let evidence = agent.completion_evidence(report.outcome);
+        assert_eq!(evidence["requested_targets"]["targets"][0]["launches"], 0);
+    });
+    assert_eq!(completion_requests(&server).len(), 2);
+}
+
+#[test]
+fn an_unstarted_run_without_a_launch_tool_stops_immediately() {
+    let server = llm::fake::serve(vec![
+        response("Done.", None),
+        llm::fake::json(200, &json!({"total_slots":1})),
+    ]);
+    with_agent("[compaction]\nenabled=false", |agent| {
+        game_workspace(agent, &server.url);
+        agent.modes.launch.tools = Some(["read".to_owned()].into());
+        let report = agent.turn(RUN_REQUEST, &mut NullUi).unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Incomplete, "{}", report.text);
+        assert!(report.text.contains("no run naming this path"));
+        assert_eq!(agent.efficiency_metrics.completion_nudges, 0);
+    });
+    assert_eq!(completion_requests(&server).len(), 1);
+}
+
 #[test]
 fn another_programs_passing_check_does_not_complete_or_restart_a_run_request() {
     let server = llm::fake::serve(vec![

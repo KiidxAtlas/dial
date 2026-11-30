@@ -26,6 +26,10 @@ pub(in crate::agent) struct LaunchCapabilities {
     pub launches_allowed: bool,
 }
 impl LaunchCapabilities {
+    pub(in crate::agent) fn launch_available(&self) -> bool {
+        self.launches_allowed && (self.bash.usable() || self.bg.usable())
+    }
+
     pub(in crate::agent) fn terminal_available(&self) -> bool {
         self.launches_allowed && !self.no_pty && self.bg.usable()
     }

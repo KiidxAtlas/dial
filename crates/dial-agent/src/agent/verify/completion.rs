@@ -70,18 +70,19 @@ impl Finish {
             }
             Vec::new()
         };
-        let text = if matches!(outcome, TurnOutcome::Completed | TurnOutcome::Answered) {
-            summary.clone()
-        } else {
+        let text = if let Some(reason) = &question {
             let label = if outcome == TurnOutcome::Blocked {
                 "Blocked"
             } else {
                 "Needs input"
             };
-            format!(
-                "{label}: {summary}\n\n{}",
-                question.as_deref().unwrap_or_default()
-            )
+            if reason == &summary {
+                format!("{label}: {summary}")
+            } else {
+                format!("{label}: {summary}\n\n{reason}")
+            }
+        } else {
+            summary.clone()
         };
         Ok(Self {
             outcome,
@@ -98,10 +99,10 @@ impl Finish {
 pub fn schema() -> Value {
     json!({"type":"function","function":{
         "name":"finish",
-        "description":"End the request; call last. `summary` is the whole reply the user sees, not a log of your steps: for answered, the answer or findings themselves; for completed, what changed and how it was checked. A plain final reply works the same. completed: work and steps done, jobs finished, checks passing. answered: information only. blocked: name the missing prerequisite in reason. needs_input: ask the unresolved question in reason; optionally give 1–8 options.",
+        "description":"End the request; call last. Give the answer or result in summary. A plain final reply works the same. completed: requested work and steps done, jobs finished, checks passing. answered: information only. blocked: name the missing prerequisite in reason. needs_input: ask the unresolved question in reason; optionally give 1–8 options.",
         "parameters":{"type":"object","properties":{
             "outcome":{"type":"string","enum":["completed","answered","blocked","needs_input"]},
-            "summary":{"type":"string","minLength":1,"maxLength":8192,"description":"The user-facing reply itself: the answer or findings, not a recap of looking them up."},
+            "summary":{"type":"string","minLength":1,"maxLength":8192,"description":"The user-facing reply itself: give the answer, or the result and how it was checked. Keep routine reports to a sentence or two, not a step recap."},
             "reason":{"type":"string","minLength":1,"maxLength":8192},
             "options":{"type":"array","items":{"type":"string","minLength":1,"maxLength":512},"minItems":1,"maxItems":8}
         },"required":["outcome","summary"],"additionalProperties":false}
@@ -136,6 +137,22 @@ pub(in crate::agent) enum Decision {
     Accept(TurnOutcome),
     Continue(String),
     Incomplete(String),
+}
+
+/// Keep the requested-run gap distinct: before any tool attempt it is actionable work,
+/// not a failed run. Other prerequisites retain their normal precedence and retry policy.
+#[derive(Debug)]
+pub(in crate::agent) enum ValidationBlocker {
+    Prerequisite(String),
+    UnstartedRun(String),
+}
+
+impl ValidationBlocker {
+    pub(in crate::agent) fn into_reason(self) -> String {
+        match self {
+            Self::Prerequisite(reason) | Self::UnstartedRun(reason) => reason,
+        }
+    }
 }
 
 pub(in crate::agent) const UNCHECKED_AFTER_LAUNCH_GAP: &str = "A validation command exited 127, and the current edits have no passing check. Test the saved artifact through its intended consumer with positive and negative cases (bash check:true or verify acceptance). For Python Eval, read the edited file with src = dial.read('path/to/file.py'), test that saved code, then use dial.check('behavior', actual == expected, src) in the same cell. The two-argument form is a local assertion; it does not verify an edited file. A different engine gives only partial coverage; disclose an unavailable consumer.";
@@ -210,7 +227,7 @@ impl crate::agent::Agent<'_> {
                 Err(reason)
                     if matches!(requested, TurnOutcome::Completed | TurnOutcome::Answered) =>
                 {
-                    Decision::Incomplete(reason)
+                    Decision::Incomplete(reason.into_reason())
                 }
                 _ => Decision::Accept(requested),
             };
@@ -320,30 +337,31 @@ impl crate::agent::Agent<'_> {
         let has_open_deliverables = obligations.has_open_deliverables();
         let externally_blocked = obligations.has_external_blocker();
         // shared boundary reports them (keeping each blocked step's recorded reason).
-        let mut blocker = if delivery {
+        let validation = if delivery {
             self.validate_completion(ui).err()
         } else {
             None
         };
+        let unstarted_run = matches!(validation, Some(ValidationBlocker::UnstartedRun(_)));
+        let mut blocker = validation.map(ValidationBlocker::into_reason);
         let hard_blocker =
-            delivery && blocker.is_some() && !has_open_steps && !has_open_deliverables;
+            blocker.is_some() && !has_open_steps && !has_open_deliverables && !unstarted_run;
         if delivery && blocker.is_none() {
             let gate = self.gate_unverified_edits(!nudged, ui);
-            if gate.unverified.is_some() || gate.blocking {
-                let lead = match &gate.unverified {
-                    Some(checks) if gate.has_pass && gate.blocking => format!(
-                        "Current edits have a failing applicable check. Still lacking a pass: {}. ",
-                        checks.join(", ")
+            // `blocking` is only ever set together with an unverified check, so the unverified set
+            // alone decides whether the gate holds.
+            if let Some(checks) = &gate.unverified {
+                let checks = checks.join(", ");
+                let lead = match (gate.has_pass, gate.blocking) {
+                    (true, true) => format!(
+                        "Current edits have a failing applicable check. Still lacking a pass: {checks}. "
                     ),
-                    Some(checks) if gate.has_pass => format!(
-                        "Current edits still lack passing evidence for: {}. ",
-                        checks.join(", ")
-                    ),
-                    Some(checks) => format!(
-                        "Current edits have no passing applicable check: {}. ",
-                        checks.join(", ")
-                    ),
-                    None => "Current edits have a failing applicable check. ".to_owned(),
+                    (true, false) => {
+                        format!("Current edits still lack passing evidence for: {checks}. ")
+                    }
+                    (false, _) => {
+                        format!("Current edits have no passing applicable check: {checks}. ")
+                    }
                 };
                 let detail = if gate.failures.is_empty() && nudged {
                     control["completion_gate"]["reason"]
@@ -426,6 +444,10 @@ impl crate::agent::Agent<'_> {
             ));
         }
         self.efficiency_metrics.completion_nudges += 1;
+        if unstarted_run {
+            ui.notice("The requested run hasn't started yet.");
+            return Decision::Continue(format!("\n[Dial completion] {reason}"));
+        }
         ui.notice(&format!(
             "Completion deferred for unfinished work or investigation: {reason}"
         ));

@@ -1023,6 +1023,7 @@ fn strict_completion_requires_observed_current_evidence_and_respects_no_auto_mod
         agent
             .validate_completion(&mut NullUi)
             .unwrap_err()
+            .into_reason()
             .contains("boundary")
     );
     assert!(
@@ -1401,7 +1402,10 @@ fn strict_required_subset_cannot_discharge_an_unrelated_failed_check() {
     };
     agent.run_checks(std::slice::from_ref(&unrelated), &mut NullUi);
     agent.hermetic = false;
-    let refusal = agent.validate_completion(&mut NullUi).unwrap_err();
+    let refusal = agent
+        .validate_completion(&mut NullUi)
+        .unwrap_err()
+        .into_reason();
     assert!(refusal.contains("focused checks failed"), "{refusal}");
     assert_eq!(
         agent.step_checks.evidence.latest_status("printf checked"),

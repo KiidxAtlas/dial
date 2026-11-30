@@ -1760,6 +1760,39 @@ impl<'a> Agent<'a> {
     /// running shell or worker jobs, unreadable worker state, and failed checks with no edit
     /// awaiting a fresh check. Callers decide whether to pump workers or disclose changes.
     pub(in crate::agent) fn completion_blockers(&self) -> Result<(), String> {
+        self.classified_completion_blockers()
+            .map_err(verify::completion::ValidationBlocker::into_reason)
+    }
+
+    fn classified_completion_blockers(&self) -> Result<(), verify::completion::ValidationBlocker> {
+        use verify::completion::ValidationBlocker;
+        self.non_run_completion_blockers()
+            .map_err(ValidationBlocker::Prerequisite)?;
+        if self.plan_mode || !self.step_checks.targets.has_obligations() {
+            return Ok(());
+        }
+        let capabilities = self.launch_recovery_capabilities(&self.offered());
+        if let Some(reason) = self.step_checks.targets.blocker(
+            &self.workspace,
+            self.step_checks.effect_epoch(),
+            capabilities.terminal_available(),
+            self.step_checks.mutations == 0 && self.diagnosis_requested(),
+        ) {
+            return Err(
+                if self.step_checks.observations == 0
+                    && !self.step_checks.effects_unknown
+                    && capabilities.launch_available()
+                {
+                    ValidationBlocker::UnstartedRun(reason)
+                } else {
+                    ValidationBlocker::Prerequisite(reason)
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn non_run_completion_blockers(&self) -> Result<(), String> {
         let control = self.session.control_state();
         let working = &control["working_state"];
         if let Some(blocker) = crate::agent::workflow::task_ledger::TaskLedger::completion_blocker(
@@ -1883,19 +1916,6 @@ impl<'a> Agent<'a> {
         }
         if !self.hermetic
             && let Some(reason) = self.caller_obligation_blocker()
-        {
-            return Err(reason);
-        }
-        // Obligations exist only for non-hermetic user turns with target evidence enabled; the
-        // tool offer is built only when one is open.
-        if !self.plan_mode
-            && self.step_checks.targets.has_obligations()
-            && let Some(reason) = self.step_checks.targets.blocker(
-                &self.workspace,
-                self.step_checks.effect_epoch(),
-                self.terminal_launch_available(),
-                diagnosis && self.step_checks.mutations == 0,
-            )
         {
             return Err(reason);
         }
@@ -2266,7 +2286,10 @@ impl<'a> Agent<'a> {
 
     /// One completion boundary for plain reports and explicit finish calls, on every route. Pumps
     /// worker results first, so a worker that already finished is not reported as running.
-    pub(in crate::agent) fn validate_completion(&mut self, ui: &mut dyn Ui) -> Result<(), String> {
+    pub(in crate::agent) fn validate_completion(
+        &mut self,
+        ui: &mut dyn Ui,
+    ) -> Result<(), verify::completion::ValidationBlocker> {
         self.pump_subagents(ui);
         self.refresh_check_inputs();
         if !self.hermetic
@@ -2302,14 +2325,19 @@ impl<'a> Agent<'a> {
                 })
                 .collect();
             if !required.is_empty() {
+                // Dial's own run at this boundary is not one of the turn's tool attempts. Counting
+                // it would hide an unstarted requested run, and a reply made without any
+                // investigation, from the classification that follows.
+                let attempts = self.step_checks.observations;
                 self.run_checks(&required, ui);
+                self.step_checks.observations = attempts;
             }
         }
         // `finish` is refused once while an unattended run would silently kill a session service.
         if let Some(notice) = self.exit_bound_jobs_notice() {
-            return Err(notice);
+            return Err(verify::completion::ValidationBlocker::Prerequisite(notice));
         }
-        self.completion_blockers()?;
+        self.classified_completion_blockers()?;
         if !self.hermetic {
             self.disclose_turn_changes(ui);
         }
