@@ -112,14 +112,28 @@ cannot establish the current hosted settings. See [Release signing inputs](#rele
 
 ## Install a release
 
-The supported release installer is the asset `install.sh` on macOS and Linux. `dial.rootatlas.dev/install`
-sends terminal clients (curl, wget) straight to the latest release's asset, so the short command and the
-GitHub URL run the same script:
+The supported release installer is the asset `install.sh` on macOS and Linux.
+`dial.rootatlas.dev/install` gives terminal clients (curl, wget) the website's own installer script,
+not that asset. The website's script downloads the latest release's `install.sh` and runs it, so the
+CLI is installed and verified exactly as described below. Unless told otherwise it then installs
+the [Dial Desktop](https://github.com/KiidxAtlas/dial-desktop) app as well:
 
 ```sh
+# The CLI, plus Dial Desktop on macOS and graphical Linux:
 curl -fsSL https://dial.rootatlas.dev/install | sh
-# same script: curl -fsSL https://github.com/KiidxAtlas/dial/releases/latest/download/install.sh | sh
+# The CLI only (servers, containers, SSH hosts):
+curl -fsSL https://dial.rootatlas.dev/install | sh -s -- --cli
+# The release asset itself, which installs the CLI only:
+curl -fsSL https://github.com/KiidxAtlas/dial/releases/latest/download/install.sh | sh
 ```
+
+The website's script leaves Dial Desktop out by itself on WSL2, on musl Linux and on Linux without
+a graphical session (`DISPLAY`, `WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP` and `DESKTOP_SESSION` all
+unset); `--cli` or `DIAL_CLI_ONLY=1` leaves it out everywhere. A version argument and the
+environment variables described below (`DIAL_INSTALL_DIR`, `DIAL_NO_MODIFY_PATH` and the rest) are
+passed on to the release's `install.sh`. On Windows, `irm https://dial.rootatlas.dev/install | iex`
+is likewise the website's script and installs the CLI and Dial Desktop; the release's `install.ps1`
+installs the CLI only.
 
 `install.sh` is POSIX `sh` (dash, busybox ash, bash and zsh all run it); bash is not required.
 
@@ -370,7 +384,8 @@ for prebuilt releases. Download the archive for your platform
 and the release's `SHA256SUMS` and `SHA256SUMS.sig` files from
 [GitHub Releases](https://github.com/KiidxAtlas/dial/releases).
 
-For the terminal installer:
+For the terminal installer (add `-s -- --cli` after `sh` to leave out the Dial Desktop app; see
+[Install a release](#install-a-release)):
 
 ```sh
 curl -fsSL https://dial.rootatlas.dev/install | sh
@@ -542,10 +557,12 @@ Reducing build storage and rebuild time:
 
 - `make clean` removes build output from this checkout: `target/` (or `CARGO_TARGET_DIR`), the
   per-session `.tmp/cargo-target/<session>` directories and preflight's `.tmp/preflight/target`.
-  A directory a running Cargo build or a live Dial session still uses is skipped and reported, so
-  it is safe to run while other sessions are open; run it again once they finish. It never touches
-  sources, git worktrees, installed binaries or `~/.cargo/registry`. `make clean DRY_RUN=1` lists
-  what would be removed and its size. The next build after a clean recompiles every dependency.
+  Existing Cargo build and artifact locks (including the default release benchmark cache) and
+  live Dial session leases cause the directory to be skipped and reported. Avoid starting new
+  builds during cleanup. Sources, Git worktrees, installed binaries outside build output, and
+  `~/.cargo/registry` are not removed. Copy any reports you want to retain out of `target/` first.
+  `make clean DRY_RUN=1` lists paths and sizes without creating lease files. The next build after
+  a clean recompiles every dependency.
 - Each build profile keeps its own full dependency cache. `make test` uses `dev` and `make build`
   uses `local`, so a typical checkout holds two. `make test-rust TEST_PROFILE=ci` reuses CI's
   smaller profile (no debug info, no incremental cache) at the cost of panic line numbers and

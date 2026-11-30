@@ -25,7 +25,8 @@ On first launch Dial asks which model to use. Then you tell it what you want.
 - **Optional OS sandbox.** Commands run unconfined by default. With `sandbox.mode = "dev"` or
   `"strict"` on macOS and Linux/WSL2, shell commands run inside the OS sandbox
   (`sandbox-exec` or bubblewrap), with optional per-domain network rules. On Windows, `dev`
-  runs commands, PowerShell included, at Low integrity so they can write only the project. If the
+  runs commands, PowerShell included, at Low integrity so they can write only the project, and
+  `strict` runs them in an AppContainer ([details](docs/windows.md#security)). If the
   sandbox is missing, commands are refused rather than run unprotected. A git guard stops subagents from running
   `reset --hard`, `clean -f` and similar commands that would throw away your uncommitted work.
 - **Review before undoing.** `/review files` lets you inspect checkpointed edits and keep or revert
@@ -54,6 +55,18 @@ On first launch Dial asks which model to use. Then you tell it what you want.
 | ------------------------------------- | ------------------------------------------------------------------------------------------- |
 | macOS 13+, Linux (x86-64/arm64), WSL2 | `curl -fsSL https://dial.rootatlas.dev/install \| sh`                                       |
 | Windows (PowerShell)                  | `irm https://github.com/KiidxAtlas/dial/releases/latest/download/install.ps1 \| iex`        |
+
+`dial.rootatlas.dev/install` serves the website's installer. It installs the `dial` CLI by running
+the release's own `install.sh`, and on macOS and graphical Linux it also installs the
+[Dial Desktop](https://github.com/KiidxAtlas/dial-desktop) app. For the CLI alone (a server, a
+container, an SSH host), add `--cli`:
+
+```sh
+curl -fsSL https://dial.rootatlas.dev/install | sh -s -- --cli
+```
+
+On WSL2, musl Linux and Linux without a graphical session it leaves Dial Desktop out by itself.
+The Windows command above is the release's `install.ps1`, which installs the CLI only.
 
 You don't need Rust or bash: the installer is plain `sh` and checks release signatures with the
 `ssh-keygen` already on your machine. Homebrew, Nix, Docker and source
