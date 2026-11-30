@@ -509,6 +509,7 @@ impl<'a> Agent<'a> {
             pending_tool_steering: Vec::new(),
             undrafted_steering: Vec::new(),
             request_prefix: Default::default(),
+            file_snapshot: None,
             workflow_metrics: Default::default(),
             efficiency_metrics: Default::default(),
             prefix_resets: Default::default(),
@@ -708,6 +709,7 @@ impl<'a> Agent<'a> {
             pending_tool_steering: Vec::new(),
             undrafted_steering: Vec::new(),
             request_prefix: Default::default(),
+            file_snapshot: None,
         };
         agent.rebuild_system();
         Ok(agent)

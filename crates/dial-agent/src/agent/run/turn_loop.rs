@@ -6,7 +6,7 @@ use crate::agent::*;
 mod admission;
 mod context;
 mod continuation;
-mod file_changes;
+pub(in crate::agent) mod file_changes;
 mod settlement;
 
 /// The hook-admitted text and its optional model draft have distinct provenance.
@@ -178,7 +178,10 @@ impl<'a> Agent<'a> {
         self.live_tasks.bind(self.session.runtime());
         let turn_clock = Instant::now();
         self.coordination_phase("working", Some(user_text));
-        let before_files = file_changes::Snapshot::capture(&self.workspace);
+        let before_files = {
+            let last_turn = self.file_snapshot.take();
+            file_changes::Snapshot::capture(&self.workspace, last_turn.as_ref())
+        };
         let result = self.turn_inner(user_text, &mut observed, reset_interrupt, prepared, origin);
         self.coordination_phase("idle", None);
         if let Err(error) = self.flush_local_evidence() {
@@ -220,11 +223,11 @@ impl<'a> Agent<'a> {
                     .map(|checkpoints| checkpoints.changed_files(turn))
             })
             .unwrap_or_default();
-        let file_changes = before_files.changes(
-            file_changes::Snapshot::capture(&self.workspace),
-            self.workspace.root(),
-            &changed_files,
-        );
+        let after_files = file_changes::Snapshot::capture(&self.workspace, Some(&before_files));
+        let file_changes =
+            before_files.changes(&after_files, self.workspace.root(), &changed_files);
+        drop(before_files);
+        self.file_snapshot = Some(after_files);
         if let (Some(cp), Some(turn)) = (&self.checkpoints, self.step_checks.turn)
             && let Err(error) = cp.seal_review(turn)
         {

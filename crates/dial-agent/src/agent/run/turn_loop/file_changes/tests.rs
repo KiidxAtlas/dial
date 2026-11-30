@@ -1,5 +1,14 @@
 use super::*;
 
+/// Set `path`'s modification time to `ago` before now, as for a file left alone that long.
+fn age(path: &Path, ago: Duration) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() - ago).unwrap();
+}
+
+/// A fingerprint no file has, to tell one kept from an earlier scan from one read again.
+const MARKED: [u8; 32] = [0xA5; 32];
+
 #[test]
 fn net_changes_include_plain_and_nested_workspaces_without_git_queries() {
     let root = tempfile::tempdir().unwrap();
@@ -10,14 +19,18 @@ fn net_changes_include_plain_and_nested_workspaces_without_git_queries() {
     fs::write(root.path().join("restored"), "same").unwrap();
     fs::write(nested.join("edit.txt"), "old").unwrap();
     let ws = Workspace::new(root.path()).unwrap();
-    let before = Snapshot::capture(&ws);
+    let before = Snapshot::capture(&ws, None);
     fs::remove_file(root.path().join("delete.txt")).unwrap();
     fs::write(root.path().join("new.txt"), "new").unwrap();
     fs::write(root.path().join("restored"), "temp").unwrap();
     fs::write(root.path().join("restored"), "same").unwrap();
     fs::write(nested.join("edit.txt"), "new").unwrap();
     fs::write(nested.join(".git/index"), "ignored").unwrap();
-    let result = before.changes(Snapshot::capture(&ws), ws.root(), &["restored".into()]);
+    let result = before.changes(
+        &Snapshot::capture(&ws, None),
+        ws.root(),
+        &["restored".into()],
+    );
     assert_eq!(result.paths, ["delete.txt", "nested/edit.txt", "new.txt"]);
     assert_eq!(result.incomplete, None);
 }
@@ -27,11 +40,11 @@ fn incomplete_comparison_keeps_evidence_without_inventing_deletions() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("existing"), "existing").unwrap();
     let ws = Workspace::new(root.path()).unwrap();
-    let before = Snapshot::capture(&ws);
-    let mut after = Snapshot::capture(&ws);
+    let before = Snapshot::capture(&ws, None);
+    let mut after = Snapshot::capture(&ws, None);
     after.complete = false;
     after.files.clear();
-    let result = before.changes(after, ws.root(), &["checkpointed".into()]);
+    let result = before.changes(&after, ws.root(), &["checkpointed".into()]);
     assert_eq!(result.paths, ["checkpointed"]);
     assert!(result.incomplete.is_some());
 }
@@ -47,12 +60,12 @@ fn repository_ignored_directories_are_skipped_but_ignored_files_still_count() {
     fs::write(generated.join("output.bin"), "one").unwrap();
     fs::write(root.path().join("session.log"), "one").unwrap();
     let ws = Workspace::new(root.path()).unwrap();
-    let before = Snapshot::capture(&ws);
+    let before = Snapshot::capture(&ws, None);
     assert!(!before.files.keys().any(|path| path.starts_with(&generated)));
     fs::write(generated.join("output.bin"), "two").unwrap();
     fs::write(root.path().join("session.log"), "two").unwrap();
     fs::write(root.path().join("benchmarks/README.md"), "edited").unwrap();
-    let result = before.changes(Snapshot::capture(&ws), ws.root(), &[]);
+    let result = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[]);
     assert_eq!(result.paths, ["benchmarks/README.md", "session.log"]);
     assert_eq!(result.incomplete, None);
 }
@@ -67,10 +80,108 @@ fn a_workspace_below_the_repository_root_uses_the_repository_ignore_rules() {
     fs::write(app.join("generated/output.bin"), "one").unwrap();
     fs::write(app.join("source.rs"), "one").unwrap();
     let ws = Workspace::new(&app).unwrap();
-    let before = Snapshot::capture(&ws);
+    let before = Snapshot::capture(&ws, None);
     fs::write(app.join("generated/output.bin"), "two").unwrap();
     fs::write(app.join("source.rs"), "two").unwrap();
-    let result = before.changes(Snapshot::capture(&ws), ws.root(), &[]);
+    let result = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[]);
     assert_eq!(result.paths, ["source.rs"]);
     assert_eq!(result.incomplete, None);
+}
+
+#[test]
+fn a_later_scan_reads_only_files_changed_or_modified_too_recently_to_trust() {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["settled", "recent", "edited"] {
+        fs::write(root.path().join(name), "one").unwrap();
+    }
+    age(&root.path().join("settled"), Duration::from_secs(60));
+    age(&root.path().join("edited"), Duration::from_secs(60));
+    let ws = Workspace::new(root.path()).unwrap();
+    let mut first = Snapshot::capture(&ws, None);
+    let path = |name: &str| ws.root().join(name);
+    assert!(first.files[&path("settled")].stamp.is_some());
+    assert!(first.files[&path("recent")].stamp.is_none());
+    for tracked in first.files.values_mut() {
+        tracked.fingerprint.0 = MARKED;
+    }
+    // The same length, and a modification time as old as before: only the contents and the
+    // moment of the write tell this file from the one first read.
+    fs::write(path("edited"), "two").unwrap();
+    age(&path("edited"), Duration::from_secs(30));
+
+    let second = Snapshot::capture(&ws, Some(&first));
+    assert_eq!(second.files[&path("settled")].fingerprint.0, MARKED);
+    assert_ne!(second.files[&path("recent")].fingerprint.0, MARKED);
+    assert_ne!(second.files[&path("edited")].fingerprint.0, MARKED);
+    assert!(second.files[&path("settled")].stamp.is_some());
+    assert!(second.complete);
+}
+
+#[test]
+fn a_scan_with_an_earlier_snapshot_reports_the_same_changes_as_one_without() {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["kept", "edited", "deleted", "mode"] {
+        fs::write(root.path().join(name), "one").unwrap();
+        age(&root.path().join(name), Duration::from_secs(60));
+    }
+    let ws = Workspace::new(root.path()).unwrap();
+    let before = Snapshot::capture(&ws, None);
+    assert!(before.files.values().all(|tracked| tracked.stamp.is_some()));
+    fs::write(root.path().join("edited"), "two").unwrap();
+    fs::write(root.path().join("created"), "new").unwrap();
+    fs::remove_file(root.path().join("deleted")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root.path().join("mode"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let expected: &[&str] = if cfg!(unix) {
+        &["created", "deleted", "edited", "mode"]
+    } else {
+        &["created", "deleted", "edited"]
+    };
+    let reread = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[]);
+    let reused = before.changes(&Snapshot::capture(&ws, Some(&before)), ws.root(), &[]);
+    assert_eq!(reread.paths, expected);
+    assert_eq!(reused.paths, expected);
+    assert_eq!(reused.incomplete, None);
+}
+
+/// A program can set a modification time back, but not the status change time.
+#[cfg(unix)]
+#[test]
+fn a_rewrite_that_restores_the_modification_time_is_still_read_again() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file");
+    fs::write(&file, "one").unwrap();
+    age(&file, Duration::from_secs(60));
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+    let ws = Workspace::new(root.path()).unwrap();
+    let before = Snapshot::capture(&ws, None);
+    assert!(before.files.values().all(|tracked| tracked.stamp.is_some()));
+    // Status change times can be as coarse as a clock tick; let one pass.
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(&file, "two").unwrap();
+    let handle = fs::File::options().write(true).open(&file).unwrap();
+    handle.set_modified(modified).unwrap();
+    drop(handle);
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), modified);
+    let result = before.changes(&Snapshot::capture(&ws, Some(&before)), ws.root(), &[]);
+    assert_eq!(result.paths, ["file"]);
+}
+
+#[test]
+fn the_byte_budget_is_charged_for_files_taken_from_an_earlier_scan() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file");
+    fs::write(&file, "four").unwrap();
+    age(&file, Duration::from_secs(60));
+    let started = SystemTime::now();
+    let first = track(&file, None, started, &mut 4).unwrap();
+    assert!(first.stamp.is_some());
+    let mut remaining = 10;
+    let again = track(&file, Some(&first), started, &mut remaining).unwrap();
+    assert_eq!(again.fingerprint, first.fingerprint);
+    assert_eq!(remaining, 6);
+    assert!(track(&file, Some(&first), started, &mut 3).is_err());
 }

@@ -556,6 +556,9 @@ pub struct Agent<'a> {
     /// holds the backend, so it is drafted and journaled at the next step boundary.
     undrafted_steering: Vec<(Value, String)>,
     request_prefix: window::request_prefix::Tracker,
+    /// The workspace files as the last turn left them. The next turn's scan reads only the
+    /// files that changed since.
+    file_snapshot: Option<run::turn_loop::file_changes::Snapshot>,
     /// True while this agent owns the session lifecycle: `session_start` has been fired for the
     /// session and `session_end` is due when the agent goes away.
     session_lifecycle: bool,
