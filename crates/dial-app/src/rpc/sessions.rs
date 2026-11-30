@@ -41,7 +41,7 @@ pub(super) fn list(layout: &Layout, current: Option<&str>, params: &Value) -> Re
             .ok_or_else(|| invalid("include_empty must be a boolean"))?,
         None => false,
     };
-    let pinned = session_pins::load(&layout.user_dir)?;
+    let pinned = session_pins::load_for_listing(&layout.user_dir);
     let mut sessions = Session::list_by_activity(layout, usize::MAX)?;
     sessions.retain(|session| {
         include_empty || session.is_conversation() || Some(session.id.as_str()) == current
@@ -157,9 +157,8 @@ fn find(layout: &Layout, wanted: &str) -> Result<crate::storage::session::Sessio
     if wanted.is_empty() {
         return Err(invalid("session_id must not be empty"));
     }
-    Session::find_prefix(layout, wanted)?
-        .into_iter()
-        .find(|session| session.id == wanted)
+    Session::find_exact(layout, wanted)
+        .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?
         .ok_or_else(|| {
             coded(
                 ErrorCode::NotFound,
@@ -216,28 +215,80 @@ fn bounded_preview(id: &str, messages: Vec<Value>, limit: usize) -> Result<Value
         .map_err(|_| coded(ErrorCode::Refused, "Session preview exceeds the response budget; resume the session to load paged history"))
 }
 
-/// Deletes another session of this project: its journal, stream supplement, side thread and pin.
-/// The active session is refused, and so is a journal another writer holds.
+/// Deletes another session of this project: its journal, stream supplement, side thread, pin and
+/// the unsent input a terminal saved for it. The active session is refused, and so is a journal
+/// another writer holds.
+///
+/// A session whose journal is already gone is still cleaned up: files an earlier delete could not
+/// remove are removed now and reported as `deleted: true`, or as `failed` while they still cannot
+/// be removed. With `missing_ok: true` a session confirmed absent by the exact lookup, with
+/// nothing left behind, reports `deleted: false` instead of `not_found`; every other failure,
+/// including an unreadable journal, is still an error. Without it, absence stays `not_found`.
 pub(super) fn delete(layout: &Layout, current: Option<&str>, params: &Value) -> Result<Value> {
     let wanted = params["session_id"]
         .as_str()
         .ok_or_else(|| invalid("delete_session requires params.session_id"))?;
+    let missing_ok = match params.get("missing_ok").filter(|value| !value.is_null()) {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid("missing_ok must be a boolean"))?,
+        None => false,
+    };
     if Some(wanted) == current {
         return Err(invalid(
             "cannot delete the active session; switch to another session first",
         ));
     }
-    let info = find(layout, wanted)?;
+    let failed = |error: anyhow::Error| coded(ErrorCode::Failed, format!("{error:#}"));
+    let info = match find(layout, wanted) {
+        Ok(info) => info,
+        Err(error) if is_not_found(&error) => {
+            // An earlier delete may have removed the journal but not everything stored beside it.
+            let companions = Session::remove_leftover_companions(layout, wanted).map_err(failed)?;
+            let input =
+                crate::app::remove_saved_input(&layout.state_dir, wanted).map_err(failed)?;
+            if companions || input {
+                return Ok(json!({"session_id": wanted, "deleted": true}));
+            }
+            if missing_ok {
+                return Ok(json!({"session_id": wanted, "deleted": false}));
+            }
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
     if Session::open_elsewhere(&info.path) {
         return Err(coded(
             ErrorCode::Busy,
             "session is open in another process; close it there first",
         ));
     }
-    Session::open(&info.path)?.remove_file()?;
-    // The pin is dropped only after the journal is gone, as the session picker does.
-    session_pins::unpin(&layout.user_dir, wanted)?;
+    // The journal and pin are handled together: once the journal is gone the pin is dropped even if
+    // a companion file failed, and the error says the session was deleted. Saved unsent input goes
+    // with the journal and stays with a journal that was kept.
+    if let Err(error) = Session::open(&info.path)?.delete_with_pin(&layout.user_dir, wanted) {
+        if error.journal_removed {
+            // The companion failure is the one reported; a repeated delete retries both.
+            let _ = crate::app::remove_saved_input(&layout.state_dir, wanted);
+        }
+        return Err(coded(ErrorCode::Failed, error));
+    }
+    crate::app::remove_saved_input(&layout.state_dir, wanted).map_err(|error| {
+        coded(
+            ErrorCode::Failed,
+            format!(
+                "session {wanted} was deleted but its saved unsent input could not be removed: {error:#}"
+            ),
+        )
+    })?;
     Ok(json!({"session_id": wanted, "deleted": true}))
+}
+
+/// Whether `error` is the protocol `not_found` refusal, as opposed to any other failure.
+fn is_not_found(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<super::RequestError>()
+        .is_some_and(|error| error.code == ErrorCode::NotFound)
 }
 
 /// Pins or unpins a session of this project. Idempotent.

@@ -98,6 +98,35 @@ fn rollback_of_an_absent_record_changes_nothing() {
 }
 
 #[test]
+fn a_move_back_onto_a_path_supersedes_the_earlier_departure_from_it() {
+    let (root, layout) = layout();
+    let a = root.path().join("a.jsonl");
+    let b = root.path().join("b.jsonl");
+    record(&layout, "s1", &a, &b).unwrap();
+    record(&layout, "other", &a, &b).unwrap();
+    record(&layout, "s1", &b, &a).unwrap();
+
+    // `s1` lives at `a` again; only the session that never returned still counts as moved away.
+    let away: Vec<String> = moved_away_from(&layout, &a)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.session_id)
+        .collect();
+    assert_eq!(away, ["other"]);
+    assert_eq!(moved_away_from(&layout, &b).unwrap().len(), 1);
+
+    // Leaving again is a new departure, and it supersedes the stay at `b` in turn.
+    record(&layout, "s1", &a, &b).unwrap();
+    assert_eq!(moved_away_from(&layout, &a).unwrap().len(), 2);
+    assert!(moved_away_from(&layout, &b).unwrap().is_empty());
+
+    // Rolling both later moves back restores the first departure.
+    rollback(&layout, "s1", &a, &b).unwrap();
+    rollback(&layout, "s1", &b, &a).unwrap();
+    assert_eq!(moved_away_from(&layout, &a).unwrap().len(), 2);
+}
+
+#[test]
 fn ledger_refused_before_publication_is_marked_unpublished_for_rollback_and_record() {
     let (root, layout) = layout();
     let from = root.path().join("old.jsonl");

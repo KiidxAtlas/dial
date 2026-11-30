@@ -60,3 +60,33 @@ fn explicit_set_is_idempotent_in_both_directions() {
     assert!(!set(dir.path(), "a", false).unwrap());
     assert!(load(dir.path()).unwrap().is_empty());
 }
+
+#[test]
+fn damaged_pins_refuse_writes_and_keep_their_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(file(dir.path()), b"[\"a\"").unwrap();
+    assert!(load(dir.path()).is_err());
+    assert!(toggle(dir.path(), "a").is_err());
+    assert!(set(dir.path(), "a", true).is_err());
+    assert!(unpin(dir.path(), "a").is_err());
+    assert_eq!(std::fs::read(file(dir.path())).unwrap(), b"[\"a\"");
+    assert!(load_for_listing(dir.path()).is_empty());
+}
+
+#[test]
+fn a_damaged_pins_file_is_reported_once_per_distinct_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(file(dir.path()), b"{oops").unwrap();
+    let problem = format!("{:#}", load(dir.path()).unwrap_err());
+    // The first listing warns and records the problem; every later one stays silent.
+    assert!(load_for_listing(dir.path()).is_empty());
+    assert!(!first_report(&problem));
+    assert!(load_for_listing(dir.path()).is_empty());
+
+    // The same file damaged differently is a new problem.
+    std::fs::write(file(dir.path()), b"[1]").unwrap();
+    let changed = format!("{:#}", load(dir.path()).unwrap_err());
+    assert_ne!(changed, problem);
+    assert!(first_report(&changed));
+    assert!(!first_report(&changed));
+}

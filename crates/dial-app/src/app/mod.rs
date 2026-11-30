@@ -63,6 +63,8 @@ mod restore;
 mod selection;
 pub(crate) use selection::main_thinking_changes;
 mod shell;
+/// Saved unsent terminal input of a deleted session, shared with `delete_session` in `dial rpc`.
+pub(crate) use shell::remove_saved_input;
 pub(crate) use shell::turn_report::outcome as recorded_turn_outcome;
 mod side;
 

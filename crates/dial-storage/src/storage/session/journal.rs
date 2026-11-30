@@ -287,6 +287,15 @@ impl Session {
                 Err(error) => return Err(busy_session_error(path, error)),
             }
         };
+        Self::adopt_claimed(path, file).map(|session| Claimed::Owned(Box::new(session)))
+    }
+
+    /// Loads the journal behind `file`, a handle that already holds the writer lock of `path`, and
+    /// makes the session its owner. The lock is never released on the way, so no other writer can
+    /// claim the journal between the claim and the load.
+    pub(super) fn adopt_claimed(path: &Path, file: File) -> Result<Session> {
+        // A handle that just wrote the journal sits at its end; the clone shares that position.
+        (&file).seek(SeekFrom::Start(0))?;
         // Parse the claimed inode, not a second path lookup that could have been replaced.
         let mut s = Self::load_file(path, file.try_clone()?)?;
         // A torn final line that was not loaded is an append that never completed. Sealing it with
@@ -305,7 +314,7 @@ impl Session {
         s.runtime
             .journal(crate::runtime::stream_journal::Journal::open(path)?);
         s.repair_incomplete_tools()?;
-        Ok(Claimed::Owned(Box::new(s)))
+        Ok(s)
     }
 
     pub(super) fn load(path: &Path) -> Result<Session> {

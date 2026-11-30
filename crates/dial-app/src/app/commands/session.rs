@@ -121,7 +121,7 @@ fn delete_current(shell: &mut Shell, app: &App, agent: &mut Agent<'_>) -> Result
         format!("\"{title}\" ({old_id})")
     };
     let body = format!(
-        "Delete {named}? Its file is removed and cannot be resumed. A fresh session starts in its place."
+        "Delete {named}? Its file and the unsent input saved for it are removed, and it cannot be resumed. A fresh session starts in its place."
     );
     if shell.ask(
         "Delete session?",
@@ -132,6 +132,22 @@ fn delete_current(shell: &mut Shell, app: &App, agent: &mut Agent<'_>) -> Result
         shell.note("Delete", "Delete cancelled; the session was kept.");
         return Ok(Step::Done);
     }
+    delete_confirmed(shell, app, agent, &old_path, &old_id)
+}
+
+/// The confirmed half of `/delete`: a fresh session replaces the current one, whose journal, pin
+/// and saved unsent input are then removed. A refusal leaves the current session in place and no
+/// fresh journal behind.
+pub(in crate::app) fn delete_confirmed(
+    shell: &mut Shell,
+    app: &App,
+    agent: &mut Agent<'_>,
+    old_path: &std::path::Path,
+    old_id: &str,
+) -> Result<Step> {
+    // Unsent input that cannot be saved refuses the swap; refuse before a fresh journal exists.
+    shell.poll_input_recovery(app);
+    shell.prepare_input_session_change()?;
     let layout = agent
         .layout()
         .ok_or_else(|| anyhow::anyhow!("agent has no project layout"))?;
@@ -142,21 +158,47 @@ fn delete_current(shell: &mut Shell, app: &App, agent: &mut Agent<'_>) -> Result
         },
     )?;
     let fresh_id = fresh.id().to_owned();
-    let old = shell.swap_agent_session(app, agent, fresh)?;
+    let fresh_path = fresh.path().map(ToOwned::to_owned);
+    let old = match shell.swap_agent_session(app, agent, fresh) {
+        Ok(old) => old,
+        Err(error) => {
+            // The refused swap dropped the unused session; its empty journal must not stay behind.
+            if let Some(path) = fresh_path {
+                let _ = Session::open(&path).and_then(Session::remove_file);
+            }
+            return Err(error);
+        }
+    };
     agent.set_plan_mode(false);
     shell.stop_loop_for_session_change();
     shell.set_session_id(&fresh_id);
-    // The pin is dropped only once the file is gone; a failed removal keeps both the file and pin.
-    if let Err(error) = old.remove_file() {
+    // The pin follows the journal: it is dropped once the file is gone, even if a companion failed.
+    // So does the session's saved unsent input, which a kept journal keeps.
+    let state_dir = &app.layout.state_dir;
+    if let Err(error) = old.delete_with_pin(&app.layout.user_dir, old_id) {
+        let outcome = if error.journal_removed {
+            // The companion failure is the one reported.
+            let _ = crate::app::remove_saved_input(state_dir, old_id);
+            format!(
+                "Started new session {fresh_id}; deleted session {old_id}, but cleanup failed: {error:#}"
+            )
+        } else {
+            format!(
+                "Started new session {fresh_id}; the old file was kept because deleting it failed: {error:#}"
+            )
+        };
+        shell.note("Delete", outcome);
+        return Ok(Step::Done);
+    }
+    if let Err(error) = crate::app::remove_saved_input(state_dir, old_id) {
         shell.note(
             "Delete",
             format!(
-                "Started new session {fresh_id}; the old file was kept because deleting it failed: {error:#}"
+                "Started new session {fresh_id}; deleted session {old_id}, but its saved unsent input could not be removed: {error:#}"
             ),
         );
         return Ok(Step::Done);
     }
-    session_pins::unpin(&app.layout.user_dir, &old_id)?;
     shell.note(
         "Delete",
         format!(
@@ -379,7 +421,9 @@ pub(super) fn move_project(
     args: &str,
 ) -> Result<(MoveOutcome, Option<crate::config::types::Config>)> {
     let mut config = None;
-    let outcome = move_session_checked(agent, args, |target| {
+    // The shell holds this session's recovery writer and carries its saved input itself once the
+    // new project is adopted (`Shell::poll_input_recovery`).
+    let outcome = relocate_session(agent, args, false, |target| {
         config = Some(crate::config::settings_store::load_session_config(
             target,
             &app.overlay,
@@ -395,9 +439,20 @@ pub(super) fn move_session(agent: &mut Agent<'_>, args: &str) -> Result<MoveOutc
     move_session_checked(agent, args, |_| Ok(()))
 }
 
+/// The move for callers without a terminal shell (`dial rpc`): unsent input a terminal saved for
+/// the session is carried to the destination project as part of the move.
 pub(crate) fn move_session_checked(
     agent: &mut Agent<'_>,
     args: &str,
+    validate: impl FnOnce(&Layout) -> Result<()>,
+) -> Result<MoveOutcome> {
+    relocate_session(agent, args, true, validate)
+}
+
+fn relocate_session(
+    agent: &mut Agent<'_>,
+    args: &str,
+    carry_input: bool,
     validate: impl FnOnce(&Layout) -> Result<()>,
 ) -> Result<MoveOutcome> {
     let current = agent
@@ -454,6 +509,16 @@ pub(crate) fn move_session_checked(
         eprintln!(
             "dial: session moved to {}, but source journal cleanup failed: {error:#}",
             target.project_root.display()
+        );
+    }
+    if carry_input
+        && let Err(error) =
+            crate::app::shell::carry_saved_input(&current, &target, agent.session().id())
+    {
+        eprintln!(
+            "dial: session moved to {}, but its saved unsent input stayed in {}: {error:#}",
+            target.project_root.display(),
+            current.project_root.display()
         );
     }
     Ok(MoveOutcome::Moved(target.project_root.clone()))

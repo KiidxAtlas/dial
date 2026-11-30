@@ -264,7 +264,7 @@ fn uncertain_publication_retains_the_copy_and_the_recorded_move() {
     // The ledger write lands, then publication reports failure: the move is recorded, so the
     // copy must be kept and no rollback may be claimed.
     let err = session
-        .relocate_with_record(&target, Session::open, |layout, id, from, to| {
+        .relocate_with_record(&target, Session::adopt_claimed, |layout, id, from, to| {
             super::super::transfers::record(layout, id, from, to)?;
             anyhow::bail!("injected publication failure")
         })
@@ -330,4 +330,33 @@ fn failed_ledger_rollback_retains_the_destination() {
         "the destination must survive an unsettled rollback"
     );
     assert_eq!(fs::read(&src).unwrap(), src_bytes);
+}
+
+#[test]
+fn a_session_moved_away_and_back_resumes_at_its_original_path() {
+    let e = env();
+    let mut session = new_session(&e);
+    session.append(user("round trip")).unwrap();
+    let home = session.path().unwrap().to_owned();
+    let (_project, target) = target_layout(&e);
+    let away = session.relocate_to(&target).unwrap();
+    let away_path = away.path().unwrap().to_owned();
+    session.remove_file().unwrap();
+    // A move keeps the file name, so the way back recreates the path the session first left.
+    let back = away.relocate_to(&e.layout).unwrap();
+    assert_eq!(back.path().unwrap(), home);
+    away.remove_file().unwrap();
+    drop(back);
+
+    let resumed = Session::open_exact(&e.layout, &home)
+        .expect("the return supersedes the earlier departure from this path");
+    assert_eq!(contents(&resumed.messages()), ["round trip"]);
+    drop(resumed);
+    match Session::open_or_fork(&e.layout, &home).unwrap() {
+        Resumed::Owned(resumed) => assert_eq!(contents(&resumed.messages()), ["round trip"]),
+        Resumed::Forked { .. } => panic!("a returned session must resume in place"),
+    }
+    // The path it only passed through is still a recorded departure.
+    let left = super::super::transfers::moved_away_from(&e.layout, &away_path).unwrap();
+    assert_eq!(left.len(), 1);
 }

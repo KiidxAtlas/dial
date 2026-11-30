@@ -42,6 +42,8 @@ mod history_navigation;
 pub(in crate::app) mod improve;
 pub(in crate::app) mod input;
 mod input_recovery;
+pub(in crate::app) use input_recovery::carry_saved_input;
+pub(crate) use input_recovery::remove_saved_input;
 mod input_recovery_controls;
 pub(in crate::app) mod lifecycle;
 mod live;

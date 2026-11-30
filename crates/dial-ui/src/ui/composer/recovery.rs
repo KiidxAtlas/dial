@@ -23,6 +23,13 @@ pub struct RecoverySnapshot {
     images: Vec<(String, String)>,
 }
 
+/// An in-memory checkpoint key. It carries no clipboard bytes and is only comparable against
+/// the same live composer, whose private clipboard files are append-only.
+pub struct RecoveryState {
+    text: RecoverySnapshot,
+    image_count: usize,
+}
+
 impl RecoverySnapshot {
     /// Read-only recovery review; never exposes embedded clipboard image payloads.
     /// Long content is explicitly abbreviated to keep the terminal panel bounded.
@@ -186,24 +193,81 @@ impl Composer {
     }
 
     /// Only unreceived requests are retained. Received/applied requests are never replay candidates.
-    pub fn recovery_snapshot(&self) -> Result<RecoverySnapshot> {
-        let mut snapshot = RecoverySnapshot {
+    fn recoverable_explicit(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.explicit
+            .iter()
+            .filter(|item| item.untaken && item.stage == SteerStage::Pending)
+            .map(|item| (item.text.as_str(), item.kind == SteerKind::Independent))
+    }
+
+    fn recoverable_edit(&self) -> Option<(usize, &str, bool)> {
+        self.editing_queue
+            .as_ref()
+            .map(|item| (item.index, item.text.as_str(), item.follow_up))
+    }
+
+    fn recovery_text(&self) -> RecoverySnapshot {
+        RecoverySnapshot {
             draft: self.editor.text.clone(),
             pastes: self.pastes.clone(),
             paste_count: self.paste_count,
             queued: self.queued.iter().cloned().collect(),
             explicit: self
-                .explicit
-                .iter()
-                .filter(|item| item.untaken && item.stage == SteerStage::Pending)
-                .map(|item| (item.text.clone(), item.kind == SteerKind::Independent))
+                .recoverable_explicit()
+                .map(|(text, independent)| (text.to_owned(), independent))
                 .collect(),
             editing: self
-                .editing_queue
-                .as_ref()
-                .map(|item| (item.index, item.text.clone(), item.follow_up)),
+                .recoverable_edit()
+                .map(|(index, text, follow_up)| (index, text.to_owned(), follow_up)),
             images: Vec::new(),
-        };
+        }
+    }
+
+    /// Compare before cloning text or opening any clipboard files. Pass no previous state for
+    /// forced checkpoints and when a previous write failed or no longer owns the input.
+    pub fn capture_recovery(
+        &self,
+        previous: Option<&RecoveryState>,
+    ) -> Result<Option<(RecoveryState, RecoverySnapshot)>> {
+        if previous.is_some_and(|previous| self.matches_recovery_state(previous)) {
+            return Ok(None);
+        }
+        let text = self.recovery_text();
+        let snapshot = self.read_recovery_images(text.clone())?;
+        Ok(Some((
+            RecoveryState {
+                text,
+                image_count: self.pasted_images.len(),
+            },
+            snapshot,
+        )))
+    }
+
+    fn matches_recovery_state(&self, previous: &RecoveryState) -> bool {
+        let text = &previous.text;
+        // Path references can change only if the text, pastes or the list of clipboard files
+        // changes. This composer never removes or rewrites a clipboard file it created.
+        self.pasted_images.len() == previous.image_count
+            && self.editor.text == text.draft
+            && self.paste_count == text.paste_count
+            && self.pastes == text.pastes
+            && self.queued.iter().eq(&text.queued)
+            && self.recoverable_explicit().eq(text
+                .explicit
+                .iter()
+                .map(|(text, independent)| (text.as_str(), *independent)))
+            && self.recoverable_edit()
+                == text
+                    .editing
+                    .as_ref()
+                    .map(|(index, text, follow_up)| (*index, text.as_str(), *follow_up))
+    }
+
+    pub fn recovery_snapshot(&self) -> Result<RecoverySnapshot> {
+        self.read_recovery_images(self.recovery_text())
+    }
+
+    fn read_recovery_images(&self, mut snapshot: RecoverySnapshot) -> Result<RecoverySnapshot> {
         let mut image_bytes = 0usize;
         for path in &self.pasted_images {
             let name = path.to_string_lossy().into_owned();

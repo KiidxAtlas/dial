@@ -169,9 +169,9 @@ fn failed_reopen_after_stream_copy_removes_destination_and_keeps_source() {
     // A second hard link makes the copied stream journal invalid, so the reopen fails only
     // after `stream_journal::copy` has already written it.
     let extra_link = e._home.path().join("extra-link.streams");
-    let reopen = |moved: &Path| {
+    let reopen = |moved: &Path, writer: File| {
         fs::hard_link(crate::runtime::stream_journal::path(moved), &extra_link).unwrap();
-        Session::open(moved)
+        Session::adopt_claimed(moved, writer)
     };
     assert!(session.relocate_with(&target, reopen).is_err());
     fs::remove_file(&extra_link).unwrap();
@@ -332,6 +332,118 @@ fn deleting_a_session_removes_its_side_thread_and_root_listing_ignores_it() {
 }
 
 #[test]
+fn delete_with_pin_drops_the_pin_once_the_journal_is_gone_even_if_a_companion_fails() {
+    let e = env();
+    let session = new_session(&e);
+    let id = session.id().to_owned();
+    let path = session.path().unwrap().to_owned();
+    session_pins::set(&e.layout.user_dir, &id, true).unwrap();
+    // A directory where the side-thread file belongs cannot be removed as a file.
+    let side = side_thread::path_for(&path);
+    fs::create_dir(&side).unwrap();
+
+    let error = session
+        .delete_with_pin(&e.layout.user_dir, &id)
+        .unwrap_err();
+    assert!(error.journal_removed, "{error}");
+    assert!(error.to_string().contains("side thread"), "{error}");
+    assert!(!path.exists());
+    assert!(
+        !session_pins::load(&e.layout.user_dir)
+            .unwrap()
+            .contains(&id)
+    );
+    fs::remove_dir(&side).unwrap();
+}
+
+#[test]
+fn delete_with_pin_keeps_journal_and_pin_when_the_session_is_only_a_read_only_snapshot() {
+    let e = env();
+    let session = new_session(&e);
+    let id = session.id().to_owned();
+    let path = session.path().unwrap().to_owned();
+    session_pins::set(&e.layout.user_dir, &id, true).unwrap();
+    let snapshot = Session::read(&path).unwrap();
+
+    let error = snapshot
+        .delete_with_pin(&e.layout.user_dir, &id)
+        .unwrap_err();
+    assert!(!error.journal_removed, "{error}");
+    assert!(path.exists());
+    assert!(
+        session_pins::load(&e.layout.user_dir)
+            .unwrap()
+            .contains(&id)
+    );
+    drop(session);
+}
+
+#[test]
+fn a_retried_delete_removes_the_companions_a_failed_cleanup_left_behind() {
+    let e = env();
+    let session = new_session(&e);
+    let id = session.id().to_owned();
+    let path = session.path().unwrap().to_owned();
+    let streams = crate::runtime::stream_journal::path(&path);
+    let side = side_thread::path_for(&path);
+    let kept = new_session(&e);
+    let kept_side = side_thread::path_for(kept.path().unwrap());
+    fs::write(&kept_side, PENDING_SIDE).unwrap();
+    fs::write(&side, PENDING_SIDE).unwrap();
+    // Companions beside their journal belong to a live session.
+    assert!(!Session::remove_leftover_companions(&e.layout, &id).unwrap());
+    assert!(side.exists());
+
+    // A directory where the side-thread file belongs cannot be removed as a file.
+    fs::remove_file(&side).unwrap();
+    fs::create_dir(&side).unwrap();
+    assert!(session.remove_file().is_err());
+    assert!(!path.exists());
+    // While the cause persists, the retry reports it instead of an absent session.
+    let error = Session::remove_leftover_companions(&e.layout, &id).unwrap_err();
+    assert!(format!("{error:#}").contains("side thread"), "{error:#}");
+
+    fs::remove_dir(&side).unwrap();
+    fs::write(&side, PENDING_SIDE).unwrap();
+    fs::write(&streams, b"").unwrap();
+    assert!(Session::remove_leftover_companions(&e.layout, &id).unwrap());
+    assert!(!side.exists());
+    assert!(!streams.exists());
+    assert!(!Session::remove_leftover_companions(&e.layout, &id).unwrap());
+    // Another session's files are never part of the cleanup.
+    assert!(!Session::remove_leftover_companions(&e.layout, kept.id()).unwrap());
+    assert_eq!(fs::read(&kept_side).unwrap(), PENDING_SIDE);
+    assert!(kept.path().unwrap().exists());
+}
+
+#[test]
+fn leftover_cleanup_keeps_the_companions_of_a_move_still_in_progress() {
+    let e = env();
+    let dir = e.layout.sessions_dir();
+    crate::platform::atomic::private_dir(&dir).unwrap();
+    let journal = dir.join("20240101T000000000Z_moving01.jsonl");
+    let side = side_thread::path_for(&journal);
+    fs::write(&side, PENDING_SIDE).unwrap();
+    // A running move holds the writer lock of its hidden journal copy.
+    let hidden = dir.join(".0011223344556677.20240101T000000000Z_moving01.jsonl.tmp");
+    let writer = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create_new(true)
+        .open(&hidden)
+        .unwrap();
+    platform_fs::try_lock_journal(&writer, true).unwrap();
+    let error = Session::remove_leftover_companions(&e.layout, "moving01").unwrap_err();
+    assert!(error.to_string().contains("being moved"), "{error:#}");
+    assert_eq!(fs::read(&side).unwrap(), PENDING_SIDE);
+
+    // An abandoned copy holds no lock, so its companions are leftovers.
+    drop(writer);
+    assert!(Session::remove_leftover_companions(&e.layout, "moving01").unwrap());
+    assert!(!side.exists());
+}
+
+#[test]
 fn relocation_refuses_a_preexisting_destination_side_thread_and_writes_nothing() {
     let e = env();
     let session = new_session(&e);
@@ -378,7 +490,7 @@ fn failed_reopen_after_side_copy_removes_only_the_side_copy_it_created() {
     let target_project = tempfile::tempdir().unwrap();
     let target = Layout::with_user_dir(target_project.path(), e._home.path().join("dial")).unwrap();
     let dst = target.sessions_dir().join(src.file_name().unwrap());
-    let refuse = |_: &Path| -> Result<Session> { bail!("reopen refused") };
+    let refuse = |_: &Path, _: File| -> Result<Session> { bail!("reopen refused") };
     assert!(session.relocate_with(&target, refuse).is_err());
     assert!(!dst.exists());
     assert!(

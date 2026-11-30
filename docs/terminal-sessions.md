@@ -87,8 +87,14 @@ turn finishes. See [Session coordination](session-coordination.md) for delivery,
   sends a request, and recovered queues remain held until you explicitly `/draft resume`.
   `/draft status` reports availability; `/draft discard` explicitly discards saved records without
   clearing current input and can reset corrupt recovery data only when this process owns the
-  session's recovery writer lease. Input recovery is private and session-scoped; it never takes
-  over another process's writer or automatically replaces a newer draft.
+  session's recovery writer lease. A recovered draft that is still waiting for a free slot is not
+  discarded with them: it becomes the only saved record. Input recovery is private and
+  session-scoped; it never takes over another process's writer or automatically replaces a newer
+  draft. `/search back` restores the newest saved record, the input that conversation held when
+  you left it.
+- Saved unsent input follows its session: a move to another project (`/move`,
+  `/wt create|switch`) carries the saved records to the destination and keeps the editor and queue,
+  and deleting a session removes them together with its pasted-image sidecars.
 - Session moves keep the source journal until the destination and workspace switch are accepted.
   Failed moves settle the copied journals and transfer-ledger state together; an uncertain
   publication or cleanup is reported rather than described as a successful rollback. Workspace-root
@@ -124,8 +130,8 @@ turn finishes. See [Session coordination](session-coordination.md) for delivery,
   Promotion waits for an idle main owner; ordinary side commands run while it is busy.
 - `/branch` with no argument opens a list of the nine most recent user messages (keys 1-9);
   `/branch <n>` names one directly. Either way the rewind asks first and says how many messages
-  leave the view. `/delete` and `/session delete` ask before removing the current session file;
-  cancelling keeps it.
+  leave the view. `/delete` and `/session delete` ask before removing the current session file
+  and the unsent input saved for it; cancelling keeps both.
 - `/rename <title>` names a session; `/export [path] [--html]` exports Markdown or self-contained
   HTML without overwriting existing files. `/copy` copies the last answer; `Ctrl-G` opens the
   draft in an external editor.

@@ -236,7 +236,9 @@ impl Shell {
                         picker.set_notice("Use /delete to delete the current session.");
                         continue;
                     }
-                    let body = format!("Delete {name}? Its file is removed and cannot be resumed.");
+                    let body = format!(
+                        "Delete {name}? Its file and the unsent input saved for it are removed, and it cannot be resumed."
+                    );
                     if self.ask(
                         "Delete session?",
                         &body,
@@ -245,13 +247,32 @@ impl Shell {
                     {
                         continue;
                     }
-                    // The pin is dropped only after the journal is gone.
-                    let removed = Session::open(&path)
-                        .and_then(|session| session.remove_file())
-                        .and_then(|()| crate::storage::session_pins::unpin(&layout.user_dir, &id));
-                    let notice = match removed {
-                        Ok(()) => format!("Deleted {name}."),
-                        Err(error) => format!("Delete failed: {error:#}"),
+                    // The pin follows the journal: it is dropped once the file is gone, even if a
+                    // companion failed; the notice then says the session was deleted. Unsent
+                    // input saved for the session goes with the journal and stays with a kept one.
+                    // It lives beside the sessions directory of the session's own project.
+                    let saved_input = || match path.parent().and_then(std::path::Path::parent) {
+                        Some(state_dir) => {
+                            crate::app::remove_saved_input(state_dir, &id).map(|_| ())
+                        }
+                        None => Ok(()),
+                    };
+                    let notice = match Session::open(&path) {
+                        Ok(session) => match session.delete_with_pin(&layout.user_dir, &id) {
+                            Ok(()) => match saved_input() {
+                                Ok(()) => format!("Deleted {name}."),
+                                Err(error) => format!(
+                                    "Deleted {name}, but its saved unsent input could not be removed: {error:#}"
+                                ),
+                            },
+                            Err(error) if error.journal_removed => {
+                                // The companion failure is the one reported.
+                                let _ = saved_input();
+                                format!("Deleted {name}, but cleanup failed: {error:#}")
+                            }
+                            Err(error) => format!("Delete failed; {name} was kept: {error:#}"),
+                        },
+                        Err(error) => format!("Delete failed; {name} was kept: {error:#}"),
                     };
                     Self::reload_session_picker(
                         &mut picker,
@@ -297,7 +318,7 @@ impl Shell {
             .filter(|s| s.id != current && Session::open_elsewhere(&s.path))
             .map(|s| s.id.clone())
             .collect();
-        let pinned = crate::storage::session_pins::load(&layout.user_dir)?;
+        let pinned = crate::storage::session_pins::load_for_listing(&layout.user_dir);
         let mut picker =
             crate::ui::session_picker::Picker::new(sessions, pinned, current, query, tree)
                 .scope(all, total)

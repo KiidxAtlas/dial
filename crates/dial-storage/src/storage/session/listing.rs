@@ -116,7 +116,7 @@ pub(super) fn session_files(dir: &Path) -> Result<Vec<PathBuf>> {
 impl Session {
     /// Pinned sessions first (picker order). For "latest" selections use `list_newest`.
     pub fn list(layout: &Layout, limit: usize) -> Result<Vec<SessionInfo>> {
-        let pinned = session_pins::load(&layout.user_dir)?;
+        let pinned = session_pins::load_for_listing(&layout.user_dir);
         let paths = pinned_first(session_files(&layout.sessions_dir())?, &pinned);
         Self::list_paths(paths, limit)
     }
@@ -156,7 +156,7 @@ impl Session {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let pinned = session_pins::load(&layout.user_dir)?;
+        let pinned = session_pins::load_for_listing(&layout.user_dir);
         let mut sessions = Self::list_paths(paths, usize::MAX)?;
         // Stable sorting preserves newest-created order for equal activity timestamps.
         sessions.sort_by(|a, b| b.updated.cmp(&a.updated));
@@ -195,7 +195,7 @@ impl Session {
 
     /// Sessions across every project, newest file first, pinned first.
     pub fn list_all(layout: &Layout, limit: usize) -> Result<Vec<SessionInfo>> {
-        let pinned = session_pins::load(&layout.user_dir)?;
+        let pinned = session_pins::load_for_listing(&layout.user_dir);
         Self::list_paths(
             pinned_first(Self::all_session_files(layout)?, &pinned),
             limit,
@@ -283,6 +283,49 @@ impl Session {
             .then(|| format!("Showing {shown} of {total} sessions; use --all for the full list"))
     }
 
+    /// The journal whose id is exactly `id`, read only from files named for that id. `Ok(None)` means
+    /// no journal file for it exists. A matching entry that cannot be listed, is not a regular file,
+    /// cannot be read, or whose header records a different id is an error, never reported as absent.
+    pub fn find_exact(layout: &Layout, id: &str) -> Result<Option<SessionInfo>> {
+        let dir = layout.sessions_dir();
+        let read = match fs::read_dir(&dir) {
+            Ok(read) => read,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+        };
+        let mut found: Option<SessionInfo> = None;
+        for entry in read {
+            let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+            let name = entry.file_name();
+            if !name.to_str().and_then(file_id).is_some_and(|n| n == id) {
+                continue;
+            }
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .with_context(|| format!("reading {}", path.display()))?;
+            ensure!(
+                file_type.is_file(),
+                "session journal {} is not a regular file",
+                path.display()
+            );
+            let info = Self::summarize(path.clone())
+                .with_context(|| format!("reading session journal {}", path.display()))?;
+            ensure!(
+                info.id == id,
+                "session journal {} records id {} but is named for {id}",
+                path.display(),
+                info.id
+            );
+            ensure!(
+                found.is_none(),
+                "several session journals are named for {id}"
+            );
+            found = Some(info);
+        }
+        Ok(found)
+    }
+
     /// Sessions whose id starts with `prefix`, newest first, pinned first. Only journals whose file
     /// name carries a matching id are parsed, so an id lookup does not load the whole history.
     pub fn find_prefix(layout: &Layout, prefix: &str) -> Result<Vec<SessionInfo>> {
@@ -295,7 +338,7 @@ impl Session {
                     .is_some_and(|id| id.starts_with(prefix))
             })
             .collect();
-        let pinned = session_pins::load(&layout.user_dir)?;
+        let pinned = session_pins::load_for_listing(&layout.user_dir);
         let mut found = Self::list_paths(pinned_first(candidates, &pinned), usize::MAX)?;
         found.retain(|s| s.id.starts_with(prefix));
         Ok(found)

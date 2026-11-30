@@ -66,7 +66,7 @@ use message::{
 pub use metrics::SessionIoMetrics;
 use metrics::{add_elapsed, bump};
 use relocate::sync_dir;
-pub use relocate::{ensure_side_thread_free, relocate_side_thread};
+pub use relocate::{RemovalError, ensure_side_thread_free, relocate_side_thread};
 pub use search::SearchHit;
 pub use transcript::{MessageCursor, MessageDelta};
 

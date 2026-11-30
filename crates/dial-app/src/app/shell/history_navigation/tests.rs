@@ -1,5 +1,5 @@
+use super::super::testkit::agent;
 use super::*;
-use crate::llm::provider::{Backend, ProviderKind};
 use crate::storage::session::SessionMeta;
 use std::fs;
 
@@ -15,28 +15,6 @@ fn session(app: &App, text: &str) -> Session {
         .append(serde_json::json!({"role":"user", "content":text}))
         .unwrap();
     session
-}
-
-fn agent(app: &App, session: Session) -> Agent<'_> {
-    let backend = Backend::new(
-        ProviderKind::Endpoint {
-            base_url: "http://127.0.0.1:9/v1".into(),
-            model: "fixture".into(),
-            api_key: None,
-        },
-        "unused-python".into(),
-        1,
-    );
-    Agent::interactive(
-        &app.config,
-        backend,
-        app.layout.clone(),
-        session,
-        None,
-        None,
-        app.interrupt.clone(),
-    )
-    .unwrap()
 }
 
 struct JournalBaseline {

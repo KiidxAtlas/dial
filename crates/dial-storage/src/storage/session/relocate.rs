@@ -10,16 +10,21 @@ pub(super) struct CreatedCompanions {
     pub(super) side: bool,
 }
 
-/// Removes a partially moved session. The move created the main file, so it always goes; companions
-/// go only when the move created them. Source files are never touched. Best effort; the caller
-/// already has the error to report.
-pub(super) fn discard_moved_copy(dst: &Path, created: CreatedCompanions) {
+/// Removes the companions a move created at `dst`. Best effort.
+fn discard_companions(dst: &Path, created: CreatedCompanions) {
     if created.streams {
         let _ = crate::runtime::stream_journal::remove(dst);
     }
     if created.side {
         let _ = fs::remove_file(side_thread::path_for(dst));
     }
+}
+
+/// Removes a partially moved session. The move created the main file, so it always goes; companions
+/// go only when the move created them. Source files are never touched. Best effort; the caller
+/// already has the error to report.
+pub(super) fn discard_moved_copy(dst: &Path, created: CreatedCompanions) {
+    discard_companions(dst, created);
     let _ = fs::remove_file(dst);
 }
 
@@ -115,9 +120,69 @@ pub fn relocate_side_thread(source: &Path, destination: &Path) -> io::Result<()>
 
 impl Session {
     /// Deletes this session's journal, stream supplement and side-thread file, and releases its
-    /// writer lock. Ephemeral and read-only snapshots are refused. Callers drop the pin with
-    /// `session_pins::unpin`.
+    /// writer lock. Ephemeral and read-only snapshots are refused. Callers that also drop the pin
+    /// use `delete_with_pin`, which keeps the pin in step with the file.
     pub fn remove_file(self) -> Result<()> {
+        self.remove_outcome().map_err(anyhow::Error::new)
+    }
+
+    /// Deletes the journal and companions, then drops `session_id`'s pin. The pin is kept whenever
+    /// the main journal survives. Once the main journal is gone the pin is removed even if a
+    /// companion cleanup fails, and every failure reports `journal_removed` so callers never claim
+    /// the session was kept.
+    pub fn delete_with_pin(self, user_dir: &Path, session_id: &str) -> Result<(), RemovalError> {
+        let removal = self.remove_outcome();
+        if removal.as_ref().is_err_and(|error| !error.journal_removed) {
+            return removal;
+        }
+        let unpinned = session_pins::unpin(user_dir, session_id);
+        match (removal, unpinned) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Ok(()), Err(pin)) => Err(RemovalError::after_journal(pin.context(format!(
+                "session {session_id} was deleted but its pin could not be removed"
+            )))),
+            (Err(removal), Ok(())) => Err(removal),
+            (Err(removal), Err(pin)) => {
+                Err(RemovalError::after_journal(removal.source.context(
+                    format!("its pin could not be removed either: {pin:#}"),
+                )))
+            }
+        }
+    }
+
+    /// The removal itself. Its checks run before anything is deleted, so their failures keep the
+    /// journal (`journal_removed` false). The main file goes first; if it cannot be removed, the
+    /// session and its companions all survive. Both companions are attempted even when the first
+    /// fails, and the first error is reported. Companions left behind that way have no journal to
+    /// find them by; `remove_leftover_companions` finishes the cleanup on a retry.
+    fn remove_outcome(self) -> Result<(), RemovalError> {
+        let path = self
+            .checked_removal_path()
+            .map_err(RemovalError::before_journal)?;
+        fs::remove_file(&path)
+            .with_context(|| format!("deleting {}", path.display()))
+            .map_err(RemovalError::before_journal)?;
+        drop(self);
+        let stream = crate::runtime::stream_journal::remove(&path).with_context(|| {
+            format!(
+                "session {} was deleted but its stream journal could not be removed",
+                path.display()
+            )
+        });
+        let side = remove_side_thread(&path).with_context(|| {
+            format!(
+                "session {} was deleted but its side thread file could not be removed",
+                path.display()
+            )
+        });
+        match (stream, side) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), _) | (Ok(()), Err(error)) => Err(RemovalError::after_journal(error)),
+        }
+    }
+
+    /// The journal path, once this session is confirmed to hold the live writer of that file.
+    fn checked_removal_path(&self) -> Result<PathBuf> {
         let path = self
             .path
             .clone()
@@ -132,38 +197,83 @@ impl Session {
                 == platform_fs::path_identity(&path)?,
             "session path changed before deletion"
         );
-        // The main file goes first: if its removal fails, the session and its companions all survive.
-        fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
-        drop(self);
-        crate::runtime::stream_journal::remove(&path).with_context(|| {
-            format!(
-                "session {} was deleted but its stream journal could not be removed",
-                path.display()
-            )
-        })?;
-        remove_side_thread(&path).with_context(|| {
-            format!(
-                "session {} was deleted but its side thread file could not be removed",
-                path.display()
-            )
-        })
+        Ok(path)
+    }
+
+    /// Finishes a deletion that removed the journal of session `id` but could not remove its stream
+    /// journal or side-thread file. Companions named for exactly `id` with no journal beside them
+    /// are removed; the result says whether any existed. Companions of an existing journal are
+    /// never touched. A companion that still cannot be removed is an error, so a retried delete
+    /// reports that failure again instead of an absent session.
+    pub fn remove_leftover_companions(layout: &Layout, id: &str) -> Result<bool> {
+        let dir = layout.sessions_dir();
+        let read = match fs::read_dir(&dir) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
+        };
+        let mut names = Vec::new();
+        for entry in read {
+            let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+            names.extend(entry.file_name().into_string().ok());
+        }
+        let mut orphaned: Vec<String> = Vec::new();
+        for name in &names {
+            let Some(stem) = name
+                .strip_suffix(".streams")
+                .or_else(|| name.strip_suffix(".side.json"))
+            else {
+                continue;
+            };
+            let journal = format!("{stem}.jsonl");
+            if file_id(&journal) == Some(id)
+                && !names.contains(&journal)
+                && !orphaned.contains(&journal)
+            {
+                orphaned.push(journal);
+            }
+        }
+        for journal in &orphaned {
+            // A move into this project creates the companions under their final names while its
+            // journal is still hidden and locked; those files belong to the running move.
+            let hidden = format!(".{journal}.tmp");
+            ensure!(
+                !names.iter().any(|name| name.starts_with('.')
+                    && name.ends_with(&hidden)
+                    && Self::open_elsewhere(&dir.join(name))),
+                "session {id} is being moved into this project; its files were kept"
+            );
+            let journal = dir.join(journal);
+            let stream = crate::runtime::stream_journal::remove(&journal).with_context(|| {
+                format!("removing the leftover stream journal of deleted session {id}")
+            });
+            let side = remove_side_thread(&journal).with_context(|| {
+                format!("removing the leftover side thread file of deleted session {id}")
+            });
+            stream.and(side)?;
+        }
+        Ok(!orphaned.is_empty())
     }
 
     /// Copies this journal, stream supplement, side-thread file and referenced project-local artifacts
     /// into `target`, with the header cwd rewritten, then opens the copy as its writer. The caller
     /// swaps the copy in and calls `remove_file` on the old session. A side-thread file already at the
-    /// destination is refused before anything is written. Pre-publication failures remove the copies
-    /// this call created and leave the source untouched. Uncertain ledger publication retains both
-    /// journals and reports their state. Reusable immutable artifact imports may remain in the target.
+    /// destination is refused before anything is written. The journal copy is written under a hidden
+    /// temporary name with its writer lock held, takes its session name only once it is complete,
+    /// and keeps that lock into the returned session, so no other process can list or claim it half
+    /// written. Pre-publication failures remove the copies this call created and leave the source
+    /// untouched. Uncertain ledger publication retains both journals and reports their state.
+    /// Reusable immutable artifact imports may remain in the target.
     pub fn relocate_to(&self, target: &Layout) -> Result<Session> {
-        self.relocate_with(target, Session::open)
+        self.relocate_with(target, Session::adopt_claimed)
     }
 
     /// `relocate_to` with the reopen step injected so tests can fail it after the copy succeeds.
+    /// The step receives the published path and the handle holding its writer lock.
     pub(super) fn relocate_with(
         &self,
         target: &Layout,
-        reopen: impl FnOnce(&Path) -> Result<Session>,
+        reopen: impl FnOnce(&Path, File) -> Result<Session>,
     ) -> Result<Session> {
         self.relocate_with_record(target, reopen, transfers::record)
     }
@@ -172,7 +282,7 @@ impl Session {
     pub(super) fn relocate_with_record(
         &self,
         target: &Layout,
-        reopen: impl FnOnce(&Path) -> Result<Session>,
+        reopen: impl FnOnce(&Path, File) -> Result<Session>,
         record: impl FnOnce(&Layout, &str, &Path, &Path) -> Result<()>,
     ) -> Result<Session> {
         let src = self
@@ -201,43 +311,61 @@ impl Session {
         let name = src.file_name().context("session path has no file name")?;
         let dst = dir.join(name);
         ensure_side_thread_free(&dst)?;
-        let mut out =
-            platform_fs::open_owner_only(OpenOptions::new().write(true).create_new(true), &dst)
-                .with_context(|| format!("creating {}", dst.display()))?;
+        match fs::symlink_metadata(&dst) {
+            Ok(_) => bail!("session destination exists: {}", dst.display()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("checking {}", dst.display())),
+        }
+        // No listing or id lookup matches the hidden name, and the writer lock is held from the
+        // file's creation until the reopened session owns it.
+        let tmp = dir.join(format!(".{}.{}.tmp", random_hex(8), name.to_string_lossy()));
+        // Read access as in `create_file_at`: Windows cannot lock an append-only handle.
+        let mut out = platform_fs::open_owner_only(
+            OpenOptions::new().read(true).append(true).create_new(true),
+            &tmp,
+        )
+        .with_context(|| format!("creating {}", tmp.display()))?;
+        // Until publication the move owns only the hidden journal and the companions it created.
+        let abandon = |out: File, created: CreatedCompanions| {
+            drop(out);
+            discard_companions(&dst, created);
+            let _ = fs::remove_file(&tmp);
+        };
         // Only the header is parsed; the remaining bytes are copied verbatim so a torn or
         // non-UTF-8 tail never blocks the move.
         let written = (|| -> io::Result<()> {
+            platform_fs::try_lock_journal(&out, true).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("claiming moved session writer: {error}"),
+                )
+            })?;
             out.write_all(header.to_string().as_bytes())?;
             out.write_all(b"\n")?;
             io::copy(&mut src_reader, &mut out)?;
             crate::platform::fs::sync_file(&out)
         })();
-        drop(out);
-        // The caller deletes the old session next, so the new directory entry must be durable.
-        #[cfg(unix)]
-        let written = written
-            .and_then(|()| fs::File::open(&dir).and_then(|d| crate::platform::fs::sync_file(&d)));
         if let Err(err) = written {
-            discard_moved_copy(&dst, CreatedCompanions::default());
+            abandon(out, CreatedCompanions::default());
             return Err(err).context("writing moved session");
         }
         let mut created = CreatedCompanions::default();
         if let Err(error) = crate::runtime::stream_journal::copy(src, &dst) {
-            discard_moved_copy(&dst, created);
+            abandon(out, created);
             return Err(error);
         }
         created.streams = true;
         match copy_side_thread(src, &dst) {
             Ok(side) => created.side = side,
             Err(error) => {
-                discard_moved_copy(&dst, created);
+                abandon(out, created);
                 return Err(error);
             }
         }
         let transfer = (|| -> Result<()> {
             let source_root = artifact_root(src)?;
             let mut references = HashSet::new();
-            let mut reader = BufReader::new(File::open(&dst)?);
+            let mut reader = BufReader::new(File::open(&tmp)?);
             let mut line = Vec::new();
             // Use the normal journal reader's admission bounds. Malformed/torn/oversized rows
             // are not live dependencies; all admitted rows count, not just the active branch.
@@ -275,10 +403,26 @@ impl Session {
             Ok(())
         })();
         if let Err(error) = transfer {
-            discard_moved_copy(&dst, created);
+            abandon(out, created);
             return Err(error);
         }
-        let moved = reopen(dst.as_path()).inspect_err(|_| discard_moved_copy(&dst, created))?;
+        // A hard link keeps the inode, so the lock `out` holds follows the journal to its name.
+        if let Err(error) = crate::runtime::stream_journal::publish_no_replace(&tmp, &dst) {
+            abandon(out, created);
+            return Err(error).with_context(|| format!("creating {}", dst.display()));
+        }
+        // The caller deletes the old session next, so the new directory entry must be durable.
+        // The clone keeps the writer lock until a copy whose reopen failed has been removed.
+        let lock = match sync_dir(&dir).and_then(|()| out.try_clone()) {
+            Ok(lock) => lock,
+            Err(err) => {
+                discard_moved_copy(&dst, created);
+                return Err(err).context("writing moved session");
+            }
+        };
+        let moved =
+            reopen(dst.as_path(), out).inspect_err(|_| discard_moved_copy(&dst, created))?;
+        drop(lock);
         if let Err(error) = record(target, self.id(), src, &dst) {
             // Private-state publication may fail after rename. Only a failure known to precede
             // publication permits destination cleanup; unreadable or corrupt state proves nothing.
@@ -327,3 +471,36 @@ impl Session {
             .context("transfer ledger rolled back, but copied journal cleanup failed")
     }
 }
+
+/// A failed session removal. `journal_removed` is true once the main journal is gone: the session
+/// can no longer be resumed, so its pin must not survive and the failure must not be reported as
+/// the file being kept.
+#[derive(Debug)]
+pub struct RemovalError {
+    pub journal_removed: bool,
+    source: anyhow::Error,
+}
+
+impl RemovalError {
+    fn before_journal(source: anyhow::Error) -> Self {
+        Self {
+            journal_removed: false,
+            source,
+        }
+    }
+
+    fn after_journal(source: anyhow::Error) -> Self {
+        Self {
+            journal_removed: true,
+            source,
+        }
+    }
+}
+
+impl std::fmt::Display for RemovalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.source)
+    }
+}
+
+impl std::error::Error for RemovalError {}

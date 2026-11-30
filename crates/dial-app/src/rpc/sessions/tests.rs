@@ -194,6 +194,151 @@ fn delete_removes_another_session_and_its_pin_but_refuses_the_active_one() {
     );
 }
 
+#[test]
+fn delete_missing_ok_reports_only_a_confirmed_absence_and_keeps_not_found_by_default() {
+    let (_project, _home, layout) = layout();
+    let current = conversation(&layout, "current");
+    let before = ids(&list(&layout, Some(&current), &json!({})).unwrap());
+    let absent = json!({"session_id":"0000missing","missing_ok":true});
+    assert_eq!(
+        delete(&layout, Some(&current), &absent).unwrap(),
+        json!({"session_id":"0000missing","deleted":false})
+    );
+    assert_eq!(
+        code(
+            delete(
+                &layout,
+                Some(&current),
+                &json!({"session_id":"0000missing"})
+            )
+            .unwrap_err()
+        ),
+        "not_found"
+    );
+    assert_eq!(
+        code(
+            delete(
+                &layout,
+                Some(&current),
+                &json!({"session_id":"0000missing","missing_ok":"yes"})
+            )
+            .unwrap_err()
+        ),
+        "invalid_params"
+    );
+    // A refusal still wins over the opt-in: the active session is never reported as absent.
+    assert_eq!(
+        code(
+            delete(
+                &layout,
+                Some(&current),
+                &json!({"session_id":current,"missing_ok":true})
+            )
+            .unwrap_err()
+        ),
+        "invalid_params"
+    );
+    assert_eq!(
+        ids(&list(&layout, Some(&current), &json!({})).unwrap()),
+        before
+    );
+}
+
+#[test]
+fn delete_reports_a_failed_companion_cleanup_as_deleted_and_drops_the_pin() {
+    let (_project, _home, layout) = layout();
+    let current = conversation(&layout, "current");
+    let other = conversation(&layout, "other");
+    pin(&layout, &json!({"session_id":other,"pinned":true})).unwrap();
+    let journal = Session::find_exact(&layout, &other).unwrap().unwrap().path;
+    // A directory where the side-thread file belongs cannot be removed as a file.
+    let side = crate::storage::side_thread::path_for(&journal);
+    std::fs::create_dir(&side).unwrap();
+
+    let error = delete(&layout, Some(&current), &json!({"session_id":other})).unwrap_err();
+    assert!(format!("{error:#}").contains("was deleted"), "{error:#}");
+    assert_eq!(code(error), "failed");
+    assert!(!journal.exists());
+    assert!(
+        !session_pins::load(&layout.user_dir)
+            .unwrap()
+            .contains(&other)
+    );
+
+    // Repeating the delete finishes the cleanup. While the leftover still cannot be removed it
+    // reports that failure again, with or without `missing_ok`, never an absent session.
+    for params in [
+        json!({"session_id":other}),
+        json!({"session_id":other,"missing_ok":true}),
+    ] {
+        let error = delete(&layout, Some(&current), &params).unwrap_err();
+        assert_eq!(code(error), "failed");
+        assert!(side.exists());
+    }
+    std::fs::remove_dir(&side).unwrap();
+    std::fs::write(&side, b"{}").unwrap();
+    assert_eq!(
+        delete(&layout, Some(&current), &json!({"session_id":other})).unwrap(),
+        json!({"session_id":other,"deleted":true})
+    );
+    assert!(!side.exists());
+    // Nothing is left, so the session is plainly absent again.
+    assert_eq!(
+        code(delete(&layout, Some(&current), &json!({"session_id":other})).unwrap_err()),
+        "not_found"
+    );
+    assert_eq!(
+        delete(
+            &layout,
+            Some(&current),
+            &json!({"session_id":other,"missing_ok":true})
+        )
+        .unwrap(),
+        json!({"session_id":other,"deleted":false})
+    );
+}
+
+/// Unsent input a terminal saved for `id`: its record and one pasted-image sidecar.
+fn saved_input(layout: &Layout, id: &str) -> [std::path::PathBuf; 2] {
+    let dir = layout.state_dir.join("input-recovery");
+    let images = dir.join(format!("{id}-images"));
+    std::fs::create_dir_all(&images).unwrap();
+    let record = dir.join(format!("{id}.json"));
+    std::fs::write(&record, b"{}").unwrap();
+    std::fs::write(images.join("0".repeat(64)), b"image").unwrap();
+    [record, images]
+}
+
+#[test]
+fn delete_removes_the_saved_unsent_input_of_the_deleted_session_only() {
+    let (_project, _home, layout) = layout();
+    let current = conversation(&layout, "current");
+    let other = conversation(&layout, "other");
+    let kept = saved_input(&layout, &current);
+    let removed = saved_input(&layout, &other);
+
+    // A refused delete keeps the journal and therefore the input saved for it.
+    assert!(delete(&layout, Some(&current), &json!({"session_id":current})).is_err());
+    assert!(kept.iter().all(|path| path.exists()));
+
+    delete(&layout, Some(&current), &json!({"session_id":other})).unwrap();
+    assert!(removed.iter().all(|path| !path.exists()));
+    assert!(kept.iter().all(|path| path.exists()));
+
+    // Input left behind by a delete that removed only the journal is removed by repeating it.
+    let leftover = saved_input(&layout, &other);
+    assert_eq!(
+        delete(
+            &layout,
+            Some(&current),
+            &json!({"session_id":other,"missing_ok":true})
+        )
+        .unwrap(),
+        json!({"session_id":other,"deleted":true})
+    );
+    assert!(leftover.iter().all(|path| !path.exists()));
+}
+
 fn code(error: anyhow::Error) -> &'static str {
     error
         .downcast_ref::<super::super::RequestError>()
@@ -288,4 +433,77 @@ fn search_index_failures_are_coded() {
         code(search(&layout, &json!({"query":"needle"})).unwrap_err()),
         "failed"
     );
+}
+
+#[test]
+fn exact_lookup_distinguishes_an_absent_journal_from_an_unreadable_one() {
+    let (_project, _home, layout) = layout();
+    let id = conversation(&layout, "kept");
+    let path = find(&layout, &id).unwrap().path;
+    assert_eq!(
+        code(find(&layout, "absent0000000000").unwrap_err()),
+        "not_found"
+    );
+    // An unsupported schema is unreadable on every platform, even with elevated permissions.
+    let damaged = json!({"type":"session", "schema_version":"invalid", "id":id}).to_string();
+    std::fs::write(&path, &damaged).unwrap();
+    assert_eq!(code(find(&layout, &id).unwrap_err()), "failed");
+    assert_eq!(
+        code(messages(&layout, &json!({"session_id": id})).unwrap_err()),
+        "failed"
+    );
+    assert_eq!(
+        code(pin(&layout, &json!({"session_id": id, "pinned": true})).unwrap_err()),
+        "failed"
+    );
+    assert_eq!(
+        code(delete(&layout, None, &json!({"session_id":id, "missing_ok":true})).unwrap_err()),
+        "failed"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+}
+
+#[test]
+fn damaged_pins_leave_read_only_listing_and_exact_lookup_working() {
+    let (_project, _home, layout) = layout();
+    let id = conversation(&layout, "hello");
+    let pins = crate::config::paths::session_pins_file(&layout.user_dir);
+    std::fs::write(&pins, b"{oops").unwrap();
+    assert_eq!(
+        ids(&list(&layout, None, &json!({})).unwrap()),
+        vec![id.clone()]
+    );
+    assert_eq!(
+        ids(&list(&layout, None, &json!({"include_empty":true})).unwrap()),
+        vec![id.clone()]
+    );
+    assert_eq!(find(&layout, &id).unwrap().id, id);
+    assert_eq!(
+        resolve(&layout, &json!({"prefix": &id[..4]})).unwrap()["session_id"],
+        id.as_str()
+    );
+    assert_eq!(
+        code(pin(&layout, &json!({"session_id": id, "pinned": true})).unwrap_err()),
+        "failed"
+    );
+    assert_eq!(
+        std::fs::read(&pins).unwrap(),
+        b"{oops",
+        "damaged pins must not be overwritten"
+    );
+}
+
+#[test]
+fn exact_lookup_fails_closed_on_a_mismatched_header_or_a_nonregular_entry() {
+    let (_project, _home, layout) = layout();
+    let id = conversation(&layout, "kept");
+    let path = find(&layout, &id).unwrap().path;
+    // The header now names another id, so the file name no longer proves this session's identity.
+    let journal = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, journal.replace(&id, "other0000000000")).unwrap();
+    assert_eq!(code(find(&layout, &id).unwrap_err()), "failed");
+    // A directory at a journal's name is an unreadable entry, not an absent session.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(code(find(&layout, &id).unwrap_err()), "failed");
 }
