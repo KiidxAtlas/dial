@@ -295,7 +295,7 @@ pub(crate) struct Cli {
     /// Protocol mode: text | json | rpc | rpc-ui | acp (overrides --output-format and the default path).
     #[arg(long, global = true, value_name = "MODE", help_heading = section::PROTOCOL)]
     pub(crate) mode: Option<String>,
-    /// RPC modes only: run without a UI surface (requires --mode rpc or rpc-ui).
+    /// RPC only: run without a UI surface (requires `dial rpc`, --mode rpc or --mode rpc-ui).
     #[arg(long, global = true, help_heading = section::PROTOCOL)]
     pub(crate) no_ui: bool,
 }
@@ -720,8 +720,8 @@ pub(crate) enum Command {
         /// Capability to set up, e.g. `bun`.
         #[arg(long)]
         fix: Option<String>,
-        /// Run the install after previewing it.
-        #[arg(long, requires = "fix")]
+        /// Run the install after previewing it (a `-y/--yes` typed before `doctor` counts too).
+        #[arg(short = 'y', long, requires = "fix")]
         yes: bool,
         /// List every optional capability that is not installed, with its setup command.
         #[arg(long, conflicts_with = "fix")]
@@ -908,7 +908,7 @@ pub(crate) fn command() -> clap::Command {
             let mut sub = with_sectioned_globals(sub, &sectioned);
             if sub.get_after_help().is_none() {
                 sub = sub.after_help(
-                    "Model, permission and session options from `dial --help` also apply.",
+                    "See `dial --help` for global options. Run and session options only apply where supported.",
                 );
             }
             sub
@@ -1071,10 +1071,12 @@ fn help_spelling(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
 
 /// Parse the process arguments through [`help_command`], exiting with clap's message on error.
 /// [`crate::dispatch::real_main`] folds `dev` into [`Command::Developer`].
-pub(crate) fn parse() -> Cli {
+pub(crate) fn parse() -> (Cli, clap::ArgMatches) {
     use clap::FromArgMatches;
     let matches = help_command().get_matches_from(help_spelling(std::env::args_os().collect()));
-    Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.format(&mut help_command()).exit())
+    let cli = Cli::from_arg_matches(&matches)
+        .unwrap_or_else(|error| error.format(&mut help_command()).exit());
+    (cli, matches)
 }
 
 #[derive(Subcommand)]

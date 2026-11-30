@@ -1,6 +1,51 @@
 use crate::args::Cli;
 use anyhow::Result;
 
+/// An approval policy named on the command line, with the flag and the value as they were typed
+/// so a refusal can quote them (`--approval-mode always-ask`, not the policy it maps to).
+pub(crate) struct RequestedApproval {
+    pub(crate) flag: &'static str,
+    pub(crate) typed: String,
+    pub(crate) policy: String,
+}
+
+pub(crate) fn requested_approval(cli: &Cli) -> Result<Option<RequestedApproval>> {
+    Ok(match (&cli.approval, &cli.approval_mode) {
+        (Some(_), Some(_)) => anyhow::bail!("use either --approval or --approval-mode, not both"),
+        (Some(policy), None) => Some(RequestedApproval {
+            flag: "--approval",
+            typed: policy.clone(),
+            policy: policy.clone(),
+        }),
+        (None, Some(mode)) => Some(RequestedApproval {
+            flag: "--approval-mode",
+            typed: mode.clone(),
+            policy: dial::cli::cli_modes::approval_alias(mode)
+                .map_err(anyhow::Error::msg)?
+                .to_owned(),
+        }),
+        (None, None) => None,
+    })
+}
+
+pub(crate) fn cli_approval(cli: &Cli) -> Result<Option<String>> {
+    // `--yes` is the same policy as `--approval auto`. Any other explicit approval request is a
+    // conflict to report, never a value to overwrite silently.
+    Ok(match requested_approval(cli)? {
+        Some(RequestedApproval {
+            flag,
+            typed,
+            policy,
+        }) if cli.yes && policy != "auto" => {
+            anyhow::bail!(
+                "--yes approves every tool call (approval auto) and conflicts with {flag} {typed}; use one of them"
+            )
+        }
+        _ if cli.yes => Some("auto".to_owned()),
+        requested => requested.map(|requested| requested.policy),
+    })
+}
+
 pub(crate) fn overlay(cli: &Cli) -> Result<toml::Table> {
     let mut table = toml::Table::new();
     if let Some(model) = &cli.model {
@@ -22,21 +67,7 @@ pub(crate) fn overlay(cli: &Cli) -> Result<toml::Table> {
         }
         table.insert("endpoint".into(), endpoint.into());
     }
-    let approval = if cli.yes {
-        Some("auto".to_owned())
-    } else if let Some(mode) = &cli.approval_mode {
-        if cli.approval.is_some() {
-            anyhow::bail!("use either --approval or --approval-mode, not both");
-        }
-        Some(
-            dial::cli::cli_modes::approval_alias(mode)
-                .map_err(anyhow::Error::msg)?
-                .to_owned(),
-        )
-    } else {
-        cli.approval.clone()
-    };
-    if let Some(a) = approval {
+    if let Some(a) = cli_approval(cli)? {
         table.insert("approval".into(), a.into());
     }
     if let Some(mode) = &cli.sandbox {

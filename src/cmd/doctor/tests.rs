@@ -37,3 +37,22 @@ fn doctor_json_emits_typed_capabilities_and_notes() {
     let notes = full["notes"].as_array().unwrap();
     assert!(notes.iter().any(|n| n == "Memory: local"), "{notes:?}");
 }
+
+#[test]
+fn doctor_fix_with_unknown_capability_fails_instead_of_exiting_zero() {
+    let root = tempfile::tempdir().unwrap();
+    let operator = tempfile::tempdir().unwrap();
+    let layout =
+        dial::config::paths::Layout::with_user_dir(root.path(), operator.path().to_owned())
+            .unwrap();
+    let cli = Cli::try_parse_from(["dial", "doctor"]).unwrap();
+    let unknown = Some("no-such-capability".to_owned());
+    for yes in [false, true] {
+        let error = run(&cli, &layout, &unknown, yes, false, false)
+            .expect_err("an unknown capability is a failure");
+        assert!(
+            format!("{error:#}").contains("no-such-capability"),
+            "{error:#}"
+        );
+    }
+}

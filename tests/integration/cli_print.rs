@@ -218,12 +218,13 @@ impl Env {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        // A run that refuses oversized stdin exits before reading it all, so a broken pipe is expected.
+        match input.write_all(stdin.as_bytes()) {
+            Ok(()) => {}
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}"),
+        }
+        drop(input);
         child.wait_with_output().unwrap()
     }
 }
@@ -267,7 +268,7 @@ fn events(output: &Output) -> Vec<Value> {
 fn private_chat_uses_stdin_and_never_journals_the_exchange() {
     let env = Env::new();
     let server = Server::new(vec![text("private-answer-marker")]);
-    let out = env.run(&server, &["private"], "private-question-marker");
+    let out = env.run_args(&server, &["private"], "private-question-marker");
     assert!(
         out.status.success(),
         "{}",
@@ -545,6 +546,18 @@ fn stdin_is_prompt_or_fenced_context_and_resume_reuses_conversation() {
             .iter()
             .any(|text| text.contains("next\n\nStdin context:\n````\ninside ``` fence\n````"))
     );
+}
+
+#[test]
+fn oversized_piped_prompt_fails_before_any_request() {
+    let e = Env::new();
+    let server = Server::new(vec![text("unused")]);
+    // One byte over the 4 MiB piped-prompt limit (`MAX_PIPED_TEXT_BYTES` in src/chat.rs).
+    let oversized = "x".repeat(4 * 1024 * 1024 + 1);
+    let out = e.run(&server, &["--output-format", "json"], &oversized);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("piped stdin exceeds the 4 MiB limit"));
+    assert!(server.requests.lock().is_empty());
 }
 
 #[test]
@@ -1365,7 +1378,7 @@ fn understanding_cli_needs_no_model_and_exports_all_saved_entries() {
 fn reliability_status_is_available_without_a_model_request() {
     let server = Server::new(vec![]);
     let e = Env::new();
-    let output = e.run(&server, &["reliability", "status", "--json"], "");
+    let output = e.run_args(&server, &["reliability", "status", "--json"], "");
     assert!(
         output.status.success(),
         "{}",

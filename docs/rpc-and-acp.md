@@ -10,7 +10,7 @@ Native RPC can negotiate `ready` with an empty `model` on first run. Clients can
 
 RPC query methods remain available during active turns; commands that mutate or interrupt the active conversation retain their turn semantics. ACP requests are served by one core worker that runs one turn at a time: a prompt for a session other than the active one is refused until the running turn ends, and the running turn is never cancelled on another session's behalf. ACP permission requests are sent to the client as `session/request_permission`. Negotiated client filesystem methods are supported: when the client offers `fs.writeTextFile`, plain text writes use `fs/write_text_file`; with `fs.readTextFile` too, reads use `fs/read_text_file` so editor buffers are visible. Terminal, authentication and MCP bridge methods remain unsupported and are refused rather than executed with ambient authority. See the [client parity matrix](client-contracts.md#client-parity) and [uncertain editor writes](#uncertain-editor-writes).
 
-[rpc-schema.json](rpc-schema.json) is a hand-maintained JSON Schema (draft 2020-12) of the plain `dial rpc` request, response and event frames; ACP uses JSON-RPC 2.0 and is not covered. Tests in `crates/dial-app/src/rpc/tests.rs` fail when its request methods, event names or limits drift from the implementation (method names are checked against the dispatch arms, event names against every emitted `"event"`). Print mode (`dial --print`) answers exactly one prompt per invocation: the positional words are joined with spaces and piped stdin is appended as context. `--image <path>` (repeatable) attaches images to that prompt through the same pipeline as `@path` in the TUI; if the selected model does not accept image input, the run fails before any request is sent. `--image -` reads one image from stdin instead (PNG, JPEG, GIF or WebP, detected from the leading magic bytes; oversized or non-image input is refused before any request is sent). Stdin then carries image bytes and is not appended as prompt text; a terminal stdin is refused, and at most one `-` is accepted. Stdout is drained before exit. `stream-json` omits repeated full-history snapshots.
+[rpc-schema.json](rpc-schema.json) is a hand-maintained JSON Schema (draft 2020-12) of the plain `dial rpc` request, response and event frames; ACP uses JSON-RPC 2.0 and is not covered. Tests in `crates/dial-app/src/rpc/tests.rs` fail when its request methods, event names or limits drift from the implementation (method names are checked against the dispatch arms, event names against every emitted `"event"`). Print mode (`dial --print`) answers exactly one prompt per invocation: the positional words are joined with spaces and piped stdin is appended as context. Piped stdin is read up to 4 MiB; larger input, or a pipe still open after 10 minutes without reaching end-of-file, fails before any request is sent, and nothing is truncated silently. The same 10-minute deadline applies to `--image -`. Stdin is read whenever it is not a terminal, even when the prompt is given as an argument, so a supervisor that leaves stdin open without writing to it (for example `ssh host dial -p …` without `-n`) should redirect it from the null device: `</dev/null`, or `<NUL` on Windows. `--image <path>` (repeatable) attaches images to that prompt through the same pipeline as `@path` in the TUI; if the selected model does not accept image input, the run fails before any request is sent. `--image -` reads one image from stdin instead (PNG, JPEG, GIF or WebP, detected from the leading magic bytes; oversized or non-image input is refused before any request is sent). Stdin then carries image bytes and is not appended as prompt text; a terminal stdin is refused, and at most one `-` is accepted. Stdout is drained before exit. `stream-json` omits repeated full-history snapshots.
 
 For an image-bearing tool result, `data.artifact.uri` identifies its retained image. Native clients can request `read_image_artifact {uri}` even during a turn; it returns `media_type` and base64 `data` for a verified PNG, JPEG, GIF or WebP in this project's artifact store. Recovered tool messages carry the references in `dial_images`.
 
@@ -65,13 +65,20 @@ These flags apply to one-shot print mode; `dial sessions pack` keeps its own `-o
 non-interactively. With no target it reviews the uncommitted changes. The four target kinds are mutually
 exclusive (clap rejects combinations), and refs must be single words. The target is frozen by the same review
 code the TUI uses. The run is read-only: the approval policy is forced to `readonly` and reviewers have no
-write tools. It honours `--output-format` (on the subcommand) and `-o`, and uses the print exit codes.
+write tools. It honours `--output-format` and `-o` on the subcommand, as well as root
+`--output-format`, `--mode text|json`, and `--allow` (which cannot override read-only mode).
+It uses the print exit codes.
 
 `dial sessions` lists this project's sessions by latest activity (`--all` lists every project). On a
 terminal it prints a table (id, relative age, message count, title, and project with `--all`) with
 the resume and export commands; piped output keeps the stable
 `id  started  N msgs  title[  project]` lines for scripts. `dial sessions rename <id> <title>` and
 `dial sessions export <id> [path] [--html]` expose session management without the TUI.
+
+Shell subcommands reject root chat options they do not use. For example, `dial -c sessions`
+is an error: run `dial sessions` to list sessions or `dial -c` to continue the latest one.
+Flags belonging to the subcommand still work, such as `dial sessions pack ID -o FILE`. Model,
+directory and permission options remain available to commands that use them.
 
 ## Execution tree and result revisions
 
@@ -183,7 +190,7 @@ Session administration, models and settings (native `dial rpc` only for the `ses
   read job while turns continue; saturation returns `busy`, malformed inputs `invalid_params`,
   and index failures `failed`. Search never opens or rewinds a conversation; use `resume` to open one.
 - `pin_session` (`session_id`, `pinned`): idempotent; `changed` reports whether anything changed.
-- `delete_session` (`session_id`): removes another session of this project together with its pin. The active session and journals held by another writer are refused.
+- `delete_session` (`session_id`, optional `missing_ok` boolean, default `false`): removes another session of this project together with its pin and the unsent input a terminal saved for it. The active session and journals held by another writer are refused. A session that does not exist is `not_found`; with `missing_ok: true` a session confirmed absent by the exact id lookup returns `{session_id, deleted: false}` instead. Any other failure, including an unreadable journal, stays an error, and `missing_ok` never hides it. The pin is dropped as soon as the journal is gone, even when a side-thread or stream-journal cleanup fails afterwards; that failure is reported as `failed` with a message saying the session was deleted, so a client must not report the session as kept. Repeating `delete_session` for that id removes the leftover side-thread, stream-journal and saved-input files and answers `{session_id, deleted: true}`; while they still cannot be removed it reports `failed` again.
 - `fork_session` (optional `session_id`, default the active session): an actor method like `resume`, refused while a turn runs. It forks the session into a new one and switches to it, running the same branch and switch hooks as `/fork`. Returns `session_id`, `forked_from` and `plan_mode`.
 - `list_models` (optional `provider`, optional `purpose` `chat` (default), `image` or `embedding`): every model `set_model` accepts without a network round trip. That covers the main, current, role, favorite and profile models, the bundled catalog of the providers they and `[providers]` name, downloaded local models, and the saved `/models` listings of those providers. Models whose metadata declares a non-chat kind (embedding, rerank, image, audio) are left out. Each row has `provider`, `model_id`, `label`, `sources`, `current` and `thinking_levels`, plus catalog or local metadata when known (`context_window`, `max_output_tokens`, `vision`, `reasoning`, `default_thinking`, `pricing`, `kind`, and `image_output`, true when the model also generates images). Live provider listings are not queried.
   With `purpose: "image"` the reply lists the models that generate images instead, for `image.model`: downloaded local models and saved `/models` listings of any provider whose metadata declares image output (the same test as the terminal's `/settings` picker; names are never guessed, and an explicit `disabled` excludes a model). Each row has `provider` (the id a role assignment saves), `provider_label` (the name to show, e.g. `gguf` for a local GGUF file on `mlx`), `model_id`, `label`, `sources`, `current` (it is the configured `image.model`), `base_url` and `image_api` (the `image.base_url` and `image.api` values that model needs). With `purpose: "embedding"` the reply lists, from the same sources, the models whose metadata declares the embedding kind (the terminal's embedding role rule), for the `embedding` role; rows have the same fields without `image_api`, and `current` marks the assigned `model_roles.embedding`. Another `purpose` is `invalid_params`.
@@ -276,7 +283,9 @@ turn rather than silently queueing a session change behind it.
   {label}` labels the active leaf (empty clears it). `branch_session {turns, confirm:true}`
   rewinds conversation only, never restores files. `move_session {path, confirm:true}` validates
   the destination before relocation and replies only after rebuilding with the destination
-  layout/configuration; controller queries then use that same destination.
+  layout/configuration; controller queries then use that same destination. Unsent input a
+  terminal saved for the session moves to the destination project; if that fails, the failure is
+  logged to stderr and the move still succeeds.
 - **Schedules:** `list_schedules`, `add_schedule`, `remove_schedule` and `schedule_status`
   reuse the persisted scheduler store and lease. Add/remove require explicit `confirm:true`;
   confirmation does not grant write permissions. Schedules remain read-only unless the request
@@ -287,6 +296,28 @@ turn rather than silently queueing a session change behind it.
   gates. Responses distinguish unchanged evaluation, next-turn adoption when improvement is
   enabled, stored admission while improvement is disabled, and steering's next-model-load
   activation when enabled. No request silently enables improvement or steering.
+- **Runtime updates (native `dial rpc` only):** `runtime_update` checks and updates the installed
+  external runtimes and tools that `/setup updates` covers (see
+  [setup.md](setup.md#keeping-external-runtimes-and-tools-current)). Every action needs network
+  access: under a strict sandbox or with network access disabled it is `refused`.
+  - `{action:"check"}` returns `{rows:[{id, status, detail}]}`, one row per installed registered
+    tool, and installs nothing. `status` is exactly `Current`, `Available` (a reviewed update can be
+    applied), `Manual` (no supported automatic update; `detail` carries the guidance) or `Failed`
+    (this tool's check failed; it is never reported as current). A check runs off the agent in its
+    own lane, so it answers during a turn and takes no read slot: at most two checks per connection
+    are in flight, a third is `busy`, and closing the connection cancels them.
+  - `{action:"review", id}` returns `{detail, receipt}`: the plan as text (destination and exact
+    commands) and a single-use receipt bound to this review, `null` when the tool has no supported
+    update. A new review of the same `id` replaces the previous one.
+  - `{action:"apply", id, receipt}` runs the reviewed plan and returns `{detail}` once the tool
+    was verified current afterwards. `review` and `apply` run in order on the agent.
+  - Errors: `invalid_params` for an unknown action or a missing `id` or `receipt`; `not_found` when
+    `id` names no registered tool; `conflict` when the receipt does not match the pending review,
+    no review is pending (never reviewed, already used, or revoked by a failed review), or the
+    installation or the available update changed since the review. A `conflict` ran nothing:
+    review again and confirm with the new receipt (a mismatched receipt does not consume the
+    pending review, so its own receipt stays valid). Anything else (the tool is not installed, a
+    query or update command failed, verification did not come back current) is `failed`.
 - **Project peers (native `peer_coordination` capability):** `list_peers {session_id}` reads the same-checkout `/watch` board without draining mail, including live peer instance IDs, recent messages and observed inbox status. `send_peer_message {session_id,to,text}` queues a human letter for the exact live peer instance and returns `{session_id,to,queued:true}` only after acceptance. `to` is a peer instance ID from the board, not a session journal ID or worker label. Both methods work during an active turn without making model requests. The required `session_id` identifies **your active session**: requests during a switch/rebuild can return `busy`, stale session IDs return `conflict`, and disabled coordination or denied sends return `refused`. A queued message is not a read receipt; a recipient sees it at its next model-request boundary. These are not relay room or child-task operations.
 - **Collaboration:** `collaboration_start {confirm:true,read_only?:bool}` hosts the current
   conversation using the existing encrypted room owner; read-only is the default.

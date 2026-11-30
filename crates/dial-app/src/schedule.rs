@@ -151,16 +151,17 @@ impl Entry {
         }
     }
 
+    /// Schedule ids are file-name safe: they name `schedule-logs/<id>.log`.
+    pub fn valid_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 32
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    }
+
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.id.is_empty()
-                && self.id.len() <= 32
-                && self
-                    .id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-            "invalid schedule id"
-        );
+        ensure!(Self::valid_id(&self.id), "invalid schedule id");
         ensure!(
             !self.prompt.trim().is_empty() && self.prompt.len() <= MAX_PROMPT,
             "prompt must be 1..{MAX_PROMPT} bytes"

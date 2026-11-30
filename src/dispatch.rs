@@ -9,7 +9,178 @@ use dial::config::types::Config;
 use dial::setup;
 use std::io::IsTerminal;
 
-pub(crate) fn real_main(mut cli: Cli) -> Result<()> {
+/// Match only explicit arguments at the root. Nested commands can have their own `--allow`,
+/// `--resume`, `-o`, etc.; those belong to the nested command, not to the chat launch.
+const CHAT_OPTIONS: &[(&str, &str)] = &[
+    ("prompt", "a message"),
+    ("print", "--print"),
+    ("output_format", "--output-format"),
+    ("allow", "--allow"),
+    ("output_schema", "--output-schema"),
+    ("output_last_message", "-o/--output-last-message"),
+    ("images", "--image"),
+    ("print_thoughts", "--print-thoughts"),
+    ("continue_session", "-c/--continue"),
+    ("resume", "-r/--resume"),
+    ("restore", "--restore"),
+    ("no_session", "--no-session"),
+    ("fork", "--fork"),
+    ("from_claude", "--from-claude"),
+    ("from_codex", "--from-codex"),
+    ("add_dir", "--add-dir"),
+];
+
+fn supplied_options<'a>(
+    matches: &'a clap::ArgMatches,
+    options: &'a [(&'a str, &'a str)],
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    options
+        .iter()
+        .copied()
+        .filter(|(id, _)| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine))
+}
+
+/// Protocol routes (`--mode rpc|acp`, `dial rpc`, `dial acp`) run their own server and never reach
+/// the chat path, so a chat, print or session option would be dropped without a word. Refuse those
+/// combinations before any config is read or any server starts.
+fn validate_protocol_invocation(
+    cli: &Cli,
+    matches: &clap::ArgMatches,
+) -> Result<Option<dial::cli::cli_modes::Resolved>> {
+    use dial::cli::cli_modes::Route;
+    use dial::repl::OutputFormat;
+    let subcommand_route = match cli.command {
+        Some(Command::Rpc) => Some(Route::Rpc),
+        Some(Command::Acp) => Some(Route::Acp),
+        _ => None,
+    };
+    // `dial rpc` selects the RPC route as `--mode rpc` does, so `--no-ui` is satisfied by either.
+    let no_ui = cli.no_ui && subcommand_route != Some(Route::Rpc);
+    let resolved =
+        dial::cli::cli_modes::resolve(cli.mode.as_deref(), no_ui).map_err(anyhow::Error::msg)?;
+    let mode_route = resolved.map(|mode| mode.route);
+    if let (Some(sub), Some(mode)) = (subcommand_route, mode_route)
+        && sub != mode
+    {
+        bail!(
+            "--mode {} conflicts with `dial {}`; pass one protocol",
+            cli.mode.as_deref().unwrap_or_default(),
+            if sub == Route::Rpc { "rpc" } else { "acp" }
+        );
+    }
+    let protocol = match subcommand_route.or(mode_route) {
+        Some(Route::Rpc) => "RPC",
+        Some(Route::Acp) => "ACP",
+        Some(Route::Chat) | None => return Ok(resolved),
+    };
+    if subcommand_route.is_none() && cli.command.is_some() {
+        // No protocol subcommand, so the route came from `--mode`; quote it as typed.
+        bail!(
+            "--mode {} cannot be combined with a subcommand other than rpc or acp",
+            cli.mode.as_deref().unwrap_or_default()
+        );
+    }
+    let rejected: Vec<_> = supplied_options(matches, CHAT_OPTIONS)
+        // Explicit text is a supported compatibility no-op for RPC/ACP.
+        .filter(|(id, _)| *id != "output_format" || cli.output_format != OutputFormat::Text)
+        .map(|(_, flag)| flag)
+        .collect();
+    if !rejected.is_empty() {
+        bail!(
+            "{} cannot be used with {protocol}; the protocol server does not run the chat path. Remove them, or use an interactive or print session",
+            rejected.join(", ")
+        );
+    }
+    Ok(resolved)
+}
+
+fn validate_subcommand_invocation(cli: &Cli, matches: &clap::ArgMatches) -> Result<()> {
+    let Some(command) = &cli.command else {
+        return Ok(());
+    };
+    let dev = match command {
+        Command::Dev { command } | Command::Developer(command) => Some(command),
+        _ => None,
+    };
+    if matches!(command, Command::Rpc | Command::Acp)
+        || matches!(
+            dev,
+            Some(DevCommand::Weights {
+                action: WeightsCommand::Improve { .. }
+            })
+        )
+    {
+        // Protocol routes have their own validation; weights improve launches ordinary chat.
+        return Ok(());
+    }
+
+    let review = matches!(command, Command::Review(_));
+    // These handlers can pass resolved launch config overlays to an agent. Private chat
+    // constructs a tool-free provider request, and early-return commands never apply the overlays.
+    let uses_launch_config = matches!(
+        dev,
+        Some(DevCommand::Benchmark { .. } | DevCommand::Improve(_))
+    );
+    let config_options: &[(&str, &str)] = if uses_launch_config {
+        &[]
+    } else {
+        &[
+            ("plan", "--plan"),
+            ("hide_thinking", "--hide-thinking"),
+            ("hook", "--hook"),
+            ("tools", "--tools"),
+            ("no_tools", "--no-tools"),
+            ("no_rules", "--no-rules"),
+            ("no_lsp", "--no-lsp"),
+            ("no_pty", "--no-pty"),
+            ("no_title", "--no-title"),
+        ]
+    };
+    let rejected: Vec<_> = supplied_options(matches, CHAT_OPTIONS)
+        .chain(supplied_options(
+            matches,
+            &[
+                ("mode", "--mode"),
+                ("goal", "--goal"),
+                ("plan_yolo", "--plan-yolo"),
+                ("plan_yolo_into", "--plan-yolo-into"),
+                ("prewalk", "--prewalk"),
+                ("prewalk_into", "--prewalk-into"),
+                ("no_prewalk", "--no-prewalk"),
+                ("advisor", "--advisor"),
+                ("external_thinking", "--external-thinking"),
+                ("read_only_dir", "--read-only-dir"),
+                ("max_time", "--max-time"),
+                ("system_prompt", "--system-prompt"),
+                ("system_prompt_template", "--system-prompt-template"),
+                ("append_system_prompt", "--append-system-prompt"),
+                ("no_skills", "--no-skills"),
+                ("skills", "--skills"),
+            ],
+        ))
+        .chain(supplied_options(matches, config_options))
+        .filter(|(id, _)| !(review && matches!(*id, "mode" | "output_format" | "allow")))
+        .map(|(_, flag)| flag)
+        .collect();
+    if !rejected.is_empty() {
+        let mut name = String::from("dial");
+        let mut current = matches;
+        while let Some((part, nested)) = current.subcommand() {
+            name.push(' ');
+            name.push_str(part);
+            current = nested;
+        }
+        bail!(
+            "{} cannot be used with `{name}`; remove them or use an interactive or print session",
+            rejected.join(", ")
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn real_main(mut cli: Cli, matches: &clap::ArgMatches) -> Result<()> {
+    let resolved_mode = validate_protocol_invocation(&cli, matches)?;
+    validate_subcommand_invocation(&cli, matches)?;
     if let Some(Command::Completions { shell }) = &cli.command {
         // Rendered first, then written once, so a closed reader (`| head`) is a quiet exit
         // rather than a panic inside the generator.
@@ -34,9 +205,7 @@ pub(crate) fn real_main(mut cli: Cli) -> Result<()> {
         }
         return cmd::update::run(version.as_deref());
     }
-    if let Some(mode) =
-        dial::cli::cli_modes::resolve(cli.mode.as_deref(), cli.no_ui).map_err(anyhow::Error::msg)?
-    {
+    if let Some(mode) = resolved_mode {
         cli.output_format = mode.output;
     }
     let cwd = match &cli.dir {
@@ -323,9 +492,7 @@ pub(crate) fn real_main(mut cli: Cli) -> Result<()> {
     if matches!(cli.command, Some(Command::Private)) {
         return crate::chat::private(&layout, &config);
     }
-    let route = dial::cli::cli_modes::resolve(cli.mode.as_deref(), cli.no_ui)
-        .map_err(anyhow::Error::msg)?
-        .map(|mode| mode.route);
+    let route = resolved_mode.map(|mode| mode.route);
     if matches!(cli.command, Some(Command::Rpc)) || route == Some(dial::cli::cli_modes::Route::Rpc)
     {
         mode.validate_protocol("RPC")?;

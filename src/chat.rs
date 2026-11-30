@@ -1,5 +1,5 @@
 use crate::args::Cli;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use dial::app::{self, Options};
 use dial::cli::session_flags::{self, Selection};
 use dial::config::paths::Layout;
@@ -7,6 +7,7 @@ use dial::config::types::Config;
 use dial::repl::PrintExit;
 use dial::storage::session::Session;
 use std::io::{IsTerminal, Read};
+use std::time::Duration;
 
 pub(crate) fn chat(
     cli: Cli,
@@ -42,8 +43,13 @@ pub(crate) fn chat(
     let mut text = cli.prompt.join(" ");
     let (images, stdin_image) = stdin_image_input(&cli.images, tty)?;
     if !tty && stdin_image.is_none() {
-        let mut piped = String::new();
-        std::io::stdin().read_to_string(&mut piped)?;
+        let bytes = read_bounded(
+            std::io::stdin(),
+            "piped stdin",
+            MAX_PIPED_TEXT_BYTES,
+            PIPED_STDIN_DEADLINE,
+        )?;
+        let piped = String::from_utf8(bytes).context("piped stdin is not valid UTF-8")?;
         if !piped.trim().is_empty() {
             text = if text.is_empty() {
                 piped
@@ -194,7 +200,13 @@ pub(crate) fn private(layout: &Layout, config: &Config) -> Result<()> {
                 continue;
             }
         } else {
-            std::io::stdin().read_to_string(&mut input)?;
+            let bytes = read_bounded(
+                std::io::stdin(),
+                "piped stdin",
+                MAX_PIPED_TEXT_BYTES,
+                PIPED_STDIN_DEADLINE,
+            )?;
+            input = String::from_utf8(bytes).context("piped stdin is not valid UTF-8")?;
         }
         let request = SideRequest::private(config, &prior, &input)?;
         let answer = request.run(Default::default(), &mut |_| {})?;
@@ -240,11 +252,7 @@ fn stdin_image_input(
         bail!("--image - reads the image bytes from stdin; pipe the image in");
     }
     let limit = dial::llm::images::MAX_IMAGE_SOURCE_BYTES;
-    let mut bytes = Vec::new();
-    std::io::stdin().take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        bail!("stdin image exceeds 64 MiB");
-    }
+    let bytes = read_bounded(std::io::stdin(), "stdin image", limit, PIPED_STDIN_DEADLINE)?;
     let files = images
         .iter()
         .filter(|path| path.as_os_str() != "-")
@@ -252,3 +260,48 @@ fn stdin_image_input(
         .collect();
     Ok((files, Some(bytes)))
 }
+
+/// Largest piped stdin accepted as prompt text (print mode) or private-chat input. Larger input
+/// fails before any model request; it is never truncated silently.
+const MAX_PIPED_TEXT_BYTES: u64 = 4 * 1024 * 1024;
+/// How long piped stdin may stay open before the run fails instead of waiting indefinitely for an
+/// end-of-file that a producer never sends. Applies to prompt text and `--image -` alike.
+const PIPED_STDIN_DEADLINE: Duration = Duration::from_secs(10 * 60);
+
+/// Read all of `reader` within `limit` bytes and `deadline`. The read runs on its own thread so a
+/// pipe that never closes cannot hold the process past the deadline. The thread stops at
+/// `limit + 1` bytes, so memory stays bounded even for an endless producer. A timed-out thread
+/// stays blocked on the pipe; the caller returns the error and the process exits.
+fn read_bounded<R: Read + Send + 'static>(
+    reader: R,
+    what: &str,
+    limit: u64,
+    deadline: Duration,
+) -> Result<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = reader
+            .take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(deadline) {
+        Ok(Ok(bytes)) if bytes.len() as u64 > limit => {
+            bail!("{what} exceeds the {} MiB limit", limit / (1024 * 1024))
+        }
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(error)) => Err(error).with_context(|| format!("reading {what}")),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => bail!(
+            "{what} did not reach end-of-file within {} seconds; the process feeding stdin must close it. When nothing is piped, redirect stdin from the null device (`</dev/null`, `<NUL` on Windows) or start the supervisor without an open stdin (`ssh -n`)",
+            deadline.as_secs()
+        ),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            bail!("reading {what} stopped unexpectedly")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

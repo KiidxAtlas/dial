@@ -308,11 +308,10 @@ fn schedule(shell: &mut Shell, app: &App, args: &str) -> Result<()> {
             store.remove(rest)?;
             shell.note(TITLE, format!("Removed {rest}."));
         }
-        "log" if !rest.is_empty() => shell.note(
-            TITLE,
-            std::fs::read_to_string(store.log_path(rest))
-                .unwrap_or_else(|_| format!("No runs logged for {rest}.")),
-        ),
+        "log" if !rest.is_empty() => {
+            let text = schedule_log(&store, rest)?;
+            shell.note(TITLE, text);
+        }
         "run" => spawn_dial(
             shell,
             app,
@@ -323,6 +322,23 @@ fn schedule(shell: &mut Shell, app: &App, args: &str) -> Result<()> {
         _ => shell.note(TITLE, USAGE),
     }
     Ok(())
+}
+
+/// The run log of schedule `id`, or the text saying it has none. As in `dial schedule log`, the id
+/// names a file under `schedule-logs/`, so anything but a schedule id is refused before it is
+/// joined into a path, and a log that exists but cannot be read is an error, not "no runs".
+fn schedule_log(store: &crate::schedule::Store, id: &str) -> Result<String> {
+    anyhow::ensure!(
+        crate::schedule::Entry::valid_id(id),
+        "invalid schedule id {id:?}"
+    );
+    match std::fs::read_to_string(store.log_path(id)) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(format!("No runs logged for {id}."))
+        }
+        Err(error) => Err(error).with_context(|| format!("reading the run log of {id}")),
+    }
 }
 
 fn parse_schedule_add(args: &str) -> Result<crate::schedule::Entry> {

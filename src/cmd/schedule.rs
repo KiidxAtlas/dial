@@ -1,7 +1,7 @@
 //! Scheduled task commands.
 use crate::args::{Cli, ScheduleCommand};
-use crate::overlay::overlay;
-use anyhow::Result;
+use crate::overlay::{cli_approval, overlay, requested_approval};
+use anyhow::{Result, bail, ensure};
 use dial::config::{paths::Layout, types::Config};
 
 pub(crate) fn run(cli: &Cli, layout: &Layout, action: &ScheduleCommand) -> Result<()> {
@@ -21,7 +21,7 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &ScheduleCommand) -> Resul
                 every.as_deref(),
                 watch.clone(),
                 allow.clone(),
-                cli.yes,
+                approve_all(cli)?,
             )?;
             println!("added schedule {}", store.add(entry)?);
         }
@@ -42,10 +42,16 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &ScheduleCommand) -> Resul
             store.remove(id)?;
             println!("removed {id}");
         }
-        ScheduleCommand::Log { id } => match std::fs::read_to_string(store.log_path(id)) {
-            Ok(text) => print!("{text}"),
-            Err(_) => println!("no runs logged for {id}"),
-        },
+        ScheduleCommand::Log { id } => {
+            ensure!(Entry::valid_id(id), "invalid schedule id {id:?}");
+            match std::fs::read_to_string(store.log_path(id)) {
+                Ok(text) => print!("{text}"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    println!("no runs logged for {id}")
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         ScheduleCommand::Run { once } => {
             let config = Config::load(layout, Some(overlay(cli)?))?;
             let stop = dial::platform::interrupt::install_sigint();
@@ -54,3 +60,27 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &ScheduleCommand) -> Resul
     }
     Ok(())
 }
+
+/// Whether the schedule approves every tool call. A scheduled run has nobody to answer approval
+/// prompts, so an entry is either read-only (plus its `--allow` list) or fully approved: `auto`
+/// is stored as requested, `readonly` is the default, and any other policy is refused rather than
+/// saved as a read-only schedule that could never do the work.
+fn approve_all(cli: &Cli) -> Result<bool> {
+    // Refuses `--yes` next to a conflicting explicit policy before anything is saved.
+    cli_approval(cli)?;
+    let Some(requested) = requested_approval(cli)? else {
+        return Ok(cli.yes);
+    };
+    match requested.policy.as_str() {
+        "auto" => Ok(true),
+        "readonly" => Ok(false),
+        _ => bail!(
+            "scheduled runs are unattended and do not support {} {}; they are read-only by default. Approve named tools with --allow, or every tool call with --yes (--approval auto)",
+            requested.flag,
+            requested.typed
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests;

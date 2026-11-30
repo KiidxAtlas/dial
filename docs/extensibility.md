@@ -304,7 +304,12 @@ file copy, not `git worktree`, so it works with dirty trees and non-git projects
 **Schedules.** `dial schedule add "prompt" --every 30m --watch 'src/**/*.rs' [--allow read,edit | -y]`,
 `list`, `remove <id>`, `log <id>` and `run [--once]` (a foreground scheduler, one per project; keep it in
 tmux or launchd). Runs are ordinary `dial -p` children, read-only unless `--allow`/`-y` was given at add
-time, one at a time. Watch triggers wait for edits to settle. A run starts on the watched content it sees
+time, one at a time. Nobody answers approval prompts during a scheduled run, so `schedule add` stores one
+of two policies: read-only (the default, also `--approval readonly`) with the `--allow` list, or every
+tool call approved (`-y`/`--yes`, `--approval auto` or `--approval-mode yolo`). Any other approval mode
+(`--approval ask`, `write` or `yolo`; `--approval-mode always-ask` or `write`) is refused with an error
+and nothing is saved, as is `-y` combined with an explicit approval mode other than `auto`. Watch
+triggers wait for edits to settle. A run starts on the watched content it sees
 at launch; that content is the acknowledged baseline. Any change to the watched files between launch and the
 end of the run is kept as a pending change, whether the run wrote it or an editor did: the two cannot be told
 apart, so an edit made while the run is active is never absorbed silently. The pending change gets exactly one

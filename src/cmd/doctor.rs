@@ -1,7 +1,7 @@
 //! Dependency and memory setup diagnostics.
 use crate::args::Cli;
 use crate::overlay::overlay;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use dial::config::{paths::Layout, types::Config};
 
 pub(crate) fn run(
@@ -53,7 +53,7 @@ pub(crate) fn run(
         Some(id) if !yes => {
             let preview = dial::setup::deps::run::preview_text(id, &env);
             match dial::setup::deps::recipe(id) {
-                None => println!(
+                None => bail!(
                     "Unknown capability `{id}`. Run `dial doctor --all` to list them with their ids."
                 ),
                 Some(recipe) if dial::setup::deps::is_ready(recipe, &env) => println!("{preview}"),

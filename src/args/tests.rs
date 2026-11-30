@@ -119,6 +119,55 @@ fn yolo_is_explicit_and_the_legacy_yolo_spellings_keep_full_auto() {
 }
 
 #[test]
+fn yes_never_silently_replaces_an_explicit_approval() {
+    let approval_of = |argv: &[&str]| {
+        let cli = Cli::try_parse_from(argv).unwrap();
+        crate::overlay::overlay(&cli).map(|table| {
+            table
+                .get("approval")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+        })
+    };
+    // Spellings that agree with the policy `--yes` implies are kept.
+    for argv in [
+        &["dial", "--yes", "--approval", "auto"][..],
+        &["dial", "-y", "--approval-mode", "yolo"],
+        &["dial", "--approval", "auto", "--yes"],
+    ] {
+        assert_eq!(
+            approval_of(argv).unwrap().as_deref(),
+            Some("auto"),
+            "{argv:?}"
+        );
+    }
+    // Any other explicit policy conflicts with `--yes`, whichever spelling carries it.
+    for argv in [
+        &["dial", "--yes", "--approval", "write"][..],
+        &["dial", "-y", "--approval", "ask"],
+        &["dial", "--yes", "--approval-mode", "write"],
+        &["dial", "--approval-mode", "always-ask", "--yes"],
+        &["dial", "--yes", "--approval", "yolo"],
+        &[
+            "dial",
+            "--yes",
+            "--approval",
+            "yolo",
+            "--approval-mode",
+            "yolo",
+        ],
+    ] {
+        assert!(approval_of(argv).is_err(), "{argv:?}");
+    }
+    assert_eq!(
+        approval_of(&["dial", "--approval-mode", "write"])
+            .unwrap()
+            .as_deref(),
+        Some("write")
+    );
+}
+
+#[test]
 fn schedule_cli_accepts_comma_and_repeated_allow_lists() {
     let cli = Cli::try_parse_from([
         "dial",
@@ -470,7 +519,11 @@ fn subcommand_help_omits_sectioned_globals_that_still_parse() {
         .to_string();
     assert!(!help.contains("--thinking"), "{help}");
     assert!(help.contains("--json"), "{help}");
-    assert!(help.contains("also apply"), "{help}");
+    assert!(help.contains("`dial --help` for global options"), "{help}");
+    assert!(
+        help.contains("session options only apply where supported"),
+        "{help}"
+    );
     let matches = command()
         .try_get_matches_from(["dial", "review", "--uncommitted", "-m", "some-model"])
         .unwrap();
@@ -535,4 +588,39 @@ fn share_accepts_json_flag() {
             ..
         }) if id == "abc123"
     ));
+}
+
+#[test]
+fn doctor_yes_is_the_global_yes_wherever_it_is_typed() {
+    // `doctor --yes` and the global `-y/--yes` share one clap id: the subcommand's own argument
+    // replaces the propagated global inside `doctor`, and clap copies the value both ways.
+    let doctor_yes = |argv: &[&str]| {
+        let cli = Cli::try_parse_from(argv).map_err(|error| error.kind())?;
+        match cli.command {
+            Some(Command::Doctor { yes, .. }) => Ok((cli.yes, yes)),
+            _ => panic!("expected doctor: {argv:?}"),
+        }
+    };
+    for (argv, expected) in [
+        (&["dial", "doctor", "--fix", "bun"][..], Ok((false, false))),
+        (
+            &["dial", "doctor", "--fix", "bun", "--yes"],
+            Ok((true, true)),
+        ),
+        (&["dial", "doctor", "--fix", "bun", "-y"], Ok((true, true))),
+        (&["dial", "-y", "doctor", "--fix", "bun"], Ok((true, true))),
+        (
+            &["dial", "--yes", "doctor", "--fix", "bun"],
+            Ok((true, true)),
+        ),
+        // Confirming an install needs something to install.
+        (
+            &["dial", "doctor", "--yes"],
+            Err(clap::error::ErrorKind::MissingRequiredArgument),
+        ),
+    ] {
+        assert_eq!(doctor_yes(argv), expected, "{argv:?}");
+    }
+    // The assembled command (hidden global copies per subcommand) has no duplicate ids or flags.
+    command().debug_assert();
 }

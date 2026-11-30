@@ -97,7 +97,7 @@ fn main() {
         return;
     }
     dial::exit_quietly_on_closed_stdout();
-    let cli = args::parse();
+    let (cli, matches) = args::parse();
     if let Some(suggestion) = args::mistyped_subcommand(&cli, std::env::args_os()) {
         args::mistyped_subcommand_error(&cli.prompt[0], &suggestion).exit();
     }
@@ -122,7 +122,7 @@ fn main() {
         .flatten()
         .map_or(cli.output_format, |mode| mode.output);
     let started = std::time::Instant::now();
-    if let Err(error) = real_main(cli) {
+    if let Err(error) = real_main(cli, &matches) {
         if let Some(exit) = error.downcast_ref::<PrintExit>() {
             flush_or_exit(exit.0);
         }
