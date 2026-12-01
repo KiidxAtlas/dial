@@ -155,6 +155,25 @@ fn optional_paths(ws: &Workspace, root: &Path, args: &Value) -> Result<Vec<Strin
     Ok(Vec::new())
 }
 
+fn status_paths(ws: &Workspace, root: &Path, args: &Value) -> Result<Vec<String>, String> {
+    let path = opt_str(args, "path")?;
+    if let Some(list) = args.get("paths").filter(|v| !v.is_null()) {
+        if path.is_some() {
+            return Err("status accepts either `path` or `paths`, not both".into());
+        }
+        if list
+            .as_array()
+            .is_some_and(|items| items.iter().any(|v| v.as_str() == Some("")))
+        {
+            return Err("`paths` entries must not be empty".into());
+        }
+    }
+    if path == Some("") {
+        return Err("`path` must not be empty".into());
+    }
+    optional_paths(ws, root, args)
+}
+
 /// Workspace-confined repository directory (`cwd`, or workspace root when omitted).
 fn repo_root(ws: &Workspace, args: &Value) -> Result<PathBuf, String> {
     let Some(cwd) = opt_str(args, "cwd")? else {
@@ -456,6 +475,9 @@ fn run_streams(inv: Invocation<'_>) -> Result<(bool, String, String), String> {
             command.args(hooks_off_args());
         }
         command.args(SAFE_GIT_ARGS);
+        if args.first().is_some_and(|arg| arg == "status") {
+            command.arg("--literal-pathspecs");
+        }
         command.args(disabled_filter_args(&disabled_drivers));
     } else if program == "jj" {
         command.args(["--no-pager", "--color=never"]);
@@ -887,9 +909,11 @@ fn jj_dispatch(
     match action {
         "status" => {
             let mut a = strings(&["status"]);
-            if let Some(path) = opt_str(args, "path")? {
-                a.push(jj_path(ws, root, path)?);
-            }
+            a.extend(
+                status_paths(ws, root, args)?
+                    .iter()
+                    .map(|path| jj_file(path)),
+            );
             jj(a)
         }
         "diff" => {
@@ -1121,9 +1145,10 @@ fn dispatch(
                     "--branch",
                     "--untracked-files=all",
                 ]);
-                if let Some(path) = opt_str(args, "path")? {
+                let scopes = status_paths(ws, root, args)?;
+                if !scopes.is_empty() {
                     a.push("--".into());
-                    a.push(one_path(ws, root, path)?);
+                    a.extend(scopes);
                 }
                 git(a, LOCAL_TIMEOUT)?
             }
@@ -1467,7 +1492,7 @@ impl Tool for Git {
                 "cwd": {"type": "string", "description": "Sub-repo directory relative to workspace root"},
                 "vcs": {"type": "string", "enum": ["git", "jj"], "description": "status/diff/log/commit: force git or jj"},
                 "end": {"type": "integer", "minimum": 1, "description": "blame: last line"},
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "add/unstage: workspace paths"},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "status: literal scope list instead of path; add/unstage: workspace paths"},
                 "path": {"type": "string", "description": "status/diff/log: path filter; blame: file"},
                 "staged": {"type": "boolean", "description": "diff: staged changes"},
                 "stat": {"type": "boolean", "description": "diff/log/stash_show: diffstat summary"},
@@ -1532,8 +1557,8 @@ const GIT_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] =
     crate::tools::surface::action_contract::ActionContract {
         action: "status",
         required: &[],
-        optional: &["path", "vcs", "cwd"],
-        note: "",
+        optional: &["path", "paths", "vcs", "cwd"],
+        note: "Use path or paths, not both.",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "diff",

@@ -1041,8 +1041,27 @@ fn a_partial_pass_stays_a_blocker_and_repair_clears_it() {
     assert!(
         requests
             .iter()
+            .any(|request| mentions(request, "exact (failed_unknown_cause)")),
+        "the completion blocker names the check without assuming a code defect"
+    );
+    assert!(
+        requests.iter().any(|request| mentions(
+            request,
+            "Focused scope: all 2 applicable check(s) have a current pass."
+        )),
+        "the verify receipt reports that no applicable check remains"
+    );
+    assert!(
+        requests
+            .iter()
             .all(|request| !mentions(request, "no passing applicable check")),
         "the check that passed is not reported as still unverified"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| !mentions(request, "Use the `grep` tool instead of grep/rg")),
+        "a configured check's command is not the model's: it earns no shell-usage hint"
     );
 }
 

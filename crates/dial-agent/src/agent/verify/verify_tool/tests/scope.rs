@@ -63,7 +63,7 @@ fn passing_subset_reports_other_checks_and_preserves_stale_evidence() {
         json!([{"name":"lint","status":"stale"}])
     );
     assert_eq!(data["scope"]["pending_count"], 1);
-    assert!(subset.text.contains("lint (stale)"), "{}", subset.text);
+    assert!(subset.text.contains("lint (stale:"), "{}", subset.text);
     assert_eq!(
         agent.verifications.len(),
         3,
@@ -131,4 +131,42 @@ fn scope_discloses_omission_in_bounded_pending_list_without_running_anything() {
     assert_eq!(data["scope"]["omitted_pending_checks"], 4);
     assert!(output.text.contains("16 more"), "{}", output.text);
     assert!(agent.verifications.is_empty());
+}
+
+#[test]
+fn batch_receipt_leads_with_settled_status_when_later_repro_stales_a_pass() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.step_checks.mutations = 1;
+    for (name, path) in [("repro: first", "first"), ("repro: second", "second")] {
+        agent
+            .step_checks
+            .evidence
+            .register_repro(FocusedCheck {
+                name: name.into(),
+                command: format!("printf ready > {path}"),
+                timeout_secs: 5,
+            })
+            .unwrap();
+    }
+    let output = agent.verify_tool(&json!({}), &mut NullUi);
+    assert!(!output.is_error, "{}", output.text);
+    let data = output.data.unwrap();
+    assert_eq!(data["results"][0]["status"], "passed");
+    assert_eq!(data["results"][0]["current_status"], "stale");
+    assert_eq!(data["results"][1]["current_status"], "passed");
+    assert_eq!(data["scope"]["pending_count"], 1);
+    let mut lines = output.text.lines();
+    assert_eq!(lines.next(), Some("Verify: Passed 2, Failed 0"));
+    let scope = lines.next().unwrap();
+    assert!(
+        scope.contains("repro: first (stale: recorded before later effects)"),
+        "{scope}"
+    );
+    assert!(
+        !output
+            .text
+            .contains("Passes count toward final verification")
+    );
 }

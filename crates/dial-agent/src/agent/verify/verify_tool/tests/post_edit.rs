@@ -302,7 +302,16 @@ fn an_unresolvable_target_is_reported_without_inventing_a_pass() {
                 verify["text"].as_str().unwrap().contains("does not exist"),
                 "{verify}"
             );
-            assert!(verify["data"].is_null(), "nothing ran: {verify}");
+            assert_eq!(
+                verify["data"]["results"],
+                json!([]),
+                "nothing ran: {verify}"
+            );
+            assert_eq!(
+                verify["data"]["unresolved_targets"][0]["target"],
+                "missing_test.py"
+            );
+            assert!(verify["data"].get("retry_args").is_none(), "{verify}");
         });
     }
 }

@@ -102,7 +102,9 @@ fn template_data_exposes_every_omp_system_prompt_variable() {
 fn computer_use_block_follows_computer_tool() {
     let harness: Harness = serde_json::from_str("{}").unwrap();
     let block = crate::computer::USE_PROMPT.trim();
-    let build = |tools: &[String], template: Option<&prompt_template::Template>| {
+    let build = |tools: &[String],
+                 discoverable: &[(String, String)],
+                 template: Option<&prompt_template::Template>| {
         let inputs = Inputs {
             context_overflow: false,
             cwd: Path::new("/work"),
@@ -114,7 +116,7 @@ fn computer_use_block_follows_computer_tool() {
             skills: String::new(),
             memory: String::new(),
             tools,
-            discoverable: &[],
+            discoverable,
             edit_mode: EditMode::default(),
             template,
             lean: false,
@@ -129,11 +131,18 @@ fn computer_use_block_follows_computer_tool() {
     };
     let with = vec!["read".to_owned(), "computer".to_owned()];
     let without = vec!["read".to_owned()];
-    assert!(build(&with, None).contains(block));
-    assert!(!build(&without, None).contains(block));
+    let fallback = "Before reporting a GUI task blocked";
+    let active = build(&with, &[], None);
+    assert!(active.contains(block) && active.contains(fallback));
+    let deferred = [("computer".to_owned(), String::new())];
+    let available = build(&names(&["tool_search"]), &deferred, None);
+    assert!(available.contains(fallback) && !available.contains(block));
+    let absent = build(&without, &[], None);
+    assert!(!absent.contains(block) && !absent.contains(fallback));
+    assert!(!build(&without, &deferred, None).contains(fallback));
     let template = prompt_template::compile("BASE").unwrap();
-    assert!(build(&with, Some(&template)).contains(block));
-    assert!(!build(&without, Some(&template)).contains(block));
+    assert!(build(&with, &[], Some(&template)).contains(block));
+    assert!(!build(&without, &[], Some(&template)).contains(block));
 }
 
 fn guidance_for(tools: &[String], lean: bool, one_call: bool) -> String {

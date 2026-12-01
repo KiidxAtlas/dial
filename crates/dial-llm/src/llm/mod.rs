@@ -177,6 +177,7 @@ pub struct HttpError {
     /// `x-should-retry: false`: the provider says resending this exact request cannot succeed.
     /// The class is kept, so key/account rotation and model fallback still apply.
     pub retry_refused: bool,
+    invalid_encrypted_content: bool,
 }
 
 impl fmt::Display for HttpError {
@@ -190,6 +191,16 @@ impl fmt::Display for HttpError {
 }
 
 impl std::error::Error for HttpError {}
+
+/// The provider explicitly rejected encrypted Responses input, not an unrelated bad request.
+pub fn rejects_encrypted_responses_input(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<HttpError>()
+        .is_some_and(|error| error.invalid_encrypted_content)
+        || error
+            .downcast_ref::<responses::TerminalFailure>()
+            .is_some_and(|error| error.invalid_encrypted_content())
+}
 
 /// The request could not be sent or no response head arrived.
 #[derive(Debug)]
@@ -1635,6 +1646,7 @@ fn http_error(
         retry_after,
         class,
         retry_refused: hints.should_retry == Some(false),
+        invalid_encrypted_content: status == 400 && code == "invalid_encrypted_content",
     })
 }
 

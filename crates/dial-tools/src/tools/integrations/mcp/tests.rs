@@ -78,6 +78,81 @@ fn call(loaded: &McpLoad, name: &str, args: Value) -> crate::runtime::tool_outpu
 }
 
 #[test]
+fn warm_stdio_catalog_defers_launch_and_revalidates_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("launches");
+    let mut server = fake_config("", 30);
+    server
+        .env
+        .insert(fake::LAUNCH_LOG_ENV.into(), marker.to_str().unwrap().into());
+    let mut config = config_with(vec![("fake", server)]);
+    config.project_root = dir.path().to_path_buf();
+    config.user_dir = dir.path().join("private");
+    let startup = || load_with_mode(&config, CONNECT_TIMEOUT, true);
+    let launches = || std::fs::read_to_string(&marker).unwrap();
+
+    let cold = startup();
+    let name = "mcp__fake__echo";
+    let schema = tool(&cold, name).schema();
+    assert_eq!(launches(), "launch\n");
+    drop(cold);
+
+    let warm = startup();
+    assert_eq!(tool(&warm, name).schema(), schema);
+    assert!(tool(&warm, name).needs_approval(&json!({})));
+    assert!(warm.sessions[0].current().is_none());
+    let (_dir, workspace) = testkit::workspace();
+    let inventory = warm.inventory_tool(&config).call(
+        &ToolContext {
+            workspace: &workspace,
+            config: &config,
+            mutation_authorizer: None,
+            confirm: None,
+        },
+        &json!({"action":"list"}),
+    );
+    assert_eq!(
+        inventory.data.unwrap()["servers"][0]["status"],
+        "not_started"
+    );
+    assert_eq!(launches(), "launch\n");
+    for _ in 0..2 {
+        let result = call(&warm, name, json!({"text":"hello"}));
+        assert!(!result.is_error, "{}", result.text);
+    }
+    assert_eq!(launches(), "launch\nlaunch\n");
+    drop(warm);
+
+    let path = startup_cache::path(
+        "fake",
+        &config.mcp["fake"],
+        &config.project_root,
+        &config.user_dir,
+    )
+    .unwrap();
+    let mut tools = startup_cache::read(&path).unwrap();
+    tools
+        .iter_mut()
+        .find(|tool| tool.name == "echo")
+        .unwrap()
+        .description
+        .push_str(" stale");
+    startup_cache::update(&path, &tools, true);
+    let stale = startup();
+    let refused = call(&stale, name, json!({"text":"hello"}));
+    assert!(
+        refused.is_error && refused.text.contains("definition changed"),
+        "{}",
+        refused.text
+    );
+    assert_eq!(
+        refused.execution.integration.unwrap().dispatch,
+        crate::runtime::integration::DispatchState::NotDispatched
+    );
+    assert_eq!(tool(&stale, name).schema(), schema);
+}
+
+#[test]
 fn temporary_connections_preserve_project_and_oauth_identity() {
     let root = tempfile::tempdir().unwrap();
     let user = tempfile::tempdir().unwrap();
@@ -594,7 +669,7 @@ fn inventory_reports_runtime_status_without_exposing_configuration_secrets() {
         .find(|session| session.name() == "live")
         .unwrap();
     let _turn = session.turn.lock(); // Keep automatic recovery from racing this observation.
-    let _ = session.current().request_with(
+    let _ = session.current().unwrap().request_with(
         "tools/call",
         json!({"name":"die","arguments":{}}),
         Duration::from_secs(5),
@@ -619,7 +694,9 @@ fn rebuilt_registry_discovers_and_calls_installed_mcp_tools() {
     let before = Registry::standard(&Config::default(), Vec::new());
     assert!(before.contains("mcp_servers"));
     assert!(!before.contains("mcp__installed__echo"));
-    let config = config_with(vec![("installed", fake_config("", 30))]);
+    let state = tempfile::tempdir().unwrap();
+    let mut config = config_with(vec![("installed", fake_config("", 30))]);
+    config.user_dir = state.path().to_path_buf();
     let registry = Registry::standard(&config, Vec::new());
     let (_dir, workspace) = testkit::workspace();
     let ctx = ToolContext {
@@ -1099,7 +1176,9 @@ fn gated(dir: &tempfile::TempDir) -> (Config, std::path::PathBuf) {
     server
         .env
         .insert(fake::GATE_ENV.to_owned(), open.display().to_string());
-    (config_with(vec![("gated", server)]), open)
+    let mut config = config_with(vec![("gated", server)]);
+    config.user_dir = dir.path().join("state");
+    (config, open)
 }
 
 fn until_finished(connecting: &Connecting) {

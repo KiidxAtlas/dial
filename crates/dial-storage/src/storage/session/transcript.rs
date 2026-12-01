@@ -132,6 +132,30 @@ impl Session {
             .collect()
     }
 
+    /// Recover the current notebook window without crossing an explicit context reset.
+    /// Compaction prefixes are projections, not original conversation entries.
+    pub fn archive_since_context_reset(&self) -> Vec<Value> {
+        let branch = &self.active.branch;
+        let reset = branch
+            .iter()
+            .rposition(|&i| matches!(self.entries[i].kind, Kind::ContextReset { .. }));
+        let (prefix, tail) = match reset {
+            Some(at) => match &self.entries[branch[at]].kind {
+                Kind::ContextReset { bootstrap, .. } => (bootstrap.as_slice(), &branch[at + 1..]),
+                _ => unreachable!(),
+            },
+            None => (&[][..], branch.as_slice()),
+        };
+        prefix
+            .iter()
+            .cloned()
+            .chain(tail.iter().filter_map(|&i| match &self.entries[i].kind {
+                Kind::Message(message) if role_of(message) != "dial_state" => Some(message.clone()),
+                _ => None,
+            }))
+            .collect()
+    }
+
     /// Conversation replay including the public projection of settled turn file receipts.
     pub fn client_messages(&self) -> Vec<Value> {
         self.active

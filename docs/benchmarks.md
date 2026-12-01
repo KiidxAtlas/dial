@@ -108,6 +108,27 @@ classifier or proof of task quality. Independent outcome checks remain necessary
 and system bytes, settled check reuse and zero default self-review. They establish controller
 behavior, not live-model improvement. No live baseline result is implied by the suite's presence.
 
+### First-turn cache reuse across repositories
+
+`examples/benchmarks/first_turn_cache.py` probes one Anthropic API model on POSIX with Python 3.11+.
+Without `--live` it prints the sequence and never starts Dial. With `--live` and an
+`ANTHROPIC_API_KEY`, it makes up to five paid invocations of the selected binary:
+
+```sh
+python3 examples/benchmarks/first_turn_cache.py --model claude-sonnet-4-6
+python3 examples/benchmarks/first_turn_cache.py --model claude-sonnet-4-6 --dial target/debug/dial --live
+```
+
+It seeds one synthetic Git workspace, repeats it in a fresh session as a same-repo control, then
+starts fresh sessions in three other workspaces. Each workspace has a distinct code word in its
+instructions. Only the correct word, one model request without tool calls, and reported token and
+cache usage qualify as an observation. The report includes the binary fingerprint and per-session
+cache-read, cache-write and uncached input tokens. It does not include credentials or transcripts.
+A zero cross-repo read with a warm same-repo control is useful baseline evidence; if the control
+does not read cached tokens, the probe does not establish whether switching repos caused a miss.
+The seed is not guaranteed cold: the provider may already have cached a shared prefix.
+Use matching models and compare binaries before changing the engine's cache policy.
+
 ### Replay: workspace lookup versus execution
 
 `examples/benchmarks/discovery-routing.toml` replays five small tasks without telling the model
@@ -1078,6 +1099,18 @@ python3 examples/benchmarks/cross_agent.py examples/benchmarks/quality.toml exam
   --agents examples/benchmarks/cross-agent.toml --model claude-sonnet-4-6 --repetitions 3 \
   --jobs 1 --seed 0 --report benchmarks/cross-agent/report.json
 ```
+
+To opt in to **CodeGraff** (`graff`), add
+`--agents examples/benchmarks/cross-agent-codegraff.toml --only dial --only codegraff`
+to the command above. The adapter targets CodeGraff revision
+`409da3fda76e512ac99a5c79724f23680478fcda`. It uses an installed `graff` binary, its installed
+credentials and settings, and an explicit Anthropic model. The first turn starts fresh;
+follow-ups continue the latest save in that trial's workspace. The adapter does not set Graff's
+thinking level or establish credential, permission, or cache parity; report this as an installed
+comparison, not a controlled result. Use trusted disposable fixtures. The parser reads terminal
+JSONL usage, including delegated workers; tool counts remain unknown and incomplete token usage
+is not scored as zero. This adapter has offline fixture coverage, not a live comparison result.
+
 
 Each trial runs in a fresh fixture copy with the same prompt and model. The script copies the fixture,
 runs the agent and then runs the outcome checks against that copy. Seeded `context_messages` have no

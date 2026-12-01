@@ -166,6 +166,52 @@ impl Agent<'_> {
                     )),
                 ));
             }
+            Err(error)
+                if !self.hermetic
+                    && !turn.restored_rejected_responses_state
+                    && self.config.compaction.enabled
+                    && self.config.compaction.strategy
+                        != crate::config::compaction::CompactionStrategy::Off
+                    && !self.config.compaction.experimental_context_management
+                    && llm::rejects_encrypted_responses_input(&error)
+                    && sent
+                        .context_before
+                        .iter()
+                        .any(|message| !message["dial_compaction_model"].is_null()) =>
+            {
+                turn.restored_rejected_responses_state = true;
+                let request = Chat {
+                    messages: sent.context_before.clone(),
+                    tools: sent.offer.clone(),
+                    temperature: turn.harness.temperature,
+                    max_tokens: sent.requested_tokens,
+                    seed: None,
+                };
+                let options = crate::config::compaction::CompactionOptions {
+                    reason: crate::config::compaction::CompactionReason::RejectedResponsesState,
+                    ..Default::default()
+                };
+                self.cancel_background_compaction();
+                let result = self.compact_using(backend, ui, Some(&request), &options);
+                if let Some(problem) = match result {
+                    Ok(outcome) => outcome.journal_warning,
+                    Err(failure) => Some(format!("{failure:#}")),
+                } {
+                    return self.stop_turn(ui, format!("Stopped: the provider rejected encrypted compaction state and Dial could not resume from the archive ({problem}). Earlier completed operations were not replayed."), sent.step + 1)
+                        .map(crate::agent::run::engine::Tick::Finished).map(ControlFlow::Break);
+                }
+                self.request_phase
+                    .recover("restored archive after encrypted Responses state rejection");
+                ui.event(&crate::agent::ui::ui_event::UiEvent::new(
+                    crate::agent::ui::ui_event::EventKind::Recovery,
+                    "Encrypted Responses state was rejected; retrying with archived conversation evidence",
+                ));
+                turn.compaction_succeeded();
+                self.reset_ephemeral_orientation();
+                turn.context_compacted(engine, |id| self.holds_full_result(id));
+                turn.budget.give_back();
+                return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
+            }
             // Only a fallback that actually took over retries here. Without one, the error
             // continues to the shared failure arm below, so every provider failure is recorded
             // and carries the same recovery guidance whichever class it had.

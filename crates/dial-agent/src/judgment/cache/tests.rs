@@ -80,3 +80,39 @@ fn a_future_schema_version_is_refused_rather_than_misread() {
         .to_string();
     assert!(error.contains("schema 99"), "{error}");
 }
+
+#[test]
+fn foreground_lookup_reads_fresh_rows_without_creating_or_touching_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("judgment.db");
+    assert_eq!(Cache::peek(&path, 100, "a", 1000).unwrap(), None);
+    assert!(!path.exists());
+
+    let cache = open(dir.path(), 100, 2);
+    cache.put("a", "high", 1000).unwrap();
+    cache.put("b", "low", 1001).unwrap();
+    assert_eq!(
+        Cache::peek(&path, 100, "a", 1100).unwrap().as_deref(),
+        Some("high")
+    );
+    assert_eq!(Cache::peek(&path, 100, "a", 1101).unwrap(), None);
+    cache.put("c", "medium", 1102).unwrap();
+    assert_eq!(Cache::peek(&path, 200, "a", 1102).unwrap(), None);
+}
+
+#[test]
+fn foreground_lookup_declines_an_exclusively_locked_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("judgment.db");
+    drop(open(dir.path(), 100, 10));
+    let conn = Connection::open(&path).unwrap();
+    conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+    conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let error = Cache::peek(&path, 100, "a", 1000).unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code),
+        Some(rusqlite::ErrorCode::DatabaseBusy)
+    );
+}

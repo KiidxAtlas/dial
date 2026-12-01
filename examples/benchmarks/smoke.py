@@ -7,15 +7,26 @@ provider, a disposable project/home, real tools, and verified benchmark reports.
 No network model, credentials, training, or generated success reports are used.
 """
 import argparse
+import hashlib
 import http.server
 import json
+import os
 import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import tomllib
+
+
+ENGINE_CASE_TOOLS = {
+    "raw-read-budget": ("read", "read", "read"),
+    "glob-mtime-pages": ("bash", "glob", "glob", "glob"),
+    "dep-source-project-root": ("dep_source", "dep_source"),
+    "grep-context": ("grep", "grep"),
+}
 
 
 class ScriptedProvider(http.server.ThreadingHTTPServer):
@@ -48,7 +59,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with self.server.lock:
                 self.server.requests.append(request)
                 index = len(self.server.requests)
-            message, finish = self.reply(request, index)
+            try:
+                message, finish = self.reply(request, index)
+            except ValueError as error:
+                if not getattr(self.server, "engine_tools", False):
+                    raise
+                with self.server.lock:
+                    self.server.errors.append(str(error))
+                # An oracle mismatch is a failed case, not a retryable transport error.
+                message, finish = self.text("Scripted tool oracle failed."), "stop"
             self.send_response(200)
             if request.get("stream"):
                 self.send_header("Content-Type", "text/event-stream")
@@ -126,6 +145,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return call("tool_search", {"names": [tool]})
                 return call("tool_load", {"names": [tool]})
             return None
+        if case in ENGINE_CASE_TOOLS:
+            sequence = ENGINE_CASE_TOOLS[case]
+            discovery = {"tool_search", "tool_load"}
+            actual = [(name, output) for name, output in outputs if name not in discovery]
+            if tuple(name for name, _ in actual) != sequence[:len(actual)]:
+                raise ValueError(f"{case}: unexpected tool sequence {names!r}")
+            offered = {item["function"]["name"] for item in request.get("tools", [])}
+            missing = sorted(set(sequence[len(actual):]) - offered)
+            if missing:
+                if discovery.intersection(names):
+                    raise ValueError(f"{case}: tools unavailable after loading: {missing}")
+                loader = "tool_search" if "tool_search" in offered else "tool_load"
+                return call(loader, {"names": missing})
+            return self.engine_tool_reply(case, [output for _, output in actual], call)
         if case in ("selector-recovery", "reuse-evidence"):
             reads = names.count("read")
             if case == "selector-recovery" and reads == 0:
@@ -217,6 +250,94 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return write("reasoning-result.txt", str(17 * 19))
         raise ValueError("unknown scenario: " + case)
 
+    def engine_tool_reply(self, case, outputs, call):
+        if case == "raw-read-budget":
+            if not outputs:
+                return call("read", {"path": "raw.txt:raw:1-3", "budget": 1024})
+            first, separator, footer = outputs[0].partition("\n")
+            continuation = re.search(r"continue with `(raw\.txt:raw:2-3)`", footer)
+            if first != "first" or not separator or not continuation or len(outputs[0].encode()) > 1024:
+                raise ValueError(f"raw read did not return a bounded first row and raw continuation: {outputs[0]!r}")
+            if len(outputs) == 1:
+                return call("read", {"path": continuation[1], "budget": 1024})
+            retry = re.search(r"retry `([^`]+)` with budget=(\d+)", outputs[1])
+            if (not retry or retry[1] != continuation[1] or not 1024 < int(retry[2]) <= 49152
+                    or "continue with" in outputs[1] or len(outputs[1].encode()) > 1024):
+                raise ValueError(f"raw read did not give a progressing retry for the oversized row: {outputs[1]!r}")
+            if len(outputs) == 2:
+                return call("read", {"path": retry[1], "budget": int(retry[2])})
+            observed = (first + separator + outputs[2]).encode("utf-8")
+            if observed != self.server.engine_raw:
+                raise ValueError(f"raw retry did not recover exact UTF-8 rows (received {len(observed)} bytes)")
+            return self.text(hashlib.sha256(observed).hexdigest()), "stop"
+
+        if case == "glob-mtime-pages":
+            if not outputs:
+                return call("bash", {"command": "python3 setup.py"})
+            if "[exit code: 0]" not in outputs[0].splitlines():
+                raise ValueError(f"glob fixture setup failed: {outputs[0]!r}")
+            expected = ["mtime/" + name + ".probe" for name in ("b", "d", "c", "e", "a")]
+            args = {"path": "mtime", "pattern": "*.probe", "sort": "mtime", "limit": 2}
+            rows = []
+            for output in outputs[1:]:
+                lines = output.splitlines()
+                coverage = [line for line in lines if line.startswith("[coverage: ")]
+                page = [line for line in lines if line.startswith("[page: ")]
+                path_rows = [line for line in lines if line not in coverage and line not in page]
+                body = [match[1] if (match := re.fullmatch(r"@f[0-9]+\((.*)\)", line)) else line
+                        for line in path_rows]
+                if body != expected[len(rows):len(rows) + 2]:
+                    raise ValueError(f"glob returned missing, duplicate, or unsorted paths: {output!r}")
+                rows.extend(body)
+                has_more = len(rows) < len(expected)
+                if (len(coverage) != 1 or not coverage[0].startswith(f"[coverage: results={len(body)};")
+                        or len(page) != int(has_more) or lines != path_rows + coverage + page):
+                    raise ValueError(f"glob did not return exactly one coverage footer and a cursor only when needed: {output!r}")
+                if has_more:
+                    metadata = json.loads(page[0][len("[page: "):-1])
+                    cursor = metadata.get("next_cursor")
+                    if cursor != str(len(rows)) or metadata.get("order") != "mtime descending" or "unused_skip" in metadata:
+                        raise ValueError(f"invalid mtime cursor metadata: {metadata!r}")
+                    args["cursor"] = cursor
+            if len(rows) < len(expected):
+                return call("glob", args)
+            return self.text("\n".join(rows)), "stop"
+
+        if case == "grep-context":
+            args = {"path": "grep-probe.txt", "pattern": "needle", "literal": True, "context": 1}
+            if not outputs:
+                return call("grep", args)
+            expected = "grep-probe.txt-1-before\ngrep-probe.txt:2:needle\ngrep-probe.txt-3-after"
+            body, separator, coverage = outputs[0].rstrip("\n").partition("\n[coverage: ")
+            handle = re.match(r"\[(@f[0-9]+)#[0-9A-Fa-f]+\]\n\1\(grep-probe\.txt\)(?=[-:])", body)
+            if handle:
+                body = "grep-probe.txt" + re.sub(rf"(?m)^{handle[1]}(?=[-:])", "grep-probe.txt", body[handle.end():])
+            if body != expected or not separator or not coverage.startswith("results=1;") or "[page:" in coverage:
+                raise ValueError(f"grep did not return the exact context window: {outputs[0]!r}")
+            if len(outputs) == 1:
+                return call("grep", dict(args, pattern="absent-marker"))
+            lines = outputs[1].splitlines()
+            if (not any(line.startswith("[coverage: results=0;") for line in lines)
+                    or any("grep-probe.txt" in line or line.startswith("[page:") for line in lines)):
+                raise ValueError(f"grep did not return an empty result for an absent literal: {outputs[1]!r}")
+            return self.text(body + "\nNo absent-marker match."), "stop"
+
+        args = {"name": "smoke-pinned@1.4.2", "path": "src/lib.rs:1-1"}
+        if not outputs:
+            return call("dep_source", dict(args, project_root="apps/nested"))
+        resolved = outputs[0].splitlines()
+        header = "cargo smoke-pinned 1.4.2 (resolved from Cargo.lock, registry+https://github.com/rust-lang/crates.io-index)"
+        source = '1:pub const FIXTURE: &str = "nested-selected";'
+        root = self.server.engine_cargo_home / "registry/src/fixture-index/smoke-pinned-1.4.2"
+        if resolved[:3] != [header, f"root: {root}", source] or "root-decoy" in outputs[0]:
+            raise ValueError(f"dep_source did not return the nested lock's exact cached source: {outputs[0]!r}")
+        if len(outputs) == 1:
+            return call("dep_source", dict(args, project_root="."))
+        refusal = re.search(r"smoke-pinned@1\.4\.2 is not locked; locked versions: 9\.8\.7$", outputs[1], re.MULTILINE)
+        if not refusal or re.search(r"(?m)^(cargo smoke-pinned |root: |1:)", outputs[1]):
+            raise ValueError(f"dep_source did not refuse the wrong lock: {outputs[1]!r}")
+        return self.text("\n".join([resolved[0], resolved[2], refusal[0]])), "stop"
+
     @staticmethod
     def goal(transcript, required=True):
         # Scan each line once instead of retrying a wildcard suffix at every
@@ -270,21 +391,23 @@ def main():
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--profiles", type=pathlib.Path, help="operator profile-comparison file; copied unchanged, configurations must exist")
     variants.add_argument("--machine-repetitions", type=int, choices=range(1, 11), help="exercise repeated baseline/compact-tool configurations against the local scripted provider")
-    parser.add_argument("--suite", choices=("capabilities", "recovery", "compaction"), default="capabilities", help="select executable harness cases; scripted runs are not model-quality evidence")
+    parser.add_argument("--suite", choices=("capabilities", "recovery", "compaction", "engine-tools"), default="capabilities", help="select executable harness cases; scripted runs are not model-quality evidence")
     args = parser.parse_args()
     binary = args.dial.resolve(strict=True)
     fixtures = pathlib.Path(__file__).resolve().parent
-    tomllib.loads((fixtures / (args.suite + ".toml")).read_text())
+    suite_source = (fixtures / (args.suite + ".toml")).read_text(encoding="utf-8")
+    suite_data = tomllib.loads(suite_source)
+    engine_tools = args.suite == "engine-tools"
     server = ScriptedProvider()
+    server.engine_tools = engine_tools
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
         with tempfile.TemporaryDirectory(prefix="dial-benchmark-smoke-") as temporary:
             root = pathlib.Path(temporary)
             project = root / "project"
-            shutil.copytree(fixtures / ("project" if args.suite == "capabilities" else "efficiency-fixture"), project)
-            suite_source = (fixtures / (args.suite + ".toml")).read_text()
-            suite_data = tomllib.loads(suite_source)
+            fixture = {"capabilities": "project", "engine-tools": "engine-tools-fixture"}.get(args.suite, "efficiency-fixture")
+            shutil.copytree(fixtures / fixture, project)
             expected_cases = len(suite_data["cases"])
             if args.suite == "capabilities":
                 goal_case = next(case for case in suite_data["cases"] if case["id"] == "goal-compaction")
@@ -295,7 +418,7 @@ def main():
                 # CLI --dir points at the copied fixture; keep the original checks/prompts.
                 suite_source = re.sub(r"(?m)^project = .*?\n", "", suite_source)
             manifest = root / (args.suite + "-smoke.toml")
-            manifest.write_text(suite_source)
+            manifest.write_text(suite_source, encoding="utf-8")
             home = root / "home"
             home.mkdir(mode=0o700)
             config = (
@@ -315,13 +438,16 @@ def main():
             command = [str(binary), "--dir", str(project), "benchmark", str(manifest), "--report", str(report_path)]
             if args.profiles:
                 command += ["--profiles", str(args.profiles.resolve(strict=True))]
-            elif args.machine_repetitions or args.suite == "recovery":
+            elif args.machine_repetitions or args.suite in ("recovery", "engine-tools"):
                 profiles = root / "machine.toml"
-                lane = '\n[configurations.integration]\nmode="managed_shell"\n' if args.suite == "recovery" else '\n'
+                lane = '\n[configurations.integration]\nmode="managed_shell"\n' if args.suite in ("recovery", "engine-tools") else '\n'
+                repetitions = args.machine_repetitions or (2 if engine_tools else 1)
                 machine = (
-                    '[machine]\nrepetitions=' + str(args.machine_repetitions or 1) + '\nminimum_correctness=1.0\n'
+                    '[machine]\nrepetitions=' + str(repetitions) + '\nminimum_correctness=1.0\n'
                     '[[configurations]]\nname="baseline"\nprovider="openai"\nmodel="scripted"\ncontext_window=32768\n' + lane
                 )
+                if engine_tools:
+                    machine = machine.replace("minimum_correctness=1.0\n", "minimum_correctness=1.0\ncase_timeout_secs=12\n")
                 if args.machine_repetitions:
                     machine += (
                         '[[configurations]]\nname="compact-tools"\nprovider="openai"\nmodel="scripted"\ncontext_window=32768\n' + lane +
@@ -329,10 +455,22 @@ def main():
                     )
                 profiles.write_text(machine)
                 command += ["--profiles", str(profiles)]
-            import os
             environment = dict(os.environ, DIAL_HOME=str(home))
             for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"):
                 environment.pop(name, None)
+            if engine_tools:
+                system_home = root / "system-home"
+                system_home.mkdir(mode=0o700)
+                cargo_home = system_home / ".cargo"
+                scratch = root / "tmp"
+                scratch.mkdir(mode=0o700)
+                environment.update(HOME=str(system_home), USERPROFILE=str(system_home), CARGO_HOME=str(cargo_home),
+                                   XDG_CACHE_HOME=str(system_home / ".cache"), XDG_CONFIG_HOME=str(system_home / ".config"),
+                                   XDG_DATA_HOME=str(system_home / ".local/share"), TMPDIR=str(scratch), NO_PROXY="127.0.0.1")
+                subprocess.run([sys.executable, str(project / "setup.py"), str(project), str(cargo_home)],
+                               env=environment, check=True, timeout=20)
+                server.engine_raw = (project / "raw.txt").read_bytes()
+                server.engine_cargo_home = cargo_home.resolve(strict=True)
             result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=300)
             # Preserve the actual runner report before checking success so failures
             # remain inspectable after the disposable project has been removed.
@@ -340,7 +478,8 @@ def main():
             if args.report and observed is not None:
                 args.report.resolve().write_text(json.dumps(observed, indent=2) + "\n")
             if result.returncode:
-                raise RuntimeError("benchmark process failed:\n" + result.stdout + result.stderr)
+                raise RuntimeError("benchmark process failed:\n" + result.stdout + result.stderr
+                                   + "\nScripted provider errors: " + repr(server.errors[:8]))
             if observed is None:
                 raise RuntimeError("benchmark process did not produce a report")
             report = observed.get("machine_benchmark", observed.get("profile_comparison", observed.get("report", observed)))

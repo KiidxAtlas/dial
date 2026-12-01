@@ -14,6 +14,12 @@ the current focused selection, requirement IDs, working-state deliverable IDs, a
 It includes recorded evidence statuses at the current effect revision; it does **not** revalidate
 external input freshness, record a pass, or establish that the declared checks cover the task.
 
+The change-to-check view lists checkpoint-tracked paths (including skipped before-images),
+Rust/Python verification boundaries where known, selection reasons, and related-test gaps.
+A stale check's previous verdict and observation revision are separate fields, not a current
+pass. This is not a working-tree diff or a symbol dependency graph. Fresh worker handoffs can
+include a short parent-scope summary; it does not certify the worker checkout or its results.
+
 For shell checks, exit 0 from a trailing filter does not prove that an earlier pipeline stage
 passed. Run the check directly, or put `set -o pipefail` as the unconditional first statement
 with every checked pipeline inside the final `&&`-chain (no `||`, `!`, `&`, or later `set`).

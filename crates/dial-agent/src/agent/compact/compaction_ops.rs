@@ -248,6 +248,42 @@ impl<'a> Agent<'a> {
         let supplemental_context = gate.map_err(|reason| {
             anyhow::anyhow!("compaction refused by before_compact hook: {reason}")
         })?;
+        if options.reason == crate::config::compaction::CompactionReason::RejectedResponsesState {
+            use crate::agent::compact::compaction::{
+                CompactionOutcome, CompactionOutcomeKind, PreparedCompaction,
+            };
+            use crate::config::compaction::CompactionMethod;
+            let mut snapshot = self.compaction_snapshot(template)?;
+            ensure!(
+                snapshot.archive_migration,
+                "no Responses compaction state to replace"
+            );
+            let archive = self.session.archive_since_context_reset();
+            ensure!(
+                !archive.is_empty(),
+                "no archived messages available to recover"
+            );
+            snapshot.source.messages = archive;
+            let prepared = PreparedCompaction {
+                summary: "Restored conversation from the session archive after encrypted Responses state was rejected.".into(),
+                prefix: Vec::new(), first_kept: 0, method: CompactionMethod::Shake,
+                outcome: CompactionOutcome {
+                    kind: CompactionOutcomeKind::Compaction, method: Some(CompactionMethod::Shake),
+                    tokens_before: 0, tokens_after: 0, retained_messages: snapshot.source.messages.len(),
+                    summarized_messages: 0, continue_allowed: false, native_usage: None,
+                    handoff_path: None, handoff_error: None, reset_entry_id: None,
+                    reset_digest: None, journal_warning: None,
+                },
+            };
+            return self.commit_compaction(
+                ui,
+                &snapshot,
+                prepared,
+                options,
+                template,
+                Some(backend),
+            );
+        }
         if self.config.compaction.experimental_context_management
             && options.method.is_none()
             && options.strategy.is_none()
@@ -542,7 +578,8 @@ impl<'a> Agent<'a> {
         let previous = self.projected_request(&current, template)?;
         let previous_tokens = self.projected_tokens(&previous);
         ensure!(
-            remaining < previous_tokens,
+            options.reason == crate::config::compaction::CompactionReason::RejectedResponsesState
+                || remaining < previous_tokens,
             "compaction would not reduce the actual next projected request (about {remaining} tokens after, {previous_tokens} before); no compaction was committed"
         );
         {

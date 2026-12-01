@@ -158,7 +158,7 @@ fn active_profile_name(config: &Config) -> Option<String> {
 }
 
 /// Settings writes for the main model's thinking `level`: `default` drops an explicit level (and
-/// `auto`), `auto` judges each turn, anything else is checked against the model's reasoning levels.
+/// `auto`), `auto` uses a cached choice or the model default, and fixed levels require model support.
 pub(crate) fn main_thinking_changes(config: &Config, level: &str) -> Result<Vec<Change>> {
     if level != "default" {
         return Ok(reasoning_changes(config, level)?.0);
@@ -237,7 +237,7 @@ pub(super) fn thinking_label(profile: &crate::llm::profiles::ModelProfile) -> St
 
 pub(super) fn reasoning_changes(config: &Config, args: &str) -> Result<(Vec<Change>, String)> {
     if args == "auto" {
-        // `auto` stores a flag instead of a profile: each user turn's effort is judged from its prompt.
+        // `auto` stores a flag instead of setting a fixed profile level.
         return Ok((
             vec![Change::Set {
                 path: "thinking_auto".into(),

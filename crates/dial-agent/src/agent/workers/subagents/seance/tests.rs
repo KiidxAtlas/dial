@@ -144,6 +144,12 @@ fn attach_reads_the_source_and_nested_workers_without_writing_the_journal() {
     )
     .unwrap();
 
+    let hint = "unrelated parent checkpoint evidence";
+    crate::agent::workers::subagents::Handoff::default()
+        .with_change_check_hint(Some(hint.into()))
+        .apply(&mut request.jobs);
+    assert!(!request.jobs[0].brief().contains(hint));
+
     let record = &request.jobs[0].seance.as_ref().unwrap().record;
     assert!(record.contains("find the flaw"), "{record}");
     assert!(record.contains("NESTED-EVIDENCE"), "{record}");

@@ -1103,6 +1103,21 @@ impl ActorRuntime<'_> {
         }
         let mut result = match method {
             "get_modes" => Ok(workflows::modes(&self.agent)),
+            "lsp" => (|| {
+                crate::cli::lsp::validate(params)
+                    .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+                let tool = self
+                    .agent
+                    .lsp_control()
+                    .context("LSP is not enabled for this session")?;
+                let text = crate::cli::lsp::query_with(
+                    tool,
+                    self.agent.workspace(),
+                    &self.config,
+                    params,
+                )?;
+                Ok(json!({"text": text}))
+            })(),
             "recovery_snapshot" => {
                 if self
                     .agent
@@ -1415,7 +1430,7 @@ impl ActorRuntime<'_> {
             "_cancel" if self.acp => Ok(json!({})),
             "task_status" => self
                 .agent
-                .subagent_status(params["id"].as_str(), &mut self.ui),
+                .subagent_status(super::task_status_id(params)?, &mut self.ui),
             _ => Err(super::unknown_method()),
         }?;
         // ACP renders model and thought-level config options from these results without querying

@@ -94,10 +94,11 @@ impl Inventory {
                 let status = if !server.enabled {
                     "disabled"
                 } else if let Some(session) = &server.session {
-                    if session.current().is_closed() {
-                        "disconnected"
-                    } else {
-                        "connected"
+                    match session.current() {
+                        Some(client) if client.is_closed() => "disconnected",
+                        Some(_) => "connected",
+                        None if session.health().transitions == 0 => "not_started",
+                        None => "disconnected",
                     }
                 } else {
                     "failed"
@@ -121,7 +122,7 @@ impl Inventory {
         json!({"servers": servers,
             "client_capabilities": super::client::client_capabilities(),
             "unsupported_client_requests": ["sampling/createMessage", "elicitation/create"],
-            "note": "Only connected servers have completed initialization and discovery. Listed tool names are registered capabilities, not permission grants; model/profile eligibility and approvals still apply. Use tool_search or tool_load for next-round schemas. Failed/disabled servers have no callable tools. Use /mcp for operator diagnostics and configuration; disconnected sessions reconnect on demand. Client callbacks support ping and roots/list only; servers requiring sampling or elicitation are not compatible with those workflows."})
+            "note": "A not_started server offers cached tools; first use connects and validates the live catalog before dispatch. Listed tool names are not permission grants; model/profile eligibility and approvals still apply. Use tool_search or tool_load for next-round schemas. Failed/disabled servers have no callable tools. Use /mcp for operator diagnostics and configuration; disconnected sessions reconnect on demand. Client callbacks support ping and roots/list only; servers requiring sampling or elicitation are not compatible with those workflows."})
     }
 }
 

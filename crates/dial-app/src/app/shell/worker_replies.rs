@@ -3,6 +3,7 @@
 //! The engine answers these with the structured values protocol clients consume. The terminal
 //! shows the same facts as text, through one projection for the idle and the busy route.
 
+use crate::ui::subagent_model::WorkerCollaboration;
 use crate::ui::text::{duration_label, one_line};
 use serde_json::Value;
 
@@ -71,11 +72,14 @@ fn headline(job: &Value) -> String {
     };
     let mut parts = vec![field("id").unwrap_or_else(|| "worker".to_owned())];
     parts.extend(field("name"));
-    parts.push(
+    let queued = job["collaboration"]["queued"] == true;
+    parts.push(if queued {
+        "queued".to_owned()
+    } else {
         field("status")
             .or_else(|| field("state"))
-            .unwrap_or_else(|| "status unknown".to_owned()),
-    );
+            .unwrap_or_else(|| "status unknown".to_owned())
+    });
     if job["status"] == "running" {
         parts.extend(field("phase"));
     }
@@ -111,6 +115,19 @@ fn status(job: &Value) -> String {
     }
     if !facts.is_empty() {
         lines.push(facts.join(" · "));
+    }
+
+    let collaboration = WorkerCollaboration::from_data(&job["collaboration"]);
+    for (label, refs) in [
+        ("Waiting for drafts", collaboration.waiting),
+        ("Stale inputs", collaboration.stale),
+        ("Unconsumed inputs", collaboration.unconsumed),
+        ("Blocked inputs", collaboration.blocked),
+        ("Draft outputs", collaboration.outputs),
+    ] {
+        if !refs.is_empty() {
+            lines.push(format!("{label}: {}", refs.join(", ")));
+        }
     }
 
     if let Some(state) = job["acceptance"]["state"].as_str() {

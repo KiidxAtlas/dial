@@ -1,5 +1,54 @@
 use super::*;
 
+#[test]
+fn lexical_behavior_shows_distinct_files_before_more_spans() {
+    let (dir, ws) = crate::tools::testkit::workspace();
+    fs::write(
+        dir.path().join("a_journal.rs"),
+        "// restore journal\n\n".repeat(60),
+    )
+    .unwrap();
+    fs::write(dir.path().join("z_recovery.rs"), "// restore journal\n").unwrap();
+    let paths = |mode, limit| {
+        let found = find_result(
+            &ws,
+            &json!({"mode":mode, "query":"restore journal", "limit":limit, "related":false}),
+        )
+        .unwrap();
+        found.data["find"]["shown"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["path"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paths("exact", 2), ["a_journal.rs", "a_journal.rs"]);
+    assert_eq!(paths("behavior", 1), ["a_journal.rs"]);
+    assert_eq!(
+        paths("behavior", 3),
+        ["a_journal.rs", "z_recovery.rs", "a_journal.rs"]
+    );
+}
+
+#[test]
+fn lexical_behavior_prefers_terms_distinctive_across_the_scope() {
+    let (dir, ws) = crate::tools::testkit::workspace();
+    for i in 0..24 {
+        fs::write(
+            dir.path().join(format!("generic_{i:02}.rs")),
+            "// worker model queue\n",
+        )
+        .unwrap();
+    }
+    fs::write(dir.path().join("recovery.rs"), "// journal\n").unwrap();
+    let found = find_result(
+        &ws,
+        &json!({"query":"worker model queue journal", "limit":1, "related":false}),
+    )
+    .unwrap();
+    assert_eq!(found.data["find"]["shown"][0]["path"], "recovery.rs");
+}
+
 #[derive(Default)]
 struct RetrievalWork {
     declarations: Vec<PathBuf>,

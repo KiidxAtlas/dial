@@ -47,7 +47,7 @@ impl Attempts {
         Self { servers, groups }
     }
 
-    pub(super) fn run(&self, config: &Config, timeout: Duration, cancel: &AtomicBool) {
+    pub(super) fn run(&self, config: &Config, timeout: Duration, cancel: &AtomicBool, lazy: bool) {
         thread::scope(|scope| {
             let mut threads = Vec::new();
             for (name, attempt) in &self.servers {
@@ -68,6 +68,7 @@ impl Attempts {
                                     Some(spec),
                                     timeout,
                                     &|| cancel.load(Ordering::SeqCst),
+                                    lazy,
                                 ),
                                 Err(error) => Err(error.context("building MCP sandbox policy")),
                             }
@@ -80,6 +81,7 @@ impl Attempts {
                                 None,
                                 timeout,
                                 &|| cancel.load(Ordering::SeqCst),
+                                lazy,
                             )
                         };
                         let _ = attempt.result.set(result);

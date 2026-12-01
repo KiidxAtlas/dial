@@ -55,6 +55,30 @@ fn running_status_shows_identity_progress_and_acceptance_without_the_raw_record(
 }
 
 #[test]
+fn worker_status_shows_collaboration_refs_but_not_draft_payloads() {
+    let queued = text(&json!({
+        "id":"task-2", "status":"running", "phase":"waiting for task-1/repro",
+        "collaboration":{"queued":true,"waiting":["task-1/repro"]},
+    }));
+    assert!(queued.starts_with("task-2 · queued · waiting for task-1/repro"));
+    assert!(queued.contains("Waiting for drafts: task-1/repro"));
+    let finished = text(&json!({
+        "id":"task-2", "status":"done", "result":"Reviewed the repro",
+        "collaboration":{
+            "stale":["task-1/repro"], "blocked":["task-1/windows"],
+            "unconsumed":["task-1/linux"], "outputs":["task-2/review@1"],
+            "data":"raw draft body",
+        },
+    }));
+    assert!(finished.contains("Stale inputs: task-1/repro"));
+    assert!(finished.contains("Blocked inputs: task-1/windows"));
+    assert!(finished.contains("Unconsumed inputs: task-1/linux"));
+    assert!(finished.contains("Draft outputs: task-2/review@1"));
+    assert!(finished.contains("Result: Reviewed the repro"));
+    assert!(!finished.contains("raw draft body"));
+}
+
+#[test]
 fn finished_status_keeps_a_bounded_result_and_its_artifact() {
     let text = text(&json!({
         "id":"task-2","status":"done","phase":"done","elapsed_ms":61_000,

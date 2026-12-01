@@ -201,6 +201,119 @@ fn before_any_change_it_lists_checks_and_runs_only_a_named_baseline() {
     assert_eq!(agent.step_checks.evidence.latest_status(LINT), None);
 }
 
+#[test]
+fn mixed_target_refusal_preserves_requested_identities_and_retries_only_those_checks() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = config();
+    config.experimental.check_predictions = true;
+    let mut agent = hermetic_agent(&config, root.path());
+    let baseline = agent.verify_tool(&repro_args("bug", REPRO), &mut NullUi);
+    assert!(!baseline.is_error, "{}", baseline.text);
+    std::fs::write(root.path().join("probe.py"), "print('ok')\n").unwrap();
+    let revision = agent.step_checks.revision();
+    let evidence = agent.step_checks.evidence.snapshot(revision);
+    let failures = agent.step_checks.failed_checks.clone();
+    let observed = agent.verifications.len();
+
+    let refused = agent.verify_tool(
+        &json!({"targets":["missing.py::test_widget", "bug", "unit", "./probe.py", "cargo test widget"], "expect":"pass"}),
+        &mut NullUi,
+    );
+    assert!(refused.is_error, "{}", refused.text);
+    assert!(refused.text.contains("missing.py::test_widget"));
+    assert_eq!(agent.step_checks.revision(), revision);
+    assert_eq!(agent.step_checks.evidence.snapshot(revision), evidence);
+    assert_eq!(agent.step_checks.failed_checks, failures);
+    assert_eq!(agent.verifications.len(), observed);
+    let data = refused.data.expect("structured selection refusal");
+    assert_eq!(data["results"], json!([]));
+    assert!(data.get("prediction").is_none());
+    assert_eq!(
+        data["recognized_targets"],
+        json!([
+            {"target":"bug","check":"repro: bug"},
+            {"target":"unit","check":"unit"},
+            {"target":"./probe.py","check":"verify: ./probe.py (exit status only)"}
+        ])
+    );
+    let unresolved = data["unresolved_targets"].as_array().unwrap();
+    assert_eq!(unresolved.len(), 2);
+    assert_eq!(unresolved[0]["target"], "missing.py::test_widget");
+    assert_eq!(unresolved[1]["target"], "cargo test widget");
+    assert!(
+        unresolved[1]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("looks like a shell command")
+    );
+    let retry = &data["retry_args"];
+    assert_eq!(
+        retry,
+        &json!({"targets":["bug","unit","./probe.py"],"expect":"pass"})
+    );
+    assert!(
+        refused.text.contains(&retry.to_string()),
+        "{}",
+        refused.text
+    );
+
+    std::fs::write(root.path().join("fixed"), "").unwrap();
+    let rerun = agent.verify_tool(retry, &mut NullUi);
+    assert!(!rerun.is_error, "{}", rerun.text);
+    let data = rerun.data.unwrap();
+    let results = data["results"].as_array().unwrap();
+    assert_eq!(
+        results
+            .iter()
+            .map(|result| result["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "repro: bug",
+            "unit",
+            "verify: ./probe.py (exit status only)"
+        ]
+    );
+    assert!(
+        results
+            .iter()
+            .all(|result| result["ran"] == true && result["status"] == "passed")
+    );
+    assert!(agent.step_checks.failed_checks.is_empty());
+}
+
+#[test]
+fn refusal_offers_no_retry_that_broadens_selection_or_registers_a_repro() {
+    let root = tempfile::tempdir().unwrap();
+    let config = config();
+    let mut agent = hermetic_agent(&config, root.path());
+    for (args, recognized, retry) in [
+        (json!({"targets":["missing"]}), json!([]), None),
+        (
+            json!({"targets":["failed","missing"]}),
+            json!([{"target":"failed","check":null}]),
+            None,
+        ),
+        (
+            json!({"targets":["lint","missing","failed"]}),
+            json!([{"target":"lint","check":"lint"}, {"target":"failed","check":null}]),
+            Some(json!({"targets":["lint","failed"]})),
+        ),
+        (
+            json!({"targets":["bug","missing","unit"],"repro":{"name":"bug","command":REPRO}}),
+            json!([{"target":"bug","check":"repro: bug"}, {"target":"unit","check":"unit"}]),
+            None,
+        ),
+    ] {
+        let refused = agent.verify_tool(&args, &mut NullUi);
+        assert!(refused.is_error, "{}", refused.text);
+        let data = refused.data.expect("structured selection refusal");
+        assert_eq!(data["recognized_targets"], recognized);
+        assert_eq!(data.get("retry_args"), retry.as_ref());
+        assert!(agent.verifications.is_empty());
+        assert!(agent.step_checks.evidence.repros().is_empty());
+    }
+}
+
 /// `targets: []` is the omitted selection, not an error: before any change both run nothing,
 /// report the same selection and record no pass or prediction.
 #[test]

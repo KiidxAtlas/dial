@@ -155,7 +155,7 @@ pub(crate) fn ready_frame(
         "model":model,
         "tools":tools,
         "image_input":image_input,
-        "features":{"type_context":true,"client_context":true,"identity_context":true,"prepare_local_model":true},
+        "features":{"type_context":true,"client_context":true,"identity_context":true,"prepare_local_model":true,"worker_draft_collaboration":!acp},
         "methods":methods,
         "capabilities":capabilities,
         "limits":{
@@ -320,6 +320,41 @@ fn check_keys(params: &Value, allowed: &[&str], method: &str) -> Result<()> {
         )),
         None => Ok(()),
     }
+}
+
+fn task_status_id(params: &Value) -> Result<Option<&str>> {
+    match params.get("id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => Ok(Some(id)),
+        Some(_) => Err(coded(
+            ErrorCode::InvalidParams,
+            "task_status id must be a string",
+        )),
+    }
+}
+
+fn live_task_status(
+    out: &Sender,
+    cache: &Mutex<QueryProjection>,
+    id: &Value,
+    params: &Value,
+) -> Result<()> {
+    let worker = task_status_id(params)?;
+    let (tasks, reply) = {
+        let projection = cache.lock().unwrap_or_else(|p| p.into_inner());
+        let output = out.mapping()?;
+        anyhow::ensure!(
+            projection.state["session_id"].as_str() == output.envelope.session_id.as_deref(),
+            coded(ErrorCode::Busy, "session is changing")
+        );
+        let tasks = projection
+            .tasks
+            .clone()
+            .ok_or_else(|| coded(ErrorCode::Busy, "worker status unavailable"))?;
+        (tasks, out.reserve_reply(&output)?)
+    };
+    reply.complete(id, tasks.status(worker).map_err(anyhow::Error::msg));
+    Ok(())
 }
 
 /// A plain RPC method listed in [`METHODS`].
@@ -1071,6 +1106,7 @@ struct QueryProjection {
     messages: Value,
     evidence: diagnostics::EvidenceProjection,
     cursor: crate::storage::session::MessageCursor,
+    tasks: Option<crate::agent::LiveTaskControl>,
 }
 
 impl Default for QueryProjection {
@@ -1080,6 +1116,7 @@ impl Default for QueryProjection {
             messages: json!([]),
             evidence: Default::default(),
             cursor: Default::default(),
+            tasks: None,
         }
     }
 }
@@ -1216,39 +1253,42 @@ impl Admin {
         integrations::runtime_update(&self.layout(), &config, params, cancel)
     }
 
-    /// Whether `method` only reads, so it may run on its own thread.
-    fn reads(method: &str) -> bool {
-        matches!(
-            method,
+    /// Only reads may run off the controller. Keep local settings and model-picker requests
+    /// apart from provider probes and potentially long history, repository, and report reads.
+    fn read_lane(method: &str, params: &Value) -> Option<read_jobs::ReadLane> {
+        use read_jobs::ReadLane::{General, Settings};
+        match method {
+            "list_models" if params["refresh"] == true => Some(General),
+            "list_models"
+            | "image_settings"
+            | "settings_schema"
+            | "get_settings"
+            | "get_default_thinking"
+            | "list_checks"
+            | "get_schema"
+            | "list_hooks"
+            | "ssh_hosts"
+            | "computer_status" => Some(Settings),
             "list_sessions"
-                | "resolve_session"
-                | "search_sessions"
-                | "session_messages"
-                | "read_image_artifact"
-                | "list_models"
-                | "image_settings"
-                | "settings_schema"
-                | "get_settings"
-                | "get_default_thinking"
-                | "list_extensions"
-                | "list_checks"
-                | "list_skills"
-                | "get_schema"
-                | "code_history"
-                | "stats"
-                | "project_understanding"
-                | "project_experience"
-                | "doctor"
-                | "list_hooks"
-                | "ssh_hosts"
-                | "list_worktrees"
-                | "list_changes"
-                | "commit_preview"
-                | "import_candidates"
-                | "computer_status"
-                | "get_available_commands"
-                | "training_status"
-        )
+            | "resolve_session"
+            | "search_sessions"
+            | "session_messages"
+            | "read_image_artifact"
+            | "list_extensions"
+            | "list_skills"
+            | "code_history"
+            | "stats"
+            | "project_understanding"
+            | "project_experience"
+            | "doctor"
+            | "list_worktrees"
+            | "list_changes"
+            | "commit_preview"
+            | "import_candidates"
+            | "get_available_commands"
+            | "training_status" => Some(General),
+            _ => None,
+        }
     }
 
     fn handle(
@@ -1284,10 +1324,11 @@ impl Admin {
                         Some("chat") => None,
                         Some("image") => Some(models::Purpose::Image),
                         Some("embedding") => Some(models::Purpose::Embedding),
+                        Some("decision") => Some(models::Purpose::Decision),
                         _ => {
                             return Err(coded(
                                 ErrorCode::InvalidParams,
-                                "purpose must be \"chat\", \"image\" or \"embedding\"",
+                                "purpose must be \"chat\", \"image\", \"embedding\" or \"decision\"",
                             ));
                         }
                     },
@@ -1303,7 +1344,9 @@ impl Admin {
                 let ticket = refresh.then(|| self.scan.begin());
                 let previous = self.scan.snapshot();
                 drop(config);
-                if purpose.is_none() && provider.is_none_or(|p| p == "mlx") {
+                if (purpose.is_none() || purpose == Some(models::Purpose::Decision))
+                    && provider.is_none_or(|p| p == "mlx")
+                {
                     cfg.local_model_engines = self.saved_config()?.local_model_engines;
                 }
                 let (checked, discovered) = if let Some(ticket) = ticket {
@@ -1341,6 +1384,12 @@ impl Admin {
                 }
                 Ok(reply)
             }
+            "set_role_model" => models::set_role_model(
+                &layout,
+                &config,
+                params,
+                self.scan.snapshot().as_deref(),
+            ),
             "image_settings" => {
                 drop(config);
                 Ok(images::settings(&self.saved_config()?))
@@ -1397,6 +1446,7 @@ impl Admin {
 
 fn query_snapshot(agent: &Agent<'_>, projection: &mut QueryProjection) {
     projection.state = state_projection(agent);
+    projection.tasks = Some(agent.live_task_control());
     projection.evidence = diagnostics::snapshot(agent);
     refresh_messages(agent.session(), projection);
 }
@@ -2186,6 +2236,7 @@ fn run_control(
                     // reaches the fetch, and its answer is dropped if the connection ends first.
                     let (reply, answer_id, dir) = (out.clone(), id.clone(), auth_dir.clone());
                     if let Err(error) = read_jobs.spawn(
+                        read_jobs::ReadLane::General,
                         move |cancel| {
                             let outcomes = crate::llm::usage_report::fetch_all(&dir, &cancel);
                             Ok(crate::llm::usage_report::outcomes_json(&outcomes))
@@ -2203,6 +2254,7 @@ fn run_control(
                         request["params"].clone(),
                     );
                     if let Err(error) = read_jobs.spawn(
+                        read_jobs::ReadLane::General,
                         move |_| {
                             let layout = admin.layout();
                             let config = admin.saved_config()?;
@@ -2527,6 +2579,7 @@ fn run_control(
                 | "delete_session"
                 | "pin_session"
                 | "list_models"
+                | "set_role_model"
                 | "image_settings"
                 | "delete_local_model"
                 | "settings_schema"
@@ -2576,7 +2629,7 @@ fn run_control(
                     }
                     let current =
                         Admin::current(&query_cache.lock().unwrap_or_else(|p| p.into_inner()));
-                    if Admin::reads(&method) {
+                    if let Some(lane) = Admin::read_lane(&method, &request["params"]) {
                         let (admin, reply, answer_id, params) = (
                             admin.clone(),
                             out.clone(),
@@ -2584,6 +2637,7 @@ fn run_control(
                             request["params"].clone(),
                         );
                         if let Err(error) = read_jobs.spawn(
+                            lane,
                             move |_| admin.handle(&method, &params, current),
                             move |result| reply.result(&answer_id, result),
                         ) {
@@ -2636,6 +2690,14 @@ fn run_control(
                         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_err()
                     {
+                        if !acp && request["method"] == "task_status" {
+                            if let Err(error) =
+                                live_task_status(&out, &query_cache, &id, &request["params"])
+                            {
+                                out.result(&id, Err(error));
+                            }
+                            continue;
+                        }
                         // Ensure idle maintenance yields even if an earlier non-turn actor request
                         // took the busy slot while the actor was running `idle_tick`.
                         if matches!(

@@ -1528,16 +1528,27 @@ impl Agent<'_> {
     /// Every eligible catalog tool with its description and search-index text, in catalog order.
     /// This is the candidate set `tool_search` ranks, so dispatch and gap routing share one boundary.
     pub(in crate::agent) fn eligible_candidates(&self) -> Vec<(String, String, String)> {
+        self.discovery_candidates(false)
+    }
+
+    /// Explicit discovery can index parameter help without expanding the model's offer or
+    /// changing the inputs to automatic routing.
+    pub(in crate::agent::run) fn discovery_candidates(
+        &self,
+        full_help: bool,
+    ) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
         for name in self.catalog() {
             if !self.tool_eligible(&name) {
                 continue;
             }
-            let Some(schema) = self
-                .schemas(std::slice::from_ref(&name))
-                .ok()
-                .and_then(|mut schemas| schemas.pop())
-            else {
+            let names = std::slice::from_ref(&name);
+            let schemas = if full_help {
+                self.full_schemas(names)
+            } else {
+                self.schemas(names)
+            };
+            let Some(schema) = schemas.ok().and_then(|mut schemas| schemas.pop()) else {
                 continue;
             };
             // Listings show the tool's own text; the batching note is part of an offered schema.

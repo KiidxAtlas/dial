@@ -1959,7 +1959,7 @@ impl<'a> Agent<'a> {
                 self.ext.adopt_mcp(true);
                 let mut descriptions = HashMap::new();
                 let candidates: Vec<(String, String)> = self
-                    .eligible_candidates()
+                    .discovery_candidates(selected.is_none() && listing.is_none())
                     .into_iter()
                     .map(|(name, description, indexed)| {
                         descriptions.insert(name.clone(), description);
@@ -1989,6 +1989,16 @@ impl<'a> Agent<'a> {
                             known.then(|| (name.clone(), String::new(), true))
                         })
                         .collect(),
+                    None if search_index::is_conversation_lookup(query)
+                        && !descriptions.keys().any(|name| name.eq_ignore_ascii_case(query.trim())) =>
+                    {
+                        candidates
+                            .iter()
+                            .find(|(name, _)| name == "session_search")
+                            .map(|(name, indexed)| (name.clone(), indexed.clone(), true))
+                            .into_iter()
+                            .collect()
+                    }
                     None => crate::agent::model::assistance::discover_with_priority(
                         query,
                         candidates.clone(),

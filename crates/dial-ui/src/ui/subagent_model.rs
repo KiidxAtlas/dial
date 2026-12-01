@@ -11,6 +11,7 @@
 //! `context` (`[used, window]`), `retry` (`[attempt, max]`), `started_ms`, `elapsed_ms`,
 //! `last_activity_ms`, `parent` (worker id), `artifacts` (`[[label, path-or-uri], ...]`),
 //! `isolation` (backend and branch or path), `config` (settings lifecycle metadata).
+//! An admitted collaboration job's `waiting_for_outputs` body flag selects `phase` as the queue detail.
 //!
 //! Transcript fields are the same keys, in the header or the final `status` record.
 //!
@@ -44,6 +45,8 @@ const PERSISTENT_FOLLOW_ROUNDS: usize = 1;
 pub enum AgentStatus {
     #[default]
     Running,
+    /// Admitted but not executing: waiting for a draft or an execution slot, not the operator.
+    Queued,
     /// Live: still running, but blocked on an approval or a question.
     Waiting,
     Done,
@@ -63,6 +66,8 @@ impl AgentStatus {
     pub fn label(self) -> &'static str {
         if self == Self::Waiting {
             StateMark::Waiting.word()
+        } else if self == Self::Queued {
+            "queued"
         } else {
             self.state_mark().word()
         }
@@ -73,6 +78,7 @@ impl AgentStatus {
     pub fn state_mark(self) -> StateMark {
         match self {
             Self::Running => StateMark::Running,
+            Self::Queued => StateMark::Waiting,
             // Unlike a queued task, both worker states ask the operator to act.
             Self::Waiting | Self::NeedsInput => StateMark::NeedsInput,
             Self::Done => StateMark::Done,
@@ -85,7 +91,7 @@ impl AgentStatus {
     }
 
     pub fn is_finished(self) -> bool {
-        !matches!(self, Self::Running | Self::Waiting)
+        !matches!(self, Self::Running | Self::Queued | Self::Waiting)
     }
 
     /// Roster order: work that needs the operator first (input requests, then failures), then
@@ -94,7 +100,7 @@ impl AgentStatus {
         match self {
             Self::Waiting | Self::NeedsInput => 0,
             Self::Failed | Self::Interrupted | Self::Blocked => 1,
-            Self::Running => 2,
+            Self::Running | Self::Queued => 2,
             Self::Done | Self::Answered => 3,
             Self::Cancelled => 4,
         }
@@ -139,10 +145,12 @@ impl AgentStatus {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StatusCounts {
     pub total: usize,
-    /// Not finished: running or live waiting.
+    /// Not finished: running, queued or waiting.
     pub live: usize,
     /// Running and not waiting on anyone.
     pub running: usize,
+    /// Waiting for an input draft or execution slot.
+    pub queued: usize,
     /// Asking the operator: live waiting or ended needing input.
     pub needs_input: usize,
     /// Failed, interrupted or blocked.
@@ -169,6 +177,7 @@ impl StatusCounts {
         }
         match status {
             AgentStatus::Running => self.running += 1,
+            AgentStatus::Queued => self.queued += 1,
             AgentStatus::Waiting | AgentStatus::NeedsInput => self.needs_input += 1,
             AgentStatus::Failed | AgentStatus::Interrupted | AgentStatus::Blocked => {
                 self.trouble += 1;
@@ -203,6 +212,39 @@ impl WorkerConfig {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkerCollaboration {
+    pub queued: bool,
+    pub waiting: Vec<String>,
+    pub stale: Vec<String>,
+    pub unconsumed: Vec<String>,
+    pub blocked: Vec<String>,
+    pub outputs: Vec<String>,
+}
+
+impl WorkerCollaboration {
+    /// Only controller-projected references are displayed here, never draft payloads.
+    pub fn from_data(data: &Value) -> Self {
+        let keys = |field: &str| {
+            data[field]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item.as_str().filter(|key| !key.is_empty()))
+                .map(crate::ui::text::one_line)
+                .collect()
+        };
+        Self {
+            queued: data["queued"] == true,
+            waiting: keys("waiting"),
+            stale: keys("stale"),
+            unconsumed: keys("unconsumed"),
+            blocked: keys("blocked"),
+            outputs: keys("outputs"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentEntry {
     pub id: String,
@@ -217,6 +259,7 @@ pub struct AgentEntry {
     /// Selection-time receipt; absent in older recordings, never inferred from config.
     pub model_explanation: Option<String>,
     pub config: Option<WorkerConfig>,
+    pub collaboration: WorkerCollaboration,
     pub status: AgentStatus,
     /// One line.
     pub task: String,
@@ -250,6 +293,8 @@ pub struct AgentEntry {
     pub steerable: bool,
     /// Finished and continuable with `resume`.
     pub resumable: bool,
+    /// Its saved contract requires a fresh start, regardless of transcript availability.
+    pub resume_requires_new_task: bool,
     /// Can be cancelled now.
     pub cancellable: bool,
 }
@@ -444,6 +489,9 @@ impl HubCache {
         }
 
         for agent in &mut agents {
+            if let Some(data) = live.map(|control| control.collaboration(&agent.id)) {
+                agent.collaboration = WorkerCollaboration::from_data(&data);
+            }
             finish_projection(agent, &live_running, now);
         }
         sort_agents(&mut agents);
@@ -582,6 +630,7 @@ fn entry_from_transcript(
             .map(str::to_owned),
         task: task_line(&header["task"]),
         transcript: Some(summary.path.clone()),
+        resume_requires_new_task: header["resume_contract"]["collaboration"] == true,
         ..AgentEntry::default()
     };
     if entry.task.is_empty() {
@@ -696,11 +745,15 @@ fn apply_body(entry: &mut AgentEntry, data: &Value, text: &str, phase: Phase, no
         entry.artifacts = std::mem::take(&mut artifacts);
     }
     if entry.status == AgentStatus::Running {
-        entry.current = data["current"].as_str().map(str::to_owned).or_else(|| {
-            data["current_tool"]
-                .as_str()
-                .map(|tool| format!("tool · {tool}"))
-        });
+        entry.current = if data["waiting_for_outputs"] == true {
+            data["phase"].as_str().map(str::to_owned)
+        } else {
+            data["current"].as_str().map(str::to_owned).or_else(|| {
+                data["current_tool"]
+                    .as_str()
+                    .map(|tool| format!("tool · {tool}"))
+            })
+        };
     } else {
         entry.current = None;
         entry.retry = None;
@@ -730,15 +783,19 @@ fn result_line(text: &str) -> Option<String> {
 
 fn finish_projection(agent: &mut AgentEntry, live: &HashSet<String>, now: u64) {
     let running_live = live.contains(&agent.id);
-    if agent.status == AgentStatus::Running && !running_live && agent.transcript.is_some() {
-        // A background body still marked running but no longer owned by the live job.
-        agent.status = AgentStatus::Interrupted;
+    if agent.status == AgentStatus::Running {
+        if running_live && agent.collaboration.queued {
+            agent.status = AgentStatus::Queued;
+        } else if !running_live && agent.transcript.is_some() {
+            // A background body still marked running but no longer owned by the live job.
+            agent.status = AgentStatus::Interrupted;
+        }
     }
-    let active =
-        matches!(agent.status, AgentStatus::Running | AgentStatus::Waiting) && running_live;
-    agent.steerable = active;
+    let active = !agent.status.is_finished() && running_live;
+    agent.steerable = active && !agent.collaboration.queued;
     agent.cancellable = active;
-    agent.resumable = agent.status.is_finished() && agent.transcript.is_some();
+    agent.resumable =
+        agent.status.is_finished() && agent.transcript.is_some() && !agent.resume_requires_new_task;
     if agent.status == AgentStatus::Running
         && let (Some(started), None) = (agent.started_ms, agent.elapsed_ms)
     {

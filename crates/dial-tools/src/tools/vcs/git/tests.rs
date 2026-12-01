@@ -51,6 +51,31 @@ fn call(ws: &Workspace, args: Value) -> ToolOutput {
 }
 
 #[test]
+fn status_paths_never_widens_the_requested_scope() {
+    let (dir, ws) = repo();
+    for name in ["a.txt", "file[1].txt", "file1.txt"] {
+        std::fs::write(dir.path().join(name), "changed\n").unwrap();
+    }
+    let result = call(
+        &ws,
+        json!({"action":"status", "paths":["a.txt", "file[1].txt"]}),
+    );
+    assert!(!result.is_error, "{}", result.text);
+    assert!(result.text.contains("a.txt") && result.text.contains("file[1].txt"));
+    assert!(!result.text.contains("file1.txt"), "{}", result.text);
+    for fields in [
+        json!({"paths":[]}),
+        json!({"paths":["a.txt", 3]}),
+        json!({"paths":[""]}),
+        json!({"path":"a.txt","paths":["file1.txt"]}),
+    ] {
+        let mut args = fields;
+        args["action"] = json!("status");
+        assert!(call(&ws, args.clone()).is_error, "{args}");
+    }
+}
+
+#[test]
 fn read_and_write_flow() {
     let (dir, ws) = repo();
     std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();

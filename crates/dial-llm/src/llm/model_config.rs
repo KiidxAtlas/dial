@@ -512,6 +512,16 @@ impl Default for ProviderSpec {
 }
 
 impl ProviderSpec {
+    /// An enabled Ollama entry without an endpoint or credential override uses its built-in URL.
+    pub(crate) fn uses_default_ollama_url(&self, provider: &str) -> bool {
+        provider == "ollama"
+            && self.enabled
+            && self.base_url.is_empty()
+            && self.headers.is_none()
+            && self.api_key_env.is_none()
+            && self.api_key_envs.is_empty()
+    }
+
     /// An empty disabled record remembers an explicit reset, suppressing auto-discovery.
     pub fn is_reset(&self) -> bool {
         !self.enabled && self.label.is_empty() && self.base_url.is_empty()
@@ -745,7 +755,7 @@ pub const ROLES: &[(&str, &str)] = &[
     ),
     (
         "decision",
-        "Typed choices for automatic thinking, judged rules and message routing; chat model or Laya; unassigned follows small, then main",
+        "Typed choices for judged rules and message routing; auto thinking only looks up cached choices. Unassigned follows small, then main",
     ),
     (
         "embedding",

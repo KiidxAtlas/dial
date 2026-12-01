@@ -346,12 +346,14 @@ impl crate::agent::Agent<'_> {
         let mut blocker = validation.map(ValidationBlocker::into_reason);
         let hard_blocker =
             blocker.is_some() && !has_open_steps && !has_open_deliverables && !unstarted_run;
+        let mut current_check_blocker = false;
         if delivery && blocker.is_none() {
             let gate = self.gate_unverified_edits(!nudged, ui);
             // `blocking` is only ever set together with an unverified check, so the unverified set
             // alone decides whether the gate holds.
-            if let Some(checks) = &gate.unverified {
-                let checks = checks.join(", ");
+            if gate.unverified.is_some() {
+                current_check_blocker = true;
+                let checks = gate.unverified_details.join(", ");
                 let lead = match (gate.has_pass, gate.blocking) {
                     (true, true) => format!(
                         "Current edits have a failing applicable check. Still lacking a pass: {checks}. "
@@ -363,15 +365,11 @@ impl crate::agent::Agent<'_> {
                         format!("Current edits have no passing applicable check: {checks}. ")
                     }
                 };
-                let detail = if gate.failures.is_empty() && nudged {
-                    control["completion_gate"]["reason"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned()
-                } else {
-                    gate.failures.join("\n")
-                };
-                blocker = Some(format!("{lead}{detail}").trim_end().to_owned());
+                blocker = Some(
+                    format!("{lead}{}", gate.failures.join("\n"))
+                        .trim_end()
+                        .to_owned(),
+                );
             } else if let Some(reminder) = self.artifact_check_reminder() {
                 blocker = Some(reminder.to_owned());
             } else if let Some(gap) = self.unattended_verification_gap() {
@@ -426,10 +424,13 @@ impl crate::agent::Agent<'_> {
                 return self.accept_completion(requested, ui);
             }
             self.efficiency_metrics.incomplete_stops += 1;
-            // A later blocker can preempt the reminder's own check run; keep its observed output.
+            // Keep historical output only when a different kind of blocker preempts the
+            // check gate. A fresh gate decision supersedes the previous check reminder.
             let reminded = control["completion_gate"]["reason"]
                 .as_str()
-                .filter(|earlier| nudged && !earlier.is_empty() && *earlier != reason);
+                .filter(|earlier| {
+                    !current_check_blocker && nudged && !earlier.is_empty() && *earlier != reason
+                });
             return Decision::Incomplete(match reminded {
                 Some(earlier) => format!("{reason}\nEarlier completion reminder: {earlier}"),
                 None => reason,

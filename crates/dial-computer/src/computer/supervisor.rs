@@ -1005,6 +1005,10 @@ fn spawn_control_request(inner: &Arc<Inner>, generation: u64, message: &Value) {
                 let body = format!(
                     "{reason}\n\nFor this task only. Use the host interrupt to stop and revoke control. This does not authorize external side effects."
                 );
+                #[cfg(windows)]
+                let body = format!(
+                    "{body}\n\nIf Windows flashes the target's taskbar button instead of switching windows, select that window within 8 seconds to continue."
+                );
                 let granted = claim
                     .host
                     .confirm_control(CONTROL_TITLE, &body, &claim.signal);

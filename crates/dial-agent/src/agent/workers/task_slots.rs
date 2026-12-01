@@ -22,22 +22,34 @@ pub(in crate::agent) fn acquire(config: &Config, interrupt: &AtomicBool) -> Opti
         return None;
     }
     let permit = if DEPTH.with(Cell::get) == 0 {
-        Some(crate::agent::model::provider_slots::try_acquire_key(
-            format!(
-                "workers:{}:{}",
-                config.state_dir.display(),
-                config.project_root.display()
-            ),
-            config.task.max_concurrency.max(1),
-        )?)
+        Some(reserve(config)?)
     } else {
         None
     };
+    Some(enter(permit))
+}
+
+pub(super) fn reserve(config: &Config) -> Option<crate::agent::model::provider_slots::Slot> {
+    crate::agent::model::provider_slots::try_acquire_key(
+        format!(
+            "workers:{}:{}",
+            config.state_dir.display(),
+            config.project_root.display()
+        ),
+        config.task.max_concurrency.max(1),
+    )
+}
+
+pub(super) fn enter_reserved(permit: crate::agent::model::provider_slots::Slot) -> Slot {
+    enter(Some(permit))
+}
+
+fn enter(permit: Option<crate::agent::model::provider_slots::Slot>) -> Slot {
     DEPTH.with(|depth| depth.set(depth.get() + 1));
-    Some(Slot {
+    Slot {
         _permit: permit,
         _thread_bound: std::marker::PhantomData,
-    })
+    }
 }
 
 /// The calling thread's slot nesting, handed to a thread that runs one descendant while this

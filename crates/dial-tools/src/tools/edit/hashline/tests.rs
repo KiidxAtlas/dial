@@ -330,28 +330,60 @@ fn invalid_anchors_remain_visible_alongside_unread_previews() {
 }
 
 #[test]
-fn unread_preview_does_not_grant_witnesses_to_omitted_lines() {
-    let dir = tempfile::tempdir().unwrap();
-    let ws = Workspace::new(dir.path()).unwrap();
-    let path = ws.resolve("a.txt").unwrap();
-    let original = (1..=MISMATCH_MAX_ROWS + 2)
-        .map(|n| format!("row {n}\n"))
-        .collect::<String>();
-    fs::write(&path, &original).unwrap();
-    let tag = ws.store().record(&path, &original, &[]);
-    let patch = format!(
-        "[a.txt#{tag}]\nPUT 1.={}:\n+replacement\n",
-        MISMATCH_MAX_ROWS + 2
-    );
-    let capture = crate::runtime::execution::Capture::begin();
-    let error = edit(&ws, &patch).unwrap_err();
-    let retry = capture.finish(false).native_edit_retry.unwrap();
-    assert!(!native_edit_retry_ready(&ws, &retry));
-    assert!(error.contains("preview truncated"), "{error}");
-    let flags = ws.store().witness_flags(&path, &original);
-    assert!(flags[..MISMATCH_MAX_ROWS].iter().all(|seen| *seen));
-    assert!(flags[MISMATCH_MAX_ROWS..].iter().all(|seen| !*seen));
-    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+fn unread_preview_targets_only_omitted_and_clipped_lines() {
+    let omitted_start = MISMATCH_MAX_ROWS + 1;
+    let last = MISMATCH_MAX_ROWS + 2;
+    for (clipped, selector) in [
+        (false, format!("{omitted_start}-{last}")),
+        (true, format!("2-2,{omitted_start}-{last}")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let path = ws.resolve("a.txt").unwrap();
+        let original = (1..=last + 1)
+            .map(|n| {
+                if clipped && n == 2 {
+                    format!("{}\n", "x".repeat(PREVIEW_LINE_CAP + 1))
+                } else {
+                    format!("row {n}\n")
+                }
+            })
+            .collect::<String>();
+        fs::write(&path, &original).unwrap();
+        let tag = ws.store().record(&path, &original, &[]);
+        let patch = format!("[a.txt#{tag}]\nPUT 1.={last}:\n+replacement\n");
+        let capture = crate::runtime::execution::Capture::begin();
+        let error = edit(&ws, &patch).unwrap_err();
+        let retry = capture.finish(false).native_edit_retry.unwrap();
+        assert!(!native_edit_retry_ready(&ws, &retry));
+        assert!(error.contains("preview truncated"), "{error}");
+        let flags = ws.store().witness_flags(&path, &original);
+        assert_eq!(flags[1], !clipped);
+        assert!(
+            flags[..MISMATCH_MAX_ROWS]
+                .iter()
+                .enumerate()
+                .all(|(i, seen)| *seen || (clipped && i == 1))
+        );
+        assert!(flags[MISMATCH_MAX_ROWS..].iter().all(|seen| !*seen));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        let target = error
+            .split_once("read the remaining affected ranges: `")
+            .and_then(|(_, rest)| rest.split_once('`'))
+            .map(|(target, _)| target)
+            .unwrap_or_else(|| panic!("no targeted read in {error}"));
+        assert_eq!(target, format!("a.txt:{selector}"));
+        let read = crate::tools::execute(&ws, "read", &serde_json::json!({"path":target}), 20);
+        assert!(!read.is_error, "{}", read.text);
+        assert!(native_edit_retry_ready(&ws, &retry));
+        assert!(!ws.store().witness_flags(&path, &original)[last]);
+        edit(&ws, &patch).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("replacement\nrow {}\n", last + 1)
+        );
+    }
 }
 
 #[test]
@@ -1132,7 +1164,7 @@ fn an_oversized_first_line_is_clipped_instead_of_reported_as_an_empty_range() {
     let long = "x".repeat(3000);
     let text = format!("a\n{long}\nb\nc\n");
     std::fs::write(dir.path().join("f.rs"), &text).unwrap();
-    let budget = crate::tools::fs::select::READ_FOOTER_RESERVE + 500;
+    let budget = 628; // 500 bytes for rows, plus metadata
     let out = read_navigation(&ws, "f.rs", 2, 3, budget).unwrap();
     assert!(!out.contains("no lines in that range"), "{out}");
     assert!(out.contains("\n2:xxx"), "{out}");
@@ -1142,14 +1174,7 @@ fn an_oversized_first_line_is_clipped_instead_of_reported_as_an_empty_range() {
     let abs = ws.resolve("f.rs").unwrap();
     assert!(!ws.store().witness_flags(&abs, &text)[1]);
     // With no room for even a clipped row, the result says why rather than "empty range".
-    let tiny = read_navigation(
-        &ws,
-        "f.rs",
-        2,
-        3,
-        crate::tools::fs::select::READ_FOOTER_RESERVE + 10,
-    )
-    .unwrap();
+    let tiny = read_navigation(&ws, "f.rs", 2, 3, 138).unwrap();
     assert!(
         tiny.contains("line 2 does not fit the remaining output budget"),
         "{tiny}"
@@ -1163,7 +1188,7 @@ fn a_budget_cut_inside_a_span_reports_the_rows_already_shown() {
     let text: String = (0..10).map(|_| format!("{}\n", "x".repeat(40))).collect();
     std::fs::write(dir.path().join("f.rs"), &text).unwrap();
     // Room for three 43-byte rows ("N:" + 40 chars + newline), not a fourth.
-    let budget = crate::tools::fs::select::READ_FOOTER_RESERVE + 150;
+    let budget = 278; // 150 bytes for rows, plus metadata
     let out = read(&ws, "f.rs", &Selector::default(), 1, 10, budget).unwrap();
     assert!(out.contains("\n3:"), "{out}");
     assert!(!out.contains("\n4:"), "{out}");
@@ -1301,4 +1326,47 @@ fn hashline_accepts_dash_and_dot_ranges_and_tagless_headers_and_fences_and_missi
     fs::write(&path, "changed externally\n").unwrap();
     let err = edit(&ws, "[sample.js]\nPUT 1.=1:\n+x\n").unwrap_err();
     assert!(err.contains("file has changed"), "{err}");
+}
+
+#[test]
+fn plus_prefixed_live_section_header_is_refused_instead_of_written_as_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    let a = ws.resolve("a.txt").unwrap();
+    let b = ws.resolve("b.txt").unwrap();
+    fs::write(&a, "one\ntwo\n").unwrap();
+    fs::write(&b, "other\n").unwrap();
+    let tag = ws.store().record(&a, "one\ntwo\n", &[(1, 2)]);
+    let btag = ws.store().record(&b, "other\n", &[(1, 1)]);
+    let unchanged = || {
+        assert_eq!(fs::read_to_string(&a).unwrap(), "one\ntwo\n");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "other\n");
+    };
+
+    // A second section whose header and operations all carry `+` would become rows of a.txt.
+    let prefixed = format!("[a.txt#{tag}]\nPUT >2:\n+three\n+[b.txt#{btag}]\n+PUT 1.=1:\n+OTHER\n");
+    let error = edit(&ws, &prefixed).unwrap_err();
+    assert!(error.contains("line 4:"), "{error}");
+    assert!(error.contains(&format!("[b.txt#{btag}]")), "{error}");
+    assert!(error.contains("without the `+`"), "{error}");
+    unchanged();
+
+    // Only the header carries `+`: its operations would otherwise apply to a.txt at b.txt's lines.
+    let header_only =
+        format!("[a.txt#{tag}]\nPUT >2:\n+three\n+[b.txt#{btag}]\nPUT 1.=1:\n+OTHER\n");
+    let error = edit(&ws, &header_only).unwrap_err();
+    assert!(error.contains("line 4:"), "{error}");
+    unchanged();
+
+    // Text about the patch format stays writable: no snapshot of that file and tag was read,
+    // or the live header is followed by ordinary content rather than an operation.
+    let documented = format!(
+        "[a.txt#{tag}]\nPUT >2:\n+[src/main.rs#3FA9]\n+PUT 4.=4:\n+[b.txt#{btag}]\n+names b.txt\n"
+    );
+    edit(&ws, &documented).unwrap();
+    assert_eq!(
+        fs::read_to_string(&a).unwrap(),
+        format!("one\ntwo\n[src/main.rs#3FA9]\nPUT 4.=4:\n[b.txt#{btag}]\nnames b.txt\n")
+    );
+    assert_eq!(fs::read_to_string(&b).unwrap(), "other\n");
 }

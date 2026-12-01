@@ -41,6 +41,37 @@ fn persisted_resume_checks_workspace_lease_and_exact_execution_contract() {
 }
 
 #[test]
+fn archived_collaboration_can_be_inspected_but_cannot_resume() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let sink = crate::agent::workers::child_transcript::ChildTranscript::create(
+        &layout,
+        "parent",
+        "task-1",
+        json!({"id":"task-1", "resume_contract":{
+            "version":1,"workspace":identity(project.path()).unwrap(),
+            "task":{"task":"original","solution_space":"s"},"collaboration":true
+        }}),
+    )
+    .unwrap();
+    sink.record(&json!({"role":"assistant","content":"retained finding"}))
+        .unwrap();
+    sink.finish(json!({"status":"done"})).unwrap();
+    let entries = crate::agent::workers::child_transcript::scan(&layout, "parent");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].header["id"], "task-1");
+    let error = load(&layout, "parent", project.path(), "task-1", "follow-up")
+        .err()
+        .expect("archived collaboration must not be resumed");
+    assert!(
+        error
+            .to_string()
+            .contains("without their live output bindings")
+    );
+}
+
+#[test]
 fn continuation_requires_complete_effect_records() {
     let call = json!({"role":"assistant","tool_calls":[{"id":"write-1"}]});
     assert!(validate_history(std::slice::from_ref(&call)).is_err());

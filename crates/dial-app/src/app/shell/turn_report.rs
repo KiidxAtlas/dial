@@ -163,7 +163,7 @@ pub(crate) fn outcome(summary: &Value, latency: &Value) -> TurnOutcome {
         "send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn"
     } else if outstanding || open > 0 {
         "inspect /evidence for outstanding work, then send a follow-up message with the next scoped action"
-    } else if checks.iter().any(|check| check["status"] == "failed") {
+    } else if checks.iter().any(check_failed) {
         "inspect /evidence for failed checks; resolve or disclose the cause before requesting scoped verification"
     } else if !checks.is_empty()
         && (current != Some(true) || checks.iter().any(|check| check["status"] != "passed"))
@@ -198,10 +198,18 @@ pub(super) fn plural(n: u64, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
+/// Both typed failure outcomes and legacy journal rows count, unlike verification gaps.
+fn check_failed(check: &Value) -> bool {
+    matches!(
+        check["status"].as_str(),
+        Some("failed" | "code_failed" | "failed_unknown_cause")
+    )
+}
+
 /// The latest representative of the most consequential status, not merely the last entry:
 /// a later passing check for a different target cannot clear a failure.
 fn checks_state(checks: &[Value], current: Option<bool>) -> (ReceiptCheck, String, Option<&str>) {
-    let failed = checks.iter().filter(|c| c["status"] == "failed").count();
+    let failed = checks.iter().filter(|c| check_failed(c)).count();
     let last_gap = checks.iter().rfind(|c| c["status"] != "passed");
     let (state, summary, representative) = if checks.is_empty() {
         (
@@ -218,7 +226,7 @@ fn checks_state(checks: &[Value], current: Option<bool>) -> (ReceiptCheck, Strin
         (
             ReceiptCheck::Failed,
             format!("{} failed{freshness}", plural(failed as u64, "check")),
-            checks.iter().rfind(|c| c["status"] == "failed"),
+            checks.iter().rfind(|c| check_failed(c)),
         )
     } else if current == Some(false) {
         (ReceiptCheck::Stale, "stale".into(), checks.last())
@@ -282,7 +290,7 @@ fn checks_line(checks: &[Value], current: Option<bool>) -> String {
     } else {
         String::new()
     };
-    let result = if checks.iter().any(|check| check["status"] == "failed") {
+    let result = if checks.iter().any(check_failed) {
         "failed"
     } else if checks.iter().all(|check| check["status"] == "passed") {
         "passed"

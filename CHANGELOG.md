@@ -17,6 +17,33 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-11-30
+
+- RPC settings, computer status and offline model lists have their own bounded read slots, so slow provider probes and session-history reads no longer refuse them merely by filling the general read slots ([RPC and ACP](docs/rpc-and-acp.md)).
+- Large single-array MCP tool results show the count and sample field names after Dial retains the full protocol reply. Small, mixed and failed replies keep their ordinary presentation ([extensions](docs/extensibility.md)).
+- Warm tool-only stdio MCP catalogs can be offered without starting the server. First use revalidates the live definition before dispatch, with no cached approval exemption ([extensions](docs/extensibility.md)).
+- LSP `symbol_neighborhood` reports direct callers and callees from one preparation of the symbol ([tools](docs/tools.md)).
+- Added an opt-in Anthropic first-turn cache probe with a same-repository control and three cross-repository trials ([benchmarks](docs/benchmarks.md#first-turn-cache-reuse-across-repositories)).
+- `git status` honors a `paths` list for Git and jj instead of silently reporting the whole repository. `verify` refusals for mixed known and unknown targets distinguish what can be retried from what remains unresolved; they run no checks ([tools](docs/tools.md)).
+- Single-file `grep` can show one complete matching line in spare page space so it can be edited without a separate read. When `edit` still needs more source, its recovery selector excludes lines the refusal already showed ([tools](docs/tools.md)).
+- `verify` receipts lead with the settled focused-scope verdict, before diagnostics. Each result adds `current_status` (what still counts at the end of the batch) beside `status` (what the run observed), and a stale pass says why. The focused completion blocker uses the same status wording; freshness rules are unchanged ([tools](docs/tools.md)).
+- `edit` refuses a `+` content row that holds the `[PATH#TAG]` header of a file read in this session when an operation follows it or it ends the body. Such a row is a later section prefixed by mistake; it was previously written into the first file as text. Headers of unread files and headers followed by ordinary content stay writable ([tools](docs/tools.md)).
+- Controller-run verification checks no longer carry the shell's advisory tool-usage `[hint]` line in their diagnostics or completion blockers. Only the exact line `bash` would add is removed; `bash` calls are unchanged.
+- Lexical behavior `find` gives more weight to terms uncommon across scanned files and shows distinct files before additional excerpts from the same file, without changing exact or path lookup ([tools](docs/tools.md)).
+- Lexical behavior `find` shares numbered excerpt space across files, can show context beyond a short top hit, and can center later previews on nearby query terms. It can also use spare bytes for a fourth excerpt without displacing the earlier ones, changing ranked rows or increasing the response budget ([tools](docs/tools.md)).
+- Lexical `find` can now show numbered lines from a highly ranked Vue component using only space left after its existing previews. File ranking and edit-witness rules are unchanged ([tools](docs/tools.md)).
+- Automatic reasoning effort (`/effort auto`, `--thinking auto`) reuses a fresh matching cached judgment or keeps the effective model's default effort. Auto effort no longer calls a provider, starts Laya, or runs background inference. Judged rules and busy-message routing are unchanged ([model routing](docs/model-routing.md)).
+- Partial anchored reads can return typed follow-up arguments for unseen rows and lossless recovery of clipped rows; ambiguous targets are not guessed ([tools](docs/tools.md)).
+- Raw `read` suggests a larger budget rather than an unchanged retry when the first selected row doesn't fit. Mtime-sorted `glob` emits one unambiguous page footer. Cargo `dep_source` accepts `project_root` to select a nested lockfile without changing the default lookup ([tools](docs/tools.md)).
+- Increasing a small `read` budget no longer makes raw or numbered text rows disappear ([tools](docs/tools.md)).
+- Partial raw `read` results provide replayable continuation, budget retry, and exact byte recovery arguments ([tools](docs/tools.md)).
+- Filtered raw `session_search` resumes after the last examined entry, so a small result limit no longer skips matches ([tools](docs/tools.md)).
+- `glob` no longer offers an mtime continuation when the traversal is incomplete; it labels the ranking partial and suggests narrowing the scope ([tools](docs/tools.md)).
+- `data` can reopen a saved CSV and validate its ordered header and exact record count against explicit expectations, with a receipt for the checked bytes. This is a format and count check, not a completeness guarantee ([tools](docs/tools.md)).
+- `verify {"plan":true}` explains how checkpoint-tracked paths relate to selected checks, where test selection is incomplete, and when an earlier verdict is stale. Fresh workers can receive a bounded parent-scope summary without inheriting acceptance evidence ([verification](docs/requirement-verification.md)).
+- Live workers can publish named, revisioned drafts and queue other workers on those inputs without occupying an execution slot. `/workers` and RPC task status show waiting and stale dependencies, including during a turn over RPC. Stale inputs block promotion of collaborating isolated changes ([worker drafts](docs/subagents.md#worker-draft-collaboration)).
+- `codebase_memory recall` and `navigate` can recover a few relevant indexed files a partial freshness scan missed. They re-hash those files under the normal ignore and workspace rules before showing their outlines or symbols. Broad recall and ambient retrieval are unchanged; partial scopes still cannot certify saved findings or check results ([memory](docs/memory-and-learning.md)).
+- Semantic automatic recall and compaction rank facts by the current or inherited user subject rather than prior assistant prose. This keeps relevant facts from losing the limited result slots to an earlier topic ([memory](docs/memory-and-learning.md)).
 - `make clean` checks current Cargo build and artifact locks, including for the default release benchmark caches. `DRY_RUN=1` previews without creating session lease files ([releases](docs/release-and-install.md#checking-a-commit-locally-before-pushing)).
 - With automatic task routing enabled, requests to investigate a screen recording or a supported local video file now offer `inspect kind=video` when eligible and `evidence` for reconstruction. This does not enable experimental video, run FFmpeg, or change approvals ([tools](docs/tools.md)).
 - Compact local requests make room for routine workspace search on the first model request without increasing the tool-schema budget. Full argument help and explicit specialist loading remain available ([agent loop](docs/agent-loop.md)).
@@ -3352,7 +3379,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.4...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -3412,3 +3439,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.1]: https://github.com/KiidxAtlas/dial/tree/v0.4.1
 [0.4.2]: https://github.com/KiidxAtlas/dial/tree/v0.4.2
 [0.4.3]: https://github.com/KiidxAtlas/dial/tree/v0.4.3
+[0.4.4]: https://github.com/KiidxAtlas/dial/tree/v0.4.4

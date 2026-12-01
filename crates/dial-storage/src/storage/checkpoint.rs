@@ -341,6 +341,13 @@ impl Checkpoints {
         paths
     }
 
+    /// Paths for which the checkpoint could not capture a before-image.
+    pub fn skipped_files(&self, turn: u64) -> Vec<String> {
+        self.manifest(turn)
+            .map(|manifest| manifest.skipped)
+            .unwrap_or_default()
+    }
+
     /// Project files first created during the turn, excluding added directories and skipped entries.
     pub fn created_files(&self, turn: u64) -> Vec<String> {
         self.manifest(turn)

@@ -1,4 +1,5 @@
 use super::*;
+use crate::tools::fs::select::MAX_READ_OUTPUT;
 use crate::tools::testkit::*;
 use serde_json::json;
 
@@ -205,11 +206,12 @@ fn multi_path_reads_report_each_target_and_fail_only_when_nothing_was_read() {
         mixed.text
     );
     let data = mixed.data.unwrap();
-    assert_eq!(data["targets"][0], json!({"path":"a.txt","status":"read"}));
-    assert_eq!(
-        data["targets"][1],
-        json!({"path":"missing.txt","status":"failed"})
-    );
+    assert_eq!(data["targets"][0]["path"], "a.txt");
+    assert_eq!(data["targets"][0]["status"], "read");
+    assert_eq!(data["targets"][0]["coverage"]["status"], "complete");
+    assert_eq!(data["targets"][1]["path"], "missing.txt");
+    assert_eq!(data["targets"][1]["status"], "failed");
+    assert_eq!(data["targets"][1]["coverage"]["status"], "unknown");
     assert_eq!(data["complete"], false);
 
     let failed = read_paths_output(
@@ -267,6 +269,18 @@ fn multi_path_budget_is_shared_so_a_large_first_file_does_not_starve_later_targe
         .expect("big.txt continuation");
     let from: usize = next.trim_end_matches('-').parse().unwrap();
     assert!(from > 1 && from < 2000, "{next}");
+    let data = out.data.as_ref().unwrap();
+    assert_eq!(data["complete"], true, "all targets opened");
+    assert_eq!(data["targets"][0]["coverage"]["status"], "partial");
+    assert_eq!(
+        data["targets"][0]["coverage"]["next"],
+        format!("big.txt:{from}-2000")
+    );
+    assert_eq!(
+        data["targets"][0]["coverage"]["missing_ranges"],
+        json!([[from, 2000]])
+    );
+    assert_eq!(data["targets"][1]["coverage"]["status"], "complete");
     // Only the rows the output showed witness edits: the first row yes, the continuation row no.
     let big = dir.path().join("big.txt");
     let big_text = fs::read_to_string(&big).unwrap();
@@ -572,18 +586,19 @@ fn capped_lines_drop_a_crlf_terminator_and_never_split_a_character() {
     let read = |input: &[u8], cap: usize| {
         let mut reader = io::BufReader::with_capacity(4, input);
         let mut buf = Vec::new();
-        let truncated = read_line_capped(&mut reader, &mut buf, cap).unwrap();
-        (String::from_utf8(buf).unwrap(), truncated)
+        let result = read_line_capped(&mut reader, &mut buf, cap).unwrap();
+        (String::from_utf8(buf).unwrap(), result)
     };
     // A line exactly at the cap is whole, whether LF, CRLF or CRLF split across chunks.
-    assert_eq!(read(b"abcd\n", 4), ("abcd".into(), Some(false)));
-    assert_eq!(read(b"abcd\r\n", 4), ("abcd".into(), Some(false)));
-    assert_eq!(read(b"abc\r\nx", 3), ("abc".into(), Some(false)));
-    assert_eq!(read(b"a\r\r\n", 9), ("a\r".into(), Some(false)));
-    assert_eq!(read(b"abcde\r\n", 4), ("abcd".into(), Some(true)));
+    assert_eq!(read(b"abcd\n", 4), ("abcd".into(), Some((false, 5))));
+    assert_eq!(read(b"abcd\r\n", 4), ("abcd".into(), Some((false, 6))));
+    assert_eq!(read(b"abc\r\nx", 3), ("abc".into(), Some((false, 5))));
+    assert_eq!(read(b"a\r\r\n", 9), ("a\r".into(), Some((false, 4))));
+    assert_eq!(read(b"abcde\r\n", 4), ("abcd".into(), Some((true, 7))));
     // A cut inside a multibyte character backs off to the character boundary.
-    assert_eq!(read("aé€\n".as_bytes(), 4), ("aé".into(), Some(true)));
-    assert_eq!(read("aé€".as_bytes(), 5), ("aé".into(), Some(true)));
+    assert_eq!(read("aé€\n".as_bytes(), 4), ("aé".into(), Some((true, 7))));
+    assert_eq!(read("aé€".as_bytes(), 5), ("aé".into(), Some((true, 6))));
+    assert_eq!(read(b"", 5), (String::new(), None));
 }
 
 #[test]
@@ -1107,4 +1122,385 @@ fn directory_reads_support_offset_and_limit_pagination() {
         "{}",
         page2.text
     );
+}
+
+#[test]
+fn line_coverage_separates_complete_clipped_and_unshown_rows() {
+    let (dir, ws) = workspace();
+    let source = format!("short\n{}\nlast\nmore\n", "a".repeat(MAX_READ_LINE + 5));
+    let path = dir.path().join("mixed.txt");
+    fs::write(&path, &source).unwrap();
+    let out = run(&ws, "read", json!({"path":"mixed.txt:1-3"}));
+    assert!(
+        out.text
+            .contains("[Read coverage: partial; 0 requested rows not shown; 1 clipped]")
+    );
+    let data = out.data.unwrap();
+    let coverage = &data["read_coverage"];
+    assert_eq!(coverage["status"], "partial");
+    assert_eq!(
+        coverage["source_sha256"],
+        crate::tools::edit::edit_source::revision_hex(&source)
+    );
+    assert_eq!(coverage["requested_ranges"], json!([[1, 3]]));
+    assert_eq!(coverage["shown_ranges"], json!([[1, 1], [3, 3]]));
+    assert_eq!(coverage["clipped_ranges"], json!([[2, 2]]));
+    assert_eq!(coverage["missing_ranges"], json!([]));
+    assert!(coverage["next"].is_null());
+    assert_eq!(coverage["recovery"]["retry_unchanged"], false);
+    let steps = coverage["recovery"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["kind"], "read_exact_line");
+    assert_eq!(steps[0]["line"], 2);
+    let exact = run(&ws, "read", steps[0]["args"].clone());
+    assert!(!exact.is_error, "{}", exact.text);
+    assert_eq!(
+        exact.data.unwrap()["content"],
+        format!("{}\n", "a".repeat(MAX_READ_LINE + 5))
+    );
+    assert!(crate::tools::edit::editing::seen_guard(&ws, &path, &source, &[(2, 2)]).is_err());
+
+    let window = run(&ws, "read", json!({"path":"mixed.txt","limit":1}));
+    let data = window.data.unwrap();
+    assert_eq!(data["read_coverage"]["status"], "complete");
+    assert!(data["read_coverage"].get("recovery").is_none());
+    let past_end = run(&ws, "read", json!({"path":"mixed.txt:9-12"}));
+    let data = past_end.data.unwrap();
+    assert_eq!(data["read_coverage"]["status"], "complete");
+    assert_eq!(data["read_coverage"]["requested_ranges"], json!([]));
+}
+
+#[test]
+fn structural_context_is_opt_in_budgeted_and_not_an_edit_witness() {
+    let (dir, ws) = workspace();
+    let source = "fn compute() {\n    work();\n    finish();\n}\n";
+    let path = dir.path().join("source.rs");
+    fs::write(&path, source).unwrap();
+    let normal = run(&ws, "read", json!({"path":"source.rs:3-3"}));
+    let extra = run(
+        &ws,
+        "read",
+        json!({"path":"source.rs:3-3","structural_context":true,"budget":1024}),
+    );
+    assert!(!normal.text.contains("[Context:"));
+    assert!(extra.text.starts_with(&normal.text), "{}", extra.text);
+    assert!(
+        extra
+            .text
+            .contains("[Context: syntax; not edit witnesses] lines 1-4")
+    );
+    assert!(extra.text.contains("signature starts: fn compute()"));
+    assert!(extra.text.len() <= 1024);
+    assert_eq!(extra.data.unwrap()["read_coverage"]["context_shown"], true);
+    let seen = |row| crate::tools::edit::editing::seen_guard(&ws, &path, source, &[(row, row)]);
+    assert!(seen(3).is_ok());
+    assert!(seen(1).is_err());
+}
+
+#[test]
+fn line_coverage_reports_default_page_limits_and_preserves_disjoint_gaps() {
+    let (dir, ws) = workspace();
+    numbered_file(&dir, "big.txt", DEFAULT_READ_LINES + 10);
+    let out = run(&ws, "read", json!({"path":"big.txt:1-"}));
+    let data = out.data.unwrap();
+    let coverage = &data["read_coverage"];
+    assert_eq!(coverage["shown_ranges"], json!([[1, DEFAULT_READ_LINES]]));
+    assert_eq!(
+        coverage["missing_ranges"],
+        json!([[DEFAULT_READ_LINES + 1, DEFAULT_READ_LINES + 10]])
+    );
+
+    let out = run(
+        &ws,
+        "read",
+        json!({"path":"big.txt:1-100,200-210","budget":1024}),
+    );
+    let data = out.data.unwrap();
+    let coverage = &data["read_coverage"];
+    assert_eq!(coverage["missing_ranges"][1], json!([200, 210]));
+    assert_eq!(coverage["recovery"]["retry_unchanged"], false);
+    let steps = coverage["recovery"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    let step = &steps[0];
+    assert_eq!(step["kind"], "continue_unseen");
+    assert_eq!(step["range"], coverage["missing_ranges"][0]);
+    assert_eq!(step["args"]["path"], coverage["next"]);
+    let rest = run(&ws, "read", step["args"].clone());
+    assert!(!rest.is_error, "{}", rest.text);
+    let data = rest.data.unwrap();
+    assert_eq!(
+        data["read_coverage"]["shown_ranges"][0],
+        coverage["missing_ranges"][0]
+    );
+}
+
+#[test]
+fn budgeted_raw_read_recovers_without_repeating_the_same_request() {
+    let (dir, ws) = workspace();
+    let row = "β".repeat(600);
+    let source = format!("first\r\n{row}\r\nlast\r\n");
+    let path = dir.path().join("raw.txt");
+    fs::write(&path, &source).unwrap();
+
+    let target = "raw.txt:raw:2-2";
+    let initial = run(&ws, "read", json!({"path":target,"budget":1024}));
+    assert!(!initial.is_error, "{}", initial.text);
+    assert!(
+        initial
+            .text
+            .contains("retry `raw.txt:raw:2-2` with budget=8192"),
+        "{}",
+        initial.text
+    );
+    assert!(
+        !initial.text.contains("continue with `raw.txt:raw:2-2`"),
+        "{}",
+        initial.text
+    );
+    assert!(initial.text.len() <= 1024);
+    let data = initial.data.unwrap();
+    let recovery = &data["read_coverage"]["recovery"];
+    assert_eq!(data["read_coverage"]["status"], "partial");
+    assert_eq!(recovery["retry_unchanged"], false);
+    assert_eq!(
+        recovery["steps"][0],
+        json!({"kind":"retry_with_budget", "range":[2,2],
+               "args":{"path":target,"budget":8192}})
+    );
+    let recovered = run(&ws, "read", recovery["steps"][0]["args"].clone());
+    assert_eq!(recovered.text.lines().next(), Some(row.as_str()));
+    assert!(!recovered.text.contains("line truncated"));
+    assert!(crate::tools::edit::editing::seen_guard(&ws, &path, &source, &[(2, 2)]).is_err());
+
+    let paged = run(&ws, "read", json!({"path":"raw.txt:raw:1-3","budget":1024}));
+    assert_eq!(paged.text.lines().next(), Some("first"));
+    assert!(paged.text.contains("continue with `raw.txt:raw:2-3`"));
+    let data = paged.data.unwrap();
+    let step = &data["read_coverage"]["recovery"]["steps"][0];
+    assert_eq!(
+        step,
+        &json!({"kind":"continue_unseen", "range":[2,3],
+                            "args":{"path":"raw.txt:raw:2-3"}})
+    );
+    let blocked = run(
+        &ws,
+        "read",
+        json!({"budget":1024,"path":step["args"]["path"]}),
+    );
+    assert!(
+        blocked
+            .text
+            .contains("retry `raw.txt:raw:2-3` with budget=8192")
+    );
+    let rest = run(&ws, "read", json!({"path":"raw.txt:raw:2-3","budget":8192}));
+    assert_eq!(
+        rest.text.lines().collect::<Vec<_>>(),
+        [row.as_str(), "last"]
+    );
+}
+
+#[test]
+fn raw_read_replays_exact_bytes_after_skipping_and_clipping_rows() {
+    let (dir, ws) = workspace();
+    let head = "é\r\n\r\n";
+    let long = "x".repeat(MAX_READ_LINE + 3) + "\r\n";
+    let path = dir.path().join("raw.txt");
+    fs::write(&path, format!("{head}{long}skip\nlast")).unwrap();
+    let handle = ws.file_handle("raw.txt").unwrap();
+    let result = run(&ws, "read", json!({"path":format!("{handle}:raw:3-3,5-5")}));
+    assert!(!result.is_error, "{}", result.text);
+    assert!(result.text.contains("…[line truncated]\nlast\n"));
+    let data = result.data.unwrap();
+    let step = &data["read_coverage"]["recovery"]["steps"][0];
+    assert_eq!(data["read_coverage"]["missing_ranges"], json!([]));
+    assert_eq!(
+        step,
+        &json!({"kind":"read_exact_bytes", "line":3,
+        "byte_range":[head.len(), head.len()+long.len()],
+        "args":{"path":format!("{handle}:bytes={}+{}", head.len(), long.len())}})
+    );
+    let exact = run(&ws, "read", step["args"].clone());
+    assert!(!exact.is_error, "{}", exact.text);
+    assert_eq!(
+        exact
+            .text
+            .lines()
+            .filter(|line| !line.starts_with('['))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+        super::super::binary::hex_dump(long.as_bytes(), head.len() as u64)
+    );
+}
+
+#[test]
+fn batch_raw_read_exposes_lossy_row_recovery_per_target() {
+    let (dir, ws) = workspace();
+    fs::write(dir.path().join("raw.txt"), b"head\n\xff\r\n").unwrap();
+    fs::write(dir.path().join("other.txt"), "other\n").unwrap();
+    let result = run(
+        &ws,
+        "read",
+        json!({"paths":["raw.txt:raw:2-2", "other.txt"]}),
+    );
+    assert!(!result.is_error, "{}", result.text);
+    assert!(result.text.contains('\u{fffd}'));
+    assert!(result.text.contains("Exact byte recovery"));
+    let targets = &result.data.unwrap()["targets"];
+    assert_eq!(targets[0]["coverage"]["status"], "partial");
+    assert_eq!(targets[1]["coverage"]["status"], "complete");
+    let step = &targets[0]["coverage"]["recovery"]["steps"][0];
+    assert_eq!(
+        step,
+        &json!({"kind":"read_exact_bytes", "line":2, "byte_range":[5,8],
+                "args":{"path":"raw.txt:bytes=5+3"}})
+    );
+    let exact = run(&ws, "read", step["args"].clone());
+    assert!(!exact.is_error, "{}", exact.text);
+    assert!(exact.text.contains("00000005: ff0d 0a "), "{}", exact.text);
+    assert!(exact.text.contains("[bytes 5..8 of 8 shown; end of file]"));
+}
+
+#[test]
+fn raw_read_recovery_preserves_disjoint_ranges_and_rejects_literal_collisions() {
+    let (dir, ws) = workspace();
+    let source = format!("first\n{}\nskip\nlast\n", "é".repeat(600));
+    fs::write(dir.path().join("raw.txt"), &source).unwrap();
+    let args = json!({"path":"raw.txt:raw:1-2,4-4","budget":1024});
+    let initial = run(&ws, "read", args.clone());
+    let data = initial.data.unwrap();
+    assert_eq!(
+        data["read_coverage"]["missing_ranges"],
+        json!([[2, 2], [4, 4]])
+    );
+    let step = &data["read_coverage"]["recovery"]["steps"][0];
+    assert_eq!(step["args"], json!({"path":"raw.txt:raw:2-2"}));
+    let next = run(&ws, "read", step["args"].clone());
+    assert_eq!(next.text, format!("{}\n", "é".repeat(600)));
+
+    #[cfg(not(windows))]
+    {
+        fs::write(dir.path().join("raw.txt:raw:2-2"), "decoy").unwrap();
+        fs::write(dir.path().join("raw.txt:raw:2-2,4-4"), "decoy").unwrap();
+        let result = run(&ws, "read", args);
+        assert!(!result.text.contains("continue with"));
+        let data = result.data.unwrap();
+        assert_eq!(
+            data["read_coverage"]["recovery"]["steps"][0],
+            json!({"kind":"unknown","range":[2,2],"reason":"ambiguous_target"})
+        );
+    }
+}
+
+#[test]
+fn raising_a_small_read_budget_preserves_rows_and_witnesses() {
+    let row = "é".repeat(300);
+    let source = format!("{row}\n");
+    for budget in [1024, 1025, 1536, 1920, 2048] {
+        let (dir, ws) = workspace();
+        let path = dir.path().join("small.txt");
+        fs::write(&path, &source).unwrap();
+        let raw = run(&ws, "read", json!({"path":"small.txt:raw","budget":budget}));
+        assert!(!raw.is_error, "budget {budget}: {}", raw.text);
+        assert_eq!(raw.text, source, "raw budget {budget}");
+
+        let numbered = run(&ws, "read", json!({"path":"small.txt","budget":budget}));
+        assert!(!numbered.is_error, "budget {budget}: {}", numbered.text);
+        assert_eq!(
+            numbered.text,
+            anchored("small.txt", &source, &format!("1:{row}\n")),
+            "numbered budget {budget}"
+        );
+        assert_eq!(
+            numbered.data.unwrap()["read_coverage"]["status"],
+            "complete"
+        );
+        crate::tools::edit::editing::seen_guard(&ws, &path, &source, &[(1, 1)]).unwrap();
+    }
+}
+
+#[test]
+fn line_coverage_recovers_large_raw_lines_as_exact_hex_pages() {
+    let (dir, ws) = workspace();
+    let long_row = format!("{}\r\n", "Z".repeat(super::super::data_io::MAX_BYTES));
+    let source = format!("a\r\n{long_row}tail\r\n");
+    let path = dir.path().join("long.txt");
+    fs::write(&path, &source).unwrap();
+    // Enough room for only a clipped line 2, leaving line 3 unseen.
+    let out = run(&ws, "read", json!({"path":"long.txt:2-3","budget":1024}));
+    assert!(!out.is_error, "{}", out.text);
+    let data = out.data.unwrap();
+    let steps = data["read_coverage"]["recovery"]["steps"]
+        .as_array()
+        .unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0]["kind"], "continue_unseen");
+    assert_eq!(steps[0]["range"], json!([3, 3]));
+    assert_eq!(steps[1]["kind"], "read_exact_bytes");
+    assert_eq!(steps[1]["line"], 2);
+    assert_eq!(steps[1]["byte_range"], json!([3, 3 + long_row.len()]));
+    let exact = run(&ws, "read", steps[1]["args"].clone());
+    assert!(!exact.is_error, "{}", exact.text);
+    assert!(exact.text.contains("\n00000003: 5a5a"), "{}", exact.text);
+    assert!(exact.text.len() <= MAX_READ_OUTPUT);
+    for row in [2, 3] {
+        assert!(
+            crate::tools::edit::editing::seen_guard(&ws, &path, &source, &[(row, row)]).is_err()
+        );
+    }
+}
+
+#[cfg(unix)] // Windows filename syntax reserves `:`.
+#[test]
+fn line_coverage_refuses_ambiguous_continuations_for_path_and_handle() {
+    let (dir, ws) = workspace();
+    let name = "long.txt";
+    fs::write(
+        dir.path().join(name),
+        format!("{}\ntail\n", "a".repeat(1500)),
+    )
+    .unwrap();
+    fs::write(dir.path().join("long.txt:2-2"), "not the continuation\n").unwrap();
+    let handle = ws.file_handle(name).unwrap();
+    for path in [name, handle.as_str()] {
+        let out = run(
+            &ws,
+            "read",
+            json!({"path":format!("{path}:1-2"),"budget":1024}),
+        );
+        assert!(!out.is_error, "{}", out.text);
+        assert!(!out.text.contains("continue with `long.txt:2-2`"));
+        let data = out.data.unwrap();
+        let coverage = &data["read_coverage"];
+        assert!(coverage["next"].is_null());
+        assert_eq!(
+            coverage["recovery"]["steps"][0],
+            json!({
+                "kind":"unknown", "reason":"ambiguous_target", "range":[2, 2]
+            })
+        );
+    }
+}
+
+#[test]
+fn streaming_reads_skip_long_and_empty_lines_and_count_an_unterminated_last_line() {
+    let (dir, ws) = workspace();
+    // Above the anchored-read limit so the replace-mode numbered read also streams.
+    let source = "x".repeat(hashline::MAX_FILE as usize) + "\r\n\r\ncafé\r\nomit\r\n尾";
+    fs::write(dir.path().join("large.txt"), source).unwrap();
+    for (path, expected) in [
+        ("large.txt:raw:-3", "café\nomit\n尾\n"),
+        (
+            "large.txt:3-3,5-9",
+            "     3\tcafé\n…\n     5\t尾\n[lines 3, 5 of 5]\n",
+        ),
+        (
+            "large.txt:raw:6-7",
+            "(no lines in that range; file has 5 lines)",
+        ),
+    ] {
+        let out = run(&ws, "read", json!({"path": path}));
+        assert!(!out.is_error, "{path}: {}", out.text);
+        assert_eq!(out.text, expected, "{path}");
+    }
 }

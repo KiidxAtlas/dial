@@ -101,7 +101,7 @@ pub(super) static MODEL: &[SettingDef] = &[
         MO,
         "Requests",
         "Auto thinking",
-        "Judge each new prompt's reasoning effort (off to high) once per user turn, clamped to the model's declared efforts. Falls back to the model default when no judge is usable.",
+        "Reuse a fresh matching cached reasoning choice, clamped to the model's supported efforts. Otherwise keep the model default. No separate model request is made.",
         Kind::Bool,
     ),
     field!(

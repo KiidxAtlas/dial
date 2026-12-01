@@ -5,6 +5,7 @@ use super::*;
 #[test]
 fn catalog_lookup_and_choices_agree() {
     assert_eq!(find("nomic-embed-text").map(|m| m.dims), Some(768));
+    assert_eq!(CATALOG.first().map(|m| m.name), Some(DEFAULT_MODEL));
     assert!(find("missing-model").is_none());
     let mut names: Vec<&str> = CATALOG.iter().map(|m| m.name).collect();
     names.sort_unstable();
@@ -18,7 +19,11 @@ fn catalog_lookup_and_choices_agree() {
 
 #[test]
 fn setup_ids_round_trip_and_reject_bad_names() {
-    assert_eq!(model_from_id("embeddings"), Some(DEFAULT_MODEL));
+    assert_eq!(model_from_id("embeddings"), Some("embeddinggemma"));
+    assert_eq!(
+        model_from_id("embeddings:nomic-embed-text"),
+        Some("nomic-embed-text")
+    );
     assert_eq!(model_from_id("embeddings:bge-m3"), Some("bge-m3"));
     assert_eq!(setup_id("bge-m3"), "embeddings:bge-m3");
     assert_eq!(model_from_id("embeddings:"), None);
@@ -242,11 +247,11 @@ fn offer_appears_only_while_no_embedding_model_is_configured() {
     let config = Config::default();
     let offer = setting_offer(dir.path(), &config).expect("unconfigured offers the default");
     assert_eq!(offer.path, EMBEDDING_MODEL_PATH);
-    assert_eq!(offer.id, "embeddings:nomic-embed-text");
+    assert_eq!(offer.id, "embeddings:embeddinggemma");
     assert!(
         offer
             .preview
-            .contains("Confirm with: /setup embeddings:nomic-embed-text yes")
+            .contains("Confirm with: /setup embeddings:embeddinggemma yes")
     );
     let mut configured_config = Config::default();
     configured_config.memory.semantic.embedding_base_url = "http://127.0.0.1:1/v1".into();
@@ -357,6 +362,29 @@ fn native_paths_drop_an_openai_v1_suffix() {
     assert_eq!(
         Server::bare("http://127.0.0.1:11434").api("/api/tags"),
         "http://127.0.0.1:11434/api/tags"
+    );
+}
+
+#[test]
+fn embedding_setup_manages_direct_local_ollama_addresses() {
+    assert!(Server::bare("http://localhost:11435/v1").can_start());
+    for url in [
+        "https://localhost:11435",
+        "http://remote:11434",
+        "http://localhost:11434/proxy",
+    ] {
+        assert!(!Server::bare(url).can_start());
+    }
+}
+
+#[test]
+fn enabled_ollama_without_url_uses_local_endpoint_for_setup() {
+    let mut config = Config::default();
+    config.providers.insert("ollama".into(), Default::default());
+    let selection = ModelSelection::new("ollama", DEFAULT_MODEL);
+    assert_eq!(
+        config.selection_endpoint(&selection).unwrap().base_url,
+        crate::llm::catalog::local_server_endpoint("ollama").unwrap()
     );
 }
 

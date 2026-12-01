@@ -189,3 +189,157 @@ fn compaction_refuses_to_commit_inside_an_open_tool_call_group() {
         );
     });
 }
+
+#[test]
+fn rejected_opaque_responses_compaction_recovers_after_reopen() {
+    use crate::agent::{Agent, Backend, NullUi, ProviderKind, TurnOutcome, llm};
+    use crate::config::compaction::NativeCompactionCapability;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let server = llm::fake::serve(vec![
+        llm::fake::json(
+            200,
+            &json!({"output":[{"type":"compaction","encrypted_content":"fixture-opaque"}]}),
+        ),
+        llm::fake::json(
+            400,
+            &json!({"error":{"code":"invalid_encrypted_content","message":"The encrypted content could not be verified"}}),
+        ),
+        llm::fake::Script::Sse(format!(
+            "data: {}\n\ndata: {}\n\n",
+            json!({"type":"response.output_text.delta","delta":"The result was violet-731."}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The result was violet-731."}]}]}})
+        )),
+    ]);
+    let backend = || {
+        Backend::new(
+            ProviderKind::Endpoint {
+                base_url: format!("{}/v1", server.url),
+                model: "test".into(),
+                api_key: None,
+            },
+            Default::default(),
+            5,
+        )
+        .with_protocol(Some(llm::model_config::ApiProtocol::Responses))
+    };
+    crate::agent::run::tool_exposure::default_offer_tests::with_review_disabled("", |agent| {
+        let path = agent.session.path().unwrap().to_owned();
+        let mut native_backend = backend();
+        native_backend
+            .bind_session(agent.config, &mut agent.session)
+            .unwrap();
+        let original = [
+            json!({"role":"user","content":"Collect the value."}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"call_read","type":"function","function":{"name":"read","arguments":"{\"path\":\"value.txt\"}"}}]}),
+            json!({"role":"tool","tool_call_id":"call_read","content":"violet-731"}),
+            json!({"role":"assistant","content":"Recorded. ".repeat(2_000)}),
+        ];
+        for row in &original {
+            agent.push(row.clone()).unwrap();
+        }
+        let snapshot = agent.compaction_snapshot(None).unwrap();
+        let native = native_backend
+            .compact_native(
+                llm::provider::NativeCompactionRequest {
+                    request: &snapshot.native_request,
+                    capability: Some(NativeCompactionCapability::ResponsesV1),
+                    streaming_v2: false,
+                    retained_user_budget: 128,
+                    first_kept: 0,
+                    instructions: "compact",
+                },
+                5,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+        agent
+            .commit_compaction(
+                &mut NullUi,
+                &snapshot,
+                PreparedCompaction {
+                    summary: native.summary,
+                    prefix: native.prefix,
+                    first_kept: snapshot.source.messages.len(),
+                    method: CompactionMethod::Remote,
+                    outcome: CompactionOutcome {
+                        kind: CompactionOutcomeKind::Compaction,
+                        method: Some(CompactionMethod::Remote),
+                        tokens_before: 0,
+                        tokens_after: 0,
+                        retained_messages: 0,
+                        summarized_messages: 4,
+                        continue_allowed: false,
+                        native_usage: Some(json!({})),
+                        handoff_path: None,
+                        handoff_error: None,
+                        reset_entry_id: None,
+                        reset_digest: None,
+                        journal_warning: None,
+                    },
+                },
+                &CompactionOptions::default(),
+                None,
+                Some(&mut native_backend),
+            )
+            .unwrap();
+        let layout = agent.layout.clone().unwrap();
+        let config = agent.config;
+        drop(std::mem::replace(&mut agent.session, Session::ephemeral()));
+        let session = Session::open(&path).unwrap();
+        assert!(
+            session
+                .messages()
+                .iter()
+                .any(|m| m["dial_compaction_model"] == "test")
+        );
+        assert_eq!(session.archived_messages(), original);
+        let mut reopened = Agent::interactive(
+            config,
+            backend(),
+            layout,
+            session,
+            None,
+            None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let report = reopened.turn("What was the value?", &mut NullUi).unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+        assert_eq!(report.text, "The result was violet-731.");
+        let requests: Vec<_> = server
+            .requests()
+            .iter()
+            .filter(|raw| raw.starts_with(b"POST "))
+            .map(|raw| llm::fake::body(raw))
+            .collect();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[1]["input"].to_string().contains("fixture-opaque"));
+        assert!(!requests[2]["input"].to_string().contains("fixture-opaque"));
+        assert!(
+            requests[2]["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(
+                    |item| item["type"] == "function_call_output" && item["output"] == "violet-731"
+                )
+        );
+        drop(reopened);
+        let durable = Session::open(&path).unwrap();
+        assert!(
+            !durable
+                .messages()
+                .iter()
+                .any(|m| !m["dial_compaction_model"].is_null())
+        );
+        assert_eq!(
+            durable
+                .archived_messages()
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .count(),
+            1
+        );
+    });
+}

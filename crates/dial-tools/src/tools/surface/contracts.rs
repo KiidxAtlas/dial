@@ -67,6 +67,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "max_chars",
             "budget",
             "fresh",
+            "structural_context",
         ],
     ),
     ("ast_edit", &["allow_syntax_errors"]),
@@ -81,8 +82,10 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "isolation_backend",
             "acceptance_checks",
             "contract",
+            "inputs",
         ],
     ),
+    ("message", &["output"]),
     ("find", &["related"]),
     ("lsp", &["payload", "direction"]),
     (
@@ -103,6 +106,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
     ("eval", &["background", "title"]),
     ("verify", &["acceptance", "plan"]),
     ("web_search", &["domains", "exclude_domains", "fetch_top"]),
+    ("dep_source", &["project_root"]),
     (
         "session_search",
         &["view", "layer", "record", "offset", "start", "format"],
@@ -125,6 +129,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "dates",
             "dictionary",
             "join",
+            "expect",
         ],
     ),
     (
@@ -240,6 +245,7 @@ const ADDITIVE_ENUM_VALUES: &[(&str, &str, &[&str])] = &[
     ("eval", "language", &["py"]),
     ("find", "ranking", &["embedding"]),
     ("find", "mode", &["path"]),
+    ("find", "mode", &["code_context"]),
     ("monitor", "action", &["saved", "restore", "forget"]),
     ("bg", "action", &["saved", "restore", "forget"]),
     ("codebase_memory", "action", &["navigate"]),
@@ -261,6 +267,7 @@ const ADDITIVE_ENUM_VALUES: &[(&str, &str, &[&str])] = &[
         "action",
         &["format", "completion", "signature_help", "call_hierarchy"],
     ),
+    ("lsp", "action", &["symbol_neighborhood"]),
     (
         "dap",
         "action",
@@ -274,6 +281,7 @@ const ADDITIVE_ENUM_VALUES: &[(&str, &str, &[&str])] = &[
         &["histogram", "trend", "correlation", "inspect"],
     ),
     ("data", "format", &["jsonl"]),
+    ("data", "action", &["validate"]),
     ("audio", "action", &["analyze"]),
     ("document", "action", &["inspect"]),
     (
@@ -1237,6 +1245,7 @@ const TASK_OPTIONAL: &[&[&str]] = &[
     &["contract"],
     &["work_packet"],
     &["model_profile"],
+    &["inputs"],
 ];
 const TASK_RELEASED_ACTIONS: &[&str] = &["run", "start", "resume", "status", "wait", "cancel"];
 const TASK_POOL_ACTIONS: &[&str] = &["create", "push", "peek", "close"];

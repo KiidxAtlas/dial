@@ -548,6 +548,7 @@ impl<'a> Agent<'a> {
         agent.restore_control()?;
         agent.record_main_model_route("Main backend initialized for this process from the supplied session selection; earlier launch-selection provenance unavailable (not recorded)");
         agent.initialize_coordination();
+        agent.live_tasks.bind(agent.session.runtime());
         agent.rebuild_system();
         Ok(agent)
     }
@@ -711,6 +712,7 @@ impl<'a> Agent<'a> {
             request_prefix: Default::default(),
             file_snapshot: None,
         };
+        agent.live_tasks.bind(agent.session.runtime());
         agent.rebuild_system();
         Ok(agent)
     }

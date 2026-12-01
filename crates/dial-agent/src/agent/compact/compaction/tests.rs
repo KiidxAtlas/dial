@@ -833,6 +833,7 @@ fn shake_keeps_archive_reference_without_replaying_old_tool_output() {
             }]}),
             json!({"role":"tool","tool_call_id":"read-1","content":old_output,
                    "dial_model_content":old_output,"dial_evidence":{"artifact":reference,"is_error":false}}),
+            json!({"role":"assistant","content":"I inspected the workspace."}),
             json!({"role":"user","content":"latest exact request"}),
         ],
         tools: vec![],
@@ -891,6 +892,63 @@ fn shake_keeps_archive_reference_without_replaying_old_tool_output() {
     assert_eq!(tool["tool_call_id"], "read-1");
     assert_eq!(request.messages[3]["content"], old_output);
     assert_eq!(history.last(), request.messages.last());
+}
+
+#[test]
+fn overflow_keeps_unread_parallel_results_before_generated_user_context() {
+    let request = Chat {
+        messages: vec![
+            json!({"role":"user","content":"older context ".repeat(2_000)}),
+            json!({"role":"assistant","content":null,"tool_calls":[
+                {"id":"a","type":"function","function":{"name":"read","arguments":"{}"}},
+                {"id":"b","type":"function","function":{"name":"read","arguments":"{}"}}
+            ]}),
+            json!({"role":"tool","tool_call_id":"a","content":"exact source ".repeat(100)}),
+            json!({"role":"tool","tool_call_id":"b","content":"exact failure ".repeat(100),"dial_evidence":{"is_error":true}}),
+            json!({"role":"user","content":"generated attachment context","dial_generated_user":true}),
+        ],
+        tools: vec![],
+        temperature: 0.0,
+        max_tokens: 64,
+        seed: None,
+    };
+    let policy = CompactionConfig::default();
+    let prepared = compact_history(
+        &mut compaction_backend(),
+        HistoryCompaction {
+            request: &request,
+            policy: &policy,
+            context: CompactionContext {
+                identity: CompactionIdentity {
+                    provider: "endpoint",
+                    model: "test",
+                    agent: None,
+                },
+                window: 8_192,
+                summary_window: 32_768,
+                summary_output_limit: Some(128),
+                timeout_secs: 5,
+                user_dir: std::path::Path::new("."),
+                native_request: None,
+                retained_overhead_tokens: 0,
+                supplemental_context: None,
+            },
+            options: &CompactionOptions {
+                reason: CompactionReason::Overflow,
+                method: Some(CompactionMethod::Soft),
+                require_method: true,
+                keep_recent_tokens: Some(1),
+                ..Default::default()
+            },
+        },
+        Arc::new(AtomicBool::new(false)),
+        &mut crate::agent::NullUi,
+        &mut |_, _, _| Ok("prior context summary".into()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(prepared.first_kept, 1);
+    assert_eq!(&prepared.history(&request)[1..], &request.messages[1..]);
 }
 
 #[test]

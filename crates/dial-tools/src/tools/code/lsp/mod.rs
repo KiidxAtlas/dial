@@ -37,7 +37,7 @@ use client::{Client, ServerOptions, Timeouts};
 use format::Lines;
 use serde_json::{Value, json};
 use servers::{Resolved, Servers};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -127,8 +127,8 @@ pub fn tools(config: &Config) -> Vec<Arc<dyn Tool>> {
 pub enum WriteOrigin {
     /// A tool's own edit: watched-file notices, format-on-write when enabled, then diagnostics.
     Edit,
-    /// Rollback of a failed multi-step operation: notices and diagnostics, never formatting.
-    Restored,
+    /// Internal phase of a rename: publish nothing until the move settles, including on rollback.
+    Deferred,
     /// format-on-write's own commit. The enclosing edit formats once and publishes diagnostics for
     /// the final text, so this origin sends notices and synchronization only.
     Formatted,
@@ -141,6 +141,9 @@ pub enum WriteOrigin {
 /// code only when `[lsp] start_on_write` opts in, and never holds a workspace lock while a server answers.
 /// The servers are those of the tool bound to `ws` (see [`bind_write_owner`]); other sessions' are untouched.
 pub fn writethrough(ws: &Workspace, paths: &[(PathBuf, u8)], origin: WriteOrigin) -> String {
+    if origin == WriteOrigin::Deferred {
+        return String::new();
+    }
     let Some(tool) = write_owner(ws) else {
         return String::new();
     };
@@ -541,6 +544,7 @@ const DESCRIPTION: &str = "Code intelligence and refactoring from real language 
 `rename_preview` previews `new_name`; `rename` applies every validated server-provided text edit \
 as one observer/checkpoint-backed transaction. Server-provided resource create/rename/delete operations are applied only by these approved calls, in the same validated transaction as their text edits; directory resources are refused (use `rename_file`). \
 `rename_file` moves `path` (a file, or a directory of files) to workspace-relative `new_name`; each language server for `path` first answers `workspace/willRenameFiles` (starting it under this approved call), then those edits and the move commit as one checkpointed transaction. `apply:false` previews without writing. \
+A directory move refuses non-regular entries, Git internals and empty directories. \
 `code_actions` lists actions at the cursor (optional end_line/end_column range and query kind); \
 use its session-local `action_id` with `code_action_resolve` to preview, or approved `code_action_apply` \
 to apply text edits. Commands are NEVER automatically run: `execute_command` requires a separate \
@@ -549,7 +553,7 @@ requests are refused. Stale versions/files, invalid UTF-16 ranges, overlaps and 
 fail before writing. `status` lists existing sessions without starting servers; `capabilities` \
 shows a selected live session's real initialize/dynamic capabilities; approved `reload` stops and \
 restarts the selected session. `request` sends one raw LSP method named by `query` to a session that advertises it; `payload` is a JSON object of params, with `textDocument` and `position` defaulted from `path` and `line`; a WorkspaceEdit result is validated and previewed, never applied. First startup and reload run project code outside the sandbox. \
-`format` applies the server's whole-document formatting as one approved, checkpointed transaction (`apply:false` previews it). `completion` and `signature_help` report what the server offers at the position, read-only. `call_hierarchy` lists the callers (`direction` incoming, the default) or callees (`outgoing`) of the symbol at the position. Each needs the server to advertise the matching capability; none is sent otherwise. \
+`format` applies the server's whole-document formatting as one approved, checkpointed transaction (`apply:false` previews it). `completion` and `signature_help` report what the server offers at the position, read-only. `call_hierarchy` lists callers (`direction` incoming, the default) or callees (`outgoing`). `symbol_neighborhood` shows both for the same prepared symbol in one query. Each needs the server to advertise the matching capability; none is sent otherwise. \
 Examples: {\"action\":\"references\",\"path\":\"src/lib.rs\",\"line\":12,\"symbol\":\"parse\"}; {\"action\":\"rename_preview\",\"path\":\"src/lib.rs\",\"line\":12,\"symbol\":\"parse\",\"new_name\":\"parse_all\"}.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -577,9 +581,10 @@ enum Action {
     Completion,
     SignatureHelp,
     CallHierarchy,
+    SymbolNeighborhood,
 }
 
-const ACTIONS: [(&str, Action); 23] = [
+const ACTIONS: [(&str, Action); 24] = [
     ("definition", Action::Definition),
     ("references", Action::References),
     ("hover", Action::Hover),
@@ -603,6 +608,7 @@ const ACTIONS: [(&str, Action); 23] = [
     ("completion", Action::Completion),
     ("signature_help", Action::SignatureHelp),
     ("call_hierarchy", Action::CallHierarchy),
+    ("symbol_neighborhood", Action::SymbolNeighborhood),
 ];
 
 impl Action {
@@ -631,6 +637,7 @@ impl Action {
                 | Self::Completion
                 | Self::SignatureHelp
                 | Self::CallHierarchy
+                | Self::SymbolNeighborhood
         )
     }
 }
@@ -924,14 +931,24 @@ impl LspTool {
         let to = ws.resolve(destination)?;
         ws.check_protected_mutation(&from)?;
         ws.check_protected_mutation(&to)?;
-        let pairs = rename_pairs(ws, &from, &to)?;
+        let (pairs, manifest) = rename_pairs(ws, &from, &to)?;
         // Startup and willRenameFiles can run project code or wait while external writers act.
         // Capture before either, including sources a server does not return text edits for.
         let snapshot = Snapshot::capture(ws)?;
-        let units = if from.is_dir() {
-            vec![(from.clone(), to.clone())]
-        } else {
-            pairs.clone()
+        let units = [(from.clone(), to.clone())];
+        let validate_manifest = || -> Result<(), String> {
+            if ws.resolve(file)? != from || ws.resolve(destination)? != to {
+                return Err("rename path resolution changed; request a fresh refactoring".into());
+            }
+            if let Some(expected) = &manifest {
+                let current = DirectoryManifest::capture(ws, &from).map_err(|reason| {
+                    format!("directory contents changed since the server request: {reason}")
+                })?;
+                if &current != expected {
+                    return Err("directory contents changed since the server request; request a fresh refactoring".into());
+                }
+            }
+            Ok(())
         };
 
         // Files no server understands need no request; configured-but-missing servers still error.
@@ -975,6 +992,7 @@ impl LspTool {
             }
             server_edits.push(merge_workspace_edits(&values)?);
         }
+        validate_manifest()?;
         for (source, _) in &pairs {
             snapshot.validate(ws, source)?;
         }
@@ -988,6 +1006,19 @@ impl LspTool {
         } else {
             Plan::prepare_sources(ws, &sources, &snapshot)?
         };
+        let writes: HashSet<_> = plan.file_changes().map(|(path, _)| path).collect();
+        for (path, kind) in plan.file_changes() {
+            if kind != 2
+                && [&from, &to]
+                    .iter()
+                    .any(|root| path.starts_with(root) || root.starts_with(path))
+            {
+                return Err(format!(
+                    "server resource operation overlaps the move at {}; nothing was written",
+                    ws.rel(path)
+                ));
+            }
+        }
 
         if !apply {
             let listing = pairs
@@ -1009,34 +1040,42 @@ impl LspTool {
             targets.push(target.clone());
         }
         ctx.authorize_mutation("lsp", &targets, false)?;
+        validate_manifest()?;
         let language = started
             .first()
             .map(|(server, _, _)| server.language.clone())
             .unwrap_or_default();
-        // Approval may itself wait; revalidate even sources absent from the text-edit plan.
+        // Run all move observers before publishing edits, then revalidate even sources
+        // absent from the text-edit plan.
+        for (source, target) in &pairs {
+            ws.observe_write(target)?;
+            ws.observe_delete(source)?;
+        }
+        check_cancel(cancel)?;
+        validate_manifest()?;
         for (source, _) in &pairs {
             snapshot.validate(ws, source)?;
         }
-        let mut notes = plan.commit(ws, &snapshot)?.join("\n");
-        if let Some((_, client, _)) = started.first() {
-            notes.push_str(&synchronize_applied(self, client, &plan, &language));
-        }
+        let mut notes = plan
+            .commit_as(ws, &snapshot, WriteOrigin::Deferred)?
+            .join("\n");
 
-        // The moves are file mutations: record each target as created and each source as removed
-        // before any of them happens, so `/undo` can restore them with the text edits.
-        let observed = pairs.iter().try_for_each(|(source, target)| {
-            ws.observe_write(target)?;
-            ws.observe_delete(source)
+        // The edit observers can also change the tree. Check again before moving it, but use
+        // the transaction's validation for sources that it intentionally replaced.
+        let moved = validate_manifest().and_then(|()| {
+            for (source, _) in &pairs {
+                if !writes.contains(source.as_path()) {
+                    snapshot.validate(ws, source)?;
+                }
+            }
+            move_units(&units)
         });
-        if let Err(error) = observed.and_then(|()| move_units(&units)) {
+        if let Err(error) = moved {
             let revert = match plan.revert(ws) {
                 Ok(warnings) if warnings.is_empty() => "text edits were restored".to_string(),
                 Ok(warnings) => format!("text edits were restored ({})", warnings.join("; ")),
                 Err(reason) => format!("text edits could not be restored: {reason}"),
             };
-            if let Some((_, client, _)) = started.first() {
-                notes.push_str(&synchronize_applied(self, client, &plan, &language));
-            }
             return Err(format!("{error}; {revert}{notes}"));
         }
 
@@ -1056,6 +1095,33 @@ impl LspTool {
             for (source, target) in &pairs {
                 store.forget(source);
                 store.forget(target);
+            }
+        }
+        let changed: Vec<_> = plan
+            .file_changes()
+            .map(|(path, kind)| {
+                let final_path = if path == from {
+                    to.clone()
+                } else if let Ok(relative) = path.strip_prefix(&from) {
+                    to.join(relative)
+                } else {
+                    path.to_owned()
+                };
+                (final_path, kind)
+            })
+            .collect();
+        if !changed.is_empty() {
+            let publish = writethrough(ws, &changed, WriteOrigin::Edit);
+            if !publish.trim().is_empty() {
+                let _ = write!(notes, "\n{}", publish.trim_end());
+            }
+            if let Some((_, client, _)) = started.first() {
+                notes.push_str(&synchronize_changes(
+                    self,
+                    client,
+                    changed.iter().map(|(path, kind)| (path.as_path(), *kind)),
+                    &language,
+                ));
             }
         }
         Ok(format!(
@@ -1469,7 +1535,7 @@ impl LspTool {
                     .map_err(io)?;
                 format::signature_help(&result)
             }
-            Action::CallHierarchy => {
+            Action::CallHierarchy | Action::SymbolNeighborhood => {
                 require_capability(
                     &client,
                     "/callHierarchyProvider",
@@ -1479,7 +1545,7 @@ impl LspTool {
                     &client,
                     &mut lines,
                     at.unwrap_or_default(),
-                    incoming,
+                    (action == Action::CallHierarchy).then_some(incoming),
                     cancel,
                 )?
             }
@@ -1680,13 +1746,12 @@ fn require_capability(client: &Client, pointer: &str, method: &str) -> Result<()
     }
 }
 
-/// The call hierarchy at the cursor: prepares the item there, then asks for its callers
-/// (`incoming`) or callees. The first prepared item is used.
+/// Prepare the first item once; `None` requests both directions for that same item.
 fn call_hierarchy(
     client: &Client,
     lines: &mut Lines<'_>,
     at: Value,
-    incoming: bool,
+    incoming: Option<bool>,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
     let prepared = client
@@ -1695,16 +1760,24 @@ fn call_hierarchy(
     let Some(item) = prepared.as_array().and_then(|items| items.first()) else {
         return Ok("no call hierarchy item at this position".to_owned());
     };
-    check_cancel(cancel)?;
-    let method = if incoming {
-        "callHierarchy/incomingCalls"
-    } else {
-        "callHierarchy/outgoingCalls"
+    let mut calls_in_direction = |incoming| {
+        check_cancel(cancel)?;
+        let method = if incoming {
+            "callHierarchy/incomingCalls"
+        } else {
+            "callHierarchy/outgoingCalls"
+        };
+        let calls = client
+            .request(method, json!({"item": item}))
+            .map_err(|error| format!("{error:#}"))?;
+        Ok::<_, String>(format::call_hierarchy(lines, item, &calls, incoming))
     };
-    let calls = client
-        .request(method, json!({"item": item}))
-        .map_err(|error| format!("{error:#}"))?;
-    Ok(format::call_hierarchy(lines, item, &calls, incoming))
+    if let Some(incoming) = incoming {
+        return calls_in_direction(incoming);
+    }
+    let callers = calls_in_direction(true)?;
+    let callees = calls_in_direction(false)?;
+    Ok(format!("{callers}\n\n{callees}"))
 }
 
 /// Successful disk commits stay successful if a dead server cannot receive didChange. Report
@@ -1715,14 +1788,23 @@ fn synchronize_applied(
     plan: &Plan,
     language: &str,
 ) -> String {
+    synchronize_changes(tool, client, plan.file_changes(), language)
+}
+
+fn synchronize_changes<'a>(
+    tool: &LspTool,
+    client: &Arc<Client>,
+    changes: impl IntoIterator<Item = (&'a Path, u8)>,
+    language: &str,
+) -> String {
     let clients: Vec<Arc<Client>> = lock(&tool.running)
         .values()
         .filter(|other| other.root() == client.root() && other.is_alive())
         .cloned()
         .collect();
     let mut errors = Vec::new();
-    for path in plan.paths() {
-        if plan.removed(path) {
+    for (path, kind) in changes {
+        if kind == 3 {
             client.close_document(path);
             for other in &clients {
                 other.close_document(path);
@@ -1764,12 +1846,87 @@ fn synchronize_applied(
 /// Largest directory `rename_file` will expand into per-file server requests.
 const MAX_RENAME_FILES: usize = 1000;
 
-/// Source and destination pairs. A directory expands to its files so each gets its own
-/// `willRenameFiles` request; `.git` is moved with the directory but never listed.
-fn rename_pairs(ws: &Workspace, from: &Path, to: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    if !from.exists() {
-        return Err(format!("source path does not exist: {}", ws.rel(from)));
+/// Bound the directory walk independently of the file count (a deep single-file tree is bounded too).
+const MAX_RENAME_DIRS: usize = 1000;
+
+#[derive(Debug, PartialEq, Eq)]
+struct DirectoryManifest {
+    files: Vec<PathBuf>,
+    dirs: BTreeMap<PathBuf, crate::platform::FileIdentity>,
+}
+
+impl DirectoryManifest {
+    fn capture(ws: &Workspace, root: &Path) -> Result<Self, String> {
+        let mut files = Vec::new();
+        let mut dirs = BTreeMap::new();
+        let mut pending = vec![root.to_owned()];
+        while let Some(dir) = pending.pop() {
+            ws.check_protected_mutation(&dir)?;
+            let metadata = std::fs::symlink_metadata(&dir)
+                .map_err(|error| format!("cannot inspect {}: {error}", ws.rel(&dir)))?;
+            if !metadata.is_dir() {
+                return Err(format!("not a regular directory: {}", ws.rel(&dir)));
+            }
+            let identity = crate::platform::fs::path_identity(&dir)
+                .map_err(|error| format!("cannot identify {}: {error}", ws.rel(&dir)))?;
+            dirs.insert(dir.clone(), identity);
+            let mut entries = std::fs::read_dir(&dir)
+                .map_err(|error| format!("cannot read {}: {error}", ws.rel(&dir)))?
+                .peekable();
+            if entries.peek().is_none() {
+                // Checkpoints record files, so an empty directory would not be recoverable.
+                return Err(format!("cannot rename empty directory: {}", ws.rel(&dir)));
+            }
+            for entry in entries {
+                let entry =
+                    entry.map_err(|error| format!("cannot read {}: {error}", ws.rel(&dir)))?;
+                let path = entry.path();
+                if entry.file_name() == ".git" {
+                    return Err(format!("cannot move Git internals: {}", ws.rel(&path)));
+                }
+                let kind = entry
+                    .file_type()
+                    .map_err(|error| format!("cannot inspect {}: {error}", ws.rel(&path)))?;
+                if kind.is_dir() {
+                    if dirs.len() + pending.len() >= MAX_RENAME_DIRS {
+                        return Err(format!(
+                            "too many directories to rename (more than {MAX_RENAME_DIRS}); rename a smaller directory"
+                        ));
+                    }
+                    pending.push(path);
+                } else if kind.is_file() {
+                    ws.check_protected_mutation(&path)?;
+                    if files.len() >= MAX_RENAME_FILES {
+                        return Err(format!(
+                            "too many files to rename (more than {MAX_RENAME_FILES}); rename a smaller directory"
+                        ));
+                    }
+                    files.push(path);
+                } else {
+                    return Err(format!("cannot move non-regular entry: {}", ws.rel(&path)));
+                }
+            }
+        }
+        files.sort_unstable();
+        Ok(Self { files, dirs })
     }
+}
+
+type RenamePair = (PathBuf, PathBuf);
+
+/// Directories move as one no-replace unit; their regular files drive server requests and checkpoints.
+fn rename_pairs(
+    ws: &Workspace,
+    from: &Path,
+    to: &Path,
+) -> Result<(Vec<RenamePair>, Option<DirectoryManifest>), String> {
+    let source = match std::fs::symlink_metadata(from) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("source path does not exist: {}", ws.rel(from)));
+        }
+        Err(error) => return Err(format!("cannot inspect source {}: {error}", ws.rel(from))),
+    };
     if from == to {
         return Err("source and destination paths are identical".into());
     }
@@ -1783,52 +1940,21 @@ fn rename_pairs(ws: &Workspace, from: &Path, to: &Path) -> Result<Vec<(PathBuf, 
             ));
         }
     }
-    if from.is_file() {
-        return Ok(vec![(from.to_path_buf(), to.to_path_buf())]);
+    if source.is_file() {
+        return Ok((vec![(from.to_path_buf(), to.to_path_buf())], None));
     }
     if to.starts_with(from) {
         return Err("destination is inside the source directory".into());
     }
-    let mut files = Vec::new();
-    collect_files(from, &mut files)?;
-    if files.is_empty() {
-        return Err("no files to rename".into());
+    let manifest = DirectoryManifest::capture(ws, from)?;
+    let mut pairs = Vec::with_capacity(manifest.files.len());
+    for file in &manifest.files {
+        let relative = file.strip_prefix(from).map_err(|error| error.to_string())?;
+        let target = to.join(relative);
+        ws.check_protected_mutation(&target)?;
+        pairs.push((file.clone(), target));
     }
-    let mut pairs = Vec::with_capacity(files.len());
-    for file in files {
-        let relative = file
-            .strip_prefix(from)
-            .map_err(|error| error.to_string())?
-            .to_path_buf();
-        pairs.push((file, to.join(relative)));
-    }
-    Ok(pairs)
-}
-
-/// Recursively gathers regular files under `dir`, skipping `.git`, up to `MAX_RENAME_FILES`.
-fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = std::fs::read_dir(dir)
-        .map_err(|error| format!("cannot read {}: {error}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| format!("cannot read {}: {error}", dir.display()))?;
-        let path = entry.path();
-        let kind = entry
-            .file_type()
-            .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
-        if kind.is_dir() {
-            if entry.file_name() != ".git" {
-                collect_files(&path, files)?;
-            }
-        } else if kind.is_file() {
-            if files.len() == MAX_RENAME_FILES {
-                return Err(format!(
-                    "too many files to rename (more than {MAX_RENAME_FILES}); rename a smaller directory"
-                ));
-            }
-            files.push(path);
-        }
-    }
-    Ok(())
+    Ok((pairs, Some(manifest)))
 }
 
 /// Moves each `(source, target)` unit without replacing existing names, including on rollback.
@@ -2107,6 +2233,12 @@ const LSP_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] =
         required: &["path", "line"],
         optional: &["column", "symbol", "direction"],
         note: "",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "symbol_neighborhood",
+        required: &["path", "line"],
+        optional: &["column", "symbol"],
+        note: "Direct callers and callees of the same symbol.",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "document_symbols",

@@ -32,11 +32,13 @@ use std::time::{Duration, Instant};
 use transport_queue::{Receiver, Sender as SyncSender, Waker as QueueWaker};
 
 mod conversation;
+mod lsp;
 mod transport_queue;
 pub use conversation::{
     AssistantEntry, Conversation, Entry, NoticeEntry, PendingApproval, ToolCard, ToolEntry,
     ToolOutcome, UserEntry, is_harness_message,
 };
+pub use lsp::{LspAction, LspQuery, LspReply};
 
 #[cfg(test)]
 mod tests;
@@ -524,6 +526,9 @@ pub enum ClientError {
     /// Local I/O failed.
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// A successful RPC reply did not match its documented shape.
+    #[error("invalid reply from `{0}`")]
+    InvalidReply(&'static str),
 }
 
 /// The old connection after a restart. It still owns the messages it produced and did not have

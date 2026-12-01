@@ -91,6 +91,8 @@ pub(in crate::agent) struct TurnState<'a> {
     pending: Option<Pending>,
     /// Context overflows since the last reply; bounds overflow recovery per request, not per turn.
     overflow_retries: u32,
+    /// At most one archive restoration per turn, even if compaction runs again.
+    restored_rejected_responses_state: bool,
     compaction_failed: bool,
     /// A compaction ran since the last reply. If the next request is still over the compaction
     /// threshold, compacting again cannot help, so it is treated as a failed compaction.
@@ -405,6 +407,7 @@ impl Agent<'_> {
         let max_tokens = backend.output_budget(harness.max_tokens);
         self.report_retained_fallback(ui);
         let cancel = self.cancellation.turn(self.interrupt.clone());
+        self.last_auto_thinking = None;
         let pending_thinking = (self.config.thinking_auto
             && !self.hermetic
             && self.external_thinking_instruction().is_none())
@@ -439,6 +442,7 @@ impl Agent<'_> {
             revalidated_paths,
             pending: None,
             overflow_retries: 0,
+            restored_rejected_responses_state: false,
             compacted_without_reply: false,
             compaction_failed: false,
             compaction_retry_floor: self.compaction_retry_carry,
@@ -483,13 +487,12 @@ impl Agent<'_> {
         })
     }
 
-    /// Called with the effective request profile, not the initially configured backend: fallbacks
-    /// can change capabilities. Consuming the prompt also bounds failed judgments to one attempt.
-    fn judge_turn_effort(
+    /// Look up auto effort once, at the first effective request that can use it. On a miss
+    /// the request keeps its normal effort; resolving auto effort never invokes a backend.
+    fn resolve_turn_effort(
         &mut self,
         turn: &mut TurnState<'_>,
         profile: Option<&crate::llm::profiles::ModelProfile>,
-        ui: &mut dyn Ui,
     ) {
         if self.hermetic
             || self.external_thinking_instruction().is_some()
@@ -500,21 +503,18 @@ impl Agent<'_> {
         let Some(instruction) = turn.pending_thinking.take() else {
             return;
         };
-        match crate::judgment::judge_turn_thinking(
+        if self.interrupt.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        self.last_auto_thinking = crate::judgment::cached_turn_thinking(
             &self.auth_config,
             &self.config.user_dir,
             &instruction,
-            Some(&self.usage_scope),
-            self.interrupt.clone(),
-        ) {
-            Ok(judged) => {
-                turn.turn_effort = crate::judgment::effort_for_choice(&judged.choice);
-                self.last_auto_thinking = Some(judged.choice);
-            }
-            Err(error) => ui.diagnostic(&format!(
-                "Auto thinking unavailable ({error:#}); using the model's default effort."
-            )),
-        }
+        );
+        turn.turn_effort = self
+            .last_auto_thinking
+            .as_deref()
+            .and_then(crate::judgment::effort_for_choice);
     }
 }
 

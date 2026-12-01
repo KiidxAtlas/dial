@@ -229,6 +229,10 @@ impl<'a> Agent<'a> {
     pub fn background_control(&self) -> Option<Arc<dyn crate::tools::integrations::ext::Tool>> {
         self.ext.get("bg").cloned()
     }
+    /// Reuse the language servers already owned by this session.
+    pub fn lsp_control(&self) -> Option<&dyn crate::tools::integrations::ext::Tool> {
+        self.ext.get("lsp").map(AsRef::as_ref)
+    }
     /// Stateful native adapters belong to one editor session; stateless services remain shared.
     pub fn fresh_session_tools(&self) -> Registry {
         self.ext.fork_session()
@@ -319,6 +323,7 @@ impl<'a> Agent<'a> {
         // The outgoing session ends here, while its id is still the observed one.
         self.observe_session_end();
         let previous = std::mem::replace(&mut self.session, session);
+        self.live_tasks.bind(self.session.runtime());
         self.workspace = prepared.workspace;
         self.checkpoints = prepared.checkpoints;
         // The incoming session starts its own lifecycle.
@@ -497,7 +502,7 @@ impl<'a> Agent<'a> {
     pub fn usage_ledger(&self) -> llm::usage::Scope {
         self.usage_scope.clone()
     }
-    /// Most recent `thinking = "auto"` judgment this session, as the judged choice name.
+    /// Cached `thinking = "auto"` choice for the most recent turn, if one was found.
     pub fn last_auto_thinking(&self) -> Option<&str> {
         self.last_auto_thinking.as_deref()
     }

@@ -146,6 +146,8 @@ Execution results carry typed terminal status, effect certainty and committed pa
 
 For stdio MCP, a terminal reply also waits for local writer bookkeeping before the request returns, so a fast server reply cannot be mistaken for a blocked pipe and close a healthy connection. The existing cancellation and request deadlines still bound that wait; an actually blocked write is torn down and reaped rather than left running.
 
+On normal session startup, Dial can offer previously discovered tools from a private, 24-hour cache without launching the stdio server. Only tool-only servers without server instructions, lifecycle hooks or trusted read-only hints are eligible. Inventory reports these servers as `not_started`. The first use starts the server and rechecks the live catalog before dispatch; a removed or changed definition is refused, and the next turn offers the updated catalog. Cached tools never bypass approval. Explicit discovery still connects live.
+
 ## Discover, import and toggle skills
 
 Browse compatible skills from Claude, Codex, Agents (`.agents`/`.agent`) and pi
@@ -500,6 +502,14 @@ requests. It does not advertise sampling or elicitation; `sampling/createMessage
 explanation if attempted. A connected server can still require an unsupported callback for a
 particular tool workflow. Connection success is not full protocol compatibility, and neither a
 server request nor its capability declaration authorizes model calls or human-input prompts.
+
+Large MCP tool results that consist solely of one JSON array (or a one-field object containing
+it) show the exact number of entries **in the reply** and a few example field names from its
+first three entries instead of dumping the rows. This applies from 8 KiB and only after Dial
+retains the complete protocol result. Follow the artifact link to inspect the values; `eval`
+callbacks still get the original structured data and can select fields without printing the full
+payload. Errors, separate text or media, and objects with pagination fields keep their ordinary
+presentation. The entry count is not a count of all pages on the server.
 
 MCP lists refresh while the session runs. A server that sends `notifications/tools/list_changed`, `resources/list_changed`, or `prompts/list_changed` is re-listed once: tool announcements are debounced for 100 ms and a refresh that is already running is not repeated, so a burst of announcements costs one `tools/list`. Tools change only at the next model request, never mid-request. A tool the server removed refuses calls with "removed by its server", and a tool whose definition changed gets a new identity and is offered from the next request. A failed re-list keeps the previous list and shows a notice. Each session keeps at most 16 notices, dropping the oldest first. Resource and prompt listings are cached until the server announces a change.
 

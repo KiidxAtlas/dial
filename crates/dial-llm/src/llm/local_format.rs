@@ -504,6 +504,44 @@ const GGUF_SAMPLING_FLOATS: [&str; 4] = [
     "general.sampling.penalty_repeat",
 ];
 
+/// Read only a bounded header prefix of an Ollama GGUF blob (which has no `.gguf` suffix).
+/// A valid GGUF header must either accompany explicit embedding-only manifest metadata or
+/// declare the architecture's `pooling_type`. An embedding-like filename is not evidence.
+pub(super) fn ollama_gguf_embedding(mut file: fs::File, declared: bool) -> bool {
+    if declared {
+        return gguf_keys(&mut file).is_ok();
+    }
+    fn detect(reader: &mut std::io::Cursor<Vec<u8>>) -> std::io::Result<bool> {
+        let mut arch = None;
+        let mut pooling = Vec::new();
+        for _ in 0..gguf_keys(reader)?.min(128) {
+            let (key, kind) = gguf_key(reader)?;
+            if key == "general.architecture" && kind == 8 {
+                let len = read_u64(reader)?;
+                if len > 128 {
+                    return Ok(false);
+                }
+                let mut value = vec![0; len as usize];
+                reader.read_exact(&mut value)?;
+                arch = String::from_utf8(value).ok();
+            } else if let Some(prefix) = key.strip_suffix(".pooling_type") {
+                if read_value(reader, kind, true)?.is_some() {
+                    pooling.push(prefix.to_owned());
+                }
+            } else {
+                skip_gguf_value(reader, kind)?;
+            }
+            if arch.as_ref().is_some_and(|arch| pooling.contains(arch)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    let mut prefix = Vec::new();
+    file.take(64 * 1024).read_to_end(&mut prefix).is_ok()
+        && detect(&mut std::io::Cursor::new(prefix)).unwrap_or(false)
+}
+
 /// Strings, integers and the `GGUF_SAMPLING_FLOATS` floats of a header's key/value section.
 type GgufMetadata = (
     HashMap<String, String>,
@@ -511,18 +549,14 @@ type GgufMetadata = (
     HashMap<String, f64>,
 );
 
-/// Reads the key/value section: the strings in `GGUF_STRINGS` and every integer (or the maximum of
-/// every integer array) outside the tokenizer, skipping everything else without buffering it.
-fn read_gguf_metadata<R: Read + Seek>(reader: &mut R) -> std::io::Result<GgufMetadata> {
-    let invalid =
-        |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_owned());
+fn gguf_keys(reader: &mut impl Read) -> std::io::Result<u64> {
+    let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
     let mut magic = [0u8; 4];
     reader.read_exact(&mut magic)?;
     if &magic != b"GGUF" {
         return Err(invalid("not a GGUF file"));
     }
-    let version = read_u32(reader)?;
-    if !(2..=3).contains(&version) {
+    if !(2..=3).contains(&read_u32(reader)?) {
         return Err(invalid("unsupported GGUF version"));
     }
     let _tensors = read_u64(reader)?;
@@ -530,16 +564,32 @@ fn read_gguf_metadata<R: Read + Seek>(reader: &mut R) -> std::io::Result<GgufMet
     if keys > GGUF_MAX_KEYS {
         return Err(invalid("too many GGUF metadata keys"));
     }
+    Ok(keys)
+}
+
+fn gguf_key(reader: &mut impl Read) -> std::io::Result<(String, u32)> {
+    let length = read_u64(reader)?;
+    if length > GGUF_MAX_KEY_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "GGUF key too long",
+        ));
+    }
+    let mut key = vec![0u8; length as usize];
+    reader.read_exact(&mut key)?;
+    Ok((
+        String::from_utf8_lossy(&key).into_owned(),
+        read_u32(reader)?,
+    ))
+}
+
+/// Reads the key/value section: the strings in `GGUF_STRINGS` and every integer (or the maximum of
+/// every integer array) outside the tokenizer, skipping everything else without buffering it.
+fn read_gguf_metadata<R: Read + Seek>(reader: &mut R) -> std::io::Result<GgufMetadata> {
+    let keys = gguf_keys(reader)?;
     let (mut strings, mut numbers, mut floats) = (HashMap::new(), HashMap::new(), HashMap::new());
     for _ in 0..keys {
-        let length = read_u64(reader)?;
-        if length > GGUF_MAX_KEY_BYTES {
-            return Err(invalid("GGUF key too long"));
-        }
-        let mut key = vec![0u8; length as usize];
-        reader.read_exact(&mut key)?;
-        let key = String::from_utf8_lossy(&key).into_owned();
-        let kind = read_u32(reader)?;
+        let (key, kind) = gguf_key(reader)?;
         let wanted = !key.starts_with("tokenizer.");
         match kind {
             8 if GGUF_STRINGS.contains(&key.as_str()) => {
@@ -656,7 +706,7 @@ fn skip_gguf_value<R: Read + Seek>(reader: &mut R, kind: u32) -> std::io::Result
         Some(width) => seek_forward(reader, count.saturating_mul(width)),
         None => {
             for _ in 0..count {
-                skip_gguf_value(reader, item)?;
+                read_value(reader, item, false)?;
             }
             Ok(())
         }

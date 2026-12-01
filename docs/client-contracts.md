@@ -46,7 +46,7 @@ server supports them. Runtime offers and normal approvals remain authoritative.
 | Provider sign-in | Native setup | `auth` methods after protocol 2 negotiation, for every provider (typed values arrive as `auth_prompt`, masked when `secret`) | Existing external configuration only; no terminal/OAuth bridge |
 | Extensions and MCP sign-in | `/extensions`, `/mcp login` | `list_extensions`, `extension_action` (with `confirm` for risky actions), `mcp_login`/`mcp_logout`, then `apply_settings` (`reconnect: true` after a sign-in) | Not exposed |
 | Session administration | Session picker | `list_sessions`, `pin_session`, `delete_session`, `fork_session` | `session/list`, `session/fork`, `session/close`; no pin or delete |
-| Models and thinking | `/model`, `/thinking` | `list_models`, `delete_local_model`, `set_model`, `set_thinking`, `state.current_model` | `model` and `thought_level` config options |
+| Models and thinking | `/model`, `/thinking` | `list_models`, `delete_local_model`, `set_model`, `set_role_model` (image, embedding, decision), `set_thinking`, `state.current_model` | `model` and `thought_level` config options |
 | Settings | `/settings` | `settings_schema`, `get_settings`, `set_setting`, `reset_setting`, then `apply_settings` to apply in the running session | Not exposed |
 | Approval mode, retry, managed model | `/approval`, `/retry`, `/model restart` | `set_approval`, `retry`, `restart_model`; `state.approval` | Not exposed |
 | Workspace directories | `/add-dir`, `/remove-dir`, `/dirs`, directory-access prompts | `add_dir`, `remove_dir`, `list_dirs`; directory-access prompts after `hello {interactive: true}` | Not exposed |

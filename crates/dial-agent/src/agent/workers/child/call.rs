@@ -399,6 +399,12 @@ fn prepare_child_call(
         {
             return ControlFlow::Break(refuse(denial.message().into()));
         }
+        if call.arguments.get("output").is_some() {
+            return ControlFlow::Break(crate::agent::workers::live_tasks::output(
+                crate::agent::workers::live_tasks::output_action(&call.arguments)
+                    .and_then(|args| approver.borrow_mut().peer_output(args)),
+            ));
+        }
         return ControlFlow::Break(crate::agent::workers::live_tasks::output(
             approver.borrow_mut().peer_message(&call.arguments),
         ));

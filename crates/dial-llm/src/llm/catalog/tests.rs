@@ -21,6 +21,16 @@ use std::sync::Arc;
 use std::time::Instant;
 
 #[test]
+fn catalog_resolves_an_enabled_ollama_without_a_url_like_model_setup() {
+    let specs = BTreeMap::from([("ollama".into(), ProviderSpec::default())]);
+    let endpoints = selection_endpoints(specs, &mut []);
+    assert_eq!(
+        Some(endpoints[0].1.base_url.clone()),
+        local_server_endpoint("ollama")
+    );
+}
+
+#[test]
 fn bundled_providers_are_listed_without_a_key_and_probed_with_one() {
     let none = BTreeSet::new();
     let known = |id: &str| KNOWN.iter().any(|row| row.0 == id);
@@ -1085,6 +1095,30 @@ fn ollama_models_take_their_purpose_from_api_show_capabilities() {
         ),
         (None, None, None)
     );
+}
+
+#[test]
+fn ollama_legacy_show_uses_architecture_pooling_but_does_not_override_capabilities() {
+    for (extra, expected) in [
+        ("", ModelKind::Embedding),
+        (r#", "capabilities":["completion"]"#, ModelKind::Chat),
+        (r#", "capabilities":[]"#, ModelKind::Unknown),
+    ] {
+        let url = routed(vec![
+            (
+                "/api/tags",
+                r#"{"models":[{"name":"custom:latest"}]}"#.into(),
+            ),
+            (
+                "/api/show",
+                format!(
+                    r#"{{"model_info":{{"general.architecture":"bert","bert.pooling_type":1}}{extra}}}"#
+                ),
+            ),
+        ]);
+        let (_, models) = probe_models(&test_probe(url, "ollama"));
+        assert_eq!(models[0].metadata.kind, expected);
+    }
 }
 
 #[test]

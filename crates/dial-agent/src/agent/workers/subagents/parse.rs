@@ -29,6 +29,9 @@ pub(in crate::agent) struct Request<'c> {
 /// Turn raw `task` arguments into validated jobs, or say precisely what is wrong. Nothing runs
 /// unless every task in the call is valid.
 pub(in crate::agent) fn parse<'c>(args: &Value, config: &'c Config) -> Result<Request<'c>, String> {
+    if args.get("inputs").is_some() {
+        return Err("inputs requires a main-agent single task start".into());
+    }
     if args.get("contract").is_some() {
         return Err(
             "contracted workflow nodes require the main agent's explicit start path".into(),
@@ -81,6 +84,9 @@ pub(in crate::agent) fn parse<'c>(args: &Value, config: &'c Config) -> Result<Re
         .iter()
         .enumerate()
         .map(|(index, entry)| {
+            if entry.get("inputs").is_some() {
+                return Err("inputs requires a main-agent single task start".into());
+            }
             if entry.get("contract").is_some() {
                 return Err("contract is a main-agent single-task property, not a batch or nested task property".into());
             }
@@ -307,6 +313,7 @@ fn parse_job<'c>(
         work_packet,
         acceptance_checks,
         promotion: None,
+        collaboration: None,
         autoload_skills,
         preloaded: String::new(),
         seance,

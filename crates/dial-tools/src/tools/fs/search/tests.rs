@@ -623,6 +623,59 @@ fn a_match_far_into_a_long_line_is_shown_not_cut_off() {
 }
 
 #[test]
+fn single_file_spare_space_shows_an_editable_match_without_another_read() {
+    let (dir, ws) = workspace();
+    let path = dir.path().join("guide.md");
+    let line = format!("{}needle{}", "x".repeat(400), "é".repeat(80));
+    let huge = format!("needle{}", "z".repeat(MAX_GREP_OUTPUT));
+    let source = format!("{huge}\n{line}\n");
+    fs::write(&path, &source).unwrap();
+    let broad = grep_tool(&ws, &json!({"pattern":"needle"})).unwrap();
+    assert!(!broad.contains(&line));
+    let args = json!({"pattern":"needle","path":"guide.md"});
+    let out = grep_tool(&ws, &args).unwrap();
+    assert!(out.contains(&format!("guide.md:2:{line}\n")), "{out}");
+    assert!(!out.contains(&huge));
+    assert!(out.len() <= MAX_GREP_OUTPUT);
+    let tag = crate::tools::edit::hashline::tag_of(&source);
+    let patch = |n| format!("[guide.md#{tag}]\nPUT {n}.={n}:\n+updated");
+    assert!(crate::tools::edit::hashline::edit(&ws, &patch(1)).is_err());
+    crate::tools::edit::hashline::edit(&ws, &patch(2)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{huge}\nupdated\n")
+    );
+    fs::write(&path, &source).unwrap();
+    grep_tool(&ws, &args).unwrap();
+    fs::write(&path, "externally changed\n").unwrap();
+    assert!(crate::tools::edit::hashline::edit(&ws, &patch(2)).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), "externally changed\n");
+}
+
+#[test]
+fn single_file_upgrade_keeps_dense_page_cursor_and_budget() {
+    let (dir, ws) = workspace();
+    let line = format!("needle{}", "x".repeat(4000));
+    fs::write(dir.path().join("rows.md"), format!("{line}\n").repeat(180)).unwrap();
+    let mut args = json!({"pattern":"needle", "limit":200});
+    let broad = grep_tool(&ws, &args).unwrap();
+    args["path"] = json!("rows.md");
+    let scoped = grep_tool(&ws, &args).unwrap();
+    let cursor = page(&scoped)["next_cursor"].clone();
+    assert!(cursor.is_string());
+    assert_eq!(cursor, page(&broad)["next_cursor"]);
+    assert_eq!(body(&scoped), body(&broad));
+    assert!(scoped.len() <= MAX_GREP_OUTPUT);
+    args["cursor"] = cursor;
+    let tail = grep_tool(&ws, &args).unwrap();
+    assert!(tail.contains(&line));
+    assert_eq!(
+        body(&scoped).lines().count() + body(&tail).lines().count(),
+        180
+    );
+}
+
+#[test]
 fn grep_footer_names_the_files_a_capped_page_left_out() {
     let (dir, ws) = workspace();
     // A file past its per-file cap does not end the page: later files still appear on it.
@@ -1021,6 +1074,8 @@ fn parallel_grep_cursors_resume_exactly_like_serial_ones() {
 
 fn search_state(mode: OutputMode, max_matches: usize) -> GrepState {
     GrepState {
+        single_scope: None,
+        upgrade: None,
         matcher: build_matcher("needle", false, false, false).unwrap(),
         multiline: false,
         invert: false,
@@ -1813,4 +1868,83 @@ fn glob_supports_type_filter_and_mtime_sort() {
         "expected newest first:\n{}",
         by_mtime.text
     );
+}
+
+#[test]
+fn glob_mtime_pages_report_one_cursor_and_only_unspent_skip() {
+    let (dir, ws) = workspace();
+    for (name, seconds) in [("a", 10), ("b", 30), ("c", 20), ("d", 30), ("e", 20)] {
+        fs::File::create(dir.path().join(format!("{name}.txt")))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    }
+    let query = |cursor: Value| {
+        let result = run(
+            &ws,
+            "glob",
+            json!({"pattern":"*.txt", "sort":"mtime", "limit":2, "cursor":cursor}),
+        );
+        assert!(!result.is_error, "{}", result.text);
+        result.text
+    };
+    let mut cursor = Value::Null;
+    for (rows, next) in [
+        ("b.txt\nd.txt\n", json!("2")),
+        ("c.txt\ne.txt\n", json!("4")),
+        ("a.txt\n", Value::Null),
+    ] {
+        let text = query(cursor);
+        assert_eq!(body(&text), rows, "{text}");
+        let expected = if next.is_null() { 0 } else { 1 };
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("[page: "))
+                .count(),
+            expected,
+            "{text}"
+        );
+        let footer = page(&text);
+        assert_eq!(footer["next_cursor"], next, "{text}");
+        assert!(footer.get("unused_skip").is_none(), "{text}");
+        cursor = footer["next_cursor"].clone();
+    }
+
+    for (skip, unused) in [(5, 0), (7, 2), (u64::MAX, u64::MAX - 5)] {
+        let text = query(json!(skip.to_string()));
+        assert_eq!(body(&text), "no matches\n", "{text}");
+        let expected = if unused == 0 {
+            json!({"next_cursor": null})
+        } else {
+            json!({"next_cursor": null, "unused_skip": unused})
+        };
+        assert_eq!(page(&text), expected, "{text}");
+    }
+}
+
+#[test]
+fn glob_mtime_incomplete_walk_does_not_publish_a_global_cursor() {
+    let (dir, ws) = workspace();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(dir.path().join(name), "").unwrap();
+    }
+    let deep = (0..=super::super::walk::MAX_WALK_DEPTH)
+        .fold(dir.path().to_path_buf(), |path, _| path.join("nested"));
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("newest.txt"), "").unwrap();
+    for cursor in [Value::Null, json!("99")] {
+        let result = run(
+            &ws,
+            "glob",
+            json!({"pattern":"*.txt", "sort":"mtime", "limit":1, "cursor":cursor}),
+        );
+        assert!(!result.is_error, "{}", result.text);
+        assert!(result.text.contains("truncated=true"), "{}", result.text);
+        assert!(
+            result.text.contains("partial mtime ranking"),
+            "{}",
+            result.text
+        );
+        assert!(!result.text.contains("[page: "), "{}", result.text);
+    }
 }

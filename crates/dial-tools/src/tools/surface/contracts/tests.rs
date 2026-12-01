@@ -558,6 +558,44 @@ fn task_history_before_isolation_backend_resumes() {
     assert!(project_history(&history, &[current], &registry).is_err());
 }
 
+#[test]
+fn task_and_message_history_before_collaboration_still_resumes() {
+    let registry = Registry::new();
+    let task = task_schema(
+        &[
+            "run", "start", "resume", "status", "wait", "cancel", "create", "push", "peek", "close",
+        ],
+        true,
+    );
+    let message = json!({"type":"function","function":{"name":"message","parameters":{
+        "type":"object","properties":{"text":{"type":"string"}},"additionalProperties":false
+    }}});
+    for (name, field, shape, before) in [
+        (
+            "task",
+            "inputs",
+            json!({"type":"array","items":{"type":"string"}}),
+            task,
+        ),
+        ("message", "output", json!({"type":"object"}), message),
+    ] {
+        let old = identities(std::slice::from_ref(&before), &registry)[name].clone();
+        let mut current = before;
+        current["function"]["parameters"]["properties"][field] = shape;
+        let history = vec![
+            json!({"role":"assistant","tool_calls":[{"id":"call","type":"function",
+            "function":{"name":name,"arguments":"{}"}}],"dial_tool_contracts":{"call":old}}),
+            json!({"role":"tool","tool_call_id":"call","content":"old receipt"}),
+        ];
+        assert!(
+            project_history(&history, &[current], &registry)
+                .unwrap()
+                .is_none(),
+            "{name}"
+        );
+    }
+}
+
 /// `verify.expect` comes and goes with `experimental.check_predictions`; history recorded on
 /// either side of the flag stays valid, while other changes are still refused.
 #[test]
@@ -906,10 +944,25 @@ fn document_inspection_enum_preserves_prior_layout_history() {
 }
 
 #[test]
-fn data_interpretation_additions_preserve_prior_table_history() {
+fn data_additions_preserve_prior_table_history() {
     let tools = crate::tools::knowledge::data::tools(&crate::config::types::Config::default());
     let current = tools[0].schema();
-    let mut before = current.clone();
+    let mut before_validation = current.clone();
+    let properties = before_validation["function"]["parameters"]["properties"]
+        .as_object_mut()
+        .unwrap();
+    properties.remove("expect");
+    properties.get_mut("action").unwrap()["enum"] = json!([
+        "profile",
+        "select",
+        "aggregate",
+        "chart",
+        "histogram",
+        "trend",
+        "correlation",
+        "inspect"
+    ]);
+    let mut before = before_validation.clone();
     let properties = before["function"]["parameters"]["properties"]
         .as_object_mut()
         .unwrap();
@@ -934,12 +987,16 @@ fn data_interpretation_additions_preserve_prior_table_history() {
         json!(["profile", "select", "aggregate", "chart"]);
     let mut registry = Registry::new();
     registry.register(std::sync::Arc::clone(&tools[0]));
-    let old = identities(&[before], &registry)["data"].clone();
-    let history = vec![json!({"role":"assistant", "dial_tool_contracts":{"id":old}})];
-    validate_history(&history, std::slice::from_ref(&current), &registry).unwrap();
-    let mut incompatible = current;
+    let mut incompatible = current.clone();
     incompatible["function"]["parameters"]["properties"]["path"]["type"] = json!("integer");
-    assert!(validate_history(&history, &[incompatible], &registry).is_err());
+    for before in [before_validation, before] {
+        let old = identities(&[before], &registry)["data"].clone();
+        let history = vec![json!({"role":"assistant", "dial_tool_contracts":{"id":old}})];
+        validate_history(&history, std::slice::from_ref(&current), &registry).unwrap();
+        assert!(
+            validate_history(&history, std::slice::from_ref(&incompatible), &registry).is_err()
+        );
+    }
 }
 
 #[test]
@@ -1019,6 +1076,21 @@ fn git_reflog_preserves_existing_session_contracts() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn read_history_before_structural_context_stays_valid() {
+    let registry = Registry::new();
+    let current = crate::tools::schema("read", crate::tools::EditMode::Hashline).unwrap();
+    let mut before = current.clone();
+    before["function"]["parameters"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("structural_context")
+        .unwrap();
+    let identity = identities(&[before], &registry)["read"].clone();
+    let history = vec![json!({"role":"assistant","dial_tool_contracts":{"c1":identity}})];
+    validate_history(&history, &[current], &registry).unwrap();
 }
 
 #[test]

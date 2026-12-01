@@ -74,6 +74,20 @@ fn requested_targets(args: &Value) -> Result<Option<Vec<String>>, String> {
         .map(Some)
 }
 
+struct TargetSelectionRefusal<'a> {
+    /// `None` is the `failed` selector, which filters checks rather than naming one.
+    recognized: Vec<(&'a str, Option<String>)>,
+    unresolved: Vec<(&'a str, String)>,
+}
+
+fn listed_check_names(checks: &[FocusedCheck]) -> String {
+    checks
+        .iter()
+        .map(|check| check.name.as_str())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Runner totals for one result: the summary's test counts, else the check itself as one.
 fn result_counts(status: CheckStatus, output: Option<&ToolOutput>) -> TestCounts {
     let passed = status == CheckStatus::Passed;
@@ -328,13 +342,6 @@ impl Agent<'_> {
         };
         self.refresh_check_inputs();
         let failed_only = targets.iter().flatten().any(|target| target == FAILED);
-        let mut names: Option<Vec<String>> = targets
-            .as_ref()
-            .map(|targets| targets.iter().filter(|t| *t != FAILED).cloned().collect());
-        // `failed` alone reruns every code failure, not an empty subset.
-        if failed_only && names.as_ref().is_some_and(Vec::is_empty) {
-            names = None;
-        }
         let repro = match requested_repro(args) {
             Some(Err(error)) => return ToolOutput::err(error),
             Some(Ok(check)) => Some(check),
@@ -348,31 +355,28 @@ impl Agent<'_> {
         let mut candidates = self.current_focused_checks();
         self.step_checks
             .include_failed_checks(self.workspace.root(), &mut candidates);
-        let listed = |checks: &[FocusedCheck]| {
-            checks
-                .iter()
-                .map(|check| check.name.as_str())
-                .collect::<Vec<_>>()
-                .join("; ")
-        };
-        // Selection errors must not replace a reproduction or clear its failed evidence.
-        // Registration adds only its own name; replacing a name keeps that name selectable.
-        // An empty `targets` list means the same as omitting it: every applicable check.
-        if repro.is_none() && names.as_ref().is_some_and(Vec::is_empty) {
-            names = None;
-        }
-        if let Some(names) = &mut names
-            && let Err(error) = self.resolve_targets(names, &mut candidates, repro.as_ref())
-        {
-            return ToolOutput::err(format!(
-                "{error}. Check names: {}",
-                if candidates.is_empty() {
-                    "none apply yet".to_owned()
-                } else {
-                    listed(&candidates)
+        // Resolve the entire selection before running checks or registering a reproduction.
+        let mut names = match targets.as_deref() {
+            None => None,
+            Some([]) if repro.is_none() => None,
+            Some(targets) if failed_only && targets.iter().all(|target| target == FAILED) => None,
+            Some(targets) => {
+                let existing = candidates.len();
+                match self.resolve_targets(targets, &mut candidates, repro.as_ref()) {
+                    Ok(names) => Some(names),
+                    Err(refusal) => {
+                        // Generated candidates belong only to this rejected selection. Their
+                        // display names are not necessarily valid inputs on a subsequent call.
+                        return self.target_selection_refusal(
+                            refusal,
+                            &candidates[..existing],
+                            args["expect"].as_str().filter(|_| predictions),
+                            repro.is_some(),
+                        );
+                    }
                 }
-            ));
-        }
+            }
+        };
         // A registered reproduction runs with the rest of the gate's selection once the turn has
         // changes, so one call reports every applicable check instead of prompting a second plain
         // `verify` for the ones still lacking a pass. Before any change it runs alone as a baseline.
@@ -416,7 +420,7 @@ impl Agent<'_> {
             if selected.is_empty() {
                 return note(format!(
                     "No check's latest result is code_failed; nothing run. Checks: {}",
-                    listed(&candidates)
+                    listed_check_names(&candidates)
                 ));
             }
         }
@@ -424,7 +428,7 @@ impl Agent<'_> {
         if !changed && names.is_none() && !failed_only {
             return note(format!(
                 "No changes yet, so the completion gate runs nothing. Checks that would apply now: {}. Name them in targets to run a baseline.",
-                listed(&candidates)
+                listed_check_names(&candidates)
             ));
         }
 
@@ -579,19 +583,17 @@ impl Agent<'_> {
         {
             text.push("A plain script is judged only by its exit status; it asserts only what it checks itself.".into());
         }
-        text.push(if let Some(refused) = &refused {
-            refused.clone()
-        } else if all_passed {
-            "Passes count toward final verification. Later changes stale evidence unless complete declared inputs are revalidated unchanged.".into()
-        } else if let Some(name) = expected_failure.as_deref().filter(|_| !unexpected_failure) {
-            format!(
-                "Reproduction {name} failed as expected before any change: it reproduces the bug and is now registered. Fix the code, then rerun it by name or with targets [\"failed\"]; the final gate reruns it."
-            )
-        } else if registered.is_some() && selected.len() == 1 {
-            "Reproduction registered. Fix the code, then rerun it by name or with targets [\"failed\"]; the final gate reruns it.".into()
-        } else {
-            "Repair confirmed code failures, then rerun with targets [\"failed\"]. Environment, permission and timeout results are not code defects.".into()
-        });
+        if let Some(refused) = &refused {
+            text.push(refused.clone());
+        } else if !all_passed {
+            text.push(if let Some(name) = expected_failure.as_deref().filter(|_| !unexpected_failure) {
+                format!("Reproduction {name} failed as expected before any change: it reproduces the bug and is now registered. Fix the code, then rerun it by name or with targets [\"failed\"]; the final gate reruns it.")
+            } else if registered.is_some() && selected.len() == 1 {
+                "Reproduction registered. Fix the code, then rerun it by name or with targets [\"failed\"]; the final gate reruns it.".into()
+            } else {
+                "Repair confirmed code failures, then rerun with targets [\"failed\"]. Environment, permission and timeout results are not code defects.".into()
+            });
+        }
         if !limits.is_empty() {
             text.push(format!("Coverage gaps: {}", limits.join("; ")));
         }
@@ -620,81 +622,169 @@ impl Agent<'_> {
         )
     }
 
-    /// Map each requested name to a selectable check: an exact or `repro:`-prefixed check name,
-    /// else a test-file entry added to `candidates` (reusing a candidate with the same command).
-    /// Every entry is resolved before any is reported, so one error lists all refusals.
-    fn resolve_targets(
+    fn target_selection_refusal(
         &self,
-        names: &mut [String],
-        candidates: &mut Vec<FocusedCheck>,
-        repro: Option<&FocusedCheck>,
-    ) -> Result<(), String> {
-        let python = self.check_python();
-        let known = |name: &str, candidates: &[FocusedCheck]| {
-            candidates.iter().any(|check| check.name == name)
-                || repro.is_some_and(|check| check.name == name)
-        };
-        let mut refused = Vec::new();
-        for name in names.iter_mut() {
-            if known(name, candidates) {
-                continue;
-            }
-            let stripped = name
-                .strip_prefix(REPRO_PREFIX)
-                .or_else(|| name.strip_prefix(ACCEPTANCE_PREFIX))
-                .map(str::trim);
-            if let Some(bare) = stripped
-                && known(bare, candidates)
-            {
-                *name = bare.to_owned();
-                continue;
-            }
-            let bare = stripped.unwrap_or(name.as_str());
-            let repro_prefixed = format!("{REPRO_PREFIX}{bare}");
-            if known(&repro_prefixed, candidates) {
-                *name = repro_prefixed;
-                continue;
-            }
-            let acc_prefixed = format!("{ACCEPTANCE_PREFIX}{bare}");
-            if known(&acc_prefixed, candidates) {
-                *name = acc_prefixed;
-                continue;
-            }
-            match test_targets::target_check(
-                self.workspace.root(),
-                &python,
-                &self.config.verification.python_command,
-                name,
-            ) {
-                Ok(check) => match candidates.iter().find(|c| c.command == check.command) {
-                    Some(existing) => *name = existing.name.clone(),
-                    None => {
-                        *name = check.name.clone();
-                        candidates.push(check);
+        refusal: TargetSelectionRefusal<'_>,
+        available: &[FocusedCheck],
+        expect: Option<&str>,
+        registering_repro: bool,
+    ) -> ToolOutput {
+        let reasons = refusal
+            .unresolved
+            .iter()
+            .map(|(target, reason)| format!("{}: {reason}", json!(target)))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let mut text =
+            format!("not run: {reasons}\nNo checks ran; the entire target selection was refused.");
+        let mut data = json!({
+            "revision": self.step_checks.revision(),
+            "results": [],
+            "recognized_targets": refusal.recognized.iter()
+                .map(|(target, check)| json!({"target":target,"check":check}))
+                .collect::<Vec<_>>(),
+            "unresolved_targets": refusal.unresolved.iter()
+                .map(|(target, reason)| json!({"target":target,"reason":reason}))
+                .collect::<Vec<_>>(),
+        });
+        if !refusal.recognized.is_empty() {
+            let targets = refusal
+                .recognized
+                .iter()
+                .map(|(target, _)| *target)
+                .collect::<Vec<_>>();
+            text.push_str(&format!(
+                "\nRecognized requested targets: {}.",
+                json!(targets)
+            ));
+            if !registering_repro {
+                if refusal.recognized.iter().any(|(_, check)| check.is_some()) {
+                    let mut retry = json!({"targets":targets});
+                    if let Some(expect) = expect {
+                        retry["expect"] = json!(expect);
                     }
-                },
-                Err(reason) => {
-                    let looks_like_shell = name.contains(' ')
-                        && [
-                            "cargo ", "pytest", "npm ", "pnpm ", "yarn ", "bun ", "go ", "python",
-                            "node ", "make ", "sh ", "bash ", "./",
-                        ]
-                        .iter()
-                        .any(|prefix| name.starts_with(prefix));
-                    if looks_like_shell {
-                        refused.push(format!(
-                            "{reason} (looks like a shell command; pass a test file/filter like `path/to/test` or `file::test` in `targets`, or use `repro` / `acceptance` with `{{name, command}}`)"
-                        ));
-                    } else {
-                        refused.push(reason);
-                    }
+                    text.push_str(&format!(
+                        "\nTo run only the recognized selection, retry verify with: {retry}"
+                    ));
+                    data["retry_args"] = retry;
+                } else {
+                    text.push_str("\nRetrying with only `failed` would broaden the selection to all retained code failures; correct the unresolved targets instead.");
                 }
             }
         }
-        if refused.is_empty() {
-            Ok(())
+        if registering_repro {
+            text.push_str("\nNo reproduction was registered. Correct the targets before retrying registration.");
+        }
+        let names = if available.is_empty() {
+            "none apply yet".to_owned()
         } else {
-            Err(format!("not run: {}", refused.join("; ")))
+            listed_check_names(available)
+        };
+        text.push_str(&format!("\nCheck names: {names}"));
+        let mut output = ToolOutput::err(text);
+        output.data = Some(data);
+        self.check_receipt(output, available)
+    }
+
+    /// Resolve every requested entry, retaining the input spelling alongside the check name.
+    /// Retrying a file target must use its original input, not the generated check's label.
+    fn resolve_targets<'a>(
+        &self,
+        targets: &'a [String],
+        candidates: &mut Vec<FocusedCheck>,
+        repro: Option<&FocusedCheck>,
+    ) -> Result<Vec<String>, TargetSelectionRefusal<'a>> {
+        let python = self.check_python();
+        let mut recognized = Vec::new();
+        let mut unresolved = Vec::new();
+        for target in targets {
+            let result = if target == FAILED {
+                Ok(None)
+            } else {
+                self.resolve_target(target, &python, candidates, repro)
+                    .map(Some)
+            };
+            match result {
+                Ok(check) => recognized.push((target.as_str(), check)),
+                Err(reason) => unresolved.push((target.as_str(), reason)),
+            }
+        }
+        if unresolved.is_empty() {
+            Ok(recognized
+                .into_iter()
+                .filter_map(|(_, check)| check)
+                .collect())
+        } else {
+            Err(TargetSelectionRefusal {
+                recognized,
+                unresolved,
+            })
+        }
+    }
+
+    /// Map an entry to an exact or prefixed check name, else add the generated test/project
+    /// check to the local selection (reusing a candidate with the same command).
+    fn resolve_target(
+        &self,
+        name: &str,
+        python: &Path,
+        candidates: &mut Vec<FocusedCheck>,
+        repro: Option<&FocusedCheck>,
+    ) -> Result<String, String> {
+        let known = |name: &str| {
+            candidates.iter().any(|check| check.name == name)
+                || repro.is_some_and(|check| check.name == name)
+        };
+        if known(name) {
+            return Ok(name.to_owned());
+        }
+        let stripped = name
+            .strip_prefix(REPRO_PREFIX)
+            .or_else(|| name.strip_prefix(ACCEPTANCE_PREFIX))
+            .map(str::trim);
+        if let Some(bare) = stripped
+            && known(bare)
+        {
+            return Ok(bare.to_owned());
+        }
+        let bare = stripped.unwrap_or(name);
+        for prefix in [REPRO_PREFIX, ACCEPTANCE_PREFIX] {
+            let prefixed = format!("{prefix}{bare}");
+            if known(&prefixed) {
+                return Ok(prefixed);
+            }
+        }
+        match test_targets::target_check(
+            self.workspace.root(),
+            python,
+            &self.config.verification.python_command,
+            name,
+        ) {
+            Ok(check) => {
+                if let Some(existing) = candidates.iter().find(|c| c.command == check.command) {
+                    Ok(existing.name.clone())
+                } else {
+                    let name = check.name.clone();
+                    candidates.push(check);
+                    Ok(name)
+                }
+            }
+            Err(reason) => {
+                let looks_like_shell = name.contains(' ')
+                    && [
+                        "cargo ", "pytest", "npm ", "pnpm ", "yarn ", "bun ", "go ", "python",
+                        "node ", "make ", "sh ", "bash ", "./",
+                    ]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix));
+                if looks_like_shell {
+                    Err(format!(
+                        "{reason} (looks like a shell command; pass a test file/filter like `path/to/test` or `file::test` in `targets`, or use `repro` / `acceptance` with {{name, command}})"
+                    ))
+                } else {
+                    Err(reason)
+                }
+            }
         }
     }
 
@@ -711,41 +801,64 @@ impl Agent<'_> {
                     .step_checks
                     .evidence
                     .current_status(&check.command, revision);
-                (status != "passed").then_some((check.name.as_str(), status))
+                (status != "passed").then_some((check, status))
             })
             .collect();
         let data = output
             .data
             .get_or_insert_with(|| json!({"revision":revision,"results":[]}));
+        if let Some(results) = data["results"].as_array_mut() {
+            for result in results {
+                if let Some(command) = result["command"].as_str() {
+                    result["current_status"] =
+                        json!(self.step_checks.evidence.current_status(command, revision));
+                }
+            }
+        }
         data["scope"] = json!({
             "applicable_checks":candidates.len(),
             "pending_checks":pending.iter().take(MAX_PENDING)
-                .map(|(name,status)| json!({"name":name,"status":status})).collect::<Vec<_>>(),
+                .map(|(check,status)| json!({"name":check.name,"status":status})).collect::<Vec<_>>(),
             "pending_count":pending.len(),
             "omitted_pending_checks":pending.len().saturating_sub(MAX_PENDING),
         });
-        if !pending.is_empty() {
+        let summary_line = if pending.is_empty() {
+            (!candidates.is_empty() && data.get("counts").is_some()).then(|| {
+                format!(
+                    "Focused scope: all {} applicable check(s) have a current pass.",
+                    candidates.len()
+                )
+            })
+        } else {
             let summary = pending
                 .iter()
                 .take(MAX_SUMMARY)
-                .map(|(name, status)| {
+                .map(|(check, _)| {
                     format!(
-                        "{} ({status})",
-                        crate::agent::safety::guard::clip_evidence(name, 80)
+                        "{} ({})",
+                        crate::agent::safety::guard::clip_evidence(&check.name, 80),
+                        self.step_checks
+                            .evidence
+                            .status_detail(&check.command, revision)
                     )
                 })
                 .collect::<Vec<_>>()
                 .join("; ");
             let omitted = pending.len().saturating_sub(MAX_SUMMARY);
-            output.text.push_str(&format!(
-                "\nFocused scope: {} applicable check(s) lack a current pass: {summary}{}.",
+            Some(format!(
+                "Focused scope: {} applicable check(s) lack a current pass: {summary}{}.",
                 pending.len(),
                 if omitted > 0 {
                     format!("; {omitted} more")
                 } else {
                     String::new()
                 },
-            ));
+            ))
+        };
+        if let Some(summary_line) = summary_line {
+            // Keep the settled verdict next to the execution totals, ahead of long diagnostics.
+            let pos = output.text.find('\n').unwrap_or(output.text.len());
+            output.text.insert_str(pos, &format!("\n{summary_line}"));
         }
         output
     }

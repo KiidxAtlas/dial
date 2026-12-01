@@ -355,10 +355,13 @@ pub fn route(agent: Option<&AgentEntry>) -> Route {
     }
     match agent.status {
         AgentStatus::Cancelled => Route::Unavailable("Stopped workers cannot continue"),
+        status if status.is_finished() && agent.resume_requires_new_task => {
+            Route::Unavailable("Start a new task; collaboration drafts cannot be resumed")
+        }
         AgentStatus::Interrupted => {
             Route::Unavailable("No saved continuation is available for this interrupted worker")
         }
-        AgentStatus::Running | AgentStatus::Waiting => {
+        AgentStatus::Running | AgentStatus::Queued | AgentStatus::Waiting => {
             Route::Unavailable("This worker cannot take a message right now")
         }
         AgentStatus::NeedsInput | AgentStatus::Blocked => {

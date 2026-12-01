@@ -771,6 +771,8 @@ pub(crate) enum Command {
     /// Search the web from the command line.
     #[command(alias = "q", alias = "web-search")]
     Search(dial::cli::search::SearchArgs),
+    /// Query language-server status and navigation without a model or startup authority.
+    Lsp(dial::cli::lsp::LspArgs),
     /// View and continue a running session in this project without forking it.
     Attach {
         /// Session id prefix to attach to (`dial sessions` lists ids).

@@ -887,6 +887,17 @@ impl Config {
                 types::migrate_memory_tool_names(tools);
             }
         }
+        let ollama_default_url = || {
+            crate::llm::catalog::local_server_endpoint("ollama")
+                .unwrap_or_else(|| crate::llm::ollama::BASE_URL.into())
+        };
+        // Resolve provider defaults before copying endpoints into main and role selections.
+        // Validating or copying the empty record first bypasses the Ollama fallback.
+        if let Some(provider) = config.providers.get_mut("ollama")
+            && provider.uses_default_ollama_url("ollama")
+        {
+            provider.base_url = ollama_default_url();
+        }
         if matches!(
             config.provider.as_deref(),
             Some("mlx" | crate::llm::apple::PROVIDER)
@@ -940,7 +951,7 @@ impl Config {
         if config.endpoint.is_none() && config.provider.as_deref() == Some("ollama") {
             config.endpoint = Some(types::EndpointConfig {
                 headers: None,
-                base_url: "http://127.0.0.1:11434".into(),
+                base_url: ollama_default_url(),
                 api_key_env: None,
                 allow_insecure: false,
                 protocol: Some(crate::llm::model_config::ApiProtocol::Ollama),
@@ -1037,7 +1048,7 @@ impl Config {
                         .or_else(|| env.map(str::to_owned));
                     selection.protocol = selection.protocol.or(Some(protocol));
                 } else if selection.provider == "ollama" {
-                    selection.base_url = Some("http://127.0.0.1:11434".into());
+                    selection.base_url = Some(ollama_default_url());
                     selection.protocol = selection
                         .protocol
                         .or(Some(crate::llm::model_config::ApiProtocol::Ollama));
@@ -1254,6 +1265,7 @@ impl Config {
         use std::borrow::Cow;
         self.providers
             .get(provider)
+            .filter(|p| !p.uses_default_ollama_url(provider))
             .map(|p| Cow::Borrowed(p.base_url.as_str()))
             .or_else(|| match provider {
                 "chatgpt" => Some(Cow::Borrowed(crate::llm::chatgpt::BASE_URL)),

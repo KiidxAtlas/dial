@@ -41,6 +41,115 @@ fn next(client: &mut Client) -> Message {
 }
 
 #[test]
+fn installed_ollama_embedding_lists_and_assigns_without_a_refresh_or_server() {
+    let env = Env::new();
+    let store = tempfile::tempdir().unwrap();
+    let manifests = store
+        .path()
+        .join("manifests/registry.ollama.ai/library/custom-vectors");
+    let blobs = store.path().join("blobs");
+    std::fs::create_dir_all(&manifests).unwrap();
+    std::fs::create_dir_all(&blobs).unwrap();
+    let put = |n, media, bytes: &[u8]| {
+        let sha = format!("{n:064x}");
+        std::fs::write(blobs.join(format!("sha256-{sha}")), bytes).unwrap();
+        json!({"digest":format!("sha256:{sha}"),"mediaType":media,"size":bytes.len()})
+    };
+    let config = put(
+        1,
+        "application/vnd.docker.container.image.v1+json",
+        br#"{"model_format":"gguf","capabilities":["embedding"]}"#,
+    );
+    // A metadata-only GGUF fixture, explicitly declared as embedding by Ollama's config.
+    use dial_llm::llm::local_format::gguf_fixtures::{header, string};
+    let model = put(
+        2,
+        "application/vnd.ollama.image.model",
+        &header(&[("general.architecture", string("bert"))]),
+    );
+    std::fs::write(
+        manifests.join("latest"),
+        json!({"schemaVersion":2,"config":config,"layers":[model]}).to_string(),
+    )
+    .unwrap();
+
+    let server = Server::new(vec![]);
+    let endpoint = server.url.trim_end_matches("/v1");
+    let launch = launch(&env, &server)
+        .env("HOME", env.home.path())
+        .env("OLLAMA_MODELS", store.path())
+        .env("OLLAMA_BASE_URL", endpoint);
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    let rows = client
+        .call(
+            "list_models",
+            json!({"purpose":"embedding","provider":"ollama"}),
+            WAIT,
+        )
+        .unwrap();
+    let rows = rows["models"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["model_id"], "custom-vectors:latest");
+    assert_eq!(rows[0]["base_url"], endpoint);
+    assert_eq!(rows[0]["current"], false);
+
+    let saved = client
+        .call(
+            "set_role_model",
+            json!({"role":"embedding","provider":"ollama","model_id":"custom-vectors:latest"}),
+            WAIT,
+        )
+        .unwrap();
+    assert_eq!(saved["saved"], true);
+    let settings = std::fs::read_to_string(env.home.path().join("config.toml"))
+        .unwrap()
+        .parse::<toml::Table>()
+        .unwrap();
+    let role = &settings["model_roles"]["embedding"];
+    assert_eq!(role["provider"].as_str(), Some("ollama"));
+    assert_eq!(role["model"].as_str(), Some("custom-vectors:latest"));
+    assert_eq!(role["base_url"].as_str(), Some(endpoint));
+    assert_eq!(role["protocol"].as_str(), Some("ollama"));
+    assert!(server.requests.lock().is_empty());
+}
+
+#[test]
+fn typed_lsp_status_round_trips_without_inference_or_effectful_actions() {
+    use dial_client::LspQuery;
+
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    let settings = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        settings.replace("integrations = []", "integrations = [\"lsp\"]"),
+    )
+    .unwrap();
+    let server = Server::new(vec![]);
+    let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
+    let reply = client
+        .lsp(
+            LspQuery {
+                path: Some("main.rs"),
+                ..LspQuery::default()
+            },
+            WAIT,
+        )
+        .unwrap();
+    let status: Value = serde_json::from_str(&reply.text).unwrap();
+    assert_eq!(status["starts_servers"], false);
+    assert_eq!(
+        code(
+            client
+                .call("lsp", json!({"action":"reload"}), WAIT)
+                .unwrap_err()
+        ),
+        "invalid_params"
+    );
+    assert!(server.requests.lock().is_empty());
+}
+
+#[test]
 fn private_ask_requires_consent_and_leaves_messages_unchanged() {
     let env = Env::new();
     let server = Server::new(vec![text("private reply")]);

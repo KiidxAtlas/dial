@@ -11,8 +11,8 @@ Nothing downloads until you ask for it. When `memory.backend` is not `semantic`,
 assigning the role offers to switch to semantic memory (a single-key confirm); it never switches silently.
 
 - Settings → Semantic memory → Embedding model: assigns the `embedding` role. Ctrl+L sets up the model
-  chosen in the row: it shows the plan, then Ctrl+L again starts it. The row offers `nomic-embed-text`
-  until an embedding model is configured.
+  chosen in the row: it shows the plan, then Ctrl+L again starts it. The row offers `embeddinggemma`
+  until an embedding model is configured. Existing selections and indexes are not migrated.
 - `/models`, then **Get models** and its Embedding shelf (Tab to reach it): lists every embedding
   model discovery found (Enter assigns a served one to the `embedding` role), then the curated
   catalog. Enter on a curated model sets it up exactly as `/setup embeddings:<model> yes` does.
@@ -79,10 +79,10 @@ Curated models (Ollama library, sizes rounded; dimensions from each model card):
 
 | Model | Dims | Download | Notes |
 | --- | --- | --- | --- |
-| `nomic-embed-text` | 768 | 274 MB | General English, 8k context. Default. |
+| `embeddinggemma` | 768 | 622 MB | Default for new setups. Multilingual; useful for finding code by description. |
+| `nomic-embed-text` | 768 | 274 MB | Smaller English alternative, 8k context. |
 | `all-minilm` | 384 | 46 MB | Smallest and fastest; English only. |
 | `mxbai-embed-large` | 1024 | 670 MB | Larger English embedder. |
-| `embeddinggemma` | 768 | 622 MB | About 300M multilingual, Gemma 3 based. |
 | `bge-m3` | 1024 | 1.2 GB | Multilingual, long inputs. |
 | `snowflake-arctic-embed2` | 1024 | 1.2 GB | Multilingual retrieval, about 568M. |
 
@@ -158,8 +158,9 @@ the message names the protocol. Choose a model served over one of the three form
 
 ## Code-search embeddings
 
-`find` with `ranking: "embedding"` uses the configured embedding route, not only the model
-name, to identify cached vectors. Changing an endpoint cannot reuse another route's vectors.
+Ordinary `find` remains lexical. Use `ranking: "embedding"` to search code by meaning with the
+configured model. This mode uses the full embedding route, not only the model name, to identify
+cached vectors. Changing an endpoint cannot reuse another route's vectors.
 The shared cache evicts oldest entries incrementally within a 64 MiB accounting budget;
 oversized entries bypass it rather than clearing useful entries. This is a cache budget, not
 a bound on all process memory or a measured throughput improvement.

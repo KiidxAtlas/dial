@@ -98,7 +98,7 @@ pub(super) fn evidence(agent: &Agent<'_>, params: &Value) -> Result<Value> {
         "turns" => Ok(turns_snapshot(agent)),
         "checks" => Ok(checks_snapshot(agent)),
         "check" => {
-            let name = required_word(params, "name")?;
+            let name = required_text(params, "name")?;
             let summary = agent.session().control_state()["turn_summary"].clone();
             let request = workbench::check_inspect_request(&summary, &name)
                 .map_err(|error| coded(ErrorCode::NotFound, format!("{error:#}")))?;
@@ -177,7 +177,7 @@ fn run_workbench(agent: &Agent<'_>, action: &str, request: &Value) -> Result<Val
     Ok(json!({"action": action, "text": redact_text(&output.text)}))
 }
 
-/// A required, non-empty string with no whitespace: a citation, check name or action word.
+/// A required, non-empty string with no whitespace, for citations.
 fn required_word(params: &Value, key: &str) -> Result<String> {
     let value = required_text(params, key)?;
     if value.chars().any(char::is_whitespace) {

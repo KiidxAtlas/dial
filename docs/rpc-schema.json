@@ -1665,6 +1665,27 @@
         {
           "type": "object",
           "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "lsp"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "action": {"enum": ["status", "definition", "references", "hover", "implementation", "type_definition", "document_symbols", "workspace_symbols", "diagnostics", "completion", "signature_help"]},
+                "path": {"type": ["string", "null"], "minLength": 1},
+                "line": {"type": ["integer", "null"], "minimum": 1, "maximum": 4294967295},
+                "column": {"type": ["integer", "null"], "minimum": 1, "maximum": 4294967295},
+                "query": {"type": ["string", "null"], "minLength": 1}
+              },
+              "required": ["action"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "id": {
               "$ref": "#/$defs/id"
             },
@@ -1891,6 +1912,7 @@
           "additionalProperties": false
         },
         {
+          "description": "Start a live worker. Optional inputs opt a single non-contracted work item into session-local draft collaboration: use [] to enable publication without prerequisites, or list output keys (task-N/name) from earlier collaborating workers to queue until the drafts are current.",
           "type": "object",
           "properties": {
             "id": {
@@ -1901,7 +1923,14 @@
             },
             "params": {
               "type": "object",
-              "properties": {},
+              "properties": {
+                "inputs": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "uniqueItems": true,
+                  "items": {"type": "string", "pattern": "^task-[1-9][0-9]*/[A-Za-z0-9_-]{1,32}$"}
+                }
+              },
               "additionalProperties": true
             }
           },
@@ -1911,6 +1940,7 @@
           "additionalProperties": false
         },
         {
+          "description": "Inspect a worker by id or list workers. While the actor is busy, returns the live worker roster (not pool reports). Collaboration metadata contains current draft state, not draft values or verification evidence.",
           "type": "object",
           "properties": {
             "id": {
@@ -2623,9 +2653,20 @@
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "list_models"},
-            "params": {"type": "object", "properties": {"provider": {"type": "string", "minLength": 1}, "purpose": {"enum": ["chat", "image", "embedding"]}, "refresh": {"type": "boolean"}}, "additionalProperties": false}
+            "params": {"type": "object", "properties": {"provider": {"type": "string", "minLength": 1}, "purpose": {"enum": ["chat", "image", "embedding", "decision"]}, "refresh": {"type": "boolean"}}, "additionalProperties": false}
           },
           "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Save a selectable image, embedding or decision model globally from its list_models role catalog. Only the identity and optional decision-chat thinking level are accepted; the engine resolves the route. Result: {key, scope, saved, restart_required}. Does not apply settings to a session. Native RPC only.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "set_role_model"},
+            "params": {"type": "object", "properties": {"role": {"enum": ["image", "embedding", "decision"]}, "provider": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}, "thinking": {"type": ["string", "null"]}}, "additionalProperties": false, "required": ["role", "provider", "model_id"]}
+          },
+          "required": ["method", "params"],
           "additionalProperties": false
         },
         {
@@ -4483,7 +4524,8 @@
                 "client_context": {"type": "boolean"},
                 "identity_context": {"type": "boolean"},
                 "prepare_local_model": {"type": "boolean"},
-                "type_context": {"type": "boolean"}
+                "type_context": {"type": "boolean"},
+                "worker_draft_collaboration": {"type": "boolean"}
               }
             }
           },

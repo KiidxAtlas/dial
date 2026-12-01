@@ -30,7 +30,7 @@ pub enum CliThinking {
 }
 
 impl CliThinking {
-    /// The reasoning effort a fixed level selects; `None` for `auto`, which is judged per user turn.
+    /// The reasoning effort a fixed level selects; `None` for cache-only `auto`.
     pub fn reasoning_effort(self) -> Option<ReasoningEffort> {
         Some(match self {
             Self::Off => ReasoningEffort::None,
@@ -132,7 +132,7 @@ pub fn apply_output_effort(config: Config, effort: ReasoningEffort) -> Result<Co
 
 pub fn apply_thinking(mut config: Config, level: CliThinking) -> Result<Config> {
     let Some(effort) = level.reasoning_effort() else {
-        // `auto` is stored, not applied: each user turn's effort is judged from its prompt.
+        // `auto` is stored without setting a fixed profile level.
         config.thinking_auto = true;
         return Ok(config);
     };
@@ -328,7 +328,7 @@ pub fn reasoning_profile(config: &Config) -> Result<Option<ModelProfile>> {
 
 /// Applies a model role's saved `thinking` level (`model_roles.<role>.thinking`) to the role's
 /// resolved configuration. Unlike `--thinking`, the catalog's reasoning metadata is enough: a role
-/// model needs no hand-written profile. `auto` is judged per user turn and is not a role level.
+/// model needs no hand-written profile. Cache-only `auto` applies only to the main model.
 pub fn apply_role_thinking(mut config: Config, level: &str) -> Result<Config> {
     let level = parse_thinking(level)
         .map_err(|error| anyhow!(error.replace("--thinking", "role thinking")))?;

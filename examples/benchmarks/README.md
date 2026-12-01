@@ -32,6 +32,9 @@ This index explains ownership; existing paths remain stable for suites, CI and i
 - **Cross-agent evaluation** uses `cross_agent.py` and `cross-agent.toml` with installed agent CLIs.
   [Registry discovery](registry-discovery.md) additionally checks ordered trace behavior;
   answer-only `dial benchmark` runs do not establish that behavior.
+- **First-turn cache probe:** `first_turn_cache.py` uses synthetic Git workspaces and a same-repo
+  control to measure Anthropic cache reads across fresh Dial sessions. Plan mode does not run Dial;
+  [live mode](../../docs/benchmarks.md#first-turn-cache-reuse-across-repositories) requires explicit quota opt-in.
 - **Codebase-memory A/B pilot:** `codebase_memory_ab.py` runs fresh-session `with`/`without` trials through the real CLI (`dial -p --output-format json`, `dial understanding --json`, `dial stats --json`). The `lexical` target (`--dial-engine <checkout>`) copies only `navigation.rs`, `workflow/investigation.rs` and `run/engine/evidence_tests.rs` into each trial and grades `progress_keys` and its proving test externally; `fixture` is synthetic and for stub tests. `run` makes paid model calls unless `--dial` is a stub; `test_codebase_memory_ab.py` uses a stub that proves plumbing, isolation and grading only, not a measurement.
 - **Role Lab:** `role_lab.py plan` previews synthetic scout/tester trials without a model;
   `role_lab.py run --mode local` grades local candidates using a loopback API; the hosted modes

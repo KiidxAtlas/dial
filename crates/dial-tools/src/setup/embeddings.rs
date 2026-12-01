@@ -14,7 +14,7 @@
 //! they still win over the role when set.
 //! Setup reaches the Ollama endpoint that `ollama` resolves to in config (a configured provider's
 //! URL, headers and key, or the local default), and the saved role points at that same endpoint.
-//! Only the built-in local default is started or installed by setup.
+//! Setup can start a direct local HTTP endpoint; remote services and gateways remain external.
 
 use crate::config::memory_backend::{EmbeddingMode, MemoryBackendId};
 use crate::config::paths::Layout;
@@ -33,7 +33,7 @@ use std::time::Duration;
 /// Settings path of the embedding model row, which carries the setup offer.
 pub use crate::config::schema::EMBEDDING_MODEL_PATH;
 /// The model offered when nothing is configured.
-pub const DEFAULT_MODEL: &str = "nomic-embed-text";
+pub const DEFAULT_MODEL: &str = "embeddinggemma";
 /// First words of a successful setup summary; the app recognizes a finished embedding setup by it.
 pub const SUMMARY_PREFIX: &str = "Embedding model: ";
 /// `/setup memory <this>`: the single-key offer to switch memory to semantic, run after an
@@ -57,10 +57,16 @@ pub struct Model {
 
 pub const CATALOG: &[Model] = &[
     Model {
+        name: DEFAULT_MODEL,
+        dims: 768,
+        size_mb: 622,
+        description: "Recommended for multilingual retrieval and finding code by description.",
+    },
+    Model {
         name: "nomic-embed-text",
         dims: 768,
         size_mb: 274,
-        description: "General English embedder with an 8k context; a good default.",
+        description: "Smaller English embedder with an 8k context.",
     },
     Model {
         name: "all-minilm",
@@ -73,12 +79,6 @@ pub const CATALOG: &[Model] = &[
         dims: 1024,
         size_mb: 670,
         description: "Larger English embedder for higher-quality retrieval.",
-    },
-    Model {
-        name: "embeddinggemma",
-        dims: 768,
-        size_mb: 622,
-        description: "Google's about-300M multilingual embedder built on Gemma 3.",
     },
     Model {
         name: "bge-m3",
@@ -299,10 +299,20 @@ impl Server {
         format!("{root}{path}")
     }
 
-    /// Only the built-in local address is started and installed by setup; any other server is one
-    /// the user runs.
-    fn is_local_default(&self) -> bool {
-        self.base_url.trim_end_matches('/') == crate::llm::ollama::BASE_URL
+    /// Start only a direct local Ollama API, never a proxy or remote endpoint.
+    fn can_start(&self) -> bool {
+        // An authenticated endpoint may be a gateway even on loopback. Never
+        // replace it with a fresh, unauthenticated Ollama process.
+        if !self.headers.is_empty() || self.token.is_some() {
+            return false;
+        }
+        let Some((_, port)) = crate::llm::ollama::serve::local_address(&self.base_url) else {
+            return false;
+        };
+        url::Url::parse(&self.base_url).is_ok_and(|url| {
+            matches!(url.path().trim_end_matches('/'), "" | "/v1")
+                && url.port_or_known_default() == Some(port)
+        })
     }
 
     /// Redacts the bearer key and env-sourced header values from server-controlled text.
@@ -484,10 +494,8 @@ pub fn wiring(config: &Config, model: &str, mode: EmbeddingMode) -> Result<Vec<C
     Ok(out)
 }
 
-/// Ensures the server answers. Only the local default is started (installing Ollama through the
-/// dependency registry first when the registry knows how), through the shared owner that sessions
-/// also use, so setup never launches a second server and the one it starts is stopped when no Dial
-/// process needs it. Other servers must already be running.
+/// Ensure a direct local Ollama endpoint is running through the shared server owner.
+/// External endpoints must already be reachable.
 fn ensure_ollama(
     layout: &Layout,
     server: &Server,
@@ -498,7 +506,7 @@ fn ensure_ollama(
         return Ok(());
     }
     ensure!(
-        server.is_local_default(),
+        server.can_start(),
         "Ollama is not reachable at {}; start it there and run the setup again",
         server.base_url
     );
@@ -526,7 +534,7 @@ fn ensure_ollama(
     )?;
     ensure!(
         ready != crate::llm::ollama::serve::Ready::Starting,
-        "Ollama did not start within {}s; run `ollama serve` in a terminal and try again",
+        "Ollama did not start within {}s; check Dial's Ollama serve.log for startup errors",
         START_TIMEOUT.as_secs()
     );
     Ok(())
@@ -640,9 +648,9 @@ fn preview_with(model: &str, env: &Env) -> String {
         None => format!("Local embeddings with {model}:"),
     }];
     if env.find("ollama").is_some() {
-        lines.push("Ollama is installed. With no providers.ollama endpoint configured, it is started if it is not running; a configured endpoint must already be running.".to_owned());
+        lines.push("Ollama is installed. Dial starts the local server if needed; a remote endpoint or proxy must already be running.".to_owned());
     } else if deps::recipe("ollama").is_some() {
-        lines.push("Ollama is not installed. With no providers.ollama endpoint configured, it is set up first:".to_owned());
+        lines.push("Ollama is not installed. For a direct local server, it is set up first:".to_owned());
         lines.push(deps::run::preview_text("ollama", env));
     } else {
         lines.push(INSTALL_HINT.to_owned());

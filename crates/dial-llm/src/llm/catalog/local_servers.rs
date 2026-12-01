@@ -723,6 +723,19 @@ fn ollama_capability_kind(shown: &Value) -> ModelKind {
         ModelKind::Embedding
     } else if has("completion") {
         ModelKind::Chat
+    } else if capabilities.is_none()
+        && shown["model_info"]["general.architecture"]
+            .as_str()
+            .is_some_and(|arch| {
+                shown["model_info"][format!("{arch}.pooling_type")]
+                    .as_u64()
+                    .is_some()
+            })
+        && shown["model_info"]["decision.type"]
+            .as_str()
+            .is_none_or(str::is_empty)
+    {
+        ModelKind::Embedding
     } else {
         ModelKind::Unknown
     }

@@ -415,6 +415,16 @@ fn environment_prompt(
         let load = ", then load its exact name with `tool_search` names:[name] (or search with load:true) to call it next round";
         out.push_str(&format!("- Specialist and MCP tools: before reaching for `bash` (VCS, LSP, AST rewrites, dependency sources, archives/binaries, web search, debugging) or declaring a capability unavailable, find one with `tool_search` by task or domain{load}; prefer it over a shell or web substitute. A miss returns a catalog page with a next_query to follow.\n"));
     }
+    let computer_route = if offered("computer") {
+        Some("use `computer`")
+    } else if offered("tool_search") && i.discoverable.iter().any(|(name, _)| name == "computer") {
+        Some("load `computer` with `tool_search` names:[\"computer\"] and use it")
+    } else {
+        None
+    };
+    if let Some(route) = computer_route {
+        out.push_str(&format!("- Before reporting a GUI task blocked because a direct integration is missing or insufficient, {route} to inspect the intended window and continue if the authorized action is available there. Verify the result before retrying any action that may already have taken effect. Never switch routes to bypass a denial, sandbox, or user constraint; if still blocked, name the missing prerequisite.\n"));
+    }
     if !i.discoverable.is_empty() {
         out.push_str("- Loadable tools, not in the schema yet: use `tool_search` names:[exact name] first and call the tool next round; unload:[name] removes explicit activation. Loading grants no permission.\n");
         // Names alone suffice when `tool_search` can describe them on demand.

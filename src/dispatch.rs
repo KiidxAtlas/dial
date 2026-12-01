@@ -412,6 +412,10 @@ pub(crate) fn real_main(mut cli: Cli, matches: &clap::ArgMatches) -> Result<()> 
             let config = Config::load(&layout, Some(overlay(&cli)?))?;
             return exit_with(dial::cli::search::run(&layout, &config, args)?);
         }
+        Some(Command::Lsp(args)) => {
+            let config = Config::load(&layout, Some(overlay(&cli)?))?;
+            return exit_with(dial::cli::lsp::run(&layout, &config, args)?);
+        }
         _ => {}
     }
     let improving = match &cli.command {

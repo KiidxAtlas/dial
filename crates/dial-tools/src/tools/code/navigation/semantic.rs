@@ -134,6 +134,12 @@ pub(super) fn enabled(args: &Value) -> Result<bool, String> {
         "behavior" => false,
         "exact" => true,
         "path" => return Ok(false), // Names never enter the model reranking route.
+        "code_context" => {
+            return match opt_str(args, "ranking")? {
+                None | Some("lexical") => Ok(false),
+                _ => Err("code_context only supports local lexical ranking".into()),
+            };
+        }
         _ => return Err("mode must be behavior, exact or path".into()),
     };
     // Lexical is the default: semantic reranking costs an extra model request per call, so the

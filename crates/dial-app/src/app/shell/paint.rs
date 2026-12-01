@@ -72,7 +72,7 @@ pub(super) fn update_model_status(
     }
     status.provider = provider;
     status.model = model;
-    // `auto` keeps no profile level: each user turn's effort is judged from its prompt.
+    // Show the selected mode, not a cached choice for a particular turn.
     status.thinking = if config.thinking_auto {
         "auto".to_owned()
     } else {

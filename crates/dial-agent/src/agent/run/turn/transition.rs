@@ -51,6 +51,7 @@ impl TurnState<'_> {
             rule_root: _,
             rule_catalog: _,
             rule_regenerations: _,
+            restored_rejected_responses_state: _,
             unpriced_cap_noted: _,
             turn_cost_warn: _,
             wrap_up_noted: _,

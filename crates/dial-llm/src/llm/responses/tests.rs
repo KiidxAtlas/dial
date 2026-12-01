@@ -1177,6 +1177,28 @@ fn every_stream_reader_classifies_plan_limits_as_quota_not_transient() {
 }
 
 #[test]
+fn encrypted_responses_rejection_requires_an_exact_stream_error_code() {
+    for (code, rejected) in [
+        ("invalid_encrypted_content", true),
+        ("invalid_request_error", false),
+        ("", false),
+    ] {
+        let event = json!({"type": "response.failed", "response": {"error": {
+            "code": code, "message": "invalid_encrypted_content"
+        }}});
+        let failure = TerminalFailure::from_event("response.failed", &event, "");
+        if rejected {
+            assert!(!failure.retryable());
+        }
+        let error = anyhow::Error::new(failure).context("stream failed");
+        assert_eq!(
+            super::super::rejects_encrypted_responses_input(&error),
+            rejected
+        );
+    }
+}
+
+#[test]
 fn unrecognized_codes_name_the_provider_code_but_never_unsafe_text() {
     use super::super::errors::ErrorClass;
     let error = |error: Value| json!({"type": "error", "error": error});

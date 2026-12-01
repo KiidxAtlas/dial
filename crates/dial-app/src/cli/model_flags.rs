@@ -14,8 +14,8 @@
 //! - `--thinking <level>`: implemented for models with a matching `[model_profiles.*]` entry that
 //!   declares the effort in `capabilities.reasoning_efforts`. `off` maps to Dial's `none` effort.
 //!   `off` needs no manual profile on Anthropic or OpenRouter. Other efforts need declared support.
-//!   `auto` is stored as `thinking_auto`: each user turn's effort is judged from its prompt, clamped to
-//!   the profile's declared efforts, and falls back to the model default when no judge is usable.
+//!   `auto` is stored as `thinking_auto`: use a fresh matching cached judgment, clamped to the
+//!   profile's declared efforts, or keep the model default without calling a judge.
 //! - `--models <csv>`: implemented by `model_scope` (model-pattern scope). Resolved against
 //!   available models before `apply`; sets the starting model (unless `--provider`) and the
 //!   `/model next` cycle for this run only. Unmatched patterns error.
@@ -87,6 +87,7 @@ pub struct ModelFlags {
     #[arg(long, global = true, value_parser = parse_models)]
     pub models: Option<ModelPatterns>,
     /// Thinking level: off, minimal, low, medium, high, xhigh, max or auto.
+    /// Auto uses a matching cached choice or the model default without a judge call.
     #[arg(long, global = true, value_parser = parse_thinking)]
     pub thinking: Option<CliThinking>,
     /// Native Anthropic output effort independent of --thinking: low, medium, high, xhigh, max.

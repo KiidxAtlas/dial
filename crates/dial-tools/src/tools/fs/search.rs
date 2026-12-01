@@ -1,8 +1,10 @@
-//! Bounded workspace search. Pages use sorted component/depth-first file order.
+//! Bounded workspace search. Pages use sorted component/depth-first file order, except for
+//! `glob` with `sort="mtime"`, which orders by descending modification time.
 //! A bare numeric `cursor` skips that many results (matching lines, or non-overlapping
 //! multiline matches; matching files in the `output="files"`/`"count"` summary modes).
-//! Copy `next_cursor` from the footer to continue an unchanged query/workspace; it encodes an
-//! inclusive file position, the matches already consumed there and any skip still pending.
+//! Copy `next_cursor` from the footer to continue an unchanged query/workspace. It encodes an
+//! inclusive file position, matches already consumed there and any skip still pending, or just
+//! the numeric offset for mtime-sorted glob.
 //! Coverage is per call; ignored subtrees are explicitly not enumerated.
 //! Grep edit evidence uses immutable UTF-8 source snapshots and only complete
 //! verbatim rows surviving the final 48 KiB page budget, including its footer.
@@ -442,18 +444,29 @@ fn page_footer(
             Ok::<_, String>(format!("{consumed}:{remaining_skip}:{path}"))
         })
         .transpose()?;
-    // The traversal order is part of the tool description; repeat it only when there is a
-    // continuation to copy, which is when it matters. Without one the page line says nothing.
+    Ok(format_page_footer(
+        next.as_deref(),
+        "sorted component/depth-first; unchanged query and workspace required",
+        remaining_skip,
+        coverage,
+    ))
+}
+
+fn format_page_footer(
+    next: Option<&str>,
+    order: &str,
+    remaining_skip: u64,
+    coverage: &str,
+) -> String {
+    // Repeat the traversal order only when there is a continuation to copy.
     let page = match next {
-        Some(next) => serde_json::json!({"next_cursor": next,
-            "order": "sorted component/depth-first; unchanged query and workspace required"}),
-        // The requested skip passed every result; say so rather than imply an empty search.
+        Some(next) => serde_json::json!({"next_cursor": next, "order": order}),
         None if remaining_skip > 0 => {
             serde_json::json!({"next_cursor": null, "unused_skip": remaining_skip})
         }
-        None => return Ok(format!("[coverage: {coverage}]\n")),
+        None => return format!("[coverage: {coverage}]\n"),
     };
-    Ok(format!("[coverage: {coverage}]\n[page: {page}]\n"))
+    format!("[coverage: {coverage}]\n[page: {page}]\n")
 }
 
 /// The body of a page with no matches. When files were only partly scanned or unreadable, absence
@@ -475,20 +488,6 @@ fn empty_body(partial: usize, unreadable: usize) -> String {
         "no matches in the scanned bytes, but {}: absence there is unknown. Page a large text file with read format=text offset/limit, or search it with bash\n",
         gaps.join(" and ")
     )
-}
-
-fn finish_page(
-    mut text: String,
-    ws: &Workspace,
-    next: Option<(PathBuf, usize)>,
-    remaining_skip: u64,
-    coverage: &str,
-) -> Result<String, String> {
-    if text.is_empty() {
-        text.push_str("no matches\n");
-    }
-    text.push_str(&page_footer(ws, next.as_ref(), remaining_skip, coverage)?);
-    Ok(text)
 }
 
 /// Skipped binary files matter only when there were some.
@@ -942,12 +941,25 @@ pub(in crate::tools) fn glob_tool(ws: &Workspace, args: &Value) -> Result<String
                 break;
             }
         }
-        matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let skip_n = usize::try_from(skip).unwrap_or(usize::MAX);
-        let total = matched.len();
-        for (idx, (_, path, directory)) in matched.into_iter().enumerate().skip(skip_n) {
-            let mut rel = ws.rel(&path);
-            if directory {
+        skip = skip.saturating_sub(matched.len() as u64);
+        // Keep the lookahead row for the cursor, but do not sort skipped or later matches.
+        type MtimeEntry = (std::time::SystemTime, PathBuf, bool);
+        let compare = |a: &MtimeEntry, b: &MtimeEntry| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1));
+        let start = skip_n.min(matched.len());
+        if start != 0 && start < matched.len() {
+            matched.select_nth_unstable_by(start, compare);
+        }
+        let window = &mut matched[start..];
+        let end = (limit as usize + 1).min(window.len());
+        if end < window.len() {
+            window.select_nth_unstable_by(end, compare);
+        }
+        window[..end].sort_unstable_by(compare);
+        for (offset, (_, path, directory)) in window[..end].iter().enumerate() {
+            let idx = start + offset;
+            let mut rel = ws.rel(path);
+            if *directory {
                 rel.push('/');
             }
             let row = format!("{rel}\n");
@@ -956,13 +968,10 @@ pub(in crate::tools) fn glob_tool(ws: &Workspace, args: &Value) -> Result<String
                 break;
             }
             text.push_str(&row);
-            if preview && !directory && preview_paths.len() < 16 {
-                preview_paths.push(ws.rel(&path));
+            if preview && !*directory && preview_paths.len() < 16 {
+                preview_paths.push(ws.rel(path));
             }
             count += 1;
-        }
-        if mtime_cursor.is_none() && skip_n + (count as usize) < total {
-            mtime_cursor = Some((skip_n + count as usize).to_string());
         }
     } else if entry_type == "file" {
         for root in roots {
@@ -1055,12 +1064,19 @@ pub(in crate::tools) fn glob_tool(ws: &Workspace, args: &Value) -> Result<String
             "; pattern_hint=whitespace is literal in a glob and does not separate patterns; for alternatives use {a,b} or one glob per call",
         );
     }
-    let mut page = finish_page(text, ws, next, skip, &coverage)?;
-    if let Some(cursor) = mtime_cursor {
-        page.push_str(&format!(
-            "[page: {{\"next_cursor\":{cursor:?},\"order\":\"mtime descending\"}}]\n"
-        ));
+    let footer = if sort == "mtime" && !walk.is_complete() {
+        coverage.push_str("; partial mtime ranking: narrow path and restart without a cursor; omitted entries may rank ahead of these results");
+        format_page_footer(None, "", 0, &coverage)
+    } else if let Some(cursor) = mtime_cursor.as_deref() {
+        format_page_footer(Some(cursor), "mtime descending", skip, &coverage)
+    } else {
+        page_footer(ws, next.as_ref(), skip, &coverage)?
+    };
+    let mut page = text;
+    if page.is_empty() {
+        page.push_str("no matches\n");
     }
+    page.push_str(&footer);
     if preview {
         // Reserve the first bounded excerpt for a conventionally named test when one is
         // already on this page. Keep the sorted path listing and the 16-candidate cap intact.
@@ -1203,6 +1219,14 @@ struct PageMatch {
     end: usize,
 }
 
+/// A compact row we can replace after the page and its cursor are fixed.
+struct RowUpgrade {
+    start: usize,
+    end: usize,
+    number: usize,
+    full: String,
+}
+
 /// What became of one match: shown on the page, held back (skipped or past its file's cap), or
 /// the page must stop and resume at it.
 enum Emitted {
@@ -1212,6 +1236,8 @@ enum Emitted {
 }
 
 struct GrepState {
+    single_scope: Option<PathBuf>,
+    upgrade: Option<RowUpgrade>,
     matcher: Regex,
     multiline: bool,
     invert: bool,
@@ -1501,12 +1527,14 @@ impl GrepState {
         if self.out.len() > start {
             let mut header_span = None;
             // Move the exact read snapshot, never reconstruct it from rendered rows.
-            let source = if rows.is_empty() {
+            let source = if rows.is_empty() && self.upgrade.is_none() {
                 None
             } else {
                 String::from_utf8(std::mem::take(bytes)).ok()
             };
-            if let Some(source) = &source {
+            if let Some(source) = &source
+                && !rows.is_empty()
+            {
                 let normalized = crate::tools::edit::hashline::normalize(source);
                 let header = format!(
                     "[{}#{}]\n",
@@ -1524,6 +1552,10 @@ impl GrepState {
                 }
                 for row in &mut rows {
                     row.end += header.len();
+                }
+                if let Some(upgrade) = &mut self.upgrade {
+                    upgrade.start += header.len();
+                    upgrade.end += header.len();
                 }
             }
             self.files.push(GrepFile {
@@ -1706,6 +1738,20 @@ impl GrepState {
                     Emitted::Hidden => false,
                 };
                 if shown {
+                    if !row.complete
+                        && self.upgrade.is_none()
+                        && self.single_scope.as_deref() == Some(path)
+                        && line.len() <= 4096
+                        && !raw.ends_with(b"\r")
+                        && let Ok(text) = std::str::from_utf8(line)
+                    {
+                        self.upgrade = Some(RowUpgrade {
+                            start: self.out.len() - row.text.len(),
+                            end: self.out.len(),
+                            number,
+                            full: format!("{rel}:{number}:{text}\n"),
+                        });
+                    }
                     if self.out.len() - start == preceding.len() + row.text.len() {
                         rows.extend(preceding_rows.iter().map(|&(number, end)| CompleteRow {
                             number,
@@ -2007,6 +2053,35 @@ impl GrepState {
                 self.row_ends.truncate(kept);
             }
         };
+        // Use only spare bytes after pagination. Keep compact-page offsets for witness
+        // filtering until publication, so omitted matches never gain edit authority.
+        let mut replacement = None;
+        if let Some(row) = self.upgrade.take().filter(|r| r.end <= self.out.len())
+            && let [file] = self.files.as_mut_slice()
+            && let Some(source) = &file.source
+        {
+            let header = if file.header.is_none() {
+                let tag = crate::tools::edit::hashline::tag_of(
+                    &crate::tools::edit::hashline::normalize(source),
+                );
+                format!("[{}#{tag}]\n", ws.rel(&file.path))
+            } else {
+                String::new()
+            };
+            let size = self.out.len() - (row.end - row.start)
+                + row.full.len()
+                + header.len()
+                + footer.len()
+                + GREP_WITNESS_WARNING.len()
+                + if self.preview { preview::RESERVE } else { 0 };
+            if size <= MAX_GREP_OUTPUT {
+                file.rows.push(CompleteRow {
+                    number: row.number,
+                    end: row.end,
+                });
+                replacement = Some((header, row));
+            }
+        }
         let returned_body = self.out.len();
         if self.out.is_empty() {
             self.out
@@ -2043,6 +2118,11 @@ impl GrepState {
                 witness_failed = true;
             }
         }
+        if let Some((header, row)) = replacement {
+            self.out.replace_range(row.start..row.end, &row.full);
+            self.out.insert_str(0, &header);
+        }
+        let returned_body = self.out.len();
         if witness_failed {
             self.out.push_str(GREP_WITNESS_WARNING);
         }
@@ -2214,6 +2294,8 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
         resume.as_ref().map(|(p, _)| p.clone()),
     );
     let mut state = GrepState {
+        single_scope: roots.first().filter(|_| roots.len() == 1).cloned(),
+        upgrade: None,
         matcher: matcher.clone(),
         multiline,
         invert,

@@ -578,6 +578,10 @@ fn native_coverage_reuses_complete_ranges_and_executes_only_missing_gaps() {
             {"range":[5,10],"call_id":"left"}, {"range":[21,25],"call_id":"right"}
         ])
     );
+    assert_eq!(
+        partial.data.as_ref().unwrap()["read_coverage"]["shown_ranges"],
+        json!([[11, 20]])
+    );
     assert!(partial.text.contains("11:code 11") && !partial.text.contains("5:code 5"));
 }
 
@@ -687,10 +691,41 @@ fn native_coverage_does_not_cover_clipped_rows_and_reconciles_a_racing_edit() {
     assert_eq!(invoked.len(), 2);
     assert_eq!(invoked[1], original);
     assert!(output.text.contains("new version"));
+    let data = output.data.unwrap();
     assert!(
-        output.data.is_none(),
+        data.get("read_reuse").is_none(),
         "a new version must not carry old coverage"
     );
+    assert_ne!(data["read_coverage"]["source_sha256"], revision);
+}
+
+#[test]
+fn read_structural_context_is_not_replaced_by_a_reuse_pointer() {
+    let (root, workspace, mut returned) = native_fixture();
+    let body = "    run(); // ".to_owned() + &"long comment ".repeat(30);
+    std::fs::write(
+        root.path().join("src/lib.rs"),
+        format!("fn outer() {{\n{body}\n}}\n"),
+    )
+    .unwrap();
+    remember_native(&mut returned, &workspace, "initial", "src/lib.rs:2-2");
+    let request = json!({"path":"src/lib.rs:2-2","structural_context":true});
+    let mut reads = Vec::new();
+    let output = returned
+        .reusable(|_| true)
+        .execute(&workspace, &request, |args| {
+            reads.push(args.clone());
+            crate::tools::execute(&workspace, "read", args, 10)
+        });
+    assert_eq!(reads.as_slice(), std::slice::from_ref(&request));
+    assert!(output.text.contains("signature starts: fn outer()"));
+    let context_call = call("read", request);
+    assert!(
+        returned
+            .pointer(&context_call, &output.text, false, |_| true)
+            .is_none()
+    );
+    assert!(output.data.unwrap().get("read_reuse").is_none());
 }
 
 #[test]
@@ -793,7 +828,9 @@ fn a_changed_file_reads_only_its_changed_lines_unless_fresh() {
     });
     assert_eq!(calls, 1);
     assert!(full.text.contains("11:code 11"), "{}", full.text);
-    assert!(full.data.is_none());
+    let data = full.data.unwrap();
+    assert!(data.get("read_reuse").is_none());
+    assert_eq!(data["read_coverage"]["shown_ranges"], json!([[1, 30]]));
 }
 
 fn anchored(header: &str, rows: std::ops::RangeInclusive<u32>) -> String {

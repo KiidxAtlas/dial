@@ -70,6 +70,7 @@ impl Tool for DepSource {
                 "name": {"type": "string", "description": "crate, package or module name (jvm: group:artifact); optional @version"},
                 "ecosystem": {"type": "string", "enum": ECOSYSTEMS},
                 "query": {"type": "string", "description": "literal text to find in the package source"},
+                "project_root": {"type": "string", "description": "Cargo only: directory containing Cargo.lock, relative to the workspace or absolute under an approved root; defaults to the workspace root"},
                 "path": {"type": "string", "description": "package-relative file or directory; files accept :N-M"},
             }),
             &["name"],
@@ -296,15 +297,17 @@ pub(crate) fn run(ws: &Workspace, args: &Value, caches: &Caches) -> Result<Strin
     let path = opt_str(args, "path")?
         .map(str::trim)
         .filter(|path| !path.is_empty());
-    let package = match opt_str(args, "ecosystem")? {
-        Some(ecosystem) => resolve(
-            ws.root(),
-            Ecosystem::parse(ecosystem)?,
-            name,
-            wanted,
-            caches,
-        )?,
-        None => infer(ws.root(), name, wanted, caches)?,
+    let ecosystem = opt_str(args, "ecosystem")?
+        .map(Ecosystem::parse)
+        .transpose()?;
+    let package = match (opt_str(args, "project_root")?, ecosystem) {
+        (Some(input), None | Some(Ecosystem::Cargo)) => {
+            let lockfile = selected_cargo_lockfile(ws, input)?;
+            cargo(&lockfile, name, wanted, caches)?
+        }
+        (Some(_), Some(_)) => return Err("`project_root` is only supported for Cargo".into()),
+        (None, Some(ecosystem)) => resolve(ws.root(), ecosystem, name, wanted, caches)?,
+        (None, None) => infer(ws.root(), name, wanted, caches)?,
     };
     let root = authorize(ws, &package, caches)?;
     let mut out = format!(
@@ -344,6 +347,28 @@ pub(crate) fn run(ws: &Workspace, args: &Value, caches: &Caches) -> Result<Strin
         None => {}
     }
     Ok(out)
+}
+
+/// Resolve the selected project and its lockfile under existing workspace read grants.
+fn selected_cargo_lockfile(ws: &Workspace, input: &str) -> Result<PathBuf, String> {
+    if input.trim().is_empty() {
+        return Err("`project_root` must not be empty".into());
+    }
+    let project = ws.resolve_read(input)?;
+    if !project.is_dir() {
+        return Err(format!(
+            "`project_root` {input:?} is not an existing directory"
+        ));
+    }
+    let lockfile = project.join("Cargo.lock");
+    if ws.sandbox_hides(&lockfile) {
+        return Err("the sandbox denies reading this Cargo project or lockfile".into());
+    }
+    let resolved = ws.resolve_read(&lockfile.to_string_lossy())?;
+    if !resolved.starts_with(&project) {
+        return Err("Cargo.lock resolves outside the selected `project_root`".into());
+    }
+    Ok(resolved)
 }
 
 /// `name@version` (a leading `@` is an npm scope, not a version).
@@ -417,14 +442,14 @@ fn resolve(
     wanted: Option<&str>,
     caches: &Caches,
 ) -> Result<Package, String> {
-    if name.contains(':') && ecosystem != Ecosystem::Jvm {
+    if name.contains(':') && !matches!(ecosystem, Ecosystem::Cargo | Ecosystem::Jvm) {
         return Err(format!(
             "{name:?} is a JVM group:artifact name; {} packages have no `:`",
             ecosystem.label()
         ));
     }
     match ecosystem {
-        Ecosystem::Cargo => cargo(root, name, wanted, caches),
+        Ecosystem::Cargo => cargo(&root.join("Cargo.lock"), name, wanted, caches),
         Ecosystem::Npm => npm(root, name, wanted),
         Ecosystem::Python => python(root, name, wanted),
         Ecosystem::Go => go(root, name, wanted, caches),
@@ -446,16 +471,21 @@ fn version_cmp(a: &str, b: &str) -> Ordering {
 }
 
 fn cargo(
-    root: &Path,
+    lockfile: &Path,
     name: &str,
     wanted: Option<&str>,
     caches: &Caches,
 ) -> Result<Package, String> {
-    let text = fs::read_to_string(root.join("Cargo.lock")).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => {
-            "no Cargo.lock in the workspace root (`cargo generate-lockfile --offline` creates one)"
-                .to_owned()
-        }
+    if name.contains(':') {
+        return Err(format!(
+            "{name:?} is a JVM group:artifact name; cargo packages have no `:`"
+        ));
+    }
+    let text = fs::read_to_string(lockfile).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => format!(
+            "no Cargo.lock at {}; for a nested Cargo project, pass its lockfile directory as `project_root`",
+            lockfile.display()
+        ),
         _ => format!("cannot read Cargo.lock: {error}"),
     })?;
     let lock: toml::Value =

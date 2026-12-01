@@ -1321,6 +1321,50 @@ fn subset_checks_preserve_unrelated_obligations_across_pass_reuse_and_cancellati
 }
 
 #[test]
+fn automatic_check_batch_runs_reproductions_before_recording_ordinary_passes() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
+    let ordinary = verify::verification::FocusedCheck {
+        name: "ordinary".into(),
+        command: "printf checked".into(),
+        timeout_secs: 5,
+    };
+    let repro = verify::verification::FocusedCheck {
+        name: "repro: fixture".into(),
+        command: "printf ready > fixture".into(),
+        timeout_secs: 5,
+    };
+    agent
+        .step_checks
+        .evidence
+        .register_repro(repro.clone())
+        .unwrap();
+    let before = agent.step_checks.revision();
+    let run = agent.run_checks(&[ordinary.clone(), repro.clone()], &mut NullUi);
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    let settled = agent.step_checks.revision();
+    assert_ne!(
+        before, settled,
+        "an opaque reproduction advances the revision"
+    );
+    assert_eq!(
+        agent
+            .step_checks
+            .evidence
+            .current_status(&repro.command, settled),
+        "passed"
+    );
+    assert_eq!(
+        agent
+            .step_checks
+            .evidence
+            .current_status(&ordinary.command, settled),
+        "passed"
+    );
+}
+
+#[test]
 fn real_shell_incomplete_check_hidden_in_clipped_output_is_unverified() {
     for diagnostic in [
         "Ran 0 tests",
@@ -2202,6 +2246,39 @@ fn closing_a_reminded_task_still_runs_its_unobserved_check() {
         Some(CheckStatus::Passed)
     );
     assert!(matches!(decision, Decision::Accept(TurnOutcome::Completed)));
+}
+
+#[test]
+fn current_check_blocker_does_not_repeat_a_resolved_failure() {
+    use crate::agent::verify::completion::{Decision, ReplyChannel};
+    use crate::agent::verify::verification::CheckStatus;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.verification.enabled = true;
+    config.verification.automatic_checks = false;
+    config.verification.commands = vec![
+        command("resolved fixture", "echo first"),
+        command("outstanding fixture", "echo second"),
+    ];
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.step_checks.mutations += 1;
+    observe_at(&mut agent, "echo first", CheckStatus::Passed);
+    observe_at(&mut agent, "echo second", CheckStatus::CodeFailed);
+    let mut control = agent.session.control_state();
+    control["completion_gate"] = json!({
+        "instruction": control["current_instruction_entry_id"],
+        "nudged": true,
+        "reason": "resolved fixture failed: outdated diagnostic",
+    });
+    agent.session.set_control_state(control).unwrap();
+    let decision =
+        agent.completion_decision(TurnOutcome::Completed, ReplyChannel::Explicit, &mut NullUi);
+    let Decision::Incomplete(reason) = decision else {
+        panic!("the outstanding check must block completion");
+    };
+    assert!(reason.contains("outstanding fixture"), "{reason}");
+    assert!(!reason.contains("resolved fixture"), "{reason}");
 }
 
 #[test]

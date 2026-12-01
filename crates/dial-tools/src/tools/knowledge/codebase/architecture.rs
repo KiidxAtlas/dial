@@ -6,6 +6,9 @@ use serde_json::Value;
 const KEY: &str = "architecture_v1";
 const ATTEMPT: &str = "architecture_attempt_v1";
 const MAX_SCOPE_NEIGHBOURS: usize = 32;
+const OUTLINE_FALLBACK_CANDIDATES: usize = 8;
+const OUTLINE_FALLBACK_BYTES: usize = 512 * 1024;
+const OUTLINE_FALLBACK_TIME: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +117,52 @@ impl Snapshot {
     /// Digest observed during this bounded scan; absence is not evidence of freshness.
     pub(super) fn digest(&self, path: &str) -> Option<&str> {
         self.files.get(path).map(String::as_str)
+    }
+}
+
+/// Extra observations for ranked, task-matched outlines and owners only. Keep them out of the
+/// snapshot so a targeted match can never stand in for claim or check provenance.
+pub(super) struct OutlineFreshness<'a> {
+    cache: &'a Codebase,
+    ws: &'a Workspace,
+    snapshot: &'a Snapshot,
+    started: Option<Instant>,
+    remaining_bytes: usize,
+    observed: BTreeMap<String, Option<String>>,
+}
+
+impl<'a> OutlineFreshness<'a> {
+    pub(super) fn new(cache: &'a Codebase, ws: &'a Workspace, snapshot: &'a Snapshot) -> Self {
+        Self {
+            cache,
+            ws,
+            snapshot,
+            started: None,
+            remaining_bytes: OUTLINE_FALLBACK_BYTES,
+            observed: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn digest(&mut self, path: &str, query_match: bool) -> Option<&str> {
+        let scanned = self.snapshot.digest(path);
+        if scanned.is_some() || self.snapshot.complete || !query_match {
+            return scanned;
+        }
+        if !self.observed.contains_key(path) {
+            let started = *self.started.get_or_insert_with(Instant::now);
+            if self.observed.len() >= OUTLINE_FALLBACK_CANDIDATES
+                || self.remaining_bytes == 0
+                || started.elapsed() >= OUTLINE_FALLBACK_TIME
+            {
+                return None;
+            }
+            let digest = self
+                .cache
+                .observed_digest(self.ws, path, &mut self.remaining_bytes)
+                .filter(|_| started.elapsed() < OUTLINE_FALLBACK_TIME);
+            self.observed.insert(path.to_owned(), digest);
+        }
+        self.observed.get(path).and_then(Option::as_deref)
     }
 }
 

@@ -1576,6 +1576,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                     "max_chars": {"type":"integer","minimum":1,"maximum":100000,"description":"With fetch: character cap (default 20000)."},
                     "budget": {"type":"integer","minimum":1024,"maximum":49152,"description":"Smaller output byte cap."},
                     "fresh": {"type":"boolean","description":"Resend rows already visible."},
+                    "structural_context": {"type":"boolean","description":"After anchored source rows, add bounded syntax context for enclosing declarations. Context is not editable evidence."},
                 }),
                 &[],
             );
@@ -1758,14 +1759,7 @@ fn read_streaming(
             Ok(budget) => budget,
             Err(error) => return ToolOutput::err(error),
         };
-        if present(args, "paths") {
-            return fs::files::read_paths_output(ws, args, cancel, budget)
-                .unwrap_or_else(ToolOutput::err);
-        }
-        match fs::files::read_tool_streaming(ws, args, cancel, budget) {
-            Ok(text) => ToolOutput::ok(text),
-            Err(error) => ToolOutput::err(error),
-        }
+        fs::files::read_output(ws, args, cancel, budget).unwrap_or_else(ToolOutput::err)
     })
 }
 
@@ -2126,13 +2120,12 @@ fn dispatch(
         "read" => match fs::media::read(ws, args, &std::sync::atomic::AtomicBool::new(false), None)
         {
             Some(result) => result,
-            None if present(args, "paths") => fs::files::read_paths_output(
+            None => fs::files::read_output(
                 ws,
                 args,
                 &std::sync::atomic::AtomicBool::new(false),
                 fs::files::read_budget(args, fs::select::MAX_READ_OUTPUT)?,
             ),
-            None => fs::files::read_tool(ws, args).map(ToolOutput::ok),
         },
         "write" => {
             if present(args, "encoding") {

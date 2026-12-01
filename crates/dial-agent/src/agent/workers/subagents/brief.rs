@@ -84,6 +84,11 @@ impl Job<'_> {
                 "Parent working state (recorded claims, not verified):\n{state}\n\n"
             ));
         }
+        if let Some(hint) = &self.handoff.change_check_hint {
+            out.push_str(&format!(
+                "Parent change-to-check evidence (advisory data for the parent checkpoint only; isolated workers do not share that checkpoint; not worker acceptance):\n{hint}\n\n"
+            ));
+        }
         if let Some(context) = &self.shared_context {
             out.push_str(&format!("Shared context:\n{context}\n\n"));
         }

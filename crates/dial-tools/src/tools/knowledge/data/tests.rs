@@ -811,3 +811,101 @@ fn dictionary_identifiers_report_duplicate_and_missing_rows_without_certifying_k
     );
     assert_eq!(out["human_approval"], "not_authenticated");
 }
+
+#[test]
+fn csv_validation_reports_exact_record_counts_and_checked_version() {
+    let (work, ws) = testkit::workspace();
+    let config = Config::default();
+    let ctx = ToolContext {
+        workspace: &ws,
+        config: &config,
+        mutation_authorizer: None,
+        confirm: None,
+    };
+    let name = "saved.CSV";
+    let fixture = b"title,note\r\none,\"line 1\nline 2\"\r\n";
+    fs::write(work.path().join(name), fixture).unwrap();
+    let handle = ws.file_handle(name).unwrap();
+    let request = |cols, rows| json!({"action":"validate","path":handle,"expect":{"columns":cols,"rows":rows}});
+    let input = request(["title", "note"], 1);
+    let validate = |args: &Value| {
+        let out = DataTool.call(&ctx, args);
+        assert!(!out.is_error, "{}", out.text);
+        out.data.unwrap()
+    };
+    let original = validate(&input);
+    assert_eq!(original["matches"], true);
+    assert_eq!(
+        original["source"]["sha256"],
+        "3eb49ac4bc0fae618a61dd6482b1aafa9eb6a0e32bc984698ca3ab637265ba04"
+    );
+    assert_eq!(original["source"]["bytes"], fixture.len());
+    assert_eq!(validate(&input), original);
+
+    for (input, columns_match, rows_match) in [
+        (request(["note", "title"], 1), false, true),
+        (request(["title", "note"], 2), true, false),
+    ] {
+        let result = validate(&input);
+        assert_eq!(result["matches"], false);
+        assert_eq!(result["columns"]["match"], columns_match);
+        assert_eq!(result["rows"]["match"], rows_match);
+        assert_eq!(result["columns"]["observed_count"], 2);
+        assert_eq!(result["rows"]["observed_count"], 1);
+    }
+
+    fs::write(work.path().join(name), b"title,note\r\ntwo,changed\r\n").unwrap();
+    let current = validate(&input);
+    assert_eq!(current["matches"], true);
+    assert_ne!(current["source"]["sha256"], original["source"]["sha256"]);
+}
+
+#[test]
+fn csv_validation_rejects_ambiguous_calls_and_never_returns_a_partial_verdict() {
+    let (work, ws) = testkit::workspace();
+    let config = Config::default();
+    let ctx = ToolContext {
+        workspace: &ws,
+        config: &config,
+        mutation_authorizer: None,
+        confirm: None,
+    };
+    let path = "saved.csv";
+    let file = work.path().join(path);
+    let req = json!({"action":"validate","path":path,"expect":{"columns":["x"],"rows":1}});
+    fs::write(&file, b"x\n1\n").unwrap();
+    for (edit, diagnostic) in [
+        (json!({"action":"profile"}), "unknown field `expect`"),
+        (json!({"offset":0}), "unknown field `offset`"),
+        (json!({"expect":{"columns":["x"]}}), "missing field `rows`"),
+        (
+            json!({"expect":{"columns":["x"],"rows":1,"min_rows":1}}),
+            "unknown field `min_rows`",
+        ),
+        (
+            json!({"expect":{"columns":["x","x"],"rows":1}}),
+            "invalid expect.columns",
+        ),
+        (
+            json!({"expect":{"columns":["x"],"rows":MAX_ROWS+1}}),
+            "expect.rows must be at most",
+        ),
+        (json!({"format":"json"}), "validate requires csv"),
+    ] {
+        let mut invalid = req.clone();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .extend(edit.as_object().unwrap().clone());
+        let error = DataTool.call(&ctx, &invalid);
+        assert!(error.is_error && error.data.is_none(), "{}", error.text);
+        assert!(error.text.contains(diagnostic), "{}", error.text);
+    }
+
+    let too_many_rows = format!("x\n{}", "1\n".repeat(MAX_ROWS + 1));
+    for invalid in ["x\n1,2\n", &too_many_rows] {
+        fs::write(&file, invalid).unwrap();
+        let error = DataTool.call(&ctx, &req);
+        assert!(error.is_error && error.data.is_none(), "{}", error.text);
+    }
+}

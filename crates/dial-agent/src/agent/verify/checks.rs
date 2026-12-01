@@ -29,6 +29,7 @@ pub(in crate::agent) struct CheckRun {
 #[derive(Default)]
 pub(in crate::agent) struct GateOutcome {
     pub(in crate::agent) unverified: Option<Vec<String>>,
+    pub(in crate::agent) unverified_details: Vec<String>,
     pub(in crate::agent) has_pass: bool,
     pub(in crate::agent) blocking: bool,
     pub(in crate::agent) failures: Vec<String>,
@@ -1010,6 +1011,12 @@ impl<'a> Agent<'a> {
         mut output: ToolOutput,
         ui: &mut dyn Ui,
     ) -> ToolOutput {
+        // The command is the operator's or controller's, not a shell line the model wrote.
+        crate::tools::exec::shell::strip_advisory_hint(
+            &self.workspace,
+            &check.command,
+            &mut output.text,
+        );
         let args = json!({"command":check.command,"timeout":check.timeout_secs});
         let call_id = format!("focused-check:{}", check.name);
         let inputs_after = self.capture_check_inputs(check);
@@ -1297,28 +1304,93 @@ impl<'a> Agent<'a> {
         &self,
         turn: u64,
     ) -> Vec<crate::agent::verify::verification::FocusedCheck> {
-        let paths = self
-            .checkpoints
+        self.focused_checks_for(&self.checkpoint_paths(turn))
+    }
+
+    fn checkpoint_paths(&self, turn: u64) -> Vec<PathBuf> {
+        self.checkpoints
             .as_ref()
             .map(|checkpoints| checkpoints.changed_files(turn))
             .unwrap_or_default()
             .into_iter()
             .map(PathBuf::from)
-            .collect::<Vec<_>>();
-        self.focused_checks_for(&paths)
+            .collect()
+    }
+
+    pub(in crate::agent) fn current_check_paths(&self) -> Vec<PathBuf> {
+        self.step_checks
+            .turn
+            .map(|turn| self.checkpoint_paths(turn))
+            .unwrap_or_default()
+    }
+
+    pub(in crate::agent) fn current_skipped_check_paths(
+        &self,
+    ) -> std::collections::HashSet<String> {
+        self.step_checks
+            .turn
+            .zip(self.checkpoints.as_ref())
+            .map(|(turn, checkpoints)| checkpoints.skipped_files(turn).into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Advisory parent scope for a fresh handoff; never a worker acceptance receipt.
+    pub(in crate::agent) fn worker_change_check_hint(&self) -> Option<String> {
+        let paths = self.current_check_paths();
+        if paths.is_empty() {
+            return None;
+        }
+        let checks = self.current_check_selection(&paths);
+        let revision = self.step_checks.revision();
+        let clip = |text: &str| crate::agent::safety::guard::clip_evidence(text, 90);
+        let files = paths
+            .iter()
+            .take(4)
+            .map(|p| clip(&p.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let selected = checks
+            .iter()
+            .take(4)
+            .map(|(check, reason)| {
+                format!(
+                    "{} ({reason}; {})",
+                    clip(&check.name),
+                    self.step_checks
+                        .evidence
+                        .current_status(&check.command, revision)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "Parent checkpoint scope only: {} changed path(s) [{files}]; {} selected check(s) [{selected}]. Recorded statuses are not revalidated. This does not describe the worker checkout or certify its work.",
+            paths.len(),
+            checks.len()
+        ))
     }
 
     /// The gate's selection for the active checkpoint turn; only path-independent checks before one exists.
     pub(in crate::agent) fn current_focused_checks(
         &self,
     ) -> Vec<crate::agent::verify::verification::FocusedCheck> {
-        let mut checks = match self.step_checks.turn {
-            Some(turn) => self.focused_checks(turn),
-            None => self.focused_checks_for(&[]),
-        };
+        self.current_check_selection(&self.current_check_paths())
+            .into_iter()
+            .map(|(check, _)| check)
+            .collect()
+    }
+
+    pub(in crate::agent) fn current_check_selection(
+        &self,
+        paths: &[PathBuf],
+    ) -> Vec<(verify::verification::FocusedCheck, &'static str)> {
+        let mut checks = self.focused_check_selection(paths);
         for check in &self.step_checks.registered_acceptance {
-            if !checks.iter().any(|prior| prior.command == check.command) {
-                checks.push(check.clone());
+            if !checks
+                .iter()
+                .any(|(prior, _)| prior.command == check.command)
+            {
+                checks.push((check.clone(), "registered_acceptance"));
             }
         }
         checks
@@ -1350,6 +1422,16 @@ impl<'a> Agent<'a> {
         &self,
         paths: &[PathBuf],
     ) -> Vec<crate::agent::verify::verification::FocusedCheck> {
+        self.focused_check_selection(paths)
+            .into_iter()
+            .map(|(check, _)| check)
+            .collect()
+    }
+
+    fn focused_check_selection(
+        &self,
+        paths: &[PathBuf],
+    ) -> Vec<(verify::verification::FocusedCheck, &'static str)> {
         let python = self.check_python();
         let mut checks = crate::agent::verify::verification::plan_with_runner(
             self.workspace.root(),
@@ -1365,8 +1447,17 @@ impl<'a> Agent<'a> {
                 check,
             )
         });
+        let mut checks: Vec<_> = checks
+            .into_iter()
+            .map(|check| (check, "built_in_source_check"))
+            .collect();
         if self.config.assistance.enabled && self.config.assistance.selective_verification {
-            checks.extend(self.related_test_plan(paths).checks);
+            checks.extend(
+                self.related_test_plan(paths)
+                    .checks
+                    .into_iter()
+                    .map(|check| (check, "related_test_candidate")),
+            );
         }
         for custom in &self.config.verification.commands {
             let required = self
@@ -1385,17 +1476,30 @@ impl<'a> Agent<'a> {
                         })
                 });
             if matches {
-                checks.push(crate::agent::verify::verification::FocusedCheck {
-                    name: custom.name.clone(),
-                    command: custom.command.clone(),
-                    timeout_secs: custom.timeout_secs,
-                });
+                let reason = if required {
+                    "declared_requirement"
+                } else if custom.file_extensions.is_empty() {
+                    "configured_always"
+                } else {
+                    "configured_extension_match"
+                };
+                checks.push((
+                    crate::agent::verify::verification::FocusedCheck {
+                        name: custom.name.clone(),
+                        command: custom.command.clone(),
+                        timeout_secs: custom.timeout_secs,
+                    },
+                    reason,
+                ));
             }
         }
         // This turn's registered reproductions are selected like any other check.
         for repro in self.step_checks.evidence.repros() {
-            if !checks.iter().any(|check| check.command == repro.command) {
-                checks.push(repro.clone());
+            if !checks
+                .iter()
+                .any(|(check, _)| check.command == repro.command)
+            {
+                checks.push((repro.clone(), "registered_reproduction"));
             }
         }
         checks
@@ -1508,6 +1612,19 @@ impl<'a> Agent<'a> {
         ui: &mut dyn Ui,
     ) -> CheckRun {
         self.drain_background_check(ui, true);
+        // Opaque reproductions advance the effect revision. Run them before ordinary checks
+        // so those checks record evidence against the settled revision, as in manual verify.
+        let mut ordered;
+        let checks = if checks
+            .iter()
+            .any(|check| self.step_checks.evidence.is_repro(&check.command))
+        {
+            ordered = checks.to_vec();
+            ordered.sort_by_key(|check| !self.step_checks.evidence.is_repro(&check.command));
+            ordered.as_slice()
+        } else {
+            checks
+        };
         let mut failures = Vec::new();
         let mut actionable = Vec::new();
         let mut diagnoses = Vec::new();
@@ -2238,6 +2355,13 @@ impl<'a> Agent<'a> {
                     .failed_checks
                     .iter()
                     .any(|failed| failed.command == check.command);
+                gate.unverified_details.push(format!(
+                    "{} ({})",
+                    check.name,
+                    self.step_checks
+                        .evidence
+                        .status_detail(&check.command, revision)
+                ));
                 gate.unverified
                     .get_or_insert_with(Vec::new)
                     .push(check.name);

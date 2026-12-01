@@ -1012,11 +1012,8 @@ mod foreground {
             };
             if previous != target {
                 let activation = (|| {
-                    let _ = window::activate(target)?;
-                    if !window::wait_for_foreground(target, ACTIVATION_TIMEOUT)? {
-                        return Err(DesktopError::input_failed(format!(
-                            "Windows refused to activate the exact target window {id}; no input was sent"
-                        )));
+                    if window::request_foreground(target, id)? {
+                        guard.previous = target;
                     }
                     control::wait(Duration::from_millis(20))
                 })();
@@ -1680,12 +1677,5 @@ pub(super) fn raise_window(id: &str) -> CoreResult<()> {
             ShowWindow(hwnd, SW_RESTORE);
         }
     }
-    let _ = window::activate(hwnd)?;
-    if window::wait_for_foreground(hwnd, Duration::from_millis(500))? {
-        Ok(())
-    } else {
-        Err(DesktopError::input_failed(format!(
-            "Windows refused to raise window {id} (foreground lock)"
-        )))
-    }
+    window::request_foreground(hwnd, id).map(|_| ())
 }

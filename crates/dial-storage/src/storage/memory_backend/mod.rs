@@ -312,24 +312,37 @@ pub trait Driver: Send {
         None
     }
 }
+#[derive(PartialEq, Eq)]
+struct RecallKey {
+    query: String,
+    semantic_turn: Option<SemanticTurn>,
+}
+
+#[derive(PartialEq, Eq)]
+struct SemanticTurn {
+    prompt_digest: [u8; 32],
+    observed_user_turns: usize,
+}
+
 struct Active {
     authority: MemoryAuthority,
     cancel: Arc<AtomicBool>,
     recall_generation: u64,
     history: Vec<Value>,
+    observed_user_turns: usize,
     observation_start: Option<usize>,
     /// Keys of facts already attached for this session branch; automatic recall skips them.
     shown: HashSet<String>,
     /// The same facts, oldest first, for transient (child) context rebuilt on every request.
     shown_items: Vec<Value>,
-    /// The effective query the last automatic recall answered; an unchanged one is not re-queried.
-    last_query: Option<String>,
+    /// The effective query and, for Semantic, the user turn that last delivered it.
+    last_recall: Option<RecallKey>,
 }
 impl Active {
     fn reset_recall(&mut self) {
         self.shown.clear();
         self.shown_items.clear();
-        self.last_query = None;
+        self.last_recall = None;
     }
 }
 /// A completed conversation revision waiting for the driver; messages are the full archive.
@@ -440,8 +453,7 @@ pub struct PreparedRecall {
     runtime: Arc<MemoryRuntime>,
     operation: Operation,
     recall_generation: u64,
-    /// The effective query (latest message read against its history) this recall answered.
-    query: String,
+    key: RecallKey,
     /// Facts rendered into `context`, keyed for the shown-this-session set.
     items: Vec<(String, Value)>,
     /// Only facts not already shown on this branch; `None` when nothing new is relevant.
@@ -460,7 +472,7 @@ impl PreparedRecall {
         {
             return false;
         }
-        active.last_query = Some(self.query);
+        active.last_recall = Some(self.key);
         for (key, item) in self.items {
             if active.shown.insert(key) {
                 active.shown_items.push(item);
@@ -642,10 +654,11 @@ impl MemoryRuntime {
                 cancel: Arc::new(AtomicBool::new(false)),
                 recall_generation: 0,
                 history: Vec::new(),
+                observed_user_turns: 0,
                 observation_start: None,
                 shown: HashSet::new(),
                 shown_items: Vec::new(),
-                last_query: None,
+                last_recall: None,
             }),
             epoch: Arc::new(AtomicU64::new(0)),
             owner_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
@@ -733,6 +746,7 @@ impl MemoryRuntime {
             // Observations already queued keep their own authority and still reach the driver.
             active.reset_recall();
             active.history.clear();
+            active.observed_user_turns = 0;
             active.observation_start = None;
             *self.instructions_cache.lock() = None;
             *self.status_cache.lock() = None;
@@ -754,6 +768,7 @@ impl MemoryRuntime {
         if !same_branch(&active.authority, &authority) {
             active.reset_recall();
             active.history.clear();
+            active.observed_user_turns = 0;
             active.observation_start = None;
             *self.instructions_cache.lock() = None;
             *self.status_cache.lock() = None;
@@ -807,6 +822,12 @@ impl MemoryRuntime {
                 );
             }
             active.history = history;
+            if self.id() == MemoryBackendId::Semantic {
+                active.observed_user_turns = messages
+                    .iter()
+                    .filter(|message| ambient::user_message(message))
+                    .count();
+            }
             active.observation_start
         };
         if authority.task_depth == 0 {
@@ -964,14 +985,9 @@ impl MemoryRuntime {
         messages: &[Value],
         runner: &mut dyn MemoryModelRunner,
     ) -> Result<Option<String>> {
-        let (context_turns, max_chars, limit) = match self.id() {
-            MemoryBackendId::Hindsight => (
-                self.config.hindsight.recall_context_turns,
-                self.config.hindsight.recall_max_query_chars,
-                10,
-            ),
-            // Local keyword and vector search is cheap, so compaction keeps relevant facts too.
-            MemoryBackendId::Semantic => (2, 2000, self.recall_limit()),
+        let limit = match self.id() {
+            MemoryBackendId::Hindsight => 10,
+            MemoryBackendId::Semantic => self.recall_limit(),
             _ => return Ok(None),
         };
         let Some(last) = messages
@@ -989,15 +1005,14 @@ impl MemoryRuntime {
         op.cancel = Arc::new(AtomicBool::new(false));
         op.deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
         let timer = op.cancellation_guard();
-        let query = recall_query(&latest, messages, context_turns, max_chars);
+        let query = self.automatic_recall_query(&latest, messages);
         let mut driver = self.foreground_driver(&op, runner)?;
         op.check()?;
-        let mut value = driver.search(&op, &query, limit, runner)?;
+        let mut value = driver.search(&op, query.search_text(), limit, runner)?;
         if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
-            let admission = ambient::query(&latest, messages);
             items.retain(|item| {
                 ambient::relevant(
-                    admission,
+                    &query.subject,
                     item["content"]
                         .as_str()
                         .or_else(|| item["text"].as_str())
@@ -1015,42 +1030,48 @@ impl MemoryRuntime {
         user: &str,
         model: &mut dyn MemoryModelRunner,
     ) -> Result<Option<PreparedRecall>> {
-        let (enabled, context_turns, max_chars, default_limit) = match self.id() {
-            MemoryBackendId::Hindsight => (
-                self.config.hindsight.auto_recall,
-                self.config.hindsight.recall_context_turns,
-                self.config.hindsight.recall_max_query_chars,
-                10,
-            ),
-            MemoryBackendId::Semantic => (true, 2, 2000, self.recall_limit()),
+        let semantic = self.id() == MemoryBackendId::Semantic;
+        let default_limit = match self.id() {
+            MemoryBackendId::Hindsight if self.config.hindsight.auto_recall => 10,
+            MemoryBackendId::Semantic => self.recall_limit(),
             _ => return Ok(None),
         };
-        let key = user.trim();
-        if !enabled || key.is_empty() {
+        let prompt = user.trim();
+        if prompt.is_empty() {
             return Ok(None);
         }
         // Validates the caller's authority before any history is read; stale callers get an error.
         self.operation(authority)?;
-        let (mut history, shown) = {
+        let (mut history, shown, observed_user_turns) = {
             let active = self.active.lock();
-            (active.history.clone(), active.shown.len())
+            (
+                active.history.clone(),
+                active.shown.len(),
+                active.observed_user_turns,
+            )
         };
-        if history
-            .last()
-            .is_some_and(|message| visible_text(message).trim() == key)
-        {
+        if history.last().is_some_and(|message| {
+            (!semantic || ambient::user_message(message)) && visible_text(message).trim() == prompt
+        }) {
             history.pop();
         }
-        let query = recall_query(user, &history, context_turns, max_chars);
-        // Dedupe on the effective query, not the raw message: the same words read against different
-        // history are a different question. An unchanged effective query has nothing new to find.
+        let query = self.automatic_recall_query(user, &history);
+        let key = RecallKey {
+            query: query.search_text().to_owned(),
+            // Same-subject follow-ups can expose newly retained facts, or facts that did not fit in
+            // the previous block. Suppress retries of the same turn, not later conversation turns.
+            semantic_turn: semantic.then(|| SemanticTurn {
+                prompt_digest: Sha256::digest(redact(prompt).as_bytes()).into(),
+                observed_user_turns,
+            }),
+        };
         let recall_generation = {
             let mut active = self.active.lock();
             ensure!(
                 &active.authority == authority,
                 "memory request belongs to a stale session/branch/revision"
             );
-            if active.last_query.as_deref() == Some(query.as_str()) {
+            if active.last_recall.as_ref() == Some(&key) {
                 return Ok(None);
             }
             active.recall_generation = active.recall_generation.wrapping_add(1);
@@ -1074,7 +1095,7 @@ impl MemoryRuntime {
             let mut driver = self.foreground_driver(&op, model)?;
             op.check()?;
             // Ask for enough extra results that facts already shown cannot crowd out new ones.
-            driver.search(&op, &query, (limit + shown).min(50), model)?
+            driver.search(&op, &key.query, (limit + shown).min(50), model)?
         };
         op.check()?;
         drop(timer);
@@ -1089,7 +1110,7 @@ impl MemoryRuntime {
                     .or_else(|| item["text"].as_str())
                     .unwrap_or("");
                 if fresh.len() < limit
-                    && ambient::relevant(ambient::query(user, &history), content)
+                    && ambient::relevant(&query.subject, content)
                     && !content.trim().is_empty()
                     && !active.shown.contains(&shown_key)
                     && !fresh.iter().any(|(seen, _)| *seen == shown_key)
@@ -1106,10 +1127,35 @@ impl MemoryRuntime {
             runtime: self.clone(),
             operation: op,
             recall_generation,
-            query,
+            key,
             items: fresh,
             context,
         }))
+    }
+    fn automatic_recall_query<'a>(
+        &self,
+        latest: &'a str,
+        history: &'a [Value],
+    ) -> AutomaticRecallQuery<'a> {
+        let subject = ambient::query(latest, history);
+        if self.id() == MemoryBackendId::Hindsight {
+            let config = &self.config.hindsight;
+            return AutomaticRecallQuery {
+                subject,
+                contextual: Some(recall_query(
+                    latest,
+                    history,
+                    config.recall_context_turns,
+                    config.recall_max_query_chars,
+                )),
+            };
+        }
+        // Semantic ranks and admits against the same bounded subject. Assistant turns, even when
+        // lexically rich or oversized, never spend the candidate budget or mask an inherited topic.
+        AutomaticRecallQuery {
+            subject: std::borrow::Cow::Owned(redact(&subject).trim().chars().take(2000).collect()),
+            contextual: None,
+        }
     }
     /// Every fact already shown on this branch, newest first. Only context that is rebuilt on
     /// every request (child agents) uses this; a root user message keeps its recall in history.
@@ -1583,6 +1629,17 @@ pub fn visible_text(message: &Value) -> String {
         _ => String::new(),
     }
 }
+struct AutomaticRecallQuery<'a> {
+    subject: std::borrow::Cow<'a, str>,
+    contextual: Option<String>,
+}
+
+impl AutomaticRecallQuery<'_> {
+    fn search_text(&self) -> &str {
+        self.contextual.as_deref().unwrap_or(&self.subject)
+    }
+}
+
 fn recall_query(latest: &str, messages: &[Value], turns: usize, max_chars: usize) -> String {
     let latest = redact(latest);
     let latest = latest.trim();

@@ -1239,6 +1239,75 @@ fn rpc_abort_interrupts_silent_inference_and_leaves_session_usable() {
 }
 
 #[test]
+fn rpc_reports_worker_status_during_a_turn_without_tree_events() {
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "approval = \"auto\"\n{}",
+            std::fs::read_to_string(&config).unwrap()
+        ),
+    )
+    .unwrap();
+    let draft = "payload-for-collaborating-workers-only";
+    let server = Server::new(vec![
+        call(
+            "message",
+            json!({"output":{"publish":"notes","data":draft}}),
+        ),
+        text("scout finished"),
+        json!({"wait_for_interrupt":true}),
+    ]);
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(
+        1,
+        "hello",
+        json!({"protocol_version":2,"tree_events":false}),
+    );
+    assert_eq!(rpc.result(1)["tree_events"], false);
+    rpc.send(
+        6,
+        "task_start",
+        json!({"agent":"scout","task":"Publish a draft","solution_space":"fixture","inputs":[]}),
+    );
+    let started = rpc.result(6);
+    let worker = started[0]["id"].as_str().unwrap();
+    let reference = format!("{worker}/notes@1");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        rpc.send(7, "task_status", json!({"id":worker}));
+        let status = rpc.result(7);
+        if status["status"] != "running" {
+            assert_eq!(status["status"], "done", "{status}");
+            assert_eq!(status["collaboration"]["outputs"], json!([reference]));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{status}");
+        thread::sleep(Duration::from_millis(10));
+    }
+    for _ in 0..2 {
+        server.wait_for_request(Duration::from_secs(10)).unwrap();
+    }
+    rpc.send(2, "send", json!({"text":"wait"}));
+    server
+        .wait_for_request(Duration::from_secs(10))
+        .expect("provider request before live status query");
+    rpc.send(3, "task_status", json!({}));
+    let live = rpc.result(3);
+    let rows = live.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{live}");
+    assert_eq!(rows[0]["id"], worker);
+    assert_eq!(rows[0]["collaboration"]["outputs"], json!([reference]));
+    assert!(!live.to_string().contains(draft));
+    rpc.send(4, "abort", json!({}));
+    rpc.result(4);
+    assert_eq!(rpc.result(2)["interrupted"], true);
+    rpc.send(5, "shutdown", json!({}));
+    rpc.result(5);
+}
+
+#[test]
 fn rpc_cancels_live_worker_while_its_write_is_waiting_for_approval() {
     let env = Env::new();
     // These tests exercise the approval round trip; the default `write` tier would run the write unprompted.

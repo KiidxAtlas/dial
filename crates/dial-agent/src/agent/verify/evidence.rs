@@ -468,6 +468,19 @@ impl Ledger {
         }
     }
 
+    pub fn status_detail(&self, command: &str, revision: Revision) -> String {
+        let status = self.current_status(command, revision);
+        if status != "stale" {
+            return status.to_owned();
+        }
+        let reason = if self.latest.get(command).is_some_and(|o| o.invalidated) {
+            "declared inputs could not be revalidated unchanged"
+        } else {
+            "recorded before later effects"
+        };
+        format!("{status}: {reason}")
+    }
+
     /// Controller-run checks (including acceptance and reproduction) passing on the current
     /// revision, other than parse- or compile-only checks (`python AST:`, `cargo check:`), which
     /// show the file loads, not that it does what was asked. Direct shell calls have their own

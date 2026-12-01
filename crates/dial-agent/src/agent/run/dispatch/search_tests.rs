@@ -28,6 +28,10 @@ impl Tool for Probe {
 }
 
 fn dispatch_query(agent: &mut Agent<'_>, query: &str) -> ToolOutput {
+    dispatch_query_with_load(agent, query, false)
+}
+
+fn dispatch_query_with_load(agent: &mut Agent<'_>, query: &str, load: bool) -> ToolOutput {
     struct Quiet;
     impl Ui for Quiet {}
     let mut backend = agent.backend.take().unwrap();
@@ -36,7 +40,7 @@ fn dispatch_query(agent: &mut Agent<'_>, query: &str) -> ToolOutput {
         &ToolCall {
             id: "search-regression".into(),
             name: "tool_search".into(),
-            arguments: json!({"query":query}),
+            arguments: json!({"query":query,"load":load}),
             malformed_arguments: false,
         },
         &mut Quiet,
@@ -114,6 +118,80 @@ fn parameter_capabilities_are_searchable_without_changing_display_or_executing()
         for query in ["metadataonlyquux", "defaultonlyquux"] {
             assert!(search(agent, query).is_empty(), "{query}");
         }
+    });
+}
+
+#[test]
+fn discovery_indexes_native_parameter_help_without_expanding_offered_schemas() {
+    crate::agent::run::tool_exposure::default_offer_tests::with_default_agent("", |agent| {
+        let schemas = agent.schemas(&["find".into()]).unwrap();
+        assert!(!schemas[0].to_string().contains("basename"));
+        let matches = search(agent, "basename");
+        assert_eq!(matches.first().map(|entry| &entry["name"]), Some(&json!("find")));
+        assert!(!agent.schemas(&["find".into()]).unwrap()[0].to_string().contains("basename"));
+    });
+}
+
+#[test]
+fn discovery_routes_a_conversation_lookup_past_generic_documentation_matches() {
+    struct Docs;
+    impl Tool for Docs {
+        fn name(&self) -> &str {
+            "mcp__docs__lookup"
+        }
+        fn schema(&self) -> Value {
+            json!({"type":"function","function":{"name":self.name(),
+                "description":"Look up current library documentation and code examples for the project.",
+                "parameters":{"type":"object","properties":{}}}})
+        }
+        fn needs_approval(&self, _: &Value) -> bool {
+            true
+        }
+        fn call(&self, _: &ToolContext, _: &Value) -> ToolOutput {
+            panic!("discovery must not execute the tool")
+        }
+    }
+
+    crate::agent::run::tool_exposure::default_offer_tests::with_default_agent("", |agent| {
+        agent.ext.try_register(Arc::new(Docs)).unwrap();
+        let before = agent.offered();
+        assert!(!before.iter().any(|name| name == "session_search"));
+        for query in [
+            "look up a previous conversation in this project",
+            "archived conversation",
+            "Find earlier transcripts!",
+        ] {
+            let matches = search(agent, query);
+            assert_eq!(matches.len(), 1, "{query}: {matches:?}");
+            assert_eq!(matches[0]["name"], "session_search", "{query}");
+            assert_eq!(matches[0]["enabled_next_round"], false);
+        }
+        assert_eq!(agent.offered(), before);
+        for query in ["current library documentation", " MCP__DOCS__LOOKUP "] {
+            let matches = search(agent, query);
+            assert_eq!(matches[0]["name"], "mcp__docs__lookup", "{query}");
+        }
+        assert_eq!(agent.offered(), before);
+
+        let query = "look up a previous conversation in this project";
+        let output = dispatch_query_with_load(agent, query, true);
+        assert!(!output.is_error, "{}", output.text);
+        let matches: Vec<Value> = serde_json::from_str(&output.text).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["name"], "session_search");
+        assert_eq!(matches[0]["enabled_next_round"], true);
+        assert!(agent.offered().contains(&"session_search".to_owned()));
+        assert!(!agent.offered().contains(&"mcp__docs__lookup".to_owned()));
+
+        agent.modes.launch.tools = Some(["tool_search", "mcp__docs__lookup"].map(str::to_owned).into());
+        assert!(!agent.tool_eligible("session_search"));
+        let before = agent.offered();
+        let output = dispatch_query_with_load(agent, query, true);
+        assert!(!output.is_error, "{}", output.text);
+        let fallback: Value = serde_json::from_str(&output.text).unwrap();
+        assert_eq!(fallback["listing"], true, "{fallback}");
+        assert_eq!(agent.offered(), before);
+        assert!(!output.text.contains("session_search"));
     });
 }
 

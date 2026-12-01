@@ -491,9 +491,11 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
     assert_eq!(rpc["features"]["type_context"], json!(true));
     assert_eq!(rpc["features"]["client_context"], json!(true));
     assert_eq!(rpc["features"]["identity_context"], json!(true));
+    assert_eq!(rpc["features"]["worker_draft_collaboration"], true);
 
     let acp = ready_frame("s1", "m", json!([]), false, true);
     assert_eq!(acp["limits"]["max_request_bytes"], MAX_ACP_REQUEST);
+    assert_eq!(acp["features"]["worker_draft_collaboration"], false);
     assert!(!capability(&acp, "questions") && !capability(&acp, "live_voice"));
     assert!(capability(&acp, "prompt"));
     // The new workflow capabilities are native-only: ACP never announces or serves them.
@@ -715,7 +717,7 @@ fn only_listed_methods_are_known_before_dispatch() {
     assert!(!known_method("close_session"));
     assert!(known_method("fork_session") && known_method("list_sessions"));
     assert!(known_method("search_sessions"));
-    assert!(Admin::reads("search_sessions"));
+    assert!(Admin::read_lane("search_sessions", &Value::Null).is_some());
     assert!(dial_protocol::is_read_only("search_sessions"));
     let native = ready_frame("s", "m", json!([]), false, false);
     assert!(
@@ -882,9 +884,9 @@ fn a_failed_turn_replies_with_its_diagnostic_and_not_the_guidance_written_for_th
 
 #[test]
 fn cached_ui_queries_do_not_require_the_actor_busy_slot() {
-    assert!(Admin::reads("get_available_commands"));
-    assert!(Admin::reads("list_changes"));
-    assert!(Admin::reads("training_status"));
+    for method in ["get_available_commands", "list_changes", "training_status"] {
+        assert!(Admin::read_lane(method, &Value::Null).is_some());
+    }
     assert!(workflows::is_goal_get(&json!({"action": "get"})));
     for non_get in [
         json!({"action": "get", "extra": 1}),

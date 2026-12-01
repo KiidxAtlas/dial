@@ -143,7 +143,7 @@ impl WorkerBoard {
                 AgentStatus::Interrupted => Outcome::Interrupted,
                 AgentStatus::Waiting | AgentStatus::NeedsInput => Outcome::NeedsInput,
                 AgentStatus::Blocked => Outcome::Blocked,
-                AgentStatus::Running | AgentStatus::Cancelled => continue,
+                AgentStatus::Running | AgentStatus::Queued | AgentStatus::Cancelled => continue,
             };
             if self.announced.insert((agent.id.clone(), outcome)) {
                 let reason = matches!(

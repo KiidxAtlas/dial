@@ -164,14 +164,34 @@ pub fn cut(messages: &[Value], budget: u64) -> Option<usize> {
     cut_with(messages, budget, estimate)
 }
 
+/// The last assistant step has not had a model reply to its results yet. A user-role
+/// attachment or steering message after those results does not make them read.
+fn unread_tool_group(messages: &[Value]) -> Option<usize> {
+    let assistant = messages
+        .iter()
+        .rposition(|m| is_history(m) && m["role"] == "assistant")?;
+    let calls = messages[assistant]["tool_calls"].as_array()?;
+    messages[assistant + 1..]
+        .iter()
+        .any(|m| {
+            is_history(m)
+                && m["role"] == "tool"
+                && m["tool_call_id"]
+                    .as_str()
+                    .is_some_and(|id| calls.iter().any(|call| call["id"] == id))
+        })
+        .then_some(assistant)
+}
+
 fn cut_with(messages: &[Value], budget: u64, weigh: impl Fn(&Value) -> u64) -> Option<usize> {
     let mut boundaries = Vec::new();
     let mut pending = std::collections::BTreeSet::new();
+    let last_boundary = unread_tool_group(messages).unwrap_or(messages.len());
     for (index, message) in messages.iter().enumerate() {
         if !is_history(message) {
             continue;
         }
-        if pending.is_empty() && message["role"] != "tool" {
+        if index <= last_boundary && pending.is_empty() && message["role"] != "tool" {
             boundaries.push(index);
         }
         if message["role"] == "assistant" {
@@ -634,6 +654,11 @@ pub(in crate::agent) fn compact_history_with_execution(
                             policy.remote_streaming_v2_enabled
                         ),
                         "the active route has no declared native compaction capability"
+                    );
+                    ensure!(
+                        capability == Some(NativeCompactionCapability::Anthropic)
+                            || unread_tool_group(&request.messages).is_none(),
+                        "this native route cannot keep unread tool results verbatim; use portable compaction"
                     );
                     let mut instructions = summary_instructions(method, &focus);
                     let native_source = context.native_request.unwrap_or(request);

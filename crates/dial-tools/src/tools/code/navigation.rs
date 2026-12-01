@@ -86,7 +86,7 @@ impl Tool for Find {
             json!({
                 "query": {"type":"string", "description":"Behavior, quoted phrases, exact text, or path words: all match the path, at least one overlaps the basename; case/order ignored"},
                 "path": {"type":"string", "description":"File/directory scope, default workspace"},
-                "mode": {"type":"string", "enum":["behavior", "exact", "path"]},
+                "mode": {"type":"string", "enum":["behavior", "exact", "path", "code_context"]},
                 "ranking": {"type":"string", "enum":["lexical", "semantic", "embedding"], "description":"Behavior mode only (default lexical)."},
                 "keywords": {"type":"array", "items":{"type":"string"}, "description":"Optional known literal terms to boost in behavior mode"},
                 "lsp_path": {"type":"string", "description":"Source file selecting a language server for symbol metadata; startup needs approval"},
@@ -114,6 +114,28 @@ impl Tool for Find {
                 Ok(text) => ToolOutput::ok(text),
                 Err(error) => ToolOutput::err(error),
             };
+        }
+        if args["mode"] == "code_context" {
+            if args
+                .get("ranking")
+                .is_some_and(|v| !v.is_null() && v != "lexical")
+            {
+                return ToolOutput::err("code_context only supports local lexical ranking");
+            }
+            let limit = match opt_u64(args, "limit") {
+                Ok(None) => 6,
+                Ok(Some(limit @ 1..=12)) => limit,
+                Ok(Some(_)) => return ToolOutput::err("code_context limit must be 1..=12"),
+                Err(error) => return ToolOutput::err(error),
+            };
+            let mut local = args.clone();
+            local["mode"] = json!("behavior");
+            local["limit"] = json!(limit);
+            let mut output = self.call(ctx, &local);
+            if let Some(data) = output.data.as_mut() {
+                data["find"]["mode"] = json!("code_context");
+            }
+            return output;
         }
         if embedding_ranking(args) {
             if let Some(error) = &self.embedding.error {
@@ -247,19 +269,22 @@ impl Evidence {
             .is_ok_and(|path| path == self.revision.path)
     }
     fn verify_current(&self) -> bool {
+        self.verified_bytes().is_some()
+    }
+    fn verified_bytes(&self) -> Option<Vec<u8>> {
         // Semantic rendering happens after a charged model step. Check identity
         // first, then re-read/hash once per selected file, never once per row.
         if !self.is_current() {
-            return false;
+            return None;
         }
         let Ok(mut file) = fs::File::open(&self.revision.path) else {
-            return false;
+            return None;
         };
         if !file
             .metadata()
             .is_ok_and(|meta| cache::Identity::of(&meta) == self.revision.identity)
         {
-            return false;
+            return None;
         }
         let mut data = Vec::new();
         if (&mut file)
@@ -272,11 +297,11 @@ impl Evidence {
                 .is_ok_and(|meta| cache::Identity::of(&meta) == self.revision.identity)
             || !self.is_current()
         {
-            return false;
+            return None;
         }
         use sha2::{Digest, Sha256};
         let revision: [u8; 32] = Sha256::digest(&data).into();
-        revision == self.revision.sha256
+        (revision == self.revision.sha256).then_some(data)
     }
 }
 struct Retrieval {
@@ -287,6 +312,7 @@ struct Retrieval {
     /// Whether the walk covered the whole scope with nothing omitted: the only state in which an
     /// empty result proves absence.
     complete: bool,
+    preview_terms: Vec<(String, usize)>,
 }
 pub(crate) fn tokens(text: &str) -> BTreeSet<String> {
     // Split snake_case and camelCase before lowercasing; no language-model interpretation.
@@ -340,6 +366,16 @@ fn quoted(query: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 pub(crate) fn declarations(path: &Path, text: &str) -> Vec<(usize, usize, String)> {
+    declarations_with_byte_start(path, text)
+        .into_iter()
+        .map(|(start, end, kind, _)| (start, end, kind))
+        .collect()
+}
+
+pub(crate) fn declarations_with_byte_start(
+    path: &Path,
+    text: &str,
+) -> Vec<(usize, usize, String, usize)> {
     #[cfg(test)]
     tests::record_declaration_parse(path);
     let Some(lang) = SupportLang::from_path(path) else {
@@ -373,7 +409,7 @@ pub(crate) fn declarations(path: &Path, text: &str) -> Vec<(usize, usize, String
             }
             let start = node.start_pos().line() + 1;
             let end = node.end_pos().line() + 1;
-            Some((start, end, format!("{lang}:{}", kind)))
+            Some((start, end, format!("{lang}:{}", kind), node.range().start))
         })
         .take(4000)
         .collect()
@@ -387,7 +423,16 @@ pub(crate) fn invalidate(path: &Path) {
 struct Ranked {
     evidence: Evidence,
     sequence: usize,
+    lexical: Option<LexicalMatch>,
 }
+
+struct LexicalMatch {
+    terms: Vec<usize>,
+    header: Vec<usize>,
+    filename: Vec<usize>,
+    bonus: usize,
+}
+
 impl PartialEq for Ranked {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other) == Ordering::Equal
@@ -418,7 +463,7 @@ fn retain(
     heap: &mut BinaryHeap<Ranked>,
     sequence: &mut usize,
     span: Span<'_>,
-    materialize: impl FnOnce() -> (String, String),
+    materialize: impl FnOnce() -> (String, String, Option<LexicalMatch>),
 ) {
     let Span {
         path,
@@ -443,7 +488,7 @@ fn retain(
     {
         return;
     }
-    let (snippet, context) = materialize();
+    let (snippet, context, lexical) = materialize();
     if heap.len() == 1000 {
         heap.pop();
     }
@@ -460,6 +505,7 @@ fn retain(
             revision: Arc::clone(revision),
         },
         sequence: order,
+        lexical,
     });
 }
 /// The ordinary overlapping windows cover individual search terms. Do not let an
@@ -549,6 +595,8 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
         _ => return Err("mode must be behavior or exact".into()),
     };
     let terms = tokens(query);
+    let lexical = !exact && !semantic;
+    let mut document_frequency = vec![0usize; terms.len()];
     let phrases = if exact { vec![] } else { quoted(query)? };
     let keywords: Vec<String> = match args.get("keywords") {
         None | Some(Value::Null) => vec![],
@@ -684,7 +732,7 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
                         source_sha256: &source_sha256,
                         revision: &revision,
                     },
-                    || (snippet(&lines, line, end), String::new()),
+                    || (snippet(&lines, line, end), String::new(), None),
                 );
             }
         } else {
@@ -701,6 +749,11 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
                 digest.into(),
                 text,
                 |source| {
+                    if lexical {
+                        for (term, count) in terms.iter().zip(&mut document_frequency) {
+                            *count += usize::from(source.postings.contains_key(term));
+                        }
+                    }
                     // A necessary condition for a span to match, using the same normalized
                     // text/postings as scoring. Keep broad semantic candidates unchanged.
                     semantic
@@ -725,6 +778,18 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
                 .filter_map(|term| source.postings.get(term))
                 .collect();
             let path_score = terms.intersection(&source.path_terms).count() * 3;
+            let filename_terms = if lexical {
+                path.file_stem()
+                    .and_then(|name| name.to_str())
+                    .map_or_else(BTreeSet::new, tokens)
+            } else {
+                BTreeSet::new()
+            };
+            let filename: Vec<_> = terms
+                .iter()
+                .enumerate()
+                .filter_map(|(i, term)| filename_terms.contains(term).then_some(i))
+                .collect();
             let windows = (1..=source.lines())
                 .step_by(8)
                 .map(|line| (line, (line + 15).min(source.lines()), "lexical-window"));
@@ -812,7 +877,29 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
                         } else {
                             String::new()
                         };
-                        (snippet, context)
+                        let lexical_match = (lexical && !fallback).then(|| {
+                            let mut matched = Vec::new();
+                            let mut header = Vec::new();
+                            for (i, term) in terms.iter().enumerate() {
+                                if let Some(lines) = source.postings.get(term) {
+                                    if intersects(lines, start, end.min(declaration_end)) {
+                                        matched.push(i);
+                                    }
+                                    if kind != "lexical-window" && intersects(lines, start, start) {
+                                        header.push(i);
+                                    }
+                                }
+                            }
+                            LexicalMatch {
+                                terms: matched,
+                                header,
+                                filename: filename.clone(),
+                                bonus: literal_hits * 15
+                                    + phrases.len() * 20
+                                    + usize::from(kind != "lexical-window") * 2,
+                            }
+                        });
+                        (snippet, context, lexical_match)
                     },
                 );
             }
@@ -842,8 +929,31 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
     let mut current = BTreeMap::new();
     let mut stale = 0usize;
     let saturated = heap.len() >= 1000;
-    let results = heap
-        .into_sorted_vec()
+    let mut ranked = heap.into_sorted_vec();
+    let mut preview_terms = Vec::new();
+    if lexical {
+        // Rerank the bounded shortlist with smoothed inverse document frequency.
+        // Count scanned files containing a term, not repetitions within a file.
+        let weights: Vec<_> = document_frequency
+            .into_iter()
+            .map(|df| (10.0 * (1.0 + scanned as f64 / (df + 1) as f64).ln()).round() as usize)
+            .collect();
+        let weighted = |indices: &[usize]| indices.iter().map(|&i| weights[i]).sum::<usize>();
+        for hit in &mut ranked {
+            if let Some(evidence) = &hit.lexical {
+                hit.evidence.score = weighted(&evidence.terms)
+                    + weighted(&evidence.header) / 3
+                    + weighted(&evidence.filename)
+                    + evidence.bonus;
+            }
+        }
+        ranked.sort_unstable();
+        // Do not override explicitly requested phrases or keyword evidence.
+        if phrases.is_empty() && keywords.is_empty() {
+            preview_terms = terms.into_iter().zip(weights).collect();
+        }
+    }
+    let results = ranked
         .into_iter()
         .map(|hit| hit.evidence)
         .filter(|hit| {
@@ -867,6 +977,7 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
     );
     Ok(Retrieval {
         results,
+        preview_terms,
         limit: limit as usize,
         exact,
         coverage,
@@ -893,9 +1004,34 @@ fn find_result(ws: &Workspace, args: &Value) -> Result<Found, String> {
     );
     let mut chosen: Vec<(&str, usize, usize, &str)> = vec![];
     let mut shown = vec![];
+    let mut summaries = Vec::new();
+    let mut full_bytes = out.len();
+    let mut compact_bytes = out.len();
+    // Budget the footer as well as the numbered source. Use the largest possible result count.
+    let summary_budget = MAX_OUTPUT.saturating_sub(
+        FIND_SOURCE_RESERVE
+            + retrieved.coverage.len()
+            + format!("[{} results]\n", retrieved.limit).len(),
+    );
+    let mut hits: Vec<_> = retrieved.results.iter().collect();
+    if !retrieved.exact {
+        // Keep the strongest span for each path ahead of additional spans so a
+        // broad query can show more files within the same row and byte budgets.
+        let mut paths = BTreeSet::new();
+        let mut additional = Vec::new();
+        hits.retain(|&hit| {
+            if paths.insert(hit.path.as_str()) {
+                true
+            } else {
+                additional.push(hit);
+                false
+            }
+        });
+        hits.extend(additional);
+    }
     // A hit left out for the row limit or the output cap makes the result partial, never absent.
     let mut capped = false;
-    for hit in &retrieved.results {
+    for hit in hits {
         if chosen.len() >= retrieved.limit {
             capped = true;
             break;
@@ -907,8 +1043,8 @@ fn find_result(ws: &Workspace, args: &Value) -> Result<Found, String> {
         {
             continue;
         }
-        let row = format!(
-            "{}:{}-{} score={} via={} [{}] source_sha256={} {}\n",
+        let prefix = format!(
+            "{}:{}-{} score={} via={} [{}] source_sha256={} ",
             hit.path,
             hit.start,
             hit.end,
@@ -920,13 +1056,18 @@ fn find_result(ws: &Workspace, args: &Value) -> Result<Found, String> {
             },
             hit.kind,
             hit.source_sha256,
-            hit.snippet
         );
-        if out.len() + row.len() > MAX_OUTPUT {
+        let compact_len = prefix.len() + 1; // newline
+        let full_len = compact_len + hit.snippet.len();
+        if full_bytes + full_len > MAX_OUTPUT
+            || (!retrieved.exact && compact_bytes + compact_len > summary_budget)
+        {
             capped = true;
             break;
         }
-        out.push_str(&row);
+        full_bytes += full_len;
+        compact_bytes += compact_len;
+        summaries.push((prefix, hit.snippet.as_str()));
         chosen.push((&hit.path, hit.start, hit.end, &hit.source_sha256));
         shown.push(json!({
             "path": hit.path,
@@ -934,6 +1075,31 @@ fn find_result(ws: &Workspace, args: &Value) -> Result<Found, String> {
             "end": hit.end,
             "source_sha256": hit.source_sha256,
         }));
+    }
+    // Keep the ranked rows selected above. Spend only optional snippet bytes on
+    // the rest of the existing fresh-source budget.
+    let summary_budget = if retrieved.exact {
+        summary_budget
+    } else {
+        summary_budget.saturating_sub(SOURCE_BYTES - FIND_SOURCE_RESERVE)
+    };
+    let compact = !retrieved.exact && full_bytes > summary_budget;
+    let mut snippet_budget = summary_budget.saturating_sub(compact_bytes);
+    let count = summaries.len();
+    for (i, (prefix, snippet)) in summaries.into_iter().enumerate() {
+        // Shorten optional summaries before dropping any file rows. Unused space from
+        // shorter snippets is available to later rows; never split a UTF-8 character.
+        let end = if compact {
+            let end =
+                snippet.floor_char_boundary((snippet_budget / (count - i)).min(snippet.len()));
+            snippet_budget -= end;
+            end
+        } else {
+            snippet.len()
+        };
+        out.push_str(&prefix);
+        out.push_str(&snippet[..end]);
+        out.push('\n');
     }
     if chosen.is_empty() {
         out.push_str("No matching evidence.\n");
@@ -951,7 +1117,34 @@ fn find_result(ws: &Workspace, args: &Value) -> Result<Found, String> {
         &targets,
         MAX_OUTPUT.saturating_sub(out.len() + SOURCE_BYTES),
     )?;
-    append_sections(ws, &mut out, &targets, related);
+    // Discovered test/config previews get the existing sequential read policy.
+    // Their context can depend on rows beyond the first share of the budget.
+    let distribute = !retrieved.exact && related.previews.is_empty();
+    let allows_spare = allows_fourth_source(args);
+    let (source_bytes, source_files) = append_sections_with_previews(
+        ws,
+        &mut out,
+        &targets,
+        related,
+        distribute,
+        distribute && allows_spare,
+        |path, start, end| {
+            if distribute
+                && !retrieved.preview_terms.is_empty()
+                && let Some(hit) = retrieved
+                    .results
+                    .iter()
+                    .find(|hit| hit.path == path && hit.start == start && hit.end == end)
+                && let Some(focus) = lexical_preview(ws, hit, &retrieved.preview_terms)
+            {
+                return focus;
+            }
+            (start, end)
+        },
+    );
+    if !retrieved.exact && allows_spare && source_files < SOURCE_FILES_WITH_SPARE {
+        append_vue_spare(ws, &mut out, &targets, source_bytes);
+    }
     let scope = ws.rel(&ws.resolve_read(opt_str(args, "path")?.unwrap_or("."))?);
     let data = json!({"find": {
         "mode": if retrieved.exact { "exact" } else { "lexical" },
@@ -965,9 +1158,65 @@ fn find_result(ws: &Workspace, args: &Value) -> Result<Found, String> {
     Ok(Found { text: out, data })
 }
 
+/// Reuse the ranking tokenizer and its verified file-local postings, but choose the
+/// preview by nearby term coverage rather than by the full ranking span.
+fn lexical_preview(
+    ws: &Workspace,
+    hit: &Evidence,
+    terms: &[(String, usize)],
+) -> Option<(usize, usize)> {
+    let bytes = hit.verified_bytes()?;
+    let source = cache::evidence(
+        ws.root(),
+        &hit.revision.path,
+        &hit.path,
+        &hit.revision.identity,
+        hit.revision.sha256,
+        std::str::from_utf8(&bytes).ok()?,
+        |_| true,
+    )?;
+    let postings: Vec<_> = terms
+        .iter()
+        .filter_map(|(term, weight)| source.postings.get(term).map(|lines| (lines, *weight)))
+        .collect();
+    let anchors: BTreeSet<_> = postings
+        .iter()
+        .flat_map(|(lines, _)| lines.iter().copied())
+        .collect();
+    let anchor = anchors.into_iter().max_by_key(|&line| {
+        let score: usize = postings
+            .iter()
+            .map(|(hits, weight)| {
+                let i = hits.partition_point(|&n| n < line);
+                let distance = hits.get(i).map_or(usize::MAX, |&n| n - line).min(if i > 0 {
+                    line - hits[i - 1]
+                } else {
+                    usize::MAX
+                });
+                weight
+                    * match distance {
+                        0 => 4,
+                        1..=2 => 2,
+                        3..=5 => 1,
+                        _ => 0,
+                    }
+            })
+            .sum();
+        (
+            score,
+            std::cmp::Reverse(line.abs_diff(hit.start)),
+            std::cmp::Reverse(line),
+        )
+    })?;
+    let start = anchor.saturating_sub(2).max(1);
+    Some((start, (start + SOURCE_LINES - 1).min(source.lines())))
+}
+
 const SOURCE_SECTION: &str = "\nSource excerpts (fresh reads that count as read: do not read these rows again; only complete numbered rows are edit witnesses):\n";
 const SOURCE_FILES: usize = 3;
+const SOURCE_FILES_WITH_SPARE: usize = SOURCE_FILES + 1;
 const SOURCE_BYTES: usize = 6 * 1024;
+const FIND_SOURCE_RESERVE: usize = 3 * 1024;
 const SOURCE_LINES: usize = 40;
 
 /// Fuse navigation with the next bounded read, using the ordinary reader's confinement,
@@ -977,42 +1226,167 @@ pub(in crate::tools) fn source_section(
     hits: &[(&str, usize, usize, &str)],
     budget: usize,
 ) -> String {
+    render_source_section(ws, hits, budget, false, false, |_, start, end| (start, end)).0
+}
+
+fn safe_source_path(path: &str) -> bool {
+    path.len() <= 256
+        && !path
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\\' | '"'))
+        && !related::sensitive_path(path)
+}
+
+fn vue_source(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("vue"))
+        && SupportLang::from_path(path).is_none()
+}
+
+// Leave room for the source header and optional continuation path. Use the same
+// bound for the fair main renderer and the append-only Vue fallback.
+fn bounded_source_share(path: &str, share: usize) -> Option<usize> {
+    let overhead = 2 * path.len() + 256;
+    if share < overhead + 128 {
+        return None;
+    }
+    if crate::tools::fs::select::row_budget(share) > share - overhead {
+        Some(share - overhead + 128)
+    } else {
+        Some(share)
+    }
+}
+
+fn append_vue_spare(
+    ws: &Workspace,
+    out: &mut String,
+    hits: &[(&str, usize, usize, &str)],
+    source_bytes: usize,
+) {
+    let budget = SOURCE_BYTES
+        .saturating_sub(source_bytes)
+        .min(MAX_OUTPUT.saturating_sub(out.len()));
+    if budget < 1024 {
+        return;
+    }
+    let mut ranked = BTreeSet::new();
+    let Some(&(path, start, _, _)) = hits
+        .iter()
+        .filter(|&&(path, _, _, _)| ranked.insert(path))
+        .take(SOURCE_FILES)
+        .find(|&&(path, _, _, _)| vue_source(Path::new(path)))
+    else {
+        return;
+    };
+    if !safe_source_path(path)
+        || !ws
+            .resolve_read(path)
+            .is_ok_and(|resolved| vue_source(&resolved) && safe_source_path(&ws.rel(&resolved)))
+    {
+        return;
+    }
+    let header = if source_bytes == 0 {
+        SOURCE_SECTION
+    } else {
+        ""
+    };
+    let Some(share) = bounded_source_share(path, budget.saturating_sub(header.len() + 1)) else {
+        return;
+    };
+    if let Ok(text) =
+        crate::tools::edit::hashline::read_navigation(ws, path, start, SOURCE_LINES, share)
+    {
+        out.push_str(header);
+        out.push_str(&text);
+        out.push('\n');
+    }
+}
+
+fn render_source_section(
+    ws: &Workspace,
+    hits: &[(&str, usize, usize, &str)],
+    budget: usize,
+    fair: bool,
+    spare: bool,
+    focus: impl Fn(&str, usize, usize) -> (usize, usize),
+) -> (String, usize) {
     let mut out = String::new();
+    let mut files = 0;
     let budget = budget.min(SOURCE_BYTES);
     let mut visited = BTreeSet::new();
-    for &(path, start, end, _) in hits {
-        if visited.len() >= SOURCE_FILES || budget.saturating_sub(out.len()) < 1024 {
+    // Documents, notebooks and resource schemes have different rendering/approval
+    // contracts. Only local code files found by the confined lexical walk qualify.
+    let candidates: Vec<_> = hits
+        .iter()
+        .copied()
+        .filter(|&(path, _, _, _)| {
+            safe_source_path(path)
+                && SupportLang::from_path(Path::new(path)).is_some()
+                && visited.insert(path)
+        })
+        .take(if spare {
+            SOURCE_FILES_WITH_SPARE
+        } else {
+            SOURCE_FILES
+        })
+        .collect();
+    // Allocate the usual three windows without considering the extra candidate.
+    // Its reader receives only bytes those windows actually left unused.
+    let primary_len = candidates.len().min(SOURCE_FILES);
+    for (i, &(path, start, end, _)) in candidates.iter().enumerate() {
+        let extra = i == SOURCE_FILES;
+        if (!fair || extra) && budget.saturating_sub(out.len()) < 1024 {
             break;
         }
-        // Documents, notebooks and other resource schemes have different rendering/approval
-        // contracts. Only local code files found by the confined lexical walk qualify here.
-        if path.len() > 256
-            || path
-                .chars()
-                .any(|ch| ch.is_control() || matches!(ch, '\\' | '"'))
-            || related::sensitive_path(path)
-            || SupportLang::from_path(Path::new(path)).is_none()
-            || !visited.insert(path)
-        {
-            continue;
-        }
-        if out.is_empty() {
-            out.push_str(SOURCE_SECTION);
-        }
+        let header = if out.is_empty() { SOURCE_SECTION } else { "" };
+        let header = if fair {
+            header
+        } else {
+            // Preserve the ordinary reader's eager section marker for other modes.
+            out.push_str(header);
+            ""
+        };
+        let bytes = budget.saturating_sub(out.len() + header.len());
+        let share = if fair && !extra {
+            if i == 0 && primary_len == SOURCE_FILES {
+                bytes / 2
+            } else {
+                bytes / (primary_len - i)
+            }
+        } else {
+            bytes
+        };
+        let share = share.saturating_sub(1);
+        let share = if fair {
+            let Some(share) = bounded_source_share(path, share) else {
+                continue;
+            };
+            share
+        } else {
+            share
+        };
+        let (start, end) = if i == 0 && candidates.len() > 1 {
+            // Keep the ranked start but let the bounded read fill its share with context.
+            (start, if fair { start + SOURCE_LINES - 1 } else { end })
+        } else {
+            focus(path, start, end)
+        };
         if let Ok(text) = crate::tools::edit::hashline::read_navigation(
             ws,
             path,
             start,
             (end - start + 1).min(SOURCE_LINES),
-            budget.saturating_sub(out.len() + 1),
+            share,
         ) {
             // The reader budgets before publishing witnesses. Always return its entire result;
             // clipping here would incorrectly authorize rows the model never received.
+            out.push_str(header);
             out.push_str(&text);
             out.push('\n');
+            files += 1;
         }
     }
-    out
+    (out, files)
 }
 
 /// Allocate the existing read budget to the top hit, then discovered test/config candidates,
@@ -1023,6 +1397,20 @@ fn append_sections(
     hits: &[(&str, usize, usize, &str)],
     related: related::Bundle,
 ) {
+    append_sections_with_previews(ws, out, hits, related, false, false, |_, start, end| {
+        (start, end)
+    });
+}
+
+fn append_sections_with_previews(
+    ws: &Workspace,
+    out: &mut String,
+    hits: &[(&str, usize, usize, &str)],
+    related: related::Bundle,
+    fair: bool,
+    spare: bool,
+    focus: impl Fn(&str, usize, usize) -> (usize, usize),
+) -> (usize, usize) {
     out.push_str(&related.text);
     let mut previews = Vec::new();
     previews.extend(hits.first().copied());
@@ -1035,11 +1423,16 @@ fn append_sections(
         )
     }));
     previews.extend(hits.iter().skip(1).copied());
-    out.push_str(&source_section(
+    let (source, files) = render_source_section(
         ws,
         &previews,
         MAX_OUTPUT.saturating_sub(out.len()),
-    ));
+        fair,
+        spare,
+        focus,
+    );
+    out.push_str(&source);
+    (source.len(), files)
 }
 
 /// Source-excerpt files in an authentic retained find result, bounded to the original search
@@ -1051,7 +1444,13 @@ pub(crate) fn source_targets(ws: &Workspace, args: &Value, text: &str) -> Vec<St
     let Ok(scope) = ws.resolve_read(args["path"].as_str().unwrap_or(".")) else {
         return Vec::new();
     };
-    source_paths(ws, text)
+    let allows_spare = allows_fourth_source(args);
+    let limit = if allows_spare {
+        SOURCE_FILES_WITH_SPARE
+    } else {
+        SOURCE_FILES
+    };
+    source_paths_with_limit(ws, text, limit, allows_spare)
         .into_iter()
         .filter(|path| {
             ws.resolve_read(path)
@@ -1063,6 +1462,21 @@ pub(crate) fn source_targets(ws: &Workspace, args: &Value, text: &str) -> Vec<St
 /// Confined local code paths named by the shared source-excerpt renderer.
 /// Callers must additionally enforce their own original discovery scope.
 pub(in crate::tools) fn source_paths(ws: &Workspace, text: &str) -> Vec<String> {
+    source_paths_with_limit(ws, text, SOURCE_FILES, false)
+}
+
+fn allows_fourth_source(args: &Value) -> bool {
+    matches!(args["mode"].as_str(), None | Some("behavior"))
+        && matches!(args["ranking"].as_str(), None | Some("lexical"))
+        && args["lsp_path"].is_null()
+}
+
+fn source_paths_with_limit(
+    ws: &Workspace,
+    text: &str,
+    limit: usize,
+    allow_vue: bool,
+) -> Vec<String> {
     let Some((_, excerpts)) = text.split_once(SOURCE_SECTION) else {
         return Vec::new();
     };
@@ -1075,10 +1489,16 @@ pub(in crate::tools) fn source_paths(ws: &Workspace, text: &str) -> Vec<String> 
                 .rsplit_once('#')?;
             let path = serde_json::from_str::<String>(path).unwrap_or_else(|_| path.to_owned());
             let resolved = ws.resolve_read(&path).ok()?;
-            (!related::sensitive_path(&path) && SupportLang::from_path(&resolved).is_some())
-                .then_some(path)
+            (!related::sensitive_path(&path)
+                && (SupportLang::from_path(&resolved).is_some()
+                    || (allow_vue
+                        && safe_source_path(&path)
+                        && safe_source_path(&ws.rel(&resolved))
+                        && vue_source(Path::new(&path))
+                        && vue_source(&resolved))))
+            .then_some(path)
         })
-        .take(SOURCE_FILES)
+        .take(limit)
         .collect()
 }
 /// `related` defaults to true in behavior mode and false in exact mode; an explicit value wins.

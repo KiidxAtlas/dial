@@ -319,6 +319,65 @@ revision, active model, requested model/thinking and any application error. Queu
 remain requests, not the active model; a failed application is labelled **failed (not applied)**.
 This is a projection of runtime receipts, not a second control path or a persisted transcript claim.
 
+### Worker draft collaboration
+
+Use drafts when a live worker needs a specific finding from another live worker before it can
+start. For example, a scout can publish a reproduction while still investigating, and a reviewer
+can start as soon as that reproduction exists. This avoids keeping a worker slot busy just to wait
+for a message. It does not verify that the draft is correct.
+
+1. Start the producer with the `task` tool, setting `action: "start"` and `inputs: []` alongside
+   its ordinary assignment. The empty array opts in without requiring inputs. If the start returns
+   `task-1`, tell that worker which output to publish (`repro` in this example).
+2. Start one consumer with `action: "start"` and `inputs: ["task-1/repro"]`. Use actual job IDs,
+   not labels; the producer must already be tracked as a collaborating task. A queued consumer
+   is live and cancellable but does not occupy an execution slot. It starts when all the named
+   drafts are current and an execution slot is available. If a required draft cannot become
+   current (for example a producer ends without publishing it), the consumer ends incomplete
+   without starting. A plan-mode change before launch also requires a fresh start. Queued
+   workers do not count as stalled.
+3. The producer calls `message` with `{"output":{"publish":"repro","data":{"fixture":"fixtures/parser.txt"}}}`.
+   Dial attributes the draft to the live publishing worker; neither a parent nor a different
+   worker can publish under its identity. An output call is separate from a text message.
+4. The consumer calls `message` with `{"output":{"consume":"task-1/repro"}}` to read and pin
+   the latest current revision of a declared input. Declaring the input only gates launch; it
+   does not pin a revision. The consume receipt includes `ref`, `data`, upstream `inputs`, and
+   `historical`; it supplies `prior_ref` if a successful reconsume replaces a pin. The parent
+   can use the same command to inspect a draft without pinning on a worker's behalf. An exact
+   revision (`task-1/repro@2`) can be inspected while retained, but a historical value never
+   creates or replaces a pin.
+
+Active consumers receive updates when an input becomes current, superseded, or unavailable.
+Consume the updated value and recheck work that depended on the old one. A new publication
+requires current pins for all declared inputs; a draft also stops being current if its producer
+fails or an upstream pin goes stale. For example, if a scout replaces its original reproduction,
+a review of that revision is stale. A running reviewer can consume the replacement and republish;
+if it has already finished, start a new review. Re-consuming by itself does not change an
+already published output.
+
+`/workers` shows the queue reason and marks stale inputs. The inspector and `/workers <id>`
+show waiting, stale, unconsumed and blocked keys, and current published references such as
+`task-1/repro@2`, but not the payload. Clients can read the same state with `task_status`.
+
+Mutating collaboration workers must use isolation and configured `acceptance_checks`. Missing or
+stale consumed revisions block promotion; even fresh revisions do not replace controller-run
+checks. A stale read-only review is advisory, not current evidence. Publishing a new revision
+does not undo effects already committed. JSON draft data is untrusted: it cannot confer tool
+access, count as acceptance evidence or be treated as instructions.
+
+One task can declare up to eight unique inputs and publish up to eight named outputs. A name
+uses 1–32 ASCII letters, digits, underscores or hyphens. Values are limited to 8 KiB of encoded
+JSON, with up to four revisions retained per name while the producer remains tracked. This is
+a bounded live-session ledger, not long-term artifact storage; do not put secrets in drafts.
+
+Drafts, dependency waits and revision pins exist only in the live session. They are not restored
+from transcripts or shared with peer sessions. Batch and pool starts, strict named workflows,
+and Seance workers cannot opt in. A collaborating worker's transcript can still be inspected
+if retained, but to continue its work, start a new task. Ordinary workers that omit `inputs`
+keep the existing launch behavior.
+Draft payloads may still appear in the ordinary tool history; session-local does not mean
+the text was never stored.
+
 ### Slow and stalled workers
 
 A running worker's `status` includes `running_secs`, `idle_secs` (time since its last progress or tool start, or since launch if it has not progressed) and `health`. `health` is `stalled` once `idle_secs` reaches `[task].stall_secs` (default 300, matching the remote model idle timeout; 0 disables monitoring), `slow` once the worker has run three times that long while still progressing, and `active` otherwise. Settled workers carry none of these. A newly stalled worker raises one background notice and ends a parent `task` `wait` early (nothing is cancelled); decide to keep waiting, `message` it, `peek`/`status` it, or `cancel` it and tell the user. A worker that resumes and stalls again is reported again. A long model call or tool counts as silence, so raise `stall_secs` for workloads with slow single steps.

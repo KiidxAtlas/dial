@@ -1234,6 +1234,9 @@ impl SubagentsOverlay {
         // What the worker is doing now, or why it stopped; usage numbers otherwise.
         let result = agent.result.as_deref().map(text::one_line);
         let detail = match (&agent.status, &agent.current, &agent.retry) {
+            (AgentStatus::Queued, current, _) => current
+                .as_deref()
+                .map_or_else(|| "waiting to start".into(), text::one_line),
             (AgentStatus::Running | AgentStatus::Waiting, Some(current), retry) => {
                 let lead = if agent.status == AgentStatus::Waiting {
                     "needs input:"
@@ -1259,10 +1262,21 @@ impl SubagentsOverlay {
             }
             _ => metrics(agent, epoch_ms()).join(&theme.dot_sep()),
         };
-        let detail_tok = match agent.status {
-            AgentStatus::Waiting | AgentStatus::NeedsInput | AgentStatus::Blocked => Tok::Warning,
-            AgentStatus::Failed => Tok::Error,
-            _ => Tok::Dim,
+        let detail = if agent.collaboration.stale.is_empty() {
+            detail
+        } else {
+            format!("stale inputs: {}", agent.collaboration.stale.join(", "))
+        };
+        let detail_tok = if !agent.collaboration.stale.is_empty() {
+            Tok::Warning
+        } else {
+            match agent.status {
+                AgentStatus::Waiting | AgentStatus::NeedsInput | AgentStatus::Blocked => {
+                    Tok::Warning
+                }
+                AgentStatus::Failed => Tok::Error,
+                _ => Tok::Dim,
+            }
         };
         let detail = filled(
             vec![Span::styled(
@@ -1354,6 +1368,15 @@ impl SubagentsOverlay {
             .map(text::one_line)
             .filter(|c| !c.trim().is_empty());
         match agent.status {
+            AgentStatus::Queued => {
+                lines.push(section_rule(theme, "Queued", w));
+                lines.extend(kv_wrapped(
+                    "state",
+                    current.as_deref().unwrap_or("waiting to start"),
+                    w,
+                    theme,
+                ));
+            }
             AgentStatus::Running => {
                 lines.push(section_rule(theme, "Now", w));
                 lines.extend(kv_wrapped(
@@ -1376,6 +1399,8 @@ impl SubagentsOverlay {
                 ));
                 let next = if agent.steerable || agent.resumable {
                     " Press Enter to open it and reply."
+                } else if agent.resume_requires_new_task {
+                    " Start a new task; collaboration drafts cannot be resumed."
                 } else {
                     " No saved transcript; this worker cannot be continued."
                 };
@@ -1390,6 +1415,21 @@ impl SubagentsOverlay {
         }
         if let Some((n, max)) = agent.retry {
             lines.push(kv("retry", &format!("attempt {n}/{max}"), w, theme));
+        }
+
+        let collaboration = &agent.collaboration;
+        let rows = [
+            ("waiting", &collaboration.waiting),
+            ("stale", &collaboration.stale),
+            ("unconsumed", &collaboration.unconsumed),
+            ("blocked", &collaboration.blocked),
+            ("outputs", &collaboration.outputs),
+        ];
+        if rows.iter().any(|(_, refs)| !refs.is_empty()) {
+            lines.push(section_rule(theme, "Collaboration", w));
+            for (label, refs) in rows.into_iter().filter(|(_, refs)| !refs.is_empty()) {
+                lines.extend(kv_wrapped(label, &refs.join(", "), w, theme));
+            }
         }
 
         if let Some(config) = &agent.config {
@@ -1674,6 +1714,7 @@ fn status_counts(agents: &[AgentEntry], sep: &str) -> String {
         (counts.needs_input, "needs input"),
         (counts.trouble, attention),
         (counts.running, "running"),
+        (counts.queued, "queued"),
     ] {
         // "3 workers · 3 running" says the same thing twice; the total alone is enough then.
         if n > 0 && n < total {

@@ -1240,10 +1240,7 @@ fn with_bash_interceptor(
     }
     if !is_check
         && let Some((config, offered, _)) = interceptor
-        && let Some(line) = hint
-            .or_else(|| bash_interceptor::ci_poll_hint(config, &offered, command, &output.text))
-            .or_else(|| bash_interceptor::trim_hint(config, command))
-            .or_else(|| bash_interceptor::notes_hint(config, command))
+        && let Some(line) = hint.or_else(|| later_hint(config, &offered, command, &output.text))
     {
         if !output.text.ends_with('\n') {
             output.text.push('\n');
@@ -1251,6 +1248,58 @@ fn with_bash_interceptor(
         output.text.push_str(&line);
     }
     Ok(output)
+}
+
+/// Advisory lines that depend on the finished command, in the order `bash` offers them.
+fn later_hint(
+    config: &crate::config::tools::bash_interceptor::BashInterceptorConfig,
+    offered: &[&str],
+    command: &str,
+    text: &str,
+) -> Option<String> {
+    use crate::tools::exec::bash_interceptor;
+    bash_interceptor::ci_poll_hint(config, offered, command, text)
+        .or_else(|| bash_interceptor::trim_hint(config, command))
+        .or_else(|| bash_interceptor::notes_hint(config, command))
+}
+
+/// Remove the advisory usage line `bash` appended to `text` for `command`. A controller-run
+/// verification check is the operator's command, not a shell line the model wrote, so advice
+/// about which tool to call is noise in its diagnostics. Only the exact line `bash` would add
+/// is removed; program output that merely starts with `[hint]` is kept.
+pub fn strip_advisory_hint(ws: &Workspace, command: &str, text: &mut String) {
+    use crate::tools::exec::bash_interceptor::{self, Verdict};
+    let body_end = text
+        .trim_end_matches('\n')
+        .rfind('\n')
+        .map_or(0, |index| index + 1);
+    let last = text[body_end..].trim_end_matches('\n');
+    if !last.starts_with("[hint] ") {
+        return;
+    }
+    let Some((config, offered)) = ws.bash_interceptor() else {
+        return;
+    };
+    let offered: Vec<&str> = offered.iter().map(String::as_str).collect();
+    let loadable: Vec<&str> = ws
+        .bash_interceptor_loadable()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let expected = match bash_interceptor::check_in_with_loadable(
+        config,
+        &offered,
+        &loadable,
+        command,
+        &|path| ws.resolve(path).is_ok(),
+    ) {
+        Some(Verdict::Hint(line)) => Some(line),
+        Some(Verdict::Block(_)) => return,
+        None => later_hint(config, &offered, command, &text[..body_end]),
+    };
+    if expected.as_deref() == Some(last) {
+        text.truncate(body_end);
+    }
 }
 
 /// A PTY always belongs to `bg`; the caller supplies its registry-backed launch, never a runner.

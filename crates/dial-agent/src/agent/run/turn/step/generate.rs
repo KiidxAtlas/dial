@@ -61,7 +61,7 @@ impl Agent<'_> {
             {
                 profile.capabilities.parallel_tool_calls = Some(false);
             }
-            self.judge_turn_effort(turn, profile.as_ref(), ui);
+            self.resolve_turn_effort(turn, profile.as_ref());
             if turn.turn_effort.is_none()
                 && let Some(profile) = profile.as_mut()
             {

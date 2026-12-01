@@ -783,6 +783,44 @@ fn cargo_owner(root: &Path, changed: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Verification boundary inferred from the same metadata the check planner uses.
+/// This does not resolve a language symbol or establish which tests cover the path.
+pub(super) fn check_path_boundary(root: &Path, path: &Path) -> Option<(&'static str, PathBuf)> {
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    match path.extension()?.to_str()? {
+        "rs" => cargo_owner(root, path)
+            .or_else(|| {
+                root.join("Cargo.toml")
+                    .is_file()
+                    .then(|| PathBuf::from("Cargo.toml"))
+            })
+            .map(|manifest| ("cargo_manifest_boundary", manifest)),
+        "py" => {
+            let owner = python_owner(root, path);
+            let relative = owner.strip_prefix(root).ok()?;
+            Some((
+                if relative.as_os_str().is_empty() {
+                    "python_workspace_boundary"
+                } else {
+                    "python_metadata_boundary"
+                },
+                if relative.as_os_str().is_empty() {
+                    PathBuf::from(".")
+                } else {
+                    relative.to_path_buf()
+                },
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// Changed paths beyond this count are not mapped to related tests.
 pub const RELATED_TEST_PATH_LIMIT: usize = 32;
 

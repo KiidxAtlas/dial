@@ -109,14 +109,14 @@ fn effort(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &st
     let config = shell.settings_config(app).clone();
     if args.is_empty() {
         if config.thinking_auto {
-            let judged = match agent.as_ref().map(|agent| agent.last_auto_thinking()) {
-                Some(Some(choice)) => format!("last judged: {choice}"),
-                Some(None) => "no prompt judged yet this session".to_owned(),
-                None => "judging the running turn".to_owned(),
+            let status = match agent.as_ref().map(|agent| agent.last_auto_thinking()) {
+                Some(Some(choice)) => format!("last cached choice: {choice}"),
+                Some(None) => "no cached choice used; model default".to_owned(),
+                None => "cached choice or model default; turn status unavailable".to_owned(),
             };
             shell.note(
                 "Thinking",
-                format!("Thinking: auto ({judged})\nSet with /effort <level> or /effort auto"),
+                format!("Thinking: auto ({status})\nSet with /effort <level> or /effort auto"),
             );
             return Ok(Step::Done);
         }

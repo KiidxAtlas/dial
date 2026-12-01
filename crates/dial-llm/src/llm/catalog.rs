@@ -16,6 +16,7 @@ mod local_models;
 mod local_removal;
 mod local_servers;
 mod metadata;
+mod ollama_store;
 mod probe;
 mod subscription;
 use crate::config::paths::Layout;
@@ -236,6 +237,19 @@ pub fn local_server_endpoint(provider: &str) -> Option<String> {
         .map(|&(id, _, variable, default)| local_server_url(id, variable, default))
 }
 
+/// Installed embedding models for the configured local Ollama provider. No server is contacted.
+pub fn installed_ollama_embeddings(configured: Option<&ProviderSpec>) -> Vec<ModelEntry> {
+    let mut spec = configured.cloned().unwrap_or_default();
+    if spec.uses_default_ollama_url("ollama")
+        && let Some(url) = local_server_endpoint("ollama")
+    {
+        spec.base_url = url;
+    }
+    ollama_store::root().map_or_else(Vec::new, |root| {
+        ollama_store::installed(&root, &spec, |_| true)
+    })
+}
+
 /// Whether something accepts TCP connections at `base_url` within `timeout`.
 fn accepts_connections(base_url: &str, timeout: Duration) -> bool {
     use std::net::{TcpStream, ToSocketAddrs};
@@ -281,9 +295,15 @@ pub fn running_local_servers(timeout: Duration) -> Vec<&'static str> {
     })
 }
 fn selection_endpoints(
-    defaults: BTreeMap<String, ProviderSpec>,
+    mut defaults: BTreeMap<String, ProviderSpec>,
     selections: &mut [ModelSelection],
 ) -> Vec<(String, ProviderSpec)> {
+    if let Some(spec) = defaults.get_mut("ollama")
+        && spec.uses_default_ollama_url("ollama")
+        && let Some(url) = local_server_endpoint("ollama")
+    {
+        spec.base_url = url;
+    }
     let mut extra = Vec::new();
     for selection in selections {
         if let Some(base) = &mut selection.base_url {
@@ -518,7 +538,35 @@ pub fn discover(
                     .collect::<Vec<_>>()
             });
             for ((mut status, mut models), probe) in results.into_iter().zip(batch) {
+                let installed = if probe.id == "ollama"
+                    && (status.detail == UNREACHABLE_DETAIL
+                        || (status.state == "reachable"
+                            && models
+                                .iter()
+                                .any(|entry| entry.metadata.kind == ModelKind::Unknown)))
+                {
+                    ollama_store::root().map_or_else(Vec::new, |root| {
+                        ollama_store::installed(&root, &probe.spec, |id| {
+                            status.state != "reachable"
+                                || models.iter().any(|entry| {
+                                    entry.selection.model == id
+                                        && entry.metadata.kind == ModelKind::Unknown
+                                })
+                        })
+                    })
+                } else {
+                    Vec::new()
+                };
                 if status.state == "reachable" {
+                    for entry in &mut models {
+                        if entry.metadata.kind == ModelKind::Unknown
+                            && installed
+                                .iter()
+                                .any(|local| same_model(&entry.selection, &local.selection))
+                        {
+                            entry.metadata.kind = ModelKind::Embedding;
+                        }
+                    }
                     updates.insert(probe_cache_key(probe), models.clone());
                 } else if status.state == "unavailable" {
                     let saved = cache.get(&probe_cache_key(probe)).map(Vec::as_slice);
@@ -589,6 +637,29 @@ pub fn discover(
                             .detail
                             .push_str("; showing cached metadata as unverified");
                         status.models = models.len();
+                    }
+                }
+                if status.detail.starts_with(UNREACHABLE_DETAIL) {
+                    let mut installed = installed;
+                    installed.retain(|local| {
+                        !models.iter().any(|entry| {
+                            !matches!(
+                                entry.metadata.kind,
+                                ModelKind::Unknown | ModelKind::Embedding
+                            ) && same_model(&entry.selection, &local.selection)
+                        })
+                    });
+                    if !installed.is_empty() {
+                        models.retain(|entry| {
+                            !installed
+                                .iter()
+                                .any(|local| same_model(&entry.selection, &local.selection))
+                        });
+                        models.extend(installed);
+                        status.models = models.len();
+                        status
+                            .detail
+                            .push_str("; showing installed local embeddings");
                     }
                 }
                 discovery.providers.push(status);

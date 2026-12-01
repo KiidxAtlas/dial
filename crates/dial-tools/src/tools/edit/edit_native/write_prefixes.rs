@@ -7,6 +7,7 @@
 
 use std::sync::LazyLock;
 
+use crate::tools::fs::select::{PARTIAL_COVERAGE_PREFIX, READ_CONTEXT_PREFIX};
 use regex::Regex;
 
 static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
@@ -126,7 +127,7 @@ fn strip_rows(content: &str, loose_header: Option<usize>) -> Option<String> {
 }
 
 fn is_owned_metadata(line: &str) -> bool {
-    if line == "[Notebook cell-source projection]" {
+    if line == "[Notebook cell-source projection]" || line.starts_with(READ_CONTEXT_PREFIX) {
         return true;
     }
     line.strip_prefix("[Source raw SHA256:")
@@ -249,6 +250,9 @@ fn read_footer(line: &str) -> Option<Option<usize>> {
 }
 
 fn is_incomplete_read_row(line: &str) -> bool {
+    if line.starts_with(PARTIAL_COVERAGE_PREFIX) && line.ends_with(']') {
+        return true;
+    }
     if line.trim() == "[File not scanned to EOF]" {
         return true;
     }
@@ -316,3 +320,6 @@ fn js_whitespace(character: char) -> bool {
             | '\u{feff}'
     )
 }
+
+#[cfg(test)]
+mod tests;

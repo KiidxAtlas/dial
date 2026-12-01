@@ -23,6 +23,11 @@ const QUESTION_KEY: &str = "choice";
 /// Reply bodies are small typed answers; anything larger is a protocol violation.
 const MAX_REPLY_BYTES: u64 = 1 << 20;
 
+/// A setup prerequisite only, not a live endpoint or credential check.
+pub fn credential_configured() -> bool {
+    std::env::var(API_KEY_ENV).is_ok_and(|key| !key.trim().is_empty())
+}
+
 /// TypeSafe System One as a judgment backend. Built from [`TypesafeBackend::from_env`] in production.
 pub struct TypesafeBackend {
     base_url: String,
@@ -63,11 +68,7 @@ impl TypesafeBackend {
             base_url.starts_with("http://") || base_url.starts_with("https://"),
             "{BASE_URL_ENV} must be an http(s) URL"
         );
-        let model = if model.trim().is_empty() {
-            DEFAULT_MODEL
-        } else {
-            model.trim()
-        };
+        let model = model_id(model);
         Ok(Self {
             base_url,
             api_key: api_key.to_owned(),
@@ -80,6 +81,15 @@ impl TypesafeBackend {
     /// The model id sent on the wire and used as the judgment cache identity.
     pub fn model(&self) -> &str {
         &self.model
+    }
+}
+
+pub fn model_id(model: &str) -> &str {
+    let model = model.trim();
+    if model.is_empty() {
+        DEFAULT_MODEL
+    } else {
+        model
     }
 }
 

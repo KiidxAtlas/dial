@@ -1268,6 +1268,8 @@ fn diagnostics_refuse_bad_params_with_coded_errors() {
             let refused = [
                 ("evidence", json!({})),
                 ("evidence", json!({"action":"bogus"})),
+                ("evidence", json!({"action":"check"})),
+                ("evidence", json!({"action":"check","name":" \t"})),
                 ("evidence", json!({"action":"inspect"})),
                 ("evidence", json!({"action":"inspect","reference":"a b"})),
                 ("evidence", json!({"action":"lineage","references":[]})),
@@ -1297,6 +1299,56 @@ fn diagnostics_refuse_bad_params_with_coded_errors() {
                 )
                 .unwrap_err();
             assert_eq!(code(&error), ErrorCode::NotFound);
+        },
+    );
+}
+
+#[test]
+fn evidence_check_reads_retained_log_by_exact_multiword_name() {
+    use crate::runtime::evidence::{Evidence, EvidenceKind, Location, Method, Representation};
+
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let log = "retained diagnostic for the parser check";
+            let reference = runtime
+                .agent
+                .workspace()
+                .artifacts()
+                .unwrap()
+                .retain_evidence(
+                    &Evidence {
+                        source: "parser check".into(),
+                        location: Location::Whole,
+                        method: Method::Read,
+                        producer: "test".into(),
+                        kind: EvidenceKind::Observation,
+                        summary: "check log fixture".into(),
+                        representation: Representation::of_bytes("text/plain", log.as_bytes()),
+                        limitations: vec![],
+                        context: Default::default(),
+                    },
+                    log.as_bytes(),
+                )
+                .unwrap();
+            let name = "cargo test: parser";
+            runtime
+                .agent
+                .session_mut()
+                .settle_turn(json!({"recorded_checks":[{
+                    "name":name,"status":"code_failed","evidence_ref":reference
+                }]}))
+                .unwrap();
+            let request =
+                |name: &str| json!({"method":"evidence","params":{"action":"check","name":name}});
+            let reply = runtime.handle_request(&request(name)).unwrap();
+            assert_eq!(reply["action"], "check");
+            assert!(reply["text"].as_str().unwrap().contains(log), "{reply}");
+            for nonmatch in ["cargo test", "Cargo test: parser", "cargo  test: parser"] {
+                let error = runtime.handle_request(&request(nonmatch)).unwrap_err();
+                assert_eq!(code(&error), ErrorCode::NotFound, "{nonmatch}: {error}");
+            }
         },
     );
 }

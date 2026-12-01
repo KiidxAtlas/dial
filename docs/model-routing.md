@@ -102,7 +102,7 @@ In the picker, `Tab` switches between the sidebar and list; `Enter` or `Right` e
 | `main` | Conversation and coding agent | Always assigned (the session model) |
 | `task` | Implementation tasks and workers | For task-tool delegation: `coach`, then `small`, then `main` |
 | `small` | Compaction, commit messages (all tiers), architecture synthesis, solve patch-search workers; preferred when assigned for scout and custom read-only subagents | `main` for maintenance; task-tool subagents follow `task` when `small` is unassigned |
-| `decision` | Typed judgments for automatic thinking, judged rules, and busy-message routing; chat model or the Laya engine | `small`, then `main` |
+| `decision` | Typed judgments for judged rules and busy-message routing; also identifies matching cached judgments for automatic thinking | `small`, then `main` |
 | `coach` | Planning, escalation, advisor/completion review, feedback proposals, experience teacher, and edit repair | Plan mode: `main`; planner subagents: `task`, `small`, `main`; other consumers retain their activation gates |
 | `tester` | Reviewer subagent (including `/security` scan batches and finding validation), test-runner subagent and review-workflow model calls | Task-tool reviewer/test-runner: `coach`, `task`, `small`, then `main`; other review workflows: `main` |
 | `memory` | Memory extraction and consolidation (`local`) and sharpshooter model calls, including sharpshooter decision memory (`memory.sharpshooter.model_role`). Required when a model-calling memory backend is enabled | No chat fallback for model-calling memory; backend stays inactive until assigned |
@@ -127,7 +127,7 @@ Explicit operator agent definitions and an explicit per-call `model_profile` are
 
 ## Unified decision role
 
-The `decision` role picks one answer from a fixed list, usually as `{"choice": "..."}`. It uses `[model_roles.decision]` when assigned, otherwise small and then main. Automatic-thinking answers are cached for 30 days in SQLite under Dial's user directory (`cache/judgment.db`; override with `DIAL_JUDGE_CACHE_DB`); judged-rule answers have a seven-day TTL. The cache retains 5000 recent rows and keys model identity, question, choices, and context. Busy-message routing has its own bounded request path.
+The `decision` role picks one answer from a fixed list, usually as `{"choice": "..."}`. It uses `[model_roles.decision]` when assigned, otherwise small and then main. Cached reasoning-effort answers have a 30-day TTL in SQLite under Dial's user directory (`cache/judgment.db`; override with `DIAL_JUDGE_CACHE_DB`); judged-rule answers have a seven-day TTL. The cache retains 5000 recent rows and keys model identity, question, choices, and context. Busy-message routing has its own bounded request path.
 
 To use Laya, select its typed-decision entry in `/roles`, or configure:
 
@@ -140,8 +140,12 @@ model = "decision"
 checkpoint = "/path/to/checkpoint" # optional when a checkpoint is already installed
 ```
 
-`dial laya install --checkpoint PATH` saves the checkpoint under Laya settings. The alias `laya/decision` is not a chat-model download. Laya judgments do not require `/laya on`, which controls retrieval advice only. A cold service start can delay the first decision; cached Laya answers include checkpoint identity.
+`dial laya install --checkpoint PATH` saves the checkpoint under Laya settings. The alias `laya/decision` is not a chat-model download. Laya judgments do not require `/laya on`, which controls retrieval advice only. A cold service start can delay a live judgment; cached Laya answers include checkpoint identity.
 
-`thinking = "auto"` (`--thinking auto` or `/effort auto`) makes one decision per new user prompt, clamped to the main model's supported efforts. It is not repeated at every tool step. Failed or invalid judgments retain default effort with a diagnostic; hermetic agents do not judge. `portable_rules.judge` controls judged-rule calls: auto requires an explicitly assigned decision role, on permits its small/main fallbacks, and off disables them.
+`thinking = "auto"` (`--thinking auto` or terminal `/effort auto`) looks for a fresh cached reasoning judgment that matches the prompt and decision model. Dial clamps a cached choice to the effective model's supported efforts. Without a usable match, Dial leaves the effective model's default effort unchanged. Automatic thinking never calls a provider, starts Laya, or fills the cache with background inference.
+
+The desktop model picker's local **Auto** is a separate adaptive-effort mode; desktop `/effort auto` selects **Default**.
+
+`portable_rules.judge` still controls judged-rule calls: auto requires an explicitly assigned decision role, on permits its small/main fallbacks, and off disables them.
 
 Plan mode and planner agents remain available without a planner model role. Plan mode uses an explicitly assigned coach or main; `--plan <model>` supplies a launch-only override without changing the coach assignment. Planner subagents use the chain above. Grounding and image search remain opt-in via their [vision feature settings](model-vision.md).

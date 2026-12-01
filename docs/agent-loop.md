@@ -295,12 +295,12 @@ research or URL intent routes the relevant tools locally before inference; missi
 discoverable with `tool_search`/`tool_load`, and explicit pins, configured tool restrictions and
 hermetic offers retain their meaning. Routing does not itself call a model or execute a tool.
 
-With `thinking = "auto"`, the turn's effort judgment waits until an effective request profile
-declares selectable reasoning efforts. Requests with no profile or no declared efforts skip the
-otherwise unused judgment. A supported fallback can still trigger it; subsequent steps and repair
-rounds reuse the result (including a failed attempt) rather than asking again. External-thinking
-and hermetic exclusions, judgment output budgets and automatic-compaction defaults are unchanged.
-These changes have focused offline coverage, not a matched live-model token/cost benchmark.
+With `thinking = "auto"`, Dial looks for a fresh matching cached effort judgment only once per
+turn, when an effective request profile first declares selectable reasoning efforts. A supported
+fallback can trigger the lookup; later steps and repair rounds reuse the result, including a miss.
+On a miss, Dial leaves the effective model's default effort in place. Automatic effort does not
+call a provider, start Laya, or run background inference. External-thinking and hermetic turns skip
+the lookup. This is not a matched live-model latency or quality benchmark.
 
 Streaming accounting retains the latest provider-reported counters from each failed/retried
 attempt, without adding cumulative snapshots together or counting the accepted final reply twice.
@@ -1917,6 +1917,14 @@ selected profile still produce a validation error.
 Shake only elides recoverable tool evidence: if the
 result still exceeds the safe request budget it tries the next configured method, never drops
 conversation messages or commits an oversized replacement.
+History cuts keep the latest unread assistant call and all of its tool results together, even if a
+generated attachment or steering message follows the batch. Responses native compaction is skipped
+while such a batch is pending because that route cannot independently keep it verbatim. If the
+retained tail still cannot fit, Dial refuses to commit an oversized compaction.
+If Responses explicitly rejects an encrypted compaction item, Dial can recover once per turn
+from the canonical archive since the last explicit context reset. It validates the rebuilt request
+against the safe prompt budget before replacing the projection and retries without rerunning
+completed tools. If the archive does not fit or the replacement cannot be committed, Dial stops.
 The compaction banner compares the previous and replacement **final projected requests** using
 the same provider calibration. Automatic continuation requires a reduced request below the
 compaction trigger and within the safe prompt budget, with `auto_continue` enabled and no

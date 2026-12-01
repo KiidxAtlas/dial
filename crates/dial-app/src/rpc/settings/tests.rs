@@ -152,6 +152,42 @@ fn get_reports_the_most_specific_layer_that_sets_each_key() {
 }
 
 #[test]
+fn role_clear_replaces_the_whole_project_override_and_preserves_global() {
+    let (_project, home, layout) = layout();
+    let other = tempfile::tempdir().unwrap();
+    let other_layout = Layout::with_user_dir(other.path(), home.path().to_path_buf()).unwrap();
+    let key = "model_roles.small";
+    let global = json!({"provider":"openai", "model":"global-small"});
+    let project = json!({"provider":"openai", "model":"project-small", "thinking":"high"});
+    set(&layout, &json!({"key":key, "value":global})).unwrap();
+    set(
+        &layout,
+        &json!({"key":key, "scope":"project", "value":project}),
+    )
+    .unwrap();
+    let query = json!({"key":key});
+    let effective = get(&layout, &query).unwrap();
+    assert_eq!(effective["scope"], "project");
+    assert_eq!(effective["value"]["model"], "project-small");
+    let inherit = json!({"provider":"inherit", "model":""});
+    set(
+        &layout,
+        &json!({"key":key, "scope":"project", "value":inherit}),
+    )
+    .unwrap();
+    assert!(get(&layout, &query).is_err());
+    let stored = settings_store::load_layer(&layout, Scope::Project).unwrap();
+    assert_eq!(
+        serde_json::to_value(&stored["model_roles"]["small"]).unwrap(),
+        inherit
+    );
+    assert_eq!(
+        get(&other_layout, &query).unwrap()["value"]["model"],
+        "global-small"
+    );
+}
+
+#[test]
 fn default_thinking_is_model_checked_persistent_and_scoped() {
     let (_project, _home, layout) = layout();
     set(&layout, &json!({"key":"model", "value":"claude-opus-5-5"})).unwrap();

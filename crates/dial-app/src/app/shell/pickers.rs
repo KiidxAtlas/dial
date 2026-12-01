@@ -196,7 +196,7 @@ impl Shell {
                     .collect();
                 items.push(pick(
                     "auto",
-                    "Dial judges each prompt's thinking level",
+                    "Use a matching cached choice or the model default",
                     app.config.thinking_auto,
                 ));
                 let now = if app.config.thinking_auto {

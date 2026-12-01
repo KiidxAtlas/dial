@@ -90,8 +90,8 @@ pub struct Config {
     /// Exact provider/model profiles; capabilities must be declared by the operator.
     pub model_profiles: BTreeMap<String, crate::llm::profiles::ModelProfile>,
     pub model_profile: Option<String>,
-    /// `thinking = "auto"`: each user turn's reasoning effort is judged from its prompt, clamped to the
-    /// model profile's declared efforts, and falls back to the model default when no judge is usable.
+    /// `thinking = "auto"`: reuse a fresh matching cached choice, clamped to the model profile's
+    /// declared efforts, or keep the effective model's default without calling a judge.
     pub thinking_auto: bool,
     pub ui: crate::llm::model_config::UiConfig,
     /// Defaults to the project directory name.

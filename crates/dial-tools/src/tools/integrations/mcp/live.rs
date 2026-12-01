@@ -86,11 +86,12 @@ impl Session {
         client: &Client,
         deadline: Option<Instant>,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<Vec<RemoteTool>> {
+    ) -> Result<(Vec<RemoteTool>, bool)> {
         let serves_tools = client.has_capability("tools")
             || !(client.has_capability("resources") || client.has_capability("prompts"));
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut complete = true;
         if serves_tools {
             for page_index in 0..MAX_PAGES {
                 ensure!(!cancel(), "MCP tools/list cancelled");
@@ -125,6 +126,7 @@ impl Session {
                         MAX_TOOLS_PER_SERVER,
                         MAX_PAGES
                     ));
+                    complete = false;
                     break;
                 }
                 if cursor.is_none() {
@@ -136,7 +138,7 @@ impl Session {
             tool.read_only_hint &= self.server.trust_read_only_hint;
         }
         tools.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(tools)
+        Ok((tools, complete))
     }
 
     /// Replaces the catalog with `tools` when they differ, and returns what changed.
@@ -161,7 +163,7 @@ impl Session {
     ) -> Result<CatalogDiff> {
         let revision = client.signal_revision();
         let transitions = self.health.lock().transitions;
-        let tools = self.fetch_tools(client, deadline, cancel)?;
+        let (tools, complete) = self.fetch_tools(client, deadline, cancel)?;
         let diff = self.apply_catalog(tools);
         self.catalog_signal_revision
             .store(revision, std::sync::atomic::Ordering::Release);
@@ -173,6 +175,11 @@ impl Session {
                     CatalogFreshness::Stale
                 };
         });
+        let fresh = self.health.lock().catalog == CatalogFreshness::Fresh;
+        self.update_startup_cache(
+            client,
+            complete && fresh && self.catalog_current_for(client),
+        );
         if !diff.is_empty() {
             self.push_notice(format!(
                 "mcp `{}`: tools updated (+{} -{} ~{})",
@@ -190,11 +197,10 @@ impl Session {
     /// from reading the catalog mid-refresh. A failure keeps the previous list and marks it stale.
     pub(super) fn refresh_tools(&self) {
         let _turn = self.turn.lock();
-        let client = self.current();
-        if client.is_closed() {
+        let Some(client) = self.current().filter(|client| !client.is_closed()) else {
             // Recovery re-syncs the catalog when the transport returns.
             return;
-        }
+        };
         let deadline = Some(Instant::now() + self.catalog_timeout());
         *self.catalog_retry.lock() = Some(Instant::now() + CATALOG_RETRY_INTERVAL);
         match self.sync_catalog(&client, deadline, &|| false) {
@@ -239,7 +245,9 @@ impl Session {
             "MCP tool was removed or its definition changed on the server; the next request offers the current definition"
         );
         ensure!(
-            std::ptr::eq(self.current().as_ref(), client) && self.catalog_current(),
+            self.current()
+                .is_some_and(|current| std::ptr::eq(current.as_ref(), client))
+                && self.catalog_current(),
             "MCP tool catalog is stale or unverified; retry after catalog revalidation before using this registered definition"
         );
         Ok(())

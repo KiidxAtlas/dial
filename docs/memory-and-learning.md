@@ -12,12 +12,17 @@ consumer invalidates the old scope; genuinely unrelated edits do not. Dependency
 discovery remains lexical and bounded. Legacy scopes without a dependency-edge witness
 are conservatively unchecked until refreshed/re-recorded, not silently treated as fresh.
 Reusable findings remain advisory, never proof that current behavior was verified.
-Each codebase context retrieval uses one bounded, invocation-local source snapshot for freshness
-decisions, including selected outlines and findings. It does not reopen and hash those sources
-again while holding the index lock. Sources absent from that snapshot are unchecked and withheld;
-partial dependency scopes cannot certify findings. A later retrieval scans again, so external
-edits invalidate reuse without relying on modification-time caches. This is an observation during
-the scan, not an atomic snapshot of the entire filesystem and not edit authority.
+Explicit `codebase_memory recall` and `navigate` use a bounded, invocation-local source snapshot.
+If it is partial, a small set of ranked, query-matched indexed outlines or owners missing from the
+snapshot may be re-hashed by path under the normal workspace admission rules (including ignore rules
+and symlink checks). Each invocation can try up to eight candidates and read up to 512 KiB in this
+fallback, with a 250 ms deadline checked between candidates. This never overrides an observed digest.
+Empty or unmatched recall does not make these extra reads, and owners without a usable observation
+do not show cached symbols. These separate source observations do not certify findings, architecture
+claims, or behavioral check status; those still require their existing dependency or whole-source
+provenance. Ambient outline retrieval remains task-scoped and checks a matched finding's whole scope
+only when needed. Reads observe current bytes rather than cached modification times; they do not
+provide an atomic filesystem view or authority to edit.
 
 Codebase refresh is budgeted: each refresh reads for at most a few seconds and 16 MiB of source,
 and the index holds at most 2048 files. When a refresh stops at a limit it records where it
@@ -68,16 +73,21 @@ prompt:
 Privacy: with no endpoint configured, nothing leaves the machine. With an endpoint, fact content and recall queries are sent to that service for embedding. Embedding requests send only the URL, model and bearer key; custom provider headers and `allow_insecure` are not applied to them. Facts are re-embedded only when their content changes or after `/memory rebuild`. Recalled facts are advisory, untrusted text.
 Auto-retain sends the text of each queued turn to the model assigned to the `memory` role, or to the `small` role when `memory` is unassigned.
 
-Automatic recall runs on user messages for the semantic and Hindsight backends. Shown-fact dedupe is scoped to the selected runtime's session/history generation. Every committed change to the provider-visible history advances that generation: compaction, a context reset, an investigation rewind, and a real `rewind` (one that removes at least one visible message). Facts removed from the visible transcript therefore attach again on the next matching prompt. Identical raw prompts are deduped by the effective recall query, including the selected history; a changed query gets a new search, while a redundant call does not cancel an in-flight one. Compaction also consults the selected backend's recall. A no-op rewind (no user message in view) commits nothing and keeps shown-fact suppression.
+Automatic recall runs on user messages for the Semantic and Hindsight backends. Shown facts are
+deduplicated within the current history generation. Compaction, context reset, investigation rewind,
+and a rewind that removes visible messages advance that generation, so relevant facts removed from
+the transcript can be attached again. A no-op rewind keeps shown-fact suppression. Compaction also
+consults the selected backend's recall.
 
-Automatic recall is optional task context, not a reason to attach the nearest fact regardless of
-relevance. Semantic/Hindsight automatic recall and compaction memory require lexical support in the
-current user subject; a conversational continuation may inherit the most recent substantive user
-subject, not arbitrary prior assistant discussion. Longer prompts need several distinct matches.
-This conservative admission can omit synonym-only matches; an explicit `memory` `recall` keeps the backend's
-full lexical/embedding search. Rejected facts are not marked shown and can attach to a later relevant
-request. Provenance/codebase automatic context similarly abstains on incidental overlap and admits
-unchanged individual records only once while they remain in the visible branch.
+Automatic recall is optional task context. Both backends require lexical support in the current
+user subject; a conversational continuation may inherit the most recent substantive user subject,
+not arbitrary prior assistant discussion. Longer prompts need several distinct matches. Semantic
+ranks candidates against that same bounded subject, so prior assistant prose cannot crowd it out.
+Semantic can look for newly available facts on later turns about the same subject; Hindsight keeps
+its configurable history query and suppresses an unchanged effective query. The conservative
+automatic admission can omit synonym-only matches; explicit `memory` `recall` keeps the backend's
+broader search. Rejected facts are not marked shown. Provenance/codebase automatic context similarly
+abstains on incidental overlap and admits unchanged records only once while they remain visible.
 
 Semantic recall ranks each bank with reciprocal rank fusion over up to three voices: lexical (FTS5 BM25), embedding similarity when an embedding is available, and recency. The recency voice runs only for temporal queries and orders the facts updated in the last seven days, newest first. A query is temporal when it contains one of these whole words or phrases (matched case-insensitively, on word boundaries): "yesterday", "today", "recent", "recently", "last", "latest", "ago", "before", "this week", "this month". Substrings do not count, so "blast radius" or "diagonal" are not temporal. Query embeddings are cached before any embedding request: a repeated query on the same embedding route makes no new request, for at most 300 seconds and 64 queries. The route is the endpoint, the model, and a digest of the credential and resolved custom headers, so a rotated key or changed header drops the cached vectors; the digest keeps the credential out of memory strings. Failed embeddings are not cached. Recall results are cached per bank, keyed by query, limit, token budget and query vector, for at most 300 seconds and 32 entries. Any write to the memory database (retain, update, forget, consolidation, or a write from another connection) invalidates the bank's cache. Temporal recalls and recalls that degraded because embedding failed are not cached. Relation or graph ranking is not part of this backend: Dial's semantic store has no entity or triple storage.
 
@@ -286,12 +296,14 @@ notice. `/laya start` explicitly starts/waits for up to 30 seconds, with respons
 `~/.dial/laya/server.log` and exits after 15 minutes without prediction requests. Disable advice
 with `/laya off`; existing managed requests finish and the service can shut down when idle.
 
-With `[codebase].synthesize_architecture = true` (the default), a successful turn can maintain a
-persistent architecture synthesis using the `small` role. Maintenance response text, reasoning, and tool argument streams stay out of the transcript; progress and completion notices remain visible. The task's first action does
-not wait for this maintenance call. One call per indexed source state is attempted, with a 180-second
-deadline, bounded source excerpts and output, no tools, and visible cancellation. An invalid response
-leaves the previous record intact; `/understanding build` explicitly retries. Sealed evaluations do
-not load or synthesize project memory.
+With `[codebase].synthesize_architecture = true` (off by default), a successful turn can maintain a
+persistent architecture synthesis using the `small` role. Maintenance response text, reasoning,
+and tool argument streams stay out of the transcript; progress and completion notices remain
+visible. The task's first action does not wait for this maintenance call. One call per indexed
+source state is attempted with a 180-second deadline, bounded source excerpts and output, no tools,
+and visible cancellation. An invalid response leaves the previous record intact. Use
+`/understanding build` to retry explicitly. Sealed evaluations do not load or synthesize project
+memory.
 Queued foreground work takes priority: automatic maintenance skips or cancels without consuming the
 queued message, and an interrupted maintenance attempt may be retried on a later turn.
 

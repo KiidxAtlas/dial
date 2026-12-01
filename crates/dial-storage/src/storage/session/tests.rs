@@ -1784,6 +1784,41 @@ fn search_tool_formats_hits_and_reports_bad_args() {
 }
 
 #[test]
+fn filtered_raw_history_paginates_without_skipping_matches() {
+    let e = env();
+    let mut s = new_session(&e);
+    s.append(user("fixture title")).unwrap();
+    let expected = ["needle first", "needle second", "needle third"];
+    for (i, text) in expected.iter().enumerate() {
+        if i == 2 {
+            for _ in 0..65 {
+                s.append(user("unrelated")).unwrap();
+            }
+        }
+        s.append(user(text)).unwrap();
+    }
+
+    let mut args = json!({"history": true, "query": "NEEDLE", "limit": 1});
+    for (i, expected) in expected.iter().enumerate() {
+        let out = session_search_tool::call_owned(Some(&e.layout), &s, &args);
+        assert!(!out.is_error, "{}", out.text);
+        let page = out.data.unwrap();
+        assert_eq!(page["after_entry_id"], args["entry_id"]);
+        let rows = page["entries"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["message"]["content"], *expected);
+        let last = i == 2;
+        assert_eq!(page["complete"], last);
+        if last {
+            assert!(page["next_entry_id"].is_null());
+        } else {
+            assert_eq!(page["next_entry_id"], rows[0]["id"]);
+            args["entry_id"] = page["next_entry_id"].clone();
+        }
+    }
+}
+
+#[test]
 fn iso_formats_known_instants() {
     assert_eq!(iso(0), "1970-01-01T00:00:00.000Z");
     assert_eq!(iso(951_782_400_000 + 1_234), "2000-02-29T00:00:01.234Z");
@@ -2022,6 +2057,31 @@ fn context_reset_rewind_mints_a_generation_and_stays_monotonic_after_reopen() {
         Session::read(&path).unwrap().context_history_generation(),
         2
     );
+}
+
+#[test]
+fn recovery_archive_keeps_reset_bootstrap_and_only_post_reset_messages() {
+    let e = env();
+    let mut s = new_session(&e);
+    s.append(user("before reset")).unwrap();
+    s.append(assistant("old evidence")).unwrap();
+    let owner = s.id().to_owned();
+    let leaf = s.branch_leaf().map(str::to_owned);
+    let bootstrap = user("reset bootstrap");
+    s.reset_context(
+        &owner,
+        leaf.as_deref(),
+        vec![bootstrap.clone()],
+        false,
+        "a".repeat(64),
+    )
+    .unwrap();
+    let newest = user("after reset");
+    s.append(newest.clone()).unwrap();
+    let path = s.path().unwrap().to_path_buf();
+    drop(s);
+    let reopened = Session::read(&path).unwrap();
+    assert_eq!(reopened.archive_since_context_reset(), [bootstrap, newest]);
 }
 
 /// Reads a complete artifact by following `retrieve_bytes` pages; the store caps one page at 16 KiB.
