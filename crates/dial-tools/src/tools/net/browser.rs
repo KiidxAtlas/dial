@@ -44,6 +44,10 @@ mod requests;
 mod routes;
 mod run;
 mod runtime;
+pub(crate) use runtime::{
+    Update as RuntimeUpdate, UpdateState as RuntimeUpdateState,
+    update_state as runtime_update_state,
+};
 mod state;
 mod stealth;
 mod webmcp;

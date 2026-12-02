@@ -445,6 +445,18 @@ impl Ui for CancelUi<'_> {
     ) -> crate::agent::Decision {
         self.gate(|inner, cancel| inner.approve_call(call_id, tool, summary, Some(cancel)))
     }
+    fn approve_call_with_preview(
+        &mut self,
+        call_id: &str,
+        tool: &str,
+        summary: &str,
+        preview: &approval::ApprovalPreview,
+        _cancel: Option<&AtomicBool>,
+    ) -> crate::agent::Decision {
+        self.gate(|inner, cancel| {
+            inner.approve_call_with_preview(call_id, tool, summary, preview, Some(cancel))
+        })
+    }
     fn approval_reason(&mut self) -> Option<String> {
         self.inner.approval_reason()
     }

@@ -22,7 +22,7 @@ fn five_identical_turns_trip_with_the_intent_field_ignored() {
         RepeatedToolCall::detect(&messages, 5, &["wait"]).expect("five identical turns trip");
     assert_eq!(found.tool_name, "read");
     assert_eq!(found.count, 5);
-    assert_eq!(found.result_summary, "same result");
+    assert_eq!(found.result_id.as_deref(), Some("c4"));
     assert!(RepeatedToolCall::detect(&messages, 6, &["wait"]).is_none());
 }
 
@@ -52,7 +52,7 @@ fn call(id: &str, name: &str, args: serde_json::Value) -> ToolCall {
 }
 
 #[test]
-fn an_identical_repeat_gets_the_earlier_result_and_its_own_call_id() {
+fn an_identical_repeat_gets_only_a_reference_to_its_earlier_result() {
     let mut messages = Vec::new();
     for n in 0..6 {
         messages.extend(turn(&format!("c{n}"), "read", "{\"path\":\"a\"}"));
@@ -64,7 +64,7 @@ fn an_identical_repeat_gets_the_earlier_result_and_its_own_call_id() {
     assert_eq!(results.len(), 1);
     assert!(results[0].text.starts_with("[Not executed:"));
     assert!(results[0].text.contains("tool_call_id `c5`"));
-    assert!(results[0].text.contains("`same result`"));
+    assert!(!results[0].text.contains("same result"));
     assert_eq!(results[0].call_id, "c5");
 }
 
@@ -86,16 +86,10 @@ fn duplicate_of(target: &str) -> serde_json::Value {
     json!({"kind":"duplicate","call_id":target})
 }
 
-/// The executed id the guard resolves for the newest read of an identical streak, and its text.
-/// `None` means no recoverable executed result exists.
-fn quoted_for_streak(messages: &[serde_json::Value]) -> (Option<String>, String) {
-    let repeat = RepeatedToolCall::detect(messages, 5, &["wait"]).expect("streak of five");
-    let quoted = repeat
-        .earlier
-        .iter()
-        .find(|call| call.name == "read")
-        .expect("read call");
-    (quoted.id.clone(), quoted.result.clone())
+fn result_id_for_streak(messages: &[serde_json::Value]) -> Option<String> {
+    RepeatedToolCall::detect(messages, 5, &["wait"])
+        .expect("streak of five")
+        .result_id
 }
 
 /// Whether a fresh identical read would be answered by a duplicate short circuit.
@@ -128,10 +122,7 @@ fn a_typed_duplicate_follows_its_reference_to_the_executed_result() {
         "[Not executed: identical to your earlier ...]",
         duplicate_of("target"),
     ));
-    assert_eq!(
-        quoted_for_streak(&messages),
-        (Some("target".to_owned()), "executed A".to_owned())
-    );
+    assert_eq!(result_id_for_streak(&messages).as_deref(), Some("target"));
     let answer = RepeatedToolCall::detect(&messages, 5, &["wait"])
         .expect("streak of five")
         .short_circuit(&[call("new", "read", json!({"path": "a"}))])
@@ -193,9 +184,11 @@ fn a_typed_duplicate_never_becomes_an_execution_without_a_usable_target() {
         }),
     ];
     for (case, messages) in cases {
-        let (id, text) = quoted_for_streak(&messages);
-        assert_eq!(id, None, "{case}: no synthetic executed target");
-        assert_eq!(text, dup, "{case}: diagnostic only");
+        assert_eq!(
+            result_id_for_streak(&messages),
+            None,
+            "{case}: no executed target"
+        );
         assert!(!short_circuits(&messages), "{case}: the call must run");
     }
 }
@@ -210,10 +203,7 @@ fn typed_origin_decides_over_prose_for_new_records() {
         messages.extend(typed_turn(&format!("c{n}"), "read", read, dup, json!(null)));
     }
     messages.extend(typed_turn("c5", "read", read, dup, json!(null)));
-    assert_eq!(
-        quoted_for_streak(&messages),
-        (Some("c5".to_owned()), dup.to_owned())
-    );
+    assert_eq!(result_id_for_streak(&messages).as_deref(), Some("c5"));
 
     // A typed unexecuted record with ordinary text is not quoted as an execution.
     let mut messages = Vec::new();
@@ -226,7 +216,7 @@ fn typed_origin_decides_over_prose_for_new_records() {
             json!({"kind":"skipped"}),
         ));
     }
-    assert_eq!(quoted_for_streak(&messages).0, None);
+    assert_eq!(result_id_for_streak(&messages), None);
     assert!(!short_circuits(&messages));
 }
 
@@ -355,14 +345,13 @@ fn a_multi_call_repeat_pairs_each_call_with_its_own_earlier_result() {
     ];
     let results = repeat.short_circuit(&reordered).expect("same call set");
     assert!(results[0].text.contains("`grep`") && results[0].text.contains("tool_call_id `g5`"));
-    assert!(results[0].text.contains("`grep hits`"));
-    assert!(
-        results[1].text.contains("tool_call_id `r5`") && results[1].text.contains("`file text`")
-    );
+    assert!(results[1].text.contains("tool_call_id `r5`"));
+    assert!(!results[0].text.contains("grep hits"));
+    assert!(!results[1].text.contains("file text"));
 }
 
 #[test]
-fn the_quoted_result_skips_references_and_barrier_refusals_that_ran_nothing() {
+fn the_result_reference_skips_duplicates_and_barrier_refusals_that_ran_nothing() {
     let reply = |id: &str, content: &str| {
         vec![
             json!({"role":"assistant","content":null,"tool_calls":[{"id":id,"type":"function","function":{"name":"bash","arguments":"{\"command\":\"python3 -m venv.venv\"}"}}]}),
@@ -376,14 +365,10 @@ fn the_quoted_result_skips_references_and_barrier_refusals_that_ran_nothing() {
             "invalid tool call: Failed-operation retry barrier: this unchanged `bash` call already failed and was not executed again.",
         ));
     }
-    let stub = crate::agent::safety::stream_guards::render_duplicate_call_result(
-        "bash",
-        "c4",
-        "invalid tool call: Failed-operation retry barrier: …",
-    );
+    let stub = crate::agent::prompts::recovery::duplicate_call_result("bash", "c4");
     messages.extend(reply("c5", &stub));
     let repeat = RepeatedToolCall::detect(&messages, 5, &["wait"]).expect("streak of six");
-    assert_eq!(repeat.result_summary, "python3: No module named venv.venv");
+    assert_eq!(repeat.result_id.as_deref(), Some("c0"));
     let results = repeat
         .short_circuit(&[call(
             "new",
@@ -396,11 +381,7 @@ fn the_quoted_result_skips_references_and_barrier_refusals_that_ran_nothing() {
         "{}",
         results[0].text
     );
-    assert!(
-        results[0].text.contains("No module named venv.venv"),
-        "{}",
-        results[0].text
-    );
+    assert!(!results[0].text.contains("No module named venv.venv"));
     assert_eq!(
         results[0].text.matches("[Not executed").count(),
         1,
@@ -408,7 +389,7 @@ fn the_quoted_result_skips_references_and_barrier_refusals_that_ran_nothing() {
         results[0].text
     );
 
-    // With no executed result in the streak, the newest one is still quoted.
+    // With no executed result, the guard cannot cite one or withhold the repeat.
     let mut only_refusals = Vec::new();
     for n in 0..5 {
         only_refusals.extend(reply(
@@ -417,7 +398,16 @@ fn the_quoted_result_skips_references_and_barrier_refusals_that_ran_nothing() {
         ));
     }
     let repeat = RepeatedToolCall::detect(&only_refusals, 5, &["wait"]).expect("streak of five");
-    assert!(repeat.result_summary.starts_with("invalid tool call:"));
+    assert_eq!(repeat.result_id, None);
+    assert!(
+        repeat
+            .short_circuit(&[call(
+                "new",
+                "bash",
+                json!({"command":"python3 -m venv.venv"})
+            )])
+            .is_none()
+    );
 }
 
 #[test]
@@ -517,7 +507,8 @@ fn an_identical_call_and_result_recurring_irregularly_is_reported() {
         ("bash", 6, 10)
     );
     assert!(found.guidance().contains("recurring_tool_call"));
-    assert!(found.guidance().contains("cargo"));
+    assert!(found.guidance().contains("tool_call_id `c9`"));
+    assert!(!found.guidance().contains("test a ... FAILED"));
     // Five occurrences, or an older sixth outside the ten-turn window, are not a recurrence.
     assert!(RecurringCall::detect(&irregular("ABACADAEAF", failing), &["wait"]).is_none());
     assert!(RecurringCall::detect(&irregular("AABACADAEAF", failing), &["wait"]).is_none());

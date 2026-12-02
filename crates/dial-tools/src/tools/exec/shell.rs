@@ -136,18 +136,23 @@ fn sqlite_wal_guard(ws: &Workspace, args: &Value, command: &str) -> Option<Strin
             let Ok(file) = std::fs::File::open(&wal_path) else {
                 continue;
             };
-            if file.take(64 * 1024 * 1024).read_to_end(&mut bytes).is_err()
-                || !crate::tools::fs::binary::wal_discards_data(&bytes)
-            {
+            if file.take(64 * 1024 * 1024).read_to_end(&mut bytes).is_err() {
                 continue;
             }
-            let report = crate::tools::fs::binary::wal(&bytes);
+            let Some((report, hint)) = crate::tools::fs::binary::wal_discard_report(&bytes) else {
+                continue;
+            };
             let summary = report.lines().next().unwrap_or_default();
             let summary = summary.split(". ").next().unwrap_or(summary);
-            return Some(format!(
+            let mut message = format!(
                 "Blocked before running: `{wal_name}` ({} bytes) holds data SQLite would discard ({summary}). This read-write `sqlite3` open would checkpoint, truncate or delete it, and the bytes could not be recovered afterwards. Inspect without changing anything: `read {database}` (schema, rows and WAL status) or `read {wal_name}:bytes=0+64`; query with `sqlite3 -readonly` or a `file:{database}?mode=ro` URI. Repair the WAL before a writable open, or move it aside first if it should really be discarded.",
                 bytes.len()
-            ));
+            );
+            if let Some(hint) = hint {
+                message.push('\n');
+                message.push_str(&hint);
+            }
+            return Some(message);
         }
     }
     None

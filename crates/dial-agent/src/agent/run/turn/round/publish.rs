@@ -96,6 +96,7 @@ impl Agent<'_> {
             tool_seconds,
             status,
             &output,
+            turn.repaired_calls.remove(&call.id),
         );
         if let Some(uri) = &artifact {
             crate::agent::workflow::efficiency::evidence_link(&mut body, uri, dropped);

@@ -281,7 +281,7 @@ impl Agent<'_> {
             Sha256::digest(serde_json::to_vec(&json!([
                 self.compaction_configuration_signature()?,
                 self.plan_mode,
-                self.approval,
+                self.approval(),
                 self.always,
                 self.catalog(),
                 control["portable_rules"],

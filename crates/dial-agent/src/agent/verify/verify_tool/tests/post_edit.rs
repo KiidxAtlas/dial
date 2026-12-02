@@ -346,7 +346,7 @@ fn denied_post_mutation_command_leaves_the_change_applied_and_runs_no_process() 
     for tool in ["edit", "write"] {
         with_agent(&overlay("touch unauthorized"), |agent| {
             seed(agent);
-            agent.approval = crate::config::types::Approval::Ask;
+            agent.set_approval(crate::config::types::Approval::Ask);
             agent
                 .always
                 .push(crate::agent::safety::approval::PermissionRule {

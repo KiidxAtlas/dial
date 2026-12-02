@@ -32,7 +32,6 @@ impl Agent<'_> {
             lightweight,
             single_call,
             planning_required,
-            research_step,
             repeat_streak,
         } = prepared;
         // One-shot notes stay queued until a reply proves delivery (`TurnState::reply_received`):
@@ -255,7 +254,6 @@ impl Agent<'_> {
         });
         // Experimental: admitted reads start while the reply still streams (`run/streaming_dispatch.rs`).
         let mut streamed = (!self.hermetic
-            && !research_step
             && !single_call
             && self.effective_config().experimental.streaming_dispatch)
             .then(|| {
@@ -282,6 +280,18 @@ impl Agent<'_> {
                 .then_some(self.effective_config().retry.fallback_on),
         );
         self.route.note_attempt(backend, provider_request);
+        // `agy` executes its own tools, so do not delegate automatic approval in turns
+        // where Dial's sandbox, permission rules or tool hooks would constrain execution.
+        let agy_auto_eligible = !self.hermetic
+            && !self.plan_mode
+            && !repairing
+            && self.effective_config().sandbox.mode == crate::config::types::SandboxMode::Off
+            && self.tool_hooks().is_empty()
+            && !self
+                .always
+                .iter()
+                .any(|rule| rule.effect != crate::agent::safety::approval::Effect::Allow);
+        backend.set_agy_approval(agy_auto_eligible.then(|| self.live_approval()));
         let result = if self.hermetic {
             crate::learn::compute::background_call(self.config, backend, |backend, cancel| {
                 chat_with_ui(
@@ -312,9 +322,7 @@ impl Agent<'_> {
                 provider_request,
                 ChatOptions {
                     timeout,
-                    render_text: !research_step
-                        && self.external_thinking_instruction().is_none()
-                        && !repairing,
+                    render_text: self.external_thinking_instruction().is_none() && !repairing,
                     context_tokens: Some(request_context),
                     policy: Some(&reasoning_policy),
                     recovery: Some(&self.config.request_recovery),
@@ -362,6 +370,7 @@ impl Agent<'_> {
                 },
             )
         };
+        backend.set_agy_approval(None);
         // Matches whose interruptMode let this reply proceed; journaled once the reply is accepted.
         let rule_deferred = std::mem::take(&mut rule_monitor.deferred);
         if let Some(previous) = previous_usage {
@@ -465,7 +474,6 @@ impl Agent<'_> {
                 started,
                 single_call,
                 planning_required,
-                research_step,
                 repairing,
                 requested_tokens,
                 request_estimate,

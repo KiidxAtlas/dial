@@ -459,32 +459,14 @@ fn relocate_session(
         .layout()
         .ok_or_else(|| anyhow::anyhow!("agent has no project layout"))?
         .clone();
-    let requested = PathBuf::from(args);
-    let resolved = if requested.is_absolute() {
-        requested
-    } else {
-        current.project_root.join(requested)
-    };
-    let target_dir = match resolved.canonicalize() {
-        Ok(dir) if dir.is_dir() => dir,
-        _ => {
-            return Ok(MoveOutcome::Refused(format!(
-                "Directory does not exist: {}",
-                resolved.display()
-            )));
-        }
+    let target = match relocation_target(&current, args)? {
+        Ok(target) => target,
+        Err(reason) => return Ok(MoveOutcome::Refused(reason)),
     };
     if agent.session().path().is_none() {
         return Ok(MoveOutcome::Refused(
             "No session file to move (in-memory session).".to_owned(),
         ));
-    }
-    let target = Layout::with_user_dir(&target_dir, current.user_dir.clone())?;
-    if target.sessions_dir() == current.sessions_dir() {
-        return Ok(MoveOutcome::Refused(format!(
-            "The session already belongs to {}.",
-            current.project_root.display()
-        )));
     }
     validate(&target).context("destination settings invalid; session not moved")?;
     let moved = agent.session().relocate_to(&target)?;
@@ -503,17 +485,41 @@ fn relocate_session(
             )),
         });
     }
-    // The new journal and workspace are authoritative now. A source cleanup failure is
-    // reported, not returned as a failed move after publication.
-    if let Err(error) = old.remove_file() {
-        eprintln!(
-            "dial: session moved to {}, but source journal cleanup failed: {error:#}",
-            target.project_root.display()
-        );
+    finish_relocation(&current, &target, old, carry_input);
+    Ok(MoveOutcome::Moved(target.project_root.clone()))
+}
+
+pub(crate) fn relocation_target(current: &Layout, args: &str) -> Result<Result<Layout, String>> {
+    let resolved = current.project_root.join(args);
+    let target_dir = match resolved.canonicalize() {
+        Ok(dir) if dir.is_dir() => dir,
+        _ => {
+            return Ok(Err(format!(
+                "Directory does not exist: {}",
+                resolved.display()
+            )));
+        }
+    };
+    let target = Layout::with_user_dir(&target_dir, current.user_dir.clone())?;
+    if target.sessions_dir() == current.sessions_dir() {
+        return Ok(Err(format!(
+            "The session already belongs to {}.",
+            current.project_root.display()
+        )));
     }
+    Ok(Ok(target))
+}
+
+/// Cleanup after publication. Neither a stale source file nor a draft migration failure can
+/// turn a committed relocation into a reported refusal.
+pub(crate) fn finish_relocation(
+    current: &Layout,
+    target: &Layout,
+    old: Session,
+    carry_input: bool,
+) {
     if carry_input
-        && let Err(error) =
-            crate::app::shell::carry_saved_input(&current, &target, agent.session().id())
+        && let Err(error) = crate::app::shell::carry_saved_input(current, target, old.id())
     {
         eprintln!(
             "dial: session moved to {}, but its saved unsent input stayed in {}: {error:#}",
@@ -521,7 +527,12 @@ fn relocate_session(
             current.project_root.display()
         );
     }
-    Ok(MoveOutcome::Moved(target.project_root.clone()))
+    if let Err(error) = old.remove_file() {
+        eprintln!(
+            "dial: session moved to {}, but source journal cleanup failed: {error:#}",
+            target.project_root.display()
+        );
+    }
 }
 
 /// Text of a session message: plain string content or joined `text` parts.

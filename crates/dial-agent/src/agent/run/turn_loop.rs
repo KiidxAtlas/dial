@@ -187,15 +187,14 @@ impl<'a> Agent<'a> {
         if let Err(error) = self.flush_local_evidence() {
             observed.diagnostic(&format!("Local model evidence not saved: {error:#}"));
         }
-        if let Ok(report) = &result {
-            let control = self.session.control_state();
-            if let Some(notice) = crate::agent::verify::completion::outstanding_notice(
-                &self.todo,
-                &control["working_state"],
-                report.outcome,
-            ) {
-                observed.notice(&notice);
-            }
+        if result.is_ok()
+            && let Some(notice) =
+                crate::agent::workflow::task_ledger::TaskLedger::outstanding_notice(
+                    &self.todo,
+                    &self.session.control_state(),
+                )
+        {
+            observed.notice(&notice);
         }
         // Observe after the final control append: it changes the branch revision that the
         // observation is bound to, so an earlier capture would be discarded as stale.
@@ -315,9 +314,46 @@ impl<'a> Agent<'a> {
         } else {
             json!(recorded_checks)
         };
+        let review_files = self
+            .step_checks
+            .turn
+            .and_then(|turn| {
+                self.checkpoints
+                    .as_ref()
+                    .and_then(|cp| cp.review_turn(turn).ok())
+                    .map(|review| review.files)
+            })
+            .unwrap_or_default();
+        let abs_changed: Vec<std::path::PathBuf> = changed_files
+            .iter()
+            .map(|rel| self.workspace.root().join(rel))
+            .collect();
+        let contract_required = self.contract_required_checks(&abs_changed);
+        let focused_checks = self.current_focused_checks();
+        let changeset = crate::agent::verify::changeset::build_turn_changeset(
+            crate::agent::verify::changeset::BuildChangesetInput {
+                checkpoint_turn: self.step_checks.turn,
+                outcome: &outcome,
+                changed_files: &changed_files,
+                review_files: &review_files,
+                contract: &self.config.contract,
+                contract_required: &contract_required,
+                focused_checks: &focused_checks,
+                evidence: &self.step_checks.evidence,
+                revision,
+                shell_checks: &shell_checks,
+                uncheckpointed_shell_commands: edit["uncheckpointed_shell_commands"]
+                    .as_u64()
+                    .unwrap_or(0),
+                uncheckpointed_extension_calls: edit["uncheckpointed_extension_calls"]
+                    .as_u64()
+                    .unwrap_or(0),
+            },
+        );
         let summary = json!({"outcome":outcome,"steps":steps,"error":error,"error_class":error_class,"checkpoint_turn":self.step_checks.turn,"changed_files":changed_files,"open_tasks":self.todo.tasks().iter().filter(|task| task.status.is_open()).count(),"recorded_checks":recorded_checks,"checks_current":checks_current,"effects_unknown":self.step_checks.effects_unknown,"evidence":state["completion_evidence"],"uncheckpointed_shell_commands":edit["uncheckpointed_shell_commands"],"uncheckpointed_extension_calls":edit["uncheckpointed_extension_calls"],"review":"/review-file","undo":"/undo"});
         let mut summary = summary;
         summary["file_changes"] = json!(file_changes);
+        summary["changeset"] = json!(changeset);
         summary["main_request_receipt"] = self.route.turn_receipt(self.session.path().is_some());
         summary["step_limit"] = json!(
             result

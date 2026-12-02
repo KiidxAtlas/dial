@@ -51,18 +51,6 @@ impl Agent<'_> {
             .ok()
             .map(|report| self.completion_evidence(report.outcome));
         if let Some(evidence) = &completion_evidence {
-            let remaining = evidence["outstanding_tasks"].as_array().map_or(0, Vec::len);
-            if remaining > 0 {
-                let notice = format!(
-                    "{remaining} progress item(s) remain open; this report does not establish their completion."
-                );
-                ui.notice(&notice);
-                if let Ok(report) = &mut result
-                    && report.outcome == TurnOutcome::Completed
-                {
-                    report.text.push_str(&format!("\n\n{notice}"));
-                }
-            }
             self.record(0, "completion_evidence", evidence.clone())?;
         }
         self.ext.fire_lifecycle(&LifecycleEvent {

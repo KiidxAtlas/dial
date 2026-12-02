@@ -10,7 +10,7 @@ impl Ui for NoticeUi {
 }
 
 #[test]
-fn answers_with_a_blocked_plan_retain_it_and_stop_incomplete() {
+fn answers_with_an_old_blocked_plan_deliver_without_closing_it() {
     let questions = [
         "I thought tests were optional?",
         "Why did you create that task?",
@@ -41,19 +41,14 @@ fn answers_with_a_blocked_plan_retain_it_and_stop_incomplete() {
         let mut ui = NoticeUi::default();
         for question in questions {
             let report = agent.turn(question, &mut ui).unwrap();
-            assert_eq!(report.outcome, TurnOutcome::Incomplete, "{}", report.text);
-            assert!(
-                report
-                    .text
-                    .contains("The old plan remains pending; this is an explanation.")
-            );
-            assert!(
-                !report.halts_automation(),
-                "incomplete work remains available for bounded continuation"
+            assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+            assert_eq!(
+                report.text,
+                "The old plan remains pending; this is an explanation."
             );
             assert_eq!(agent.todo.snapshot(), plan);
             let evidence = agent.completion_evidence(report.outcome);
-            assert_eq!(evidence["work_completion_accepted"], false);
+            assert_ne!(evidence["deliverable_coverage"], "open_obligations");
             assert_eq!(evidence["outstanding_tasks"].as_array().unwrap().len(), 1);
         }
         assert_eq!(
@@ -151,6 +146,7 @@ fn optional_blocked_follow_up_is_retained_without_blocking_completed_delivery() 
         let mut ui = NoticeUi::default();
         let report = agent.turn("Report the implemented fix", &mut ui).unwrap();
         assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+        assert_eq!(report.text, "The requested fix is implemented.");
         assert_eq!(agent.todo.snapshot(), plan);
         let evidence = agent.completion_evidence(report.outcome);
         assert_eq!(evidence["optional_follow_ups"].as_array().unwrap().len(), 1);
@@ -231,7 +227,7 @@ fn a_missing_requirement_stops_with_the_candidate_and_observed_failure() {
         let server = llm::fake::serve(vec![first, llm::fake::json(200, &json!({"total_slots":1}))]);
         with_agent(&config, |agent| {
             // The trusted compound fixture requires approval; NullUi would deny its prompt.
-            agent.approval = crate::config::types::Approval::Auto;
+            agent.set_approval(crate::config::types::Approval::Auto);
             connect(agent, &server.url);
             let report = agent.turn("Prepare the delivery", &mut NullUi).unwrap();
             assert_eq!(
@@ -265,21 +261,27 @@ fn blocked_steps_refuse_both_plain_and_explicit_completion() {
         } else {
             response(candidate, None)
         };
-        let server = llm::fake::serve(vec![reply, llm::fake::json(200, &json!({"total_slots":1}))]);
+        let server = llm::fake::serve(vec![
+            response(
+                "",
+                Some((
+                    "todo",
+                    json!({"op":"set","tasks":[{"content":"Prepare delivery"}]}),
+                )),
+            ),
+            llm::fake::json(200, &json!({"total_slots":1})),
+            response(
+                "",
+                Some((
+                    "todo",
+                    json!({"op":"block","reason":"Missing deployment credential"}),
+                )),
+            ),
+            reply,
+        ]);
         with_agent("[compaction]\nenabled=false\n", |agent| {
+            agent.enabled_tools.insert("todo".into());
             connect(agent, &server.url);
-            assert!(
-                !agent
-                    .todo
-                    .call(&json!({"op":"set","tasks":[{"content":"Prepare delivery"}]}))
-                    .is_error
-            );
-            assert!(
-                !agent
-                    .todo
-                    .call(&json!({"op":"block","reason":"Missing deployment credential"}))
-                    .is_error
-            );
             let report = agent.turn("Prepare the delivery", &mut NullUi).unwrap();
             assert_eq!(
                 report.outcome,
@@ -292,7 +294,6 @@ fn blocked_steps_refuse_both_plain_and_explicit_completion() {
                 "incomplete work remains available for bounded continuation"
             );
             assert!(report.text.starts_with("Incomplete:"), "{}", report.text);
-            assert!(report.text.contains(candidate));
             assert!(report.text.contains(candidate), "{}", report.text);
             assert_eq!(
                 agent.todo.tasks()[0].status,
@@ -304,7 +305,7 @@ fn blocked_steps_refuse_both_plain_and_explicit_completion() {
             );
             assert!(agent.session.custom_records("training_turn").is_empty());
         });
-        assert_eq!(completion_requests(&server).len(), 1, "explicit={explicit}");
+        assert_eq!(completion_requests(&server).len(), 3, "explicit={explicit}");
     }
 }
 
@@ -524,7 +525,7 @@ fn game_workspace(agent: &mut Agent<'_>, url: &str) {
     .unwrap();
     std::fs::create_dir_all(root.join("fixtures")).unwrap();
     std::fs::write(root.join("fixtures/check.sh"), "exit 0\n").unwrap();
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     connect(agent, url);
 }
 
@@ -551,7 +552,7 @@ fn an_unstarted_run_gets_one_chance_to_execute_before_delivery() {
             with_agent(config, |agent| {
                 let root = agent.workspace.root().to_path_buf();
                 std::fs::write(root.join("job.sh"), "echo ran >> receipt\n").unwrap();
-                agent.approval = crate::config::types::Approval::Auto;
+                agent.set_approval(crate::config::types::Approval::Auto);
                 connect(agent, &server.url);
                 let report = agent.turn("Run job.sh", &mut NullUi).unwrap();
                 assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
@@ -993,7 +994,7 @@ fn a_permitted_computation_delivers_its_artifact_without_a_transcription_call() 
         |agent| {
             agent.modes.launch.unattended = true;
             // Match the explicit --yes benchmark launch; NullUi cannot approve this heredoc.
-            agent.approval = crate::config::types::Approval::Auto;
+            agent.set_approval(crate::config::types::Approval::Auto);
             connect(agent, &server.url);
             let report = agent
                 .turn(
@@ -1051,7 +1052,7 @@ fn with_launch<R>(unattended: bool, run: impl FnOnce(&mut crate::agent::Agent<'_
         "[compaction]\nenabled=false\n[verification]\nautomatic_checks=false",
         |agent| {
             agent.modes.launch.unattended = unattended;
-            agent.approval = crate::config::types::Approval::Auto;
+            agent.set_approval(crate::config::types::Approval::Auto);
             run(agent)
         },
     )

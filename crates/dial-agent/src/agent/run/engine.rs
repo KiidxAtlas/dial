@@ -186,20 +186,16 @@ impl Engine {
     pub fn reusable_reads(&self, visible: impl Fn(&str) -> bool) -> investigation::ReadReuse {
         self.returned_reads.reusable(visible)
     }
-    /// See [`crate::agent::workflow::research::Research::prompt`]; `forced` marks a lean route.
-    pub fn research_prompt(&self, forced: bool) -> Option<serde_json::Value> {
-        self.research.prompt(forced)
+    pub fn research_cue(&self, capped: bool) -> Option<serde_json::Value> {
+        self.research.cue(capped)
     }
 
-    pub fn research_required(&self) -> bool {
-        self.research.required()
+    pub fn confirm_research_cue(&mut self, messages: &[serde_json::Value]) {
+        self.research.confirm_cue(messages);
     }
 
-    pub fn synthesize(
-        &mut self,
-        reply: &crate::llm::Reply,
-    ) -> crate::agent::workflow::research::Synthesis {
-        self.research.synthesize(reply)
+    pub fn research_exhausted(&self, capped: bool) -> bool {
+        self.research.exhausted(capped)
     }
 
     pub fn research_round(&mut self) {
@@ -763,7 +759,7 @@ impl Engine {
             self.evidence_this_round = true;
         }
         if std::mem::take(&mut self.convergence_notice) {
-            output.text.push_str("\n<dial-notice kind=\"evidence_stall\">Repeated work has not produced new independent evidence or changed check results. State the revised hypothesis and the smallest discriminating check before further rewrites. Inspect retained original inputs; report blocked if the needed evidence cannot be recovered.</dial-notice>");
+            output.text.push_str("\n<dial-notice kind=\"evidence_stall\">No new independent evidence or changed check result. Inspect the original inputs and choose one check that distinguishes causes before rewriting; report any blocker.</dial-notice>");
         }
         // Keep duplicate accounting and retry barriers even when coaching would be larger
         // than a successful read's model-visible source, including compact file handles.

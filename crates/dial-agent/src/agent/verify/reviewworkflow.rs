@@ -478,7 +478,7 @@ impl Agent<'_> {
                     };
                     let parent = crate::agent::workers::subagents::Parent {
                         env,
-                        approval: self.approval,
+                        approval: self.approval(),
                         always: &mut self.always,
                         main: &mut backend,
                         side: &mut self.subagent_backend,

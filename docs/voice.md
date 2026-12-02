@@ -70,6 +70,8 @@ Protocol clients (not the TUI) run hands-free sessions over the RPC control chan
 - `live_speak` (`text`) reads `text` aloud, with the session's voice when one is active or the configured `voice.tts` voice otherwise, replacing any reply being read; it works outside a live session and while replies are muted, because the user asked for it. Without `text` it stops reading. Playback is bracketed by `live_speech` events like a spoken reply.
 - `live_listen` records one utterance (ends on silence; needs `voice.stt.enabled`), returns the `transcript`, and runs it as a turn. `abort` cancels the recording.
 
+`live_start` and explicit `live_speak` load the currently saved voice settings, including changes made in another client. A running live session keeps the settings it started with; stop and restart it to pick up changes. Explicit read-aloud events include `speech_request_id`, so clients can distinguish their completion or failure from automatic live replies.
+
 While a session is active, every `send` text is prefixed with the session `instructions`, and each finished answer is read aloud. A new `send` or `live_listen` stops the reply being read. Speech failures arrive as `live_error` events. Live sessions are not available over ACP.
 
 Two events let a client run a hands-free conversation without polling:

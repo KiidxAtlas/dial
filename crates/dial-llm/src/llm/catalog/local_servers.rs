@@ -120,7 +120,7 @@ pub(super) fn parse_lmstudio(value: &Value) -> Vec<LmStudioModel> {
                         kind: row
                             .get("type")
                             .and_then(Value::as_str)
-                            .unwrap_or("llm")
+                            .unwrap_or("unknown")
                             .to_owned(),
                         tool_use: row
                             .get("capabilities")
@@ -628,7 +628,7 @@ pub(super) fn annotate_show_metadata(
         .iter()
         .enumerate()
         .filter(|(_, entry)| {
-            entry.metadata.kind == ModelKind::Unknown
+            entry.metadata.declared_operations == Default::default()
                 || (entry.selection.provider == "osaurus"
                     && (entry.selection.context_window.is_none()
                         || entry.metadata.vision.is_none()
@@ -711,6 +711,10 @@ fn apply_ollama_capabilities(metadata: &mut ModelMetadata, shown: &Value) {
         return;
     };
     let has = |name: &str| Some(capabilities.iter().any(|c| c == name));
+    metadata.declared_operations.chat = has("completion") == Some(true);
+    metadata.declared_operations.embedding = has("embedding") == Some(true);
+    metadata.insert = has("insert");
+    metadata.declared_context_window = shown_context(shown);
     metadata.vision = metadata.vision.or(has("vision"));
     metadata.tools = metadata.tools.or(has("tools"));
     metadata.reasoning = metadata.reasoning.or(has("thinking"));
@@ -749,6 +753,12 @@ pub(super) fn annotate_lmstudio(models: &mut [ModelEntry], info: &[LmStudioModel
         };
         if entry.metadata.kind == ModelKind::Unknown {
             entry.metadata.kind = kind_from_declared(&known.kind);
+        }
+        match known.kind.as_str() {
+            "llm" | "vlm" => entry.metadata.declared_operations.chat = true,
+            "embedding" | "embeddings" => entry.metadata.declared_operations.embedding = true,
+            "decision" => entry.metadata.declared_operations.decision = true,
+            _ => {}
         }
         entry.metadata.vision = entry.metadata.vision.or(known.vision);
         if entry.metadata.tools.is_none() && known.tool_use {

@@ -721,7 +721,7 @@ fn a_provider_failure_without_a_fallback_keeps_its_cause_in_the_turn_summary() {
         panic!("a rejected credential must fail the turn");
     };
     assert!(
-        format!("{error:#}").contains("no tools were dispatched from this failed response"),
+        format!("{error:#}").contains("failed before tool dispatch"),
         "{error:#}"
     );
     let summary = a.session().control_state()["turn_summary"].clone();
@@ -1640,7 +1640,7 @@ fn repeated_todo_rejections_stop_despite_reworded_claims() {
     assert!(
         requests.last().unwrap()["messages"]
             .to_string()
-            .contains("Escalation: 4 todo updates have been rejected")
+            .contains("Escalation: 4 rejections without a plan change")
     );
 }
 
@@ -1726,7 +1726,7 @@ fn todo_recovery_bounds_alternating_operations_despite_successful_reads_and_view
     assert!(
         requests.last().unwrap()["messages"]
             .to_string()
-            .contains("Escalation: 4 todo updates have been rejected")
+            .contains("Escalation: 4 rejections without a plan change")
     );
     assert_eq!(agent.todo().tasks().len(), 1);
     assert_eq!(agent.todo().tasks()[0].content, "Inspect source");
@@ -1755,7 +1755,7 @@ fn completion_nudge_is_sent_once_and_never_saved_to_history() {
         .unwrap();
     assert_eq!(report.outcome, TurnOutcome::Completed);
     let requests = server.requests.lock();
-    let nudge = "The response announced further action but stopped";
+    let nudge = "[Dial completion]";
     let sent_with_nudge = requests
         .iter()
         .filter(|r| r["messages"].to_string().contains(nudge))
@@ -1766,6 +1766,11 @@ fn completion_nudge_is_sent_once_and_never_saved_to_history() {
         !last["messages"].to_string().contains(nudge),
         "the nudge must not be replayed from history"
     );
+    assert!(agent.session().messages().iter().all(|m| {
+        !m["content"]
+            .as_str()
+            .is_some_and(|text| text.contains(nudge))
+    }));
 }
 
 #[test]
@@ -1880,7 +1885,7 @@ fn repeated_invalid_plans_stop_despite_reworded_tasks_and_interleaved_reads() {
     assert!(
         requests.last().unwrap()["messages"]
             .to_string()
-            .contains("Escalation: 4 todo updates have been rejected"),
+            .contains("Escalation: 4 rejections without a plan change"),
     );
     assert!(!agent.todo().has_open());
 }
@@ -2632,7 +2637,7 @@ fn unfinished_todos_continue_into_real_edits_and_completion() {
     assert!(
         server.requests.lock()[2]["messages"]
             .to_string()
-            .contains("The response announced further action but stopped")
+            .contains("[Dial completion]")
     );
     assert_eq!(
         server.requests.lock().len(),
@@ -3365,7 +3370,7 @@ fn cancellation_during_a_completion_reminder_stops_continuation() {
     }
     impl Ui for Cancelling {
         fn notice(&mut self, text: &str) {
-            if text.contains("unfinished work") {
+            if text.starts_with("Completion deferred:") {
                 self.interrupt.store(true, Ordering::SeqCst);
             }
         }
@@ -3461,7 +3466,7 @@ fn repaired_tool_call_becomes_a_verified_training_recovery() {
     assert!(
         second["messages"]
             .to_string()
-            .contains("tool call written as plain text")
+            .contains("Plain-text calls do not run")
     );
 }
 
@@ -3622,7 +3627,8 @@ fn read_is_anchored_and_an_approved_write_is_undone_by_rollback() {
         Reply::Text("done"),
     ]);
     let e = env(&server.url, "ask");
-    std::fs::write(e.project.path().join("f.txt"), "one\ntwo\n").unwrap();
+    let original = b"one\r\ntwo\r\n";
+    std::fs::write(e.project.path().join("f.txt"), original).unwrap();
     let mut backend = make_backend(&e.config).unwrap();
     let mut a = agent(&e, &mut backend, None);
     let mut ui = Recorder::default();
@@ -3643,10 +3649,7 @@ fn read_is_anchored_and_an_approved_write_is_undone_by_rollback() {
     );
     let report = a.checkpoints().unwrap().rollback(1).unwrap();
     assert_eq!(report.restored.len(), 1);
-    assert_eq!(
-        std::fs::read_to_string(e.project.path().join("f.txt")).unwrap(),
-        "one\ntwo\n"
-    );
+    assert_eq!(std::fs::read(e.project.path().join("f.txt")).unwrap(), original);
 }
 
 #[test]
@@ -3699,10 +3702,7 @@ fn compaction_keeps_recent_turns_and_replaces_older_ones_with_a_summary() {
         usage.workers.requests
     );
     let messages = a.session().messages();
-    assert!(
-        messages[0]["content"].as_str().unwrap().contains("SUMMARY"),
-        "summary leads the history"
-    );
+    assert_portable_compaction_prefix(&messages, "SUMMARY");
     let rendered = messages
         .iter()
         .map(|m| m["content"].as_str().unwrap_or(""))
@@ -3849,17 +3849,14 @@ fn a_single_long_turn_can_be_compacted_instead_of_failing_with_nothing_to_compac
     a.compact(&mut ui)
         .expect("one long turn must be compactable");
     let after = a.session().messages();
-    assert!(
-        after[0]["content"].as_str().unwrap().contains("SUMMARY"),
-        "summary leads the history: {after:?}"
-    );
+    assert_portable_compaction_prefix(&after, "SUMMARY");
     assert!(
         after.len() < before,
         "history shrank: {before} -> {}",
         after.len()
     );
     assert!(
-        after.iter().skip(1).all(|m| m["role"] != "tool") || after[1]["role"] != "tool",
+        after.get(2).is_none_or(|m| m["role"] != "tool"),
         "no orphaned tool result at the cut"
     );
     assert_eq!(a.metrics().compactions, 1);
@@ -4305,14 +4302,7 @@ fn automatic_compaction_uses_the_selected_role_during_a_live_turn() {
         usage.by_purpose[&dial::llm::usage::Purpose::Compaction].requests,
         side.requests.lock().len() as u64
     );
-    let first = a.session().messages()[0]["content"].clone();
-    assert!(
-        first
-            .as_str()
-            .is_some_and(|text| text.contains("summary of earlier")),
-        "first={first} notices={:?}",
-        ui.notices
-    );
+    assert_portable_compaction_prefix(&a.session().messages(), "summary of earlier");
     assert!(
         ui.notices
             .iter()
@@ -4370,14 +4360,8 @@ fn lm_studio_loaded_context_overrides_the_configured_window_and_drives_compactio
     let third = a.turn("three?", &mut ui).unwrap().text;
     // A compaction that reduced the request no longer pauses the turn.
     assert!(!third.contains("paused by compaction policy"), "{third}");
-    assert!(
-        a.session().messages()[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("SUMMARY"),
-        "history must have been compacted {:?}",
-        ui.notices
-    );
+    assert_eq!(third, "third");
+    assert_portable_compaction_prefix(&a.session().messages(), "SUMMARY");
 }
 
 #[test]
@@ -4400,16 +4384,30 @@ fn local_context_auto_follows_loaded_capacity_and_manual_caps_still_apply() {
     }
 }
 
+fn assert_portable_compaction_prefix(messages: &[Value], summary: &str) {
+    assert_eq!(
+        messages[0]["dial_compaction_critical"], true,
+        "exact carry leads portable compaction"
+    );
+    assert!(
+        Session::compaction_summary_text(&messages[1]).is_some_and(|text| text.contains(summary)),
+        "expected the summary immediately after exact carry: {:?}",
+        messages.get(1).map(|message| &message["content"]),
+    );
+}
+
+fn is_summary_request(request: &Value) -> bool {
+    request["messages"][0]["content"]
+        .as_str()
+        .is_some_and(|content| content.starts_with("Summarize coding-assistant history"))
+}
+
 fn summary_requests(server: &Scripted) -> usize {
     server
         .requests
         .lock()
         .iter()
-        .filter(|r| {
-            r["messages"][0]["content"]
-                .as_str()
-                .is_some_and(|c| c.starts_with("Summarize user-AI"))
-        })
+        .filter(|r| is_summary_request(r))
         .count()
 }
 
@@ -5975,48 +5973,27 @@ fn repeated_stream_hits_stop_even_with_unlimited_steps() {
 }
 
 #[test]
-fn reasoning_gate_requires_a_todo_plan_when_opted_in() {
+fn reasoning_gate_recovers_directly_with_a_tool_when_planning_is_opted_in() {
     let server = serve(vec![
         Reply::Think {
             reasoning: "r".repeat(256),
             pause: Duration::ZERO,
         },
-        Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"Read f.txt","investigation":true}]}),
-        ),
         Reply::Call("read", json!({"path":"f.txt"})),
-        Reply::Call(
-            "todo",
-            json!({"op":"done","finding":"f.txt holds evidence","evidence":["f.txt:1"]}),
-        ),
         Reply::Text("Evidence received."),
     ]);
     let mut e = env(&server.url, "auto");
     e.config.reasoning_guard.max_reasoning_bytes = 256;
-    assert!(!e.config.reasoning_guard.require_plan);
     e.config.reasoning_guard.require_plan = true;
     std::fs::write(e.project.path().join("f.txt"), "evidence").unwrap();
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
     let mut ui = Recorder::default();
     let report = a.turn("inspect f.txt", &mut ui).unwrap();
+    assert_eq!(report.outcome, TurnOutcome::Completed);
     assert_eq!(report.text, "Evidence received.");
-    assert_eq!(ui.calls, ["todo", "read", "todo"]);
+    assert_eq!(ui.calls, ["read"]);
     let requests = server.requests.lock();
-    assert_eq!(requests.len(), 5);
-    let retry = requests[1]["messages"].to_string();
-    assert!(retry.contains("call todo with 1-3 concrete"));
-    let offered: Vec<&str> = requests[1]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t["function"]["name"].as_str())
-        .collect();
-    assert_eq!(
-        offered,
-        ["finish", "todo"],
-        "only todo and finish are offered until a plan exists"
-    );
+    assert_eq!(requests.len(), 3);
 }
 
 #[test]
@@ -6833,13 +6810,25 @@ fn steering_between_tools_skips_unstarted_calls_and_keeps_completed_results() {
             .unwrap()
             .contains("not executed")
     );
-    // The steering correction reaches the next request as the latest admitted user request.
-    let tail = requests[1]["messages"].to_string();
+    // The admitted steering message is still present, so no duplicate intent note is needed.
+    let history = requests[1]["messages"].as_array().unwrap();
+    let correction = "Stop writing files and ask me what to do next.";
+    let matching: Vec<_> = history
+        .iter()
+        .filter(|m| {
+            m["role"] == "user"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(correction))
+        })
+        .collect();
+    assert_eq!(matching.len(), 1, "{history:?}");
     assert!(
-        tail.contains("latest_user_request")
-            && tail.contains("user_steering")
-            && tail.contains("Stop writing files and ask me what to do next."),
-        "{tail}"
+        history
+            .iter()
+            .skip_while(|m| *m != matching[0])
+            .skip(1)
+            .all(|m| m["role"] != "tool")
     );
 }
 
@@ -9109,7 +9098,9 @@ fn live_training_targets_match_actual_requests_across_turns_and_harvest_final_so
         let messages = snapshot["messages"].as_array().unwrap();
         assert_eq!(json!(&messages[..messages.len() - 1]), request["messages"]);
         assert_eq!(snapshot["tools"], request["tools"]);
-        assert!(messages.iter().all(|m| m.get("dial_evidence").is_none()));
+        assert!(messages.iter().all(|m| {
+            m.get("dial_evidence").is_none() && m.get("dial_context_source_entry_id").is_none()
+        }));
     }
     let second_payload = store
         .trajectory_messages(second.trajectory.unwrap())
@@ -9380,19 +9371,13 @@ fn zero_step_limit_runs_past_64_and_overrides_a_finite_admitted_harness() {
                 json!({"path":format!("f{n}.txt")}),
                 format!("read-{n}"),
             ));
-            // Unlimited steps still honor the independent research-synthesis boundary.
-            if (n + 1) % 24 == 0 {
-                replies.push(Reply::Say(json!({
-                    "finding": format!("Read files through f{n}.txt; each contains its numbered value"),
-                    "evidence": [format!("read-{n}")],
-                    "next_action": "Read the remaining numbered files"
-                }).to_string()));
-            }
         }
         replies.push(Reply::Text("done"));
         let server = serve(replies);
         let mut e = env(&server.url, "auto");
         e.config.harness.tools = vec!["read".into()];
+        // Isolate the step limit from the independent lean-route exploration cap.
+        e.config.assistance.lean_local = dial::config::types::LeanLocal::Off;
         e.config.harness.max_steps = 2;
         let store = Store::open(&e.layout.state_dir, "scripted", "t", &e.config.harness).unwrap();
         if unlimited {
@@ -9419,7 +9404,7 @@ fn zero_step_limit_runs_past_64_and_overrides_a_finite_admitted_harness() {
                 (report.text.as_str(), report.outcome),
                 ("done", TurnOutcome::Completed)
             );
-            assert_eq!(server.requests.lock().len(), 68);
+            assert_eq!(server.requests.lock().len(), 66);
             assert_eq!(
                 a.session()
                     .messages()
@@ -9427,7 +9412,7 @@ fn zero_step_limit_runs_past_64_and_overrides_a_finite_admitted_harness() {
                     .filter(|m| m["role"] == "tool")
                     .count(),
                 65,
-                "synthesis must not replace any of the 65 requested reads"
+                "all 65 requested reads ran"
             );
         } else {
             assert_eq!(report.outcome, TurnOutcome::Incomplete);
@@ -9527,7 +9512,7 @@ fn a_tool_that_keeps_failing_with_a_new_guess_each_time_is_warned_then_the_turn_
     assert!(
         requests.last().unwrap()["messages"]
             .to_string()
-            .contains("times in a row without one success")
+            .contains("Escalation: `edit` failed 10 times in a row")
     );
     assert!(
         !requests[4]["messages"]
@@ -9538,7 +9523,7 @@ fn a_tool_that_keeps_failing_with_a_new_guess_each_time_is_warned_then_the_turn_
     assert!(
         requests[5]["messages"]
             .to_string()
-            .contains("5 times in a row, with different arguments"),
+            .contains("`edit` failed 5 times in a row"),
         "warned on the fifth"
     );
     assert_eq!(
@@ -9567,25 +9552,25 @@ fn rounds_in_which_nothing_worked_end_the_turn_even_when_no_single_tool_streak_d
     assert!(
         requests[8]["messages"]
             .to_string()
-            .contains("every tool call has failed for 8 rounds in a row")
+            .contains("all calls failed for 8 rounds")
     );
     let after_fourth = requests[4]["messages"].as_array().unwrap();
     assert!(
         after_fourth.iter().any(|m| m["role"] == "user"
             && m["content"]
                 .as_str()
-                .is_some_and(|c| c.contains("4 rounds of tool calls"))),
+                .is_some_and(|c| c.contains("4 rounds failed completely"))),
         "warned after the fourth round"
     );
     assert!(
         !requests[3]["messages"]
             .to_string()
-            .contains("rounds of tool calls in a row")
+            .contains("4 rounds failed completely")
     );
     assert!(
         !requests[5]["messages"]
             .to_string()
-            .contains("4 rounds of tool calls"),
+            .contains("4 rounds failed completely"),
         "the warning reaches one request without persisting in history"
     );
 }
@@ -9609,10 +9594,7 @@ fn a_big_tool_result_triggers_compaction_before_the_request_it_would_overflow() 
     // The summarizer folds a large transcript into several windows; every window gets the same summary.
     let server = serve_fn(
         Arc::new(move |request: &Value| {
-            let summarizing = request["messages"][0]["content"]
-                .as_str()
-                .is_some_and(|text| text.starts_with("Summarize user-AI"));
-            if summarizing {
+            if is_summary_request(request) {
                 return Reply::Text("SUMMARY");
             }
             chat.lock()
@@ -9640,7 +9622,7 @@ fn a_big_tool_result_triggers_compaction_before_the_request_it_would_overflow() 
     );
     assert_eq!(a.metrics().compactions, 1);
     let messages = a.session().messages();
-    assert!(messages[0]["content"].as_str().unwrap().contains("SUMMARY"));
+    assert_portable_compaction_prefix(&messages, "SUMMARY");
 }
 
 #[test]

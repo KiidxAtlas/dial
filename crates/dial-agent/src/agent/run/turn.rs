@@ -127,13 +127,15 @@ pub(in crate::agent) struct TurnState<'a> {
     solo_todo_noted: bool,
     /// The most recent `edit`/`write` this turn failed, so nothing from it landed.
     last_edit_refused: bool,
+    /// Calls whose name or arguments `tool_compat` repaired this step, by call id, so stats can
+    /// count repaired calls. Taken when the call's result is recorded.
+    repaired_calls: HashSet<String>,
     notices: crate::agent::run::notice_bus::NoticeBus,
     /// "Call rewind" reminders sent this turn while an investigation checkpoint stayed open.
     exploration_reminders: u32,
     coach_turn: modes::advisor::CoachTurn,
     automatic_coach_pending: bool,
     auto_continues: u32,
-    planning_notice: bool,
     plan_after_gate: bool,
     wrap_up_next_step: bool,
     // Tool-contract reliability and stall/pace guards.
@@ -463,12 +465,12 @@ impl Agent<'_> {
             todo_recovery: Default::default(),
             solo_todo_noted: false,
             last_edit_refused: false,
+            repaired_calls: HashSet::new(),
             notices: Default::default(),
             exploration_reminders: 0,
             coach_turn: Default::default(),
             automatic_coach_pending: false,
             auto_continues: 0,
-            planning_notice: false,
             plan_after_gate: false,
             wrap_up_next_step: false,
             measured,

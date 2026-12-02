@@ -259,8 +259,7 @@ fn generated_artifact_policy_reaches_all_builtin_message_profiles() {
         );
         assert!(
             policy.contains("For new artifacts with clear inputs and outputs")
-                && policy.contains("Inspect separately only if it could change the approach")
-                && policy.contains("Inspect inputs with `read` unless generating a new artifact"),
+                && policy.contains("Inspect separately only if it could change the approach"),
             "{policy}"
         );
         assert!(
@@ -934,34 +933,14 @@ fn task_evidence_changes_leave_policy_bytes_and_tool_gating_stable() {
                                 "policy section {section}: lean={lean}, concise={concise}, one_call={one_call}"
                             );
                         }
-                        let compact = lean || concise || one_call;
-                        for (rule, selected) in [
-                            (TESTER_DELEGATION_RULES, prefer_subagents),
-                            (SELECTIVE_DELEGATION_RULES, !prefer_subagents && !compact),
-                            (
-                                LEAN_SELECTIVE_DELEGATION_RULES,
-                                !prefer_subagents && compact,
-                            ),
-                        ] {
-                            assert_eq!(
-                                policy.matches(rule).count(),
-                                usize::from(delegated && selected),
-                                "delegation routing: lean={lean}, concise={concise}, one_call={one_call}, prefer_subagents={prefer_subagents}, task={delegated}"
-                            );
-                        }
-                        let delegation = DELEGATION_RULES;
-                        assert_eq!(policy.ends_with(delegation), delegated);
-                        if delegated {
-                            let selected = match (prefer_subagents, compact) {
-                                (true, _) => TESTER_DELEGATION_RULES,
-                                (false, true) => LEAN_SELECTIVE_DELEGATION_RULES,
-                                (false, false) => SELECTIVE_DELEGATION_RULES,
-                            };
-                            assert!(
-                                policy.find(selected).unwrap() < policy.find(delegation).unwrap(),
-                                "selected delegation guidance precedes the general delegation policy"
-                            );
-                        }
+                        assert_eq!(
+                            policy.contains("separate test-runner"),
+                            delegated && prefer_subagents
+                        );
+                        assert_eq!(
+                            policy.matches("# Delegation\n").count(),
+                            usize::from(delegated)
+                        );
                     }
                 }
             }

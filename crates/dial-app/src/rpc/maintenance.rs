@@ -180,6 +180,7 @@ pub(super) fn label(agent: &mut Agent<'_>, params: &Value) -> Result<Value> {
 #[serde(deny_unknown_fields)]
 struct MoveRequest {
     path: String,
+    session_id: Option<String>,
     #[serde(default)]
     confirm: bool,
 }
@@ -191,11 +192,7 @@ pub(super) fn move_session(
     overlay: &toml::Table,
     params: &Value,
 ) -> Result<Config> {
-    let params: MoveRequest = request(params)?;
-    consent(params.confirm)?;
-    if params.path.trim().is_empty() {
-        return Err(invalid("path must not be empty"));
-    }
+    let params = move_request(params)?;
     let mut config = None;
     let outcome = crate::app::move_session_checked(agent, &params.path, |target| {
         let next = crate::config::settings_store::load_session_config(target, overlay, None)
@@ -216,6 +213,34 @@ pub(super) fn move_session(
             )
         }),
     }
+}
+
+fn move_request(params: &Value) -> Result<MoveRequest> {
+    let params: MoveRequest = request(params)?;
+    consent(params.confirm)?;
+    if params.path.trim().is_empty() {
+        return Err(invalid("path must not be empty"));
+    }
+    Ok(params)
+}
+
+/// Explicit-id moves keep this RPC connection in its source project. Only an unowned
+/// journal can be claimed here, and contention must never create a fork.
+pub(super) fn move_saved_session(layout: &Layout, params: &Value) -> Result<Value> {
+    let params = move_request(params)?;
+    let id = params
+        .session_id
+        .as_deref()
+        .ok_or_else(|| invalid("session_id is required"))?;
+    let info = super::sessions::find(layout, id)?;
+    let target = crate::app::relocation_target(layout, &params.path)
+        .map_err(owner_error)?
+        .map_err(invalid)?;
+    let source =
+        crate::storage::session::Session::open_exact(layout, &info.path).map_err(owner_error)?;
+    let moved = source.relocate_to(&target).map_err(owner_error)?;
+    crate::app::finish_relocation(layout, &target, source, true);
+    Ok(json!({"session_id": moved.id(), "path": target.project_root, "moved": true}))
 }
 
 #[derive(Default, Deserialize)]

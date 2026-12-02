@@ -71,7 +71,7 @@ impl<'a> Agent<'a> {
         // Validate lossless carry before spending any summary request.
         let critical =
             super::critical::message(&self.session.control_state(), &self.todo.snapshot())?;
-        let visible_history = self.session.messages();
+        let visible_history = self.session.model_history();
         let native_request = self.projected_request(&visible_history, template)?;
         let archive_migration = visible_history
             .iter()
@@ -454,7 +454,7 @@ impl<'a> Agent<'a> {
                 && self.compaction_configuration_signature()? == snapshot.config_signature,
             "compaction snapshot is stale after a session/model/config change; original history is unchanged"
         );
-        let current = self.session.messages();
+        let current = self.session.model_history();
         ensure!(
             current.starts_with(&snapshot.visible_history),
             "compaction snapshot is stale after a branch or context replacement; original history is unchanged"
@@ -487,10 +487,14 @@ impl<'a> Agent<'a> {
         prepared.prefix.retain(|message| {
             message["dial_compaction_critical"] != true && message["dial_compaction_files"] != true
         });
-        prepared.prefix.push(super::critical::message(
-            &self.session.control_state(),
-            &self.todo.snapshot(),
-        )?);
+        let critical =
+            super::critical::message(&self.session.control_state(), &self.todo.snapshot())?;
+        if prepared.outcome.native_usage.is_some() {
+            // A provider-owned prefix must keep its own replay order.
+            prepared.prefix.push(critical);
+        } else {
+            prepared.prefix.insert(0, critical);
+        }
         if !self.hermetic {
             let edited = crate::agent::compact::compaction::edited_this_turn(&current);
             if let Some(files) =

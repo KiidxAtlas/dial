@@ -65,11 +65,12 @@ fn a_visible_single_request_is_not_reissued_after_each_tool_round() {
             .unwrap();
         record(&mut control, request, json!(admitted), Kind::Turn);
         set_control(agent, control);
-        let history = vec![
-            json!({"role":"user","content":request,"dial_context_request":true}),
+        let mut history = Vec::new();
+        agent.session.extend_model_history(&mut history);
+        history.extend([
             json!({"role":"assistant","content":"","tool_calls":[{"id":"verify","function":{"name":"bash","arguments":"{}"}}]}),
             json!({"role":"tool","tool_call_id":"verify","content":"All requested counts match."}),
-        ];
+        ]);
         for _ in 0..2 {
             let mut messages = history.clone();
             project(agent, &mut messages);
@@ -83,21 +84,38 @@ fn a_visible_single_request_is_not_reissued_after_each_tool_round() {
             assert_eq!(messages[0]["content"], request);
         }
 
-        // Losing the original during compaction must restore the admitted request context: the
-        // admitted entry has left the active view.
-        let mut compacted_control = json!({});
-        record(
-            &mut compacted_control,
-            request,
-            json!("entry-compacted-away"),
-            Kind::Turn,
-        );
-        set_control(agent, compacted_control);
-        let mut compacted = vec![json!({"role":"user","content":"Earlier work was summarized."})];
-        project(agent, &mut compacted);
+        // The journal entry is still active, but the supplied projection has omitted it.
+        let mut shortened = history[1..].to_vec();
+        project(agent, &mut shortened);
         let payload =
-            intent_payload(task_context(&compacted)["content"].as_str().unwrap()).unwrap();
+            intent_payload(task_context(&shortened)["content"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["entry_id"], admitted);
         assert_eq!(payload["text"], request);
+    });
+}
+
+#[test]
+fn fixed_projection_does_not_budget_the_missing_user_request() {
+    with_agent(EFFICIENCY_OFF, |agent| {
+        let mut control = json!({});
+        record(
+            &mut control,
+            CORRECTION,
+            json!("entry-correction"),
+            Kind::Steering,
+        );
+        set_control(agent, control);
+        let live = agent.projected_request(&[], None).unwrap();
+        let fixed = agent.projected_fixed_request(Some(&live)).unwrap();
+        let contains_intent = |request: &Chat| {
+            request.messages.iter().any(|message| {
+                message["dial_task_context"] == true
+                    && intent_payload(message["content"].as_str().unwrap_or_default()).is_some()
+            })
+        };
+        assert!(contains_intent(&live));
+        assert!(!contains_intent(&fixed));
+        assert!(agent.projected_tokens(&fixed) < agent.projected_tokens(&live));
     });
 }
 
@@ -153,8 +171,10 @@ fn a_visible_latest_turn_is_not_reissued_even_after_earlier_turns() {
             .unwrap();
         record(&mut control, CORRECTION, json!(correction), Kind::Turn);
         set_control(agent, control);
+        let mut visible = Vec::new();
+        agent.session.extend_model_history(&mut visible);
         let mut messages = history_after_correction();
-        messages[3]["dial_context_request"] = json!(true);
+        messages[3] = visible.pop().unwrap();
         project(agent, &mut messages);
         assert!(
             messages.iter().all(|message| {
@@ -299,15 +319,25 @@ fn steering_supersedes_an_older_admitted_user_message() {
             json!("entry-old"),
             Kind::Turn,
         );
-        record(
-            &mut control,
-            CORRECTION,
-            json!("entry-steer"),
-            Kind::Steering,
-        );
-        control["steering_active"] = json!(true);
+        let steering = agent
+            .session
+            .append(json!({"role":"user","content":CORRECTION}))
+            .unwrap();
+        record(&mut control, CORRECTION, json!(steering), Kind::Steering);
         set_control(agent, control);
-
+        let mut admitted = Vec::new();
+        agent.session.extend_model_history(&mut admitted);
+        let mut visible = history_after_correction();
+        visible[3] = admitted.pop().unwrap();
+        project(agent, &mut visible);
+        assert_eq!(
+            visible
+                .iter()
+                .filter(|m| m["content"] == CORRECTION)
+                .count(),
+            1
+        );
+        assert!(visible.iter().all(|m| m["dial_task_context"] != true));
         let mut messages = history_after_correction();
         project(agent, &mut messages);
         let content = task_context(&messages)["content"]
@@ -315,7 +345,7 @@ fn steering_supersedes_an_older_admitted_user_message() {
             .unwrap()
             .to_owned();
         let payload = intent_payload(&content).expect("steering payload");
-        assert_eq!(payload["entry_id"], "entry-steer");
+        assert_eq!(payload["entry_id"], steering);
         assert_eq!(payload["kind"], "user_steering");
         assert_eq!(payload["text"], CORRECTION);
         assert!(!content.contains("entry-old"));
@@ -366,7 +396,7 @@ fn short_unicode_request_is_exact_and_not_marked_truncated() {
 }
 
 #[test]
-fn correction_survives_failure_cap_while_bare_todo_focus_is_dropped() {
+fn correction_survives_failure_cap_without_repeating_todo_focus() {
     with_agent(EFFICIENCY_OFF, |agent| {
         let mut control = json!({});
         record(
@@ -385,11 +415,7 @@ fn correction_survives_failure_cap_while_bare_todo_focus_is_dropped() {
         let mut messages = history_after_correction();
         project(agent, &mut messages);
         let tool_end = messages.iter().rposition(|m| m["role"] == "tool").unwrap();
-        // Bare todo focus is its own Todo-tagged message; the admitted correction stays untagged.
-        assert!(
-            messages.iter().any(|m| m["dial_guidance"] == "todo"),
-            "bare todo focus must be projected as a Todo-tagged note"
-        );
+        assert!(messages.iter().all(|m| m["dial_guidance"] != "todo"));
         let mut failure =
             json!({"role":"user","content":"Recover from the failed edit.","dial_transient":true});
         crate::agent::run::guidance::tag(
@@ -398,10 +424,6 @@ fn correction_survives_failure_cap_while_bare_todo_focus_is_dropped() {
         );
         messages.push(failure);
         let dropped = crate::agent::run::guidance::cap(&mut messages);
-        assert!(
-            dropped.iter().any(|m| m["dial_guidance"] == "todo"),
-            "the lower-priority todo focus must be the note dropped by the cap"
-        );
         assert!(
             dropped
                 .iter()
@@ -809,9 +831,10 @@ fn cached_cloud_route_preserves_prefix_before_pressure_unless_cache_disabled() {
 #[test]
 fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_transiently() {
     with_agent("", |agent| {
-        agent.approval = crate::config::types::Approval::Readonly;
+        agent.set_approval(crate::config::types::Approval::Readonly);
         agent.set_client_context(Some(crate::agent::ClientContext {
             voice_mode: true,
+            collab_mode: true,
             active_panel: Some("files".into()),
             active_file: Some(crate::agent::ClientFileFocus {
                 path: "src/lib.rs".into(),
@@ -830,9 +853,12 @@ fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_tran
             .iter()
             .map(ToString::to_string)
             .collect();
-        assert!(!system_text.contains("Approval mode is readonly"));
-        assert!(!system_text.contains("Voice mode is active"));
+        assert!(!system_text.contains("Readonly approval"));
+        assert!(!system_text.contains("Voice reply"));
         let mut messages = vec![json!({"role":"user","content":"check this"})];
+        let mut control = agent.session.control_state();
+        control["current_instruction"] = json!("check this");
+        agent.session.set_control_state(control).unwrap();
         project(agent, &mut messages);
         let mode = messages
             .iter()
@@ -842,7 +868,7 @@ fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_tran
             mode["content"]
                 .as_str()
                 .unwrap()
-                .contains("Approval mode is readonly")
+                .contains("Readonly approval")
         );
         let client = messages
             .iter()
@@ -850,16 +876,17 @@ fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_tran
             .expect("client context notice");
         let text = client["content"].as_str().unwrap();
         assert!(text.contains("kind=\"client_context\""));
-        assert!(text.contains("Voice mode is active"));
+        assert!(text.contains("Voice reply"));
+        assert!(text.contains("Collab partner"));
         assert!(text.contains("src/lib.rs"));
         assert!(text.contains("http://localhost:1420"));
 
         // Approval::Ask and unattended mode surface in mode_notice without mutating system band.
-        agent.approval = crate::config::types::Approval::Ask;
+        agent.set_approval(crate::config::types::Approval::Ask);
         agent.modes.launch.unattended = true;
         let mode_text = agent.mode_notice().expect("ask + unattended notice");
-        assert!(mode_text.contains("Approval mode is ask"));
-        assert!(mode_text.contains("Unattended mode"));
+        assert!(mode_text.contains("Ask approval"));
+        assert!(mode_text.contains("no human approvals or answers"));
         agent.modes.launch.unattended = false;
 
         // Ephemeral orientation deduplication caches clear on context rewrite/compaction.
@@ -872,7 +899,7 @@ fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_tran
         assert!(agent.last_route_notice.is_none());
 
         // Clearing both returns to no transient notices.
-        agent.approval = crate::config::types::Approval::Auto;
+        agent.set_approval(crate::config::types::Approval::Auto);
         agent.set_client_context(None);
         let mut messages = vec![json!({"role":"user","content":"next"})];
         project(agent, &mut messages);

@@ -39,7 +39,7 @@ fn run(agent: &mut Agent<'_>, name: &str, arguments: Value, ui: &mut dyn Ui) -> 
 fn canonical_controller_dispatch_preserves_owners_and_approvals() {
     with_default_agent("", |agent| {
         let mut ui = Human::default();
-        agent.approval = Approval::Auto;
+        agent.set_approval(Approval::Auto);
         let catalog = agent.catalog();
         for name in [
             "tool_load",
@@ -81,7 +81,7 @@ fn canonical_controller_dispatch_preserves_owners_and_approvals() {
             "skill",
             &json!({"action":"load"})
         ));
-        agent.approval = Approval::Ask;
+        agent.set_approval(Approval::Ask);
         let create = json!({"action":"create","name":"controller-regression","description":"A deterministic test procedure","body":"Inspect the supplied fixture and report the observed result."});
         let output = run(agent, "skill", create.clone(), &mut ui);
         assert!(output.is_error);
@@ -228,7 +228,7 @@ fn backend_memory_does_not_intercept_its_codebase_facade_member() {
         let args = json!({"store":"codebase","action":"recall","member_only":"kept"});
         crate::tools::surface::catalog::validate_arguments(&schema, &args).unwrap();
         let mut ui = Human::default();
-        agent.approval = Approval::Ask;
+        agent.set_approval(Approval::Ask);
         let output = run(agent, "memory", args, &mut ui);
         assert!(!output.is_error, "{}", output.text);
         assert!(output.text.contains("synthetic codebase owner"));

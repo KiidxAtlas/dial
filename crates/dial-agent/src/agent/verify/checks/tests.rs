@@ -310,7 +310,8 @@ fn masked_check_note_names_the_accepted_pipefail_shape() {
     let or_note = masked_check_note(or_masked);
     assert!(or_note.contains("`||` can mask"), "{or_note}");
     let plain = masked_check_note("python3 run.py | tail -5");
-    assert!(plain.contains("Rerun without the pipe"), "{plain}");
+    assert!(plain.contains("run the check alone"), "{plain}");
+    assert!(plain.contains("lead with `set -o pipefail;`"), "{plain}");
     assert!(!plain.contains("very first statement"), "{plain}");
 }
 
@@ -1548,7 +1549,7 @@ fn finite_approval_choices_are_exact_consumed_and_never_reusable() {
     let root = tempfile::tempdir().unwrap();
     let config = Config::default();
     let mut agent = hermetic_agent(&config, root.path());
-    agent.approval = crate::config::types::Approval::Ask;
+    agent.set_approval(crate::config::types::Approval::Ask);
     let call = ToolCall {
         id: "edit-1".into(),
         name: "write".into(),
@@ -1572,7 +1573,7 @@ fn finite_approval_choices_are_exact_consumed_and_never_reusable() {
         "batch approval must not create rules"
     );
     agent.pending_batch_approvals.push((call.clone(), false));
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     assert!(
         agent.authorize_call(&call, &mut NullUi).is_err(),
         "a declined exact call remains declined even if policy changes"
@@ -1590,7 +1591,7 @@ fn background_check_overlaps_reads_and_settles_stale_inputs_without_credit() {
     config.experimental.fault_witness = false;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     agent.start_background_check(&mut NullUi);
     assert!(
         agent.pending_check.is_some(),
@@ -1665,7 +1666,7 @@ fn foreground_inspections_overlap_but_an_opaque_check_is_a_barrier() {
     }
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     agent.always.push(PermissionRule {
         effect: Effect::Deny,
         tool: "bash".into(),
@@ -1725,7 +1726,7 @@ fn background_check_slots_run_configured_checks_side_by_side() {
     config.experimental.fault_witness = false;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     agent.start_background_check(&mut NullUi);
     assert_eq!(
         agent
@@ -1766,7 +1767,7 @@ fn background_check_denial_never_starts_a_process() {
     config.verification.automatic_checks = true;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
-    agent.approval = crate::config::types::Approval::Ask;
+    agent.set_approval(crate::config::types::Approval::Ask);
     agent.start_background_check(&mut NullUi);
     assert!(agent.pending_check.is_none());
     assert!(!root.path().join("unauthorized").exists());
@@ -2226,7 +2227,7 @@ fn closing_a_reminded_task_still_runs_its_unobserved_check() {
     config.verification.commands = vec![command("result exists", check)];
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     let decide = |agent: &mut Agent<'_>| {
         agent.completion_decision(TurnOutcome::Completed, ReplyChannel::Explicit, &mut NullUi)
     };

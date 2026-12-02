@@ -1725,3 +1725,52 @@ fn offered_native_schemas_are_lean_and_argument_help_restores_explanations() {
         );
     });
 }
+
+/// Tool descriptions are sent with every request that offers the tool, so they stay plain and
+/// bounded: no internal shorthand the model has to decode, and no unchecked growth.
+#[test]
+fn tool_descriptions_are_plain_and_bounded() {
+    /// Shorthand that read as internal notes, not usage instructions; say what happens instead.
+    const JARGON: &[&str] = &[
+        "Exclusive;",
+        "unattended approval",
+        "SECOND",
+        "behavioral credit",
+        "completion gate",
+        "unpins",
+        "OS containment",
+        "witness",
+    ];
+    /// Default-offered tools are read on every request.
+    const OFFERED_MAX_CHARS: usize = 700;
+    /// Loadable specialists document several actions; this only stops further growth.
+    const ANY_MAX_CHARS: usize = 3000;
+    with_default_agent("", |agent| {
+        let offered = agent.offered();
+        let schemas = agent.schemas(&agent.catalog()).unwrap();
+        assert!(
+            schemas.len() > offered.len(),
+            "catalog must cover more than the offer"
+        );
+        for schema in schemas {
+            let name = schema["function"]["name"].as_str().unwrap();
+            let description = schema["function"]["description"].as_str().unwrap_or("");
+            let chars = description.chars().count();
+            let limit = if offered.iter().any(|n| n == name) {
+                OFFERED_MAX_CHARS
+            } else {
+                ANY_MAX_CHARS
+            };
+            assert!(
+                chars <= limit,
+                "{name} description is {chars} chars; limit {limit}"
+            );
+            for term in JARGON {
+                assert!(
+                    !description.contains(term),
+                    "{name} description uses {term:?}"
+                );
+            }
+        }
+    });
+}

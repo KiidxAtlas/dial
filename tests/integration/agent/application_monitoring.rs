@@ -104,6 +104,7 @@ fn denied_application_monitor_never_arms_in_auto_mode() {
         ui.results,
         ui.notices
     );
+    std::fs::write(e.project.path().join("site.log"), "Error: after denial\n").unwrap();
     assert!(!a.monitor_wake_pending());
     assert!(a.monitor_wakeup_interval().is_none());
     assert!(a.resume_from_monitor(&mut ui).is_err());

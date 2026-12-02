@@ -323,6 +323,8 @@ pub fn tool_with_effects(
 }
 
 /// Record only controller-owned execution metadata and a typed error class, never tool payloads.
+/// `arguments_repaired` marks a call the dispatcher repaired before validating it.
+#[allow(clippy::too_many_arguments)]
 pub fn tool_output(
     config: &Config,
     hermetic: bool,
@@ -331,15 +333,18 @@ pub fn tool_output(
     seconds: f64,
     status: crate::tools::ToolStatus,
     output: &crate::runtime::tool_output::ToolOutput,
+    arguments_repaired: bool,
 ) {
     if hermetic {
         return;
     }
     let execution = &output.execution;
+    let mut facts = ExecutionFacts::from(execution);
+    facts.arguments_repaired = arguments_repaired;
     emit(
         config,
         Event::Tool(Box::new(Tool {
-            facts: ExecutionFacts::from(execution),
+            facts,
             status,
             effects: execution.effects,
             session: session.into(),

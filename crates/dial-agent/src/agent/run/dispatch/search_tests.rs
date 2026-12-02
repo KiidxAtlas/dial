@@ -127,8 +127,15 @@ fn discovery_indexes_native_parameter_help_without_expanding_offered_schemas() {
         let schemas = agent.schemas(&["find".into()]).unwrap();
         assert!(!schemas[0].to_string().contains("basename"));
         let matches = search(agent, "basename");
-        assert_eq!(matches.first().map(|entry| &entry["name"]), Some(&json!("find")));
-        assert!(!agent.schemas(&["find".into()]).unwrap()[0].to_string().contains("basename"));
+        assert_eq!(
+            matches.first().map(|entry| &entry["name"]),
+            Some(&json!("find"))
+        );
+        assert!(
+            !agent.schemas(&["find".into()]).unwrap()[0]
+                .to_string()
+                .contains("basename")
+        );
     });
 }
 
@@ -183,7 +190,11 @@ fn discovery_routes_a_conversation_lookup_past_generic_documentation_matches() {
         assert!(agent.offered().contains(&"session_search".to_owned()));
         assert!(!agent.offered().contains(&"mcp__docs__lookup".to_owned()));
 
-        agent.modes.launch.tools = Some(["tool_search", "mcp__docs__lookup"].map(str::to_owned).into());
+        agent.modes.launch.tools = Some(
+            ["tool_search", "mcp__docs__lookup"]
+                .map(str::to_owned)
+                .into(),
+        );
         assert!(!agent.tool_eligible("session_search"));
         let before = agent.offered();
         let output = dispatch_query_with_load(agent, query, true);

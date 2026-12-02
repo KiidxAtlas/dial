@@ -179,6 +179,9 @@ pub struct ToolGroup {
     pub error_classes: Vec<NamedCount>,
     /// Breakdown of `error` outcomes only; control outcomes retain their own statuses.
     pub error_breakdown: ToolErrorBreakdown,
+    /// Calls whose tool name or arguments the dispatcher repaired before validating them,
+    /// whatever their outcome. Calls recorded before this was tracked are not counted.
+    pub repaired: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -186,14 +189,16 @@ pub struct ToolErrorBreakdown {
     pub command_or_check: u64,
     pub execution_failure: u64,
     pub unclassified: u64,
+    /// Calls refused before running: arguments that did not fit the schema, or an unknown tool.
+    pub bad_args: u64,
 }
 
 impl std::fmt::Display for ToolErrorBreakdown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "command/check findings: {} · execution failures: {} · unclassified errors: {}",
-            self.command_or_check, self.execution_failure, self.unclassified
+            "command/check findings: {} · execution failures: {} · unclassified errors: {} · bad arguments: {}",
+            self.command_or_check, self.execution_failure, self.unclassified, self.bad_args
         )
     }
 }
@@ -748,6 +753,7 @@ impl Db {
                     outcomes: Vec::new(),
                     error_breakdown: ToolErrorBreakdown::default(),
                     error_classes: Vec::new(),
+                    repaired: 0,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
@@ -773,6 +779,7 @@ impl Db {
                     let breakdown = &mut group.error_breakdown;
                     let bucket = match class.as_deref() {
                         Some("nonzero_exit" | "check_failed") => &mut breakdown.command_or_check,
+                        Some("bad_args" | "unknown_tool") => &mut breakdown.bad_args,
                         Some(
                             "edit_source_changed"
                             | "edit_target_not_found"
@@ -799,6 +806,20 @@ impl Db {
                         count,
                     });
                 }
+            }
+        }
+        // `arguments_repaired` is serialized only when true, so a text match is exact.
+        let mut stmt = self.conn.prepare(
+            "SELECT c.tool, COUNT(*) FROM tool_calls c JOIN tool_facts f ON f.call_id=c.id
+             WHERE c.ts >= ?1 AND f.facts LIKE '%\"arguments_repaired\":true%' GROUP BY c.tool",
+        )?;
+        let rows = stmt.query_map([hour.saturating_mul(HOUR_MS)], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
+        })?;
+        for row in rows {
+            let (tool, count) = row?;
+            if let Some(group) = tools.iter_mut().find(|g| g.tool == tool) {
+                group.repaired = count;
             }
         }
         Ok(tools)
@@ -1536,11 +1557,16 @@ pub fn render_text(report: &Report) -> String {
         out.push_str("\nTools (timed at runtime)\n");
         for tool in &report.by_tool {
             out.push_str(&format!(
-                "  {:<28} {:>7} calls  {}  avg {}{}\n",
+                "  {:<28} {:>7} calls  {}  avg {}{}{}\n",
                 tool.tool,
                 tool.calls,
                 tool.error_breakdown,
                 tool.avg_ms.map_or("-".into(), |ms| format!("{ms:.0}ms")),
+                if tool.repaired == 0 {
+                    String::new()
+                } else {
+                    format!("  {} repaired", tool.repaired)
+                },
                 if tool.error_classes.is_empty() {
                     String::new()
                 } else {

@@ -1,8 +1,5 @@
-//! Native RPC settings methods served by the controller: `settings_schema`, `get_settings`,
-//! `set_setting` and `reset_setting`. They share `dial config`'s owner
-//! (`cli::config_models`), so coercion, validation, redaction and locked publication are
-//! identical. Values describe the saved configuration files; the running process keeps the
-//! configuration it was launched with, so saved changes apply when `dial rpc` is restarted.
+//! Native RPC settings methods share `dial config`'s coercion, validation, redaction and locked
+//! publication. Writes persist settings only; a running session reloads them with `apply_settings`.
 use super::coded;
 use crate::cli::config_models;
 use crate::config::paths::Layout;
@@ -144,14 +141,34 @@ pub(super) fn set(layout: &Layout, params: &Value) -> Result<Value> {
                 "set_setting requires a non-null params.value",
             )
         })?;
-    let value = toml_value(raw).ok_or_else(|| {
-        coded(
-            ErrorCode::InvalidParams,
-            format!("{key}: value cannot be represented in TOML"),
-        )
-    })?;
+    let value = setting_value(&key, raw)?;
     config_models::set_setting(layout, &toml::Table::new(), &key, value, scope)?;
     Ok(json!({"key": key, "scope": scope_name(scope), "saved": true, "restart_required": true}))
+}
+
+fn setting_value(key: &str, raw: &Value) -> Result<toml::Value> {
+    toml_value(raw).ok_or_else(|| {
+        coded(ErrorCode::InvalidParams, format!("{key}: value cannot be represented in TOML"))
+    })
+}
+
+/// Saves related keys atomically in a single layer. Never echo their values.
+pub(super) fn set_many(layout: &Layout, params: &Value) -> Result<Value> {
+    let scope = scope(params)?;
+    let values = params["values"].as_object().filter(|map| !map.is_empty())
+        .ok_or_else(|| coded(ErrorCode::InvalidParams, "set_settings requires a non-empty params.values object"))?;
+    let mut entries = Vec::with_capacity(values.len());
+    for (key, value) in values {
+        if key.split('.').any(|part| part.trim().is_empty()) {
+            return Err(coded(ErrorCode::InvalidParams, "setting path must not have empty parts"));
+        }
+        if key.match_indices('.').any(|(i, _)| values.contains_key(&key[..i])) {
+            return Err(coded(ErrorCode::InvalidParams, "setting paths must not overlap"));
+        }
+        entries.push((key.clone(), setting_value(key, value)?));
+    }
+    config_models::save_settings(layout, &toml::Table::new(), entries, scope)?;
+    Ok(json!({"scope": scope_name(scope), "saved": true, "restart_required": true}))
 }
 
 /// Removes one setting from a layer through the `dial config reset` path.

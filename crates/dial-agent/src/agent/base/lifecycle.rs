@@ -430,7 +430,7 @@ impl<'a> Agent<'a> {
             history,
             checkpoints: Some(checkpoints),
             store,
-            approval: config.approval,
+            approval: crate::config::types::LiveApproval::new(config.approval),
             always,
             interrupt,
             wrap_up_thinking: Arc::new(AtomicBool::new(false)),
@@ -604,7 +604,7 @@ impl<'a> Agent<'a> {
             memory_runtime: None,
             checkpoints: None,
             store,
-            approval: Approval::Auto,
+            approval: crate::config::types::LiveApproval::new(Approval::Auto),
             always: Vec::new(),
             plan_mode: false,
             session_cost: None,
@@ -962,22 +962,27 @@ impl<'a> Agent<'a> {
     pub(in crate::agent) fn mode_notice(&self) -> Option<String> {
         let mut lines = Vec::new();
         if self.plan_mode {
-            lines.push("Plan mode is on: explore with read-only tools and produce a concrete plan; don't change files or run code yet. Call exit_plan with the complete plan to ask the user for approval before implementing.".to_owned());
+            lines.push("Plan mode is on: read-only exploration; no edits or code execution. Submit the full plan with `exit_plan` and await approval.".to_owned());
         }
-        match self.approval {
+        match self.approval() {
             Approval::Readonly => {
-                lines.push("Approval mode is readonly: file edits, shell writes and mutating actions are refused.".to_owned());
+                lines.push(
+                    "Readonly approval: edits, shell writes and other mutations are refused."
+                        .to_owned(),
+                );
             }
             Approval::Ask => {
-                lines.push("Approval mode is ask: writes, edits and shell commands prompt the user for approval before running.".to_owned());
+                lines.push(
+                    "Ask approval: edits, writes and shell commands require approval.".to_owned(),
+                );
             }
             Approval::Write => {
-                lines.push("Approval mode is write: workspace edits and non-destructive shell commands run without prompting; destructive or outside-workspace actions ask.".to_owned());
+                lines.push("Write approval: workspace edits and non-destructive shell commands run directly; destructive or outside-workspace actions ask.".to_owned());
             }
             Approval::Auto | Approval::Yolo => {}
         }
         if self.modes.launch.unattended {
-            lines.push("Unattended mode: no human can approve prompts or answer questions during this run; stay within granted tools and report blockers clearly.".to_owned());
+            lines.push("Unattended: no human approvals or answers; report blockers.".to_owned());
         }
         if let Some(instruction) = self.external_thinking_instruction() {
             lines.push(instruction.to_owned());
@@ -1019,13 +1024,19 @@ impl<'a> Agent<'a> {
                 ));
             }
             if !self.image_input_supported {
-                lines.push("Active model does not accept image input; do not rely on screenshots or image inspection.".to_owned());
+                lines.push("Model cannot read image inputs; don't rely on screenshots or image inspection.".to_owned());
             }
             if !stable && let Some(servers) = self.ext.mcp_connecting() {
-                lines.push(format!("MCP servers still connecting: {}. Their tools are not listed yet; tool_search and mcp_servers wait for them.", servers.join(", ")));
+                lines.push(format!(
+                    "MCP connecting: {}. `tool_search` and `mcp_servers` wait for these tools.",
+                    servers.join(", ")
+                ));
             }
             if !stable && let Some(servers) = self.ext.mcp_unavailable() {
-                lines.push(format!("Unavailable MCP servers: {}. Check `mcp_servers` list before relying on their tools.", servers.join(", ")));
+                lines.push(format!(
+                    "MCP unavailable: {}. Check `mcp_servers` before relying on these tools.",
+                    servers.join(", ")
+                ));
             }
         }
         (!lines.is_empty()).then(|| {

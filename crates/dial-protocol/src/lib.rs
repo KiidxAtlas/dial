@@ -15,6 +15,9 @@ pub const PROTOCOL_VERSION: u32 = 2;
 /// Every protocol version served, oldest first.
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[u32] = &[DEFAULT_PROTOCOL_VERSION, PROTOCOL_VERSION];
 
+/// Version of the opt-in role-readiness model inventory reply.
+pub const MODEL_INVENTORY_VERSION: u32 = 1;
+
 /// What repeating a request does when its response was lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
@@ -58,6 +61,7 @@ pub const METHODS: &[Method] = &[
     read("messages_page", "query"),
     write("plan", "plan_mode"),
     write("set_model", "model"),
+    write("set_model_selection", "model_selection"),
     write("set_thinking", "model"),
     read("get_session_stats", "query"),
     read("get_available_commands", "query"),
@@ -103,6 +107,7 @@ pub const METHODS: &[Method] = &[
     write("delete_session", "session_admin"),
     write("pin_session", "session_admin"),
     read("list_models", "model"),
+    write("verify_model_role", "model"),
     write("set_role_model", "model"),
     read("image_settings", "model"),
     write("delete_local_model", "model"),
@@ -111,11 +116,13 @@ pub const METHODS: &[Method] = &[
     read("get_default_thinking", "settings"),
     write("set_default_thinking", "settings"),
     write("set_setting", "settings"),
+    write("set_settings", "settings"),
     write("reset_setting", "settings"),
     read("list_checkpoints", "checkpoints"),
     read("checkpoint_files", "checkpoints"),
     read("checkpoint_diff", "checkpoints"),
     write("restore_checkpoint_files", "checkpoints"),
+    write("restore_checkpoint_hunk", "checkpoints"),
     write("undo", "checkpoints"),
     read("list_extensions", "extensions"),
     write("extension_action", "extensions"),
@@ -179,6 +186,7 @@ pub const METHODS: &[Method] = &[
     read("session_tree", "workflows"),
     write("tree_navigate", "workflows"),
     write("move_session", "workflows"),
+    write("move_saved_session", "workflows"),
     write("side_thread", "side_threads"),
     write("side_promote", "side_threads"),
     write("private_ask", "side_threads"),

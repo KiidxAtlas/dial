@@ -418,23 +418,26 @@ fn searching_a_specialist_leaves_the_offer_and_cached_prefix_unchanged() {
 }
 
 #[test]
-fn every_offered_tool_says_how_it_batches() {
+fn batch_order_exceptions_remain_visible_in_the_offer() {
     with_agent(HOSTED, |agent| {
         let offered = agent.offered();
-        for schema in agent.schemas(&offered).unwrap() {
-            let text = schema["function"]["description"].as_str().unwrap();
-            assert!(text.contains("Batch:"), "{text}");
+        let schemas = agent.schemas(&offered).unwrap();
+        for (name, exception) in [
+            ("bash", "others run in order"),
+            ("finish", "last in a batch"),
+        ] {
+            let schema = schemas
+                .iter()
+                .find(|schema| schema["function"]["name"] == name)
+                .unwrap();
+            assert!(
+                schema["function"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains(exception)
+            );
+            assert_eq!(*schema, agent.schemas(&[name.to_owned()]).unwrap()[0]);
         }
-        let note = |name: &str| {
-            agent.schemas(&[name.into()]).unwrap()[0]["function"]["description"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        };
-        assert!(note("bash").contains("read-only ones run in parallel"));
-        assert!(note("grep").contains("in parallel with `read`"));
-        assert!(note("edit").contains("runs in order"));
-        assert!(note("finish").contains("must be last"));
     });
 }
 

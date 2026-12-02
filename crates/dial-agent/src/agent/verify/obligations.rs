@@ -7,12 +7,12 @@
 use serde_json::Value;
 
 use crate::agent::verify::completion::TurnOutcome;
-use crate::agent::workflow::todo::{Kind, TodoList};
+use crate::agent::workflow::todo::{Kind, Status, TodoList};
 use crate::agent::workflow::working_state;
 
 /// Unified view of open/blocked steps, optional follow-ups, and declared deliverables.
 pub(in crate::agent) struct Obligations<'a> {
-    todo: &'a TodoList,
+    retained_steps: usize,
     working: &'a Value,
     open_steps: Vec<&'a str>,
     blocked_steps: Vec<String>,
@@ -22,36 +22,37 @@ pub(in crate::agent) struct Obligations<'a> {
 }
 
 impl<'a> Obligations<'a> {
-    pub(in crate::agent) fn collect(todo: &'a TodoList, working: &'a Value) -> Self {
+    pub(in crate::agent) fn collect(todo: &'a TodoList, control: &'a Value) -> Self {
+        let working = &control["working_state"];
+        let current_instruction = control["current_instruction_entry_id"].as_str();
         let mut open_steps = Vec::new();
-        let mut open_follow_ups = 0usize;
-        for task in todo.tasks() {
-            if !task.status.is_open() {
-                continue;
-            }
-            match task.kind {
-                Kind::Step => open_steps.push(task.content.as_str()),
-                Kind::FollowUp => open_follow_ups += 1,
+        let mut blocked_steps = Vec::new();
+        let mut retained_steps = 0;
+        let mut open_follow_ups = 0;
+        for task in todo.tasks().iter().filter(|task| task.status.is_open()) {
+            if task.kind == Kind::FollowUp {
+                open_follow_ups += 1;
+            } else if !task.belongs_to_instruction(current_instruction) {
+                retained_steps += 1;
+            } else {
+                open_steps.push(task.content.as_str());
+                if task.status == Status::Blocked {
+                    blocked_steps.push(format!(
+                        "{}: {}",
+                        task.content,
+                        task.note
+                            .as_deref()
+                            .unwrap_or("No blocking reason recorded")
+                    ));
+                }
             }
         }
-        let blocked_steps = todo
-            .blocked_steps()
-            .map(|task| {
-                format!(
-                    "{}: {}",
-                    task.content,
-                    task.note
-                        .as_deref()
-                        .unwrap_or("No blocking reason recorded")
-                )
-            })
-            .collect();
         let open_deliverables = working_state::open_deliverables(working);
         let blocked_deliverables = working["deliverables"]
             .as_array()
             .is_some_and(|items| items.iter().any(|item| item["status"] == "blocked"));
         Self {
-            todo,
+            retained_steps,
             working,
             open_steps,
             blocked_steps,
@@ -97,46 +98,26 @@ impl<'a> Obligations<'a> {
                 self.blocked_steps.join("\n")
             ));
         }
+        if let Some(reason) = working_state::completion_blocker(self.working) {
+            return Some(reason);
+        }
         if !self.open_steps.is_empty() {
             return Some(format!(
                 "Execution steps remain open: {}. Complete or explicitly block them; a final reply does not close them.",
                 self.open_steps.join("; ")
             ));
         }
-        working_state::completion_blocker(self.working)
+        None
     }
 
-    /// A bounded, separate notice of remaining obligations, never a rewrite of the answer.
-    pub(in crate::agent) fn outstanding_notice(&self, outcome: TurnOutcome) -> Option<String> {
-        if self.open_steps.is_empty()
-            && self.open_follow_ups == 0
-            && self.open_deliverables.is_empty()
-        {
-            return None;
-        }
-        let mut notice = format!(
-            "Outstanding work retained: {} execution step(s), {} required deliverable(s), {} optional follow-up(s).",
-            self.open_steps.len(),
-            self.open_deliverables.len(),
-            self.open_follow_ups,
-        );
-        if outcome == TurnOutcome::Answered {
-            notice.push_str(" This answer does not mark that work complete.");
-        }
-        for (index, task) in self
-            .todo
-            .tasks()
-            .iter()
-            .enumerate()
-            .filter(|(_, task)| task.status.is_open())
-            .take(3)
-        {
-            notice.push_str(&format!(
-                "\n{}",
-                crate::agent::base::helpers::byte_prefix(&task.label(index + 1), 300)
-            ));
-        }
-        Some(notice)
+    /// Counts only; keep the three-field UI notice contract. Details live in the ledger.
+    pub(in crate::agent) fn outstanding_notice(&self) -> Option<String> {
+        let steps = self.open_steps.len() + self.retained_steps;
+        let deliverables = self.open_deliverables.len();
+        let follow_ups = self.open_follow_ups;
+        (steps + deliverables + follow_ups > 0).then(|| format!(
+            "Outstanding work retained: {steps} execution step(s), {deliverables} required deliverable(s), {follow_ups} optional follow-up(s)."
+        ))
     }
 }
 

@@ -28,11 +28,17 @@ pub(crate) fn parse(params: &Value) -> Result<Option<ClientContext>, String> {
         Some(Value::Bool(flag)) => *flag,
         Some(_) => return Err("client_context.voice_mode must be a boolean".to_owned()),
     };
+    let collab_mode = match obj.get("collab_mode") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return Err("client_context.collab_mode must be a boolean".to_owned()),
+    };
     let active_panel = parse_opt_string(obj.get("active_panel"), "active_panel", MAX_PANEL_BYTES)?;
     let active_file = parse_file(obj.get("active_file"))?;
     let browser = parse_browser(obj.get("browser"))?;
     let ctx = ClientContext {
         voice_mode,
+        collab_mode,
         active_panel,
         active_file,
         browser,

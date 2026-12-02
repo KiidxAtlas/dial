@@ -36,7 +36,7 @@ impl<'a> Agent<'a> {
         }
         self.side_questions.pump();
         self.live_tasks.pump(
-            self.approval,
+            self.approval(),
             super::live_tasks::PumpPolicy {
                 read_only: self.plan_mode,
                 rules: &mut self.always,
@@ -349,7 +349,7 @@ impl<'a> Agent<'a> {
                     args["id"].as_str(),
                     args["timeout"].as_u64().unwrap_or(30),
                     crate::agent::workers::live_tasks::ApprovalGate {
-                        approval: self.approval,
+                        approval: self.approval(),
                         read_only: self.plan_mode,
                         rules: &mut self.always,
                         root: self.workspace.root(),
@@ -428,7 +428,7 @@ impl<'a> Agent<'a> {
         let handoff = self.child_handoff();
         let parent = crate::agent::workers::subagents::Parent {
             env,
-            approval: self.approval,
+            approval: self.approval(),
             always: &mut self.always,
             main,
             side: &mut self.subagent_backend,
@@ -495,7 +495,7 @@ impl<'a> Agent<'a> {
         crate::agent::workflow::solve::run(
             crate::agent::workers::subagents::Parent {
                 env,
-                approval: self.approval,
+                approval: self.approval(),
                 always: &mut self.always,
                 main,
                 side: &mut self.subagent_backend,

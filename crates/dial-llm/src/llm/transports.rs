@@ -24,6 +24,8 @@ pub(super) struct Route<'a> {
     pub project_id: Option<&'a str>,
     /// Whether operator policy allows HTTP endpoints.
     pub allow_insecure: bool,
+    /// Workspace directory for transports that run a local agent process (`agy`).
+    pub cwd: Option<&'a std::path::Path>,
     /// Durable owner conversation id, when the caller has one.
     pub session_id: Option<&'a str>,
     /// Stable id for this logical request across transport retries.
@@ -49,6 +51,7 @@ pub(super) fn is_extended(protocol: ApiProtocol) -> bool {
             | ApiProtocol::DevinAgent
             | ApiProtocol::Cursor
             | ApiProtocol::GitlabDuoAgent
+            | ApiProtocol::AgyAcp
     )
 }
 
@@ -56,6 +59,7 @@ pub(super) fn exchange(
     route: &Route<'_>,
     req: &Chat,
     timeout_secs: u64,
+    agy_approval: Option<&crate::config::types::LiveApproval>,
     on_text: OnText<'_, '_>,
     interrupt: Arc<AtomicBool>,
     profile: Option<&ModelProfile>,
@@ -163,6 +167,9 @@ pub(super) fn exchange(
             profile,
             on_event,
         ),
+        ApiProtocol::AgyAcp => {
+            super::agy::exchange(route, req, agy_approval, on_text, interrupt, on_event)
+        }
         other => bail!("{} is served by the built-in transports", other.as_str()),
     }
 }

@@ -352,7 +352,7 @@ fn recovered_safe_reads_require_human_approval_in_the_main_owner() {
             arguments: json!({"path":"file"}),
             malformed_arguments: false,
         };
-        agent.approval = Approval::Auto;
+        agent.set_approval(Approval::Auto);
         let mut view = View(0);
         assert!(
             agent
@@ -372,7 +372,7 @@ fn recovered_safe_reads_require_human_approval_in_the_main_owner() {
         }
         assert_eq!(view.0, 2, "recovered approval never becomes reusable");
         assert!(agent.always.is_empty());
-        agent.approval = Approval::Yolo;
+        agent.set_approval(Approval::Yolo);
         assert!(
             agent
                 .authorize_call_from(&call, CallProvenance::RecoveredText, &mut view)
@@ -390,7 +390,7 @@ fn recovered_safe_reads_require_human_approval_in_the_main_owner() {
             paths: vec![],
         });
         for mode in [Approval::Auto, Approval::Yolo] {
-            agent.approval = mode;
+            agent.set_approval(mode);
             assert!(matches!(
                 agent.authorize_call_from(&call, CallProvenance::RecoveredText, &mut view),
                 Err(Denial::Rule)
@@ -399,7 +399,7 @@ fn recovered_safe_reads_require_human_approval_in_the_main_owner() {
         agent.always.clear();
         agent.interrupt.store(true, Ordering::SeqCst);
         for mode in [Approval::Auto, Approval::Yolo] {
-            agent.approval = mode;
+            agent.set_approval(mode);
             assert!(matches!(
                 agent.authorize_call_from(&call, CallProvenance::RecoveredText, &mut view),
                 Err(Denial::User)
@@ -480,7 +480,7 @@ fn code_cell_batches_run_read_only_entries_together_and_fall_back_to_serial_call
 
         // A non-read entry runs as an ordinary serial callback (NullUi denies); the reads on
         // each side of it still run as read groups, and every entry keeps its slot.
-        agent.approval = Approval::Ask;
+        agent.set_approval(Approval::Ask);
         let mixed = batch(
             agent,
             json!([

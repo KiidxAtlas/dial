@@ -171,7 +171,11 @@ impl Session {
         };
         match turn_file_changes(message) {
             Some(receipt) => {
-                std::borrow::Cow::Owned(json!({"role":"dial_turn_files", "file_changes":receipt}))
+                let mut payload = json!({"role":"dial_turn_files", "file_changes":receipt});
+                if message["turn_summary"]["changeset"].is_object() {
+                    payload["changeset"] = message["turn_summary"]["changeset"].clone();
+                }
+                std::borrow::Cow::Owned(payload)
             }
             None if role_of(message) == "tool"
                 && message.get("changed_paths").is_none()
@@ -498,6 +502,23 @@ impl Session {
 
     /// Append directly into a request, avoiding a second history-sized vector.
     pub fn extend_messages(&self, out: &mut Vec<Value>) {
+        self.extend_history(out, false);
+    }
+
+    /// Request projection can identify admitted user entries even when rewriting the history.
+    /// This metadata is not written back into the original journal messages.
+    pub fn extend_model_history(&self, out: &mut Vec<Value>) {
+        self.extend_history(out, true);
+    }
+
+    /// The current conversation with its request-only source identities.
+    pub fn model_history(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        self.extend_model_history(&mut out);
+        out
+    }
+
+    fn extend_history(&self, out: &mut Vec<Value>, source_ids: bool) {
         let (summary, kept) = self.view();
         let prefix = self.compaction_prefix();
         out.reserve(kept.len() + prefix.map_or(usize::from(summary.is_some()), <[Value]>::len));
@@ -508,7 +529,11 @@ impl Session {
         }
         for &i in kept {
             if let Kind::Message(m) = &self.entries[i].kind {
-                out.push(m.clone());
+                let mut message = m.clone();
+                if source_ids && message["role"] == "user" {
+                    message["dial_context_source_entry_id"] = json!(self.entries[i].id);
+                }
+                out.push(message);
             }
         }
     }

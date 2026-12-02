@@ -95,6 +95,7 @@ fn capability_available(capability: &str, acp: bool) -> bool {
                 | "auth"
                 | "session_admin"
                 | "settings"
+                | "model_selection"
                 | "checkpoints"
                 | "extensions"
                 | "workspace"
@@ -355,6 +356,39 @@ fn live_task_status(
     };
     reply.complete(id, tasks.status(worker).map_err(anyhow::Error::msg));
     Ok(())
+}
+
+fn change_approval(approval: &crate::config::types::LiveApproval, params: &Value) -> Result<Value> {
+    let mode: crate::config::types::Approval = serde_json::from_value(params["mode"].clone())
+        .map_err(|_| {
+            coded(
+                ErrorCode::InvalidParams,
+                "set_approval requires params.mode: ask, write, auto, readonly or yolo",
+            )
+        })?;
+    approval.set(mode);
+    Ok(json!({"approval":mode,"description":mode.description()}))
+}
+
+fn live_approval_change(
+    cache: &Mutex<QueryProjection>,
+    busy: &AtomicBool,
+    prompt_queued: &AtomicBool,
+    params: &Value,
+) -> Result<Value> {
+    let projection = cache.lock().unwrap_or_else(|p| p.into_inner());
+    // During a session/configuration switch the last published handle may no longer be current.
+    anyhow::ensure!(
+        projection.turn_running
+            || prompt_queued.load(Ordering::SeqCst)
+            || !busy.load(Ordering::SeqCst),
+        coded(ErrorCode::Busy, "session is changing")
+    );
+    let approval = projection
+        .approval
+        .as_ref()
+        .ok_or_else(|| coded(ErrorCode::Busy, "session approval is unavailable"))?;
+    change_approval(approval, params)
 }
 
 /// A plain RPC method listed in [`METHODS`].
@@ -627,6 +661,7 @@ impl RpcUi {
         summary: &str,
         call_id: Option<&str>,
         cancel: Option<&AtomicBool>,
+        preview: Option<&crate::agent::safety::approval::ApprovalPreview>,
     ) -> Decision {
         self.next += 1;
         let approval_id = format!("approval-{}", self.next);
@@ -640,6 +675,13 @@ impl RpcUi {
         // The call card's ID lets clients attach the request to that exact call, even among same-name calls.
         if let Some(call_id) = call_id {
             event["call_id"] = json!(call_id);
+        }
+        if let Some(preview) = preview {
+            event["approval_preview"] = json!({
+                "session": preview.session,
+                "project": preview.project,
+                "unavailableReason": preview.unavailable_reason,
+            });
         }
         let delivered = self.out.emit(event);
         // ACP without an active session drops the event: no client can answer it, so deny.
@@ -750,8 +792,7 @@ impl Ui for RpcUi {
     }
     fn completion(&mut self, summary: &Value) {
         if summary["file_changes"].is_object() {
-            self.out
-                .emit(json!({"event":"turn_files", "file_changes":summary["file_changes"]}));
+            self.out.emit(json!({"event":"turn_files", "file_changes":summary["file_changes"], "changeset":summary["changeset"]}));
         }
     }
     fn text_delta(&mut self, text: &str) {
@@ -883,10 +924,10 @@ impl Ui for RpcUi {
         self.out.emit(json!({"event":"policy_explanation", "call_id":call_id, "tool":tool, "explanation":explanation, "message":explanation.to_string()}));
     }
     fn approve(&mut self, tool: &str, summary: &str) -> Decision {
-        self.request_approval(tool, summary, None, None)
+        self.request_approval(tool, summary, None, None, None)
     }
     fn approve_with_cancel(&mut self, tool: &str, summary: &str, cancel: &AtomicBool) -> Decision {
-        self.request_approval(tool, summary, None, Some(cancel))
+        self.request_approval(tool, summary, None, Some(cancel), None)
     }
     fn approve_call(
         &mut self,
@@ -896,7 +937,24 @@ impl Ui for RpcUi {
         cancel: Option<&AtomicBool>,
     ) -> Decision {
         let call_id = (!call_id.is_empty()).then_some(call_id);
-        self.request_approval(tool, summary, call_id, cancel)
+        self.request_approval(tool, summary, call_id, cancel, None)
+    }
+    fn approve_call_with_preview(
+        &mut self,
+        call_id: &str,
+        tool: &str,
+        summary: &str,
+        preview: &crate::agent::safety::approval::ApprovalPreview,
+        cancel: Option<&AtomicBool>,
+    ) -> Decision {
+        let summary = preview.format_summary(summary);
+        self.request_approval(
+            tool,
+            &summary,
+            (!call_id.is_empty()).then_some(call_id),
+            cancel,
+            Some(preview),
+        )
     }
     fn ask_questions(
         &mut self,
@@ -1107,6 +1165,8 @@ struct QueryProjection {
     evidence: diagnostics::EvidenceProjection,
     cursor: crate::storage::session::MessageCursor,
     tasks: Option<crate::agent::LiveTaskControl>,
+    approval: Option<crate::config::types::LiveApproval>,
+    turn_running: bool,
 }
 
 impl Default for QueryProjection {
@@ -1117,6 +1177,8 @@ impl Default for QueryProjection {
             evidence: Default::default(),
             cursor: Default::default(),
             tasks: None,
+            approval: None,
+            turn_running: false,
         }
     }
 }
@@ -1253,6 +1315,22 @@ impl Admin {
         integrations::runtime_update(&self.layout(), &config, params, cancel)
     }
 
+    fn verify_model_role(
+        &self,
+        params: &Value,
+        current: crate::llm::model_config::ModelSelection,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Value> {
+        let load = || {
+            let layout = self.layout();
+            let config = crate::config::settings_store::load_config(&layout, &self.overlay)
+                .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+            Ok((layout, config))
+        };
+        let (layout, config) = load()?;
+        models::verify_role(&layout, &config, &current, &self.scan, params, cancel, load)
+    }
+
     /// Only reads may run off the controller. Keep local settings and model-picker requests
     /// apart from provider probes and potentially long history, repository, and report reads.
     fn read_lane(method: &str, params: &Value) -> Option<read_jobs::ReadLane> {
@@ -1309,6 +1387,7 @@ impl Admin {
             "delete_session" => sessions::delete(&layout, session.as_deref(), params),
             "pin_session" => sessions::pin(&layout, params),
             "list_models" => {
+                let inventory = models::inventory_opt_in(params)?;
                 let provider = match params.get("provider").filter(|value| !value.is_null()) {
                     Some(value) => Some(
                         value
@@ -1344,19 +1423,35 @@ impl Admin {
                 let ticket = refresh.then(|| self.scan.begin());
                 let previous = self.scan.snapshot();
                 drop(config);
-                if (purpose.is_none() || purpose == Some(models::Purpose::Decision))
+                if inventory {
+                    cfg = self.saved_config()?;
+                } else if (purpose.is_none() || purpose == Some(models::Purpose::Decision))
                     && provider.is_none_or(|p| p == "mlx")
                 {
                     cfg.local_model_engines = self.saved_config()?.local_model_engines;
                 }
                 let (checked, discovered) = if let Some(ticket) = ticket {
-                    let (checked, rows) =
-                        models::refresh_and_check(&layout, &cfg, purpose, provider);
+                    let (checked, rows) = models::refresh_and_check(
+                        &layout,
+                        &cfg,
+                        if inventory { None } else { purpose },
+                        provider,
+                    );
                     (Some(checked), Some(self.scan.publish(ticket, rows)?))
                 } else {
                     (None, previous)
                 };
-                let models = if let Some(purpose) = purpose {
+                let models = if inventory {
+                    let role = params["purpose"].as_str().map(|_| {
+                        purpose.map_or(crate::llm::catalog::readiness::Role::Chat, Into::into)
+                    });
+                    let current = if model.provider.is_empty() {
+                        cfg.selection()
+                    } else {
+                        model
+                    };
+                    models::inventory_list(&layout, &cfg, &current, provider, role, &self.scan)
+                } else if let Some(purpose) = purpose {
                     models::role_list(
                         &cfg,
                         &layout.user_dir,
@@ -1379,17 +1474,29 @@ impl Admin {
                     )
                 };
                 let mut reply = json!({"models": models});
+                if inventory {
+                    reply["inventory_version"] = json!(dial_protocol::MODEL_INVENTORY_VERSION);
+                }
                 if let Some(checked) = checked {
                     reply["checked"] = checked;
                 }
                 Ok(reply)
             }
-            "set_role_model" => models::set_role_model(
-                &layout,
-                &config,
-                params,
-                self.scan.snapshot().as_deref(),
-            ),
+            "set_role_model" => {
+                let discovered = self.scan.snapshot();
+                if models::inventory_opt_in(params)? {
+                    drop(config);
+                    models::set_role_model_for_scan(
+                        &layout,
+                        &self.saved_config()?,
+                        params,
+                        discovered.as_deref(),
+                        Some(&self.scan),
+                    )
+                } else {
+                    models::set_role_model(&layout, &config, params, discovered.as_deref())
+                }
+            }
             "image_settings" => {
                 drop(config);
                 Ok(images::settings(&self.saved_config()?))
@@ -1411,6 +1518,7 @@ impl Admin {
             "get_default_thinking" => settings::default_thinking(&layout, params, false),
             "set_default_thinking" => settings::default_thinking(&layout, params, true),
             "set_setting" => settings::set(&layout, params),
+            "set_settings" => settings::set_many(&layout, params),
             "reset_setting" => settings::reset(&layout, params),
             "list_extensions" => {
                 drop(config);
@@ -1447,6 +1555,7 @@ impl Admin {
 fn query_snapshot(agent: &Agent<'_>, projection: &mut QueryProjection) {
     projection.state = state_projection(agent);
     projection.tasks = Some(agent.live_task_control());
+    projection.approval = Some(agent.live_approval());
     projection.evidence = diagnostics::snapshot(agent);
     refresh_messages(agent.session(), projection);
 }
@@ -1478,6 +1587,9 @@ fn state_reply(projection: &QueryProjection, busy: bool) -> Result<Value> {
     );
     let mut state = projection.state.clone();
     state["busy"] = json!(busy);
+    if let Some(approval) = &projection.approval {
+        state["approval"] = json!(approval.get());
+    }
     Ok(state)
 }
 
@@ -1718,7 +1830,6 @@ fn run_control(
     let peers = Arc::new(peers::PeerControl::default());
     let sides = Arc::new(side_control::SideControl::default());
     let worker_live = live.clone();
-    let voice_env = crate::voice::VoiceEnv::from_config(&config);
     let worker_out = out.clone();
     let flag = interrupt.clone();
     let wrap_up = Arc::new(AtomicBool::new(false));
@@ -2407,6 +2518,8 @@ fn run_control(
                 "live_start" => {
                     let result = (|| -> Result<Value> {
                         anyhow::ensure!(!acp, "live voice is not available over ACP");
+                        // Voice settings can be saved in a different Desktop tab/engine.
+                        let voice_env = crate::voice::VoiceEnv::from_config(&admin.saved_config()?);
                         let session = crate::voice::live::start(
                             &voice_env,
                             request["params"]["voice"].as_str(),
@@ -2458,6 +2571,7 @@ fn run_control(
                         }
                         // Asked for explicitly, so it is read even while replies are muted.
                         let voice = state.session.as_ref().map(|s| s.voice().to_owned());
+                        let voice_env = crate::voice::VoiceEnv::from_config(&admin.saved_config()?);
                         let session =
                             crate::voice::live::start(&voice_env, voice.as_deref(), None)?;
                         let cancel = Arc::new(AtomicBool::new(false));
@@ -2465,8 +2579,10 @@ fn run_control(
                         drop(state);
                         let text = text.to_owned();
                         let out = out.clone();
+                        let speech_request = id.clone();
                         thread::spawn(move || {
-                            read_aloud(&session, &text, &cancel, |event| {
+                            read_aloud(&session, &text, &cancel, |mut event| {
+                                event["speech_request_id"] = speech_request.clone();
                                 out.emit(event);
                             });
                         });
@@ -2572,6 +2688,23 @@ fn run_control(
                         out.result(&id, Err(error));
                     }
                 }
+                "verify_model_role" if !acp => {
+                    let (admin, reply, answer_id, params) = (
+                        admin.clone(),
+                        out.clone(),
+                        id.clone(),
+                        request["params"].clone(),
+                    );
+                    let (_, current) =
+                        Admin::current(&query_cache.lock().unwrap_or_else(|p| p.into_inner()));
+                    if let Err(error) = read_jobs.spawn(
+                        read_jobs::ReadLane::ModelVerification,
+                        move |cancel| admin.verify_model_role(&params, current, cancel),
+                        move |result| reply.result(&answer_id, result),
+                    ) {
+                        out.result(&id, Err(error));
+                    }
+                }
                 "list_jobs"
                 | "stop_job"
                 | "list_sessions"
@@ -2587,6 +2720,7 @@ fn run_control(
                 | "get_default_thinking"
                 | "set_default_thinking"
                 | "set_setting"
+                | "set_settings"
                 | "reset_setting"
                 | "list_extensions"
                 | "get_schema"
@@ -2684,6 +2818,20 @@ fn run_control(
                         if commands.send(request).is_err() {
                             break;
                         }
+                        continue;
+                    }
+                    // Serialize idle and mid-turn changes on this reader, so rapid selections
+                    // cannot race an earlier set_approval queued on the actor.
+                    if !acp && request["method"] == "set_approval" {
+                        out.result(
+                            &id,
+                            live_approval_change(
+                                &query_cache,
+                                &busy,
+                                &prompt_queued,
+                                &request["params"],
+                            ),
+                        );
                         continue;
                     }
                     if busy

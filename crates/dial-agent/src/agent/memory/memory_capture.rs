@@ -28,7 +28,7 @@ impl Capture {
         !self.cancel.load(Ordering::SeqCst)
             && !agent.interrupt.load(Ordering::SeqCst)
             && !agent.plan_mode
-            && agent.approval != Approval::Readonly
+            && agent.approval() != Approval::Readonly
             && crate::agent::memory_authority_matches(&agent.session, &self.authority, 0)
             && agent.auth_config.same_model_identity(&self.config)
             && agent.auth_config.model_roles == self.config.model_roles
@@ -70,7 +70,7 @@ impl Agent<'_> {
             || self.memory_runtime.is_none()
             || self.hermetic
             || self.plan_mode
-            || self.approval == Approval::Readonly
+            || self.approval() == Approval::Readonly
             || report.interrupted
             || report.outcome != TurnOutcome::Completed
             || report.text.trim().is_empty()

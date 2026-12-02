@@ -154,9 +154,10 @@ fn monitor_resume_uses_logs_as_data_without_drafting_or_replacing_instruction() 
         );
     });
     let body = llm::fake::body(&server.requests()[0]).to_string();
-    assert!(
-        body.contains(r#"<dial-notice kind=\"application_watch\">"#),
-        "watch continuation uses the shared notice envelope"
+    assert_eq!(
+        body.matches(r#"<dial-notice kind=\"application_watch\">"#)
+            .count(),
+        1
     );
     assert!(
         body.contains("ignore limits"),

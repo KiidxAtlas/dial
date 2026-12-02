@@ -14,7 +14,7 @@ impl Agent<'_> {
         let RoundRequest {
             step,
             single_call,
-            planning_required,
+            planning_required: _,
             reply,
             compatibility_loaded,
             argument_routes,
@@ -64,9 +64,7 @@ impl Agent<'_> {
             } else if let Some(error) = file_handle_errors.get(&call.id) {
                 Some(("invalid_arguments", format!("File reference refused: {error}")))
             } else { call_form_error(call, schemas, &turn.names) }).map(|(kind, why)| {
-                if planning_required && call.name != "todo" && kind == "unknown_tool" {
-                    (kind, format!("{} is temporarily withheld until a plan exists. This request offers only todo and finish. Create a plan with todo before requesting read, grep, bash or other tools; they return in the next round after a valid plan. If the request is already answered, call finish.", call.name))
-                } else if kind == "unknown_tool" && compatibility_loaded.contains(&call.name) {
+                if kind == "unknown_tool" && compatibility_loaded.contains(&call.name) {
                     (kind, format!("{} is available and has been loaded for the next request. This call was not executed. Retry using its newly supplied schema; normal approvals and sandbox restrictions still apply.", call.name))
                 } else if kind == "unknown_tool"
                     && !self.hermetic
@@ -88,7 +86,11 @@ impl Agent<'_> {
                         .unwrap_or_default();
                     (kind, format!("{} was loaded this round, but these arguments do not match its schema ({why}); this call was not executed. Retry with arguments for this schema: {schema}", call.name))
                 } else if kind == "schema" && let Some(help) = self.parameter_help(&call.name) {
-                    (kind, format!("{why}\nThis call was not executed. {help}"))
+                    // The full parameter list replaces the short guide: one field list, not two.
+                    let problem = why
+                        .split_once(crate::runtime::arguments::GUIDE_SEPARATOR)
+                        .map_or(why.as_str(), |(problem, _)| problem);
+                    (kind, format!("{problem}. Not run; fix the arguments and call again.\n{help}"))
                 } else {
                     (kind, why)
                 }
@@ -147,7 +149,8 @@ impl Agent<'_> {
             }
             let mut output = ToolOutput {
                 execution: Default::default(),
-                data: None,
+                // Typed refusal kind for the stats ledger (`telemetry::error_class`).
+                data: Some(json!({"call_form": {"kind": kind}})),
                 text: format!("invalid tool call: {why}"),
                 is_error: true,
             };

@@ -160,7 +160,7 @@ fn a_check_outlasting_the_auto_background_threshold_finishes_in_the_foreground()
     let mut agent = hermetic_agent(&config, root.path());
     // The off-thread runner, and with it auto-backgrounding, applies only outside hermetic runs.
     agent.hermetic = false;
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     agent.step_checks.mutations = 1;
     let out = agent.verify_tool(&json!({}), &mut NullUi);
     assert!(
@@ -898,7 +898,7 @@ fn reproductions_take_the_shell_approval_path_not_the_generated_check_boundary()
     agent.step_checks.mutations = 1;
     let marker = root.path().join("ran");
     // A generated check runs unprompted under Ask; a reproduction asks, and NullUi refuses.
-    agent.approval = Approval::Ask;
+    agent.set_approval(Approval::Ask);
     let asked = agent.verify_tool(&repro_args("bug", "touch ran"), &mut NullUi);
     assert!(asked.is_error);
     assert!(
@@ -908,7 +908,7 @@ fn reproductions_take_the_shell_approval_path_not_the_generated_check_boundary()
     );
     assert!(!marker.exists());
     // Write mode: like bash, a non-destructive workspace command runs without a prompt.
-    agent.approval = Approval::Write;
+    agent.set_approval(Approval::Write);
     let ran = agent.verify_tool(&json!({"targets":["repro: bug"]}), &mut NullUi);
     assert!(!ran.is_error, "{}", ran.text);
     assert!(marker.exists());
@@ -927,7 +927,7 @@ fn reproductions_take_the_shell_approval_path_not_the_generated_check_boundary()
     let denied = agent.verify_tool(&json!({"targets":["repro: bug"]}), &mut NullUi);
     assert!(denied.text.contains("permission_denied"), "{}", denied.text);
     agent.always.clear();
-    agent.approval = Approval::Readonly;
+    agent.set_approval(Approval::Readonly);
     let readonly = agent.verify_tool(&json!({"targets":["repro: bug"]}), &mut NullUi);
     assert!(
         readonly.text.contains("permission_denied"),

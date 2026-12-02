@@ -212,21 +212,31 @@ def input_digest(root, check):
                    for name in check.get("inputs", check["sources"])})
 
 
-def execute(root, key, check, out):
-    if check["adapter"] == "behavior":
-        require(not local(root, check["report"]).exists(), "refusing stale/overwritten behavior report")
-    before = snapshot(root)
-    code_before = input_digest(root, check)
-    log_path = out / f"{key}.log"
-    require(not log_path.exists(), f"refusing to overwrite {log_path}")
-    started = time.time_ns()
+NATIVE_PREFIX = ["python3", "scripts/embedded-host.py", "--", "cargo", "test",
+                 "--locked", "-p", "dial-tools", "--lib"]
+NATIVE_SUFFIX = ["--", "--exact", "--nocapture"]
+
+
+def native_filters(checks):
+    filters = {}
+    for key, check in checks.items():
+        argv = check["argv"]
+        require(check["adapter"] == "cargo" and argv[:-4] == NATIVE_PREFIX
+                and argv[-3:] == NATIVE_SUFFIX and re.fullmatch(r"[\w:]+", argv[-4]),
+                f"--prebuild requires exact dial-tools library tests: {key}")
+        filters[key] = argv[-4]
+    return filters
+
+
+def run_command(argv, root, log_path, timeout, env=None):
     timed_out = False
     interrupted = False
     with log_path.open("x") as log:
-        process = subprocess.Popen(check["argv"], cwd=root, stdout=log, stderr=subprocess.STDOUT,
+        started = time.perf_counter_ns()
+        process = subprocess.Popen(argv, cwd=root, stdout=log, stderr=subprocess.STDOUT, env=env,
                                    start_new_session=os.name == "posix")
         try:
-            code = process.wait(timeout=check["timeout"])
+            code = process.wait(timeout=timeout)
         except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
             interrupted = isinstance(error, KeyboardInterrupt)
             timed_out = not interrupted
@@ -236,6 +246,59 @@ def execute(root, key, check, out):
                 else:
                     process.kill()
             code = process.wait()
+        elapsed = time.perf_counter_ns() - started
+    return code, timed_out, interrupted, elapsed
+
+
+def native_artifacts(text):
+    hosts = re.findall(r"^embedded host: (.+)$", text, re.M)
+    executables = set()
+    for line in text.splitlines():
+        if line.startswith("{"):
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # compiler diagnostics share this log with Cargo's JSON messages
+            if (message.get("reason") == "compiler-artifact" and message.get("executable")
+                    and message.get("profile", {}).get("test")
+                    and message.get("target", {}).get("name") == "dial_tools"):
+                executables.add(message["executable"])
+    require(len(hosts) == 1 and len(executables) == 1, "prebuild did not identify native executables")
+    executable = executables.pop()
+    require(all(Path(p).is_absolute() and Path(p).is_file() for p in [hosts[0], executable]),
+            "prebuild did not produce executable files")
+    return executable, hosts[0]
+
+
+def prepare_native(root, out, timeout):
+    log = out / "prebuild.log"
+    code, timed_out, interrupted, elapsed = run_command(
+        NATIVE_PREFIX + ["--no-run", "--message-format=json-render-diagnostics"], root, log, timeout)
+    result = {"elapsed_ns": elapsed, "exit_code": code, "timed_out": timed_out,
+              "interrupted": interrupted, "log": log.name}
+    if code != 0 or timed_out or interrupted:
+        return result, None
+    try:
+        return result, native_artifacts(log.read_text(errors="replace"))
+    except ValueError as error:
+        return {**result, "reason": str(error)}, None
+
+
+def execute(root, key, check, out, *, prebuilt=None):
+    if check["adapter"] == "behavior":
+        require(not local(root, check["report"]).exists(), "refusing stale/overwritten behavior report")
+    before = snapshot(root)
+    code_before = input_digest(root, check)
+    log_path = out / f"{key}.log"
+    require(not log_path.exists(), f"refusing to overwrite {log_path}")
+    argv, env = check["argv"], None
+    if prebuilt is not None:
+        executable, host, test, prepared_source = prebuilt
+        require(before == prepared_source, "native inputs changed since preparation; rebuild required")
+        argv = [executable, test, "--exact", "--nocapture"]
+        env = {**os.environ, "DIAL_EMBEDDED_SHELL_HOST": host}
+    started = time.time_ns()
+    code, timed_out, interrupted, elapsed = run_command(argv, root, log_path, check["timeout"], env)
     text = log_path.read_text(errors="replace")
     if check["adapter"] == "behavior":
         report = local(root, check["report"])
@@ -253,6 +316,7 @@ def execute(root, key, check, out):
     return {"check": key, "definition_sha256": digest(check), "source_sha256": before,
             "inputs_sha256": code_before, "interrupted": interrupted,
             "finished_ns": time.time_ns(), "started_ns": started, "exit_code": code,
+            "command_elapsed_ns": elapsed,
             "timed_out": timed_out, "passed_tests": count,
             "failed_tests": failures,
             "status": "passed" if code == 0 and not timed_out and not interrupted and before == after
@@ -476,6 +540,7 @@ def main(argv=None):
     run.add_argument("--tier", choices=TIERS, default="offline")
     run.add_argument("--allow-live", action="store_true", help="Explicitly allow configured commands that may consume model/provider quota")
     run.add_argument("--check", action="append", default=[])
+    run.add_argument("--prebuild", action="store_true", help="build selected exact native library tests once and time them directly")
     run.add_argument("--out", type=Path, required=True)
     gate = sub.add_parser("gate")
     gate.add_argument("--receipt", type=Path, action="append", default=[])
@@ -504,11 +569,27 @@ def main(argv=None):
             require(all(key in manifest["checks"] for key in selected), "unknown check selected")
             require(args.tier != "live" or args.allow_live, "live execution requires --allow-live and reviewed provider configuration")
             require(all(manifest["checks"][key]["tier"] == args.tier for key in selected), "selected check belongs to another tier")
+            filters = native_filters({key: manifest["checks"][key] for key in selected}) if args.prebuild else None
             args.out.mkdir(parents=True, exist_ok=False)
             results = []
+            preparation = None
+            if filters is not None:
+                prepared_source = snapshot(root)
+                preparation, artifacts = prepare_native(
+                    root, args.out, max(manifest["checks"][key]["timeout"] for key in selected))
+                if artifacts is not None and snapshot(root) != prepared_source:
+                    preparation["reason"] = "native inputs changed during preparation; rebuild required"
+                    artifacts = None
+                if artifacts is None:
+                    save(args.out / "run.json", {"kind": "tool-audit-run", "version": 1,
+                                                "preparation": preparation, "checks": results})
+                    reason = preparation.get("reason", "command did not complete successfully")
+                    print(f"native preparation failed: {reason}; see {args.out / preparation['log']}", file=sys.stderr)
+                    return 1
             for key in selected:
                 try:
-                    row = execute(root, key, manifest["checks"][key], args.out)
+                    prebuilt = (*artifacts, filters[key], prepared_source) if filters is not None else None
+                    row = execute(root, key, manifest["checks"][key], args.out, prebuilt=prebuilt)
                 except OSError as error:
                     row = {"check": key, "status": "unavailable", "reason": type(error).__name__,
                            "definition_sha256": digest(manifest["checks"][key]),
@@ -518,6 +599,8 @@ def main(argv=None):
                 if row.get("interrupted"):
                     break
             result = {"kind": "tool-audit-run", "version": 1, "checks": results}
+            if preparation is not None:
+                result["preparation"] = preparation
             save(args.out / "run.json", result)
             return int(any(row["status"] != "passed" for row in results))
         elif args.action == "gate":

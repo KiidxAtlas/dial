@@ -363,6 +363,10 @@ fn native_paths_drop_an_openai_v1_suffix() {
         Server::bare("http://127.0.0.1:11434").api("/api/tags"),
         "http://127.0.0.1:11434/api/tags"
     );
+    assert_eq!(
+        Server::bare("http://localhost:11434/api/").api("/api/pull"),
+        "http://localhost:11434/api/pull"
+    );
 }
 
 #[test]

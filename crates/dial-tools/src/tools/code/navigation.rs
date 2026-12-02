@@ -23,6 +23,9 @@ use std::{
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 const MAX_OUTPUT: usize = 20 * 1024;
+/// Behavior rows from one file: nearby spans merge, and at most this many rows show.
+const NEAR_LINES: usize = 3;
+const MAX_ROWS_PER_FILE: usize = 3;
 
 pub fn tools(config: &Config) -> Vec<Arc<dyn Tool>> {
     let embedding = match crate::storage::memory_backend::shared_embedder(config) {
@@ -82,7 +85,7 @@ impl Tool for Find {
     fn schema(&self) -> Value {
         tool_schema(
             "find",
-            "Locate code by behavior (default), exact text, or file/directory names (mode=path). Behavior can add related lexical references, model reranking or LSP symbols. Complete numbered excerpts are editable; path results are names only.",
+            "Locate code when you don't know where it lives: describe the behavior (default mode), or use exact text, or file/directory names (mode=path). Rows show the numbered lines that matched. The top files also come back as complete numbered excerpts that count as reads and can be edited, so don't read those lines again. Path results are names only. Use grep for a known identifier.",
             json!({
                 "query": {"type":"string", "description":"Behavior, quoted phrases, exact text, or path words: all match the path, at least one overlaps the basename; case/order ignored"},
                 "path": {"type":"string", "description":"File/directory scope, default workspace"},
@@ -352,6 +355,42 @@ pub(crate) fn tokens(text: &str) -> BTreeSet<String> {
         })
         .collect()
 }
+/// `tokens` with light suffix folding, so `persisted`, `persists` and `persisting` share one term.
+/// Only find's own index and query use it; other callers keep exact `tokens`.
+pub(crate) fn search_terms(text: &str) -> BTreeSet<String> {
+    tokens(text).into_iter().map(|token| stem(&token)).collect()
+}
+fn stem(word: &str) -> String {
+    if !word.is_ascii() || word.len() <= 3 || word.bytes().any(|b| b.is_ascii_digit()) {
+        return word.to_owned();
+    }
+    let mut out = word.to_owned();
+    let strip_double = |out: &mut String| {
+        let bytes = out.as_bytes();
+        let n = bytes.len();
+        if n > 3 && bytes[n - 1] == bytes[n - 2] && !matches!(bytes[n - 1], b'l' | b's' | b'z') {
+            out.pop();
+        }
+    };
+    if out.len() > 4 && out.ends_with("ies") {
+        out.truncate(out.len() - 3);
+        out.push('y');
+    } else if out.len() > 5 && out.ends_with("ing") {
+        out.truncate(out.len() - 3);
+        strip_double(&mut out);
+    } else if out.len() > 4 && out.ends_with("ed") {
+        out.truncate(out.len() - 2);
+        strip_double(&mut out);
+    } else if out.ends_with('s')
+        && !(out.ends_with("ss") || out.ends_with("us") || out.ends_with("is"))
+    {
+        out.pop();
+    }
+    if out.len() > 4 && out.ends_with('e') {
+        out.pop();
+    }
+    out
+}
 fn quoted(query: &str) -> Result<Vec<String>, String> {
     let parts: Vec<_> = query.split('"').collect();
     if parts.len() % 2 == 0 {
@@ -545,16 +584,53 @@ fn intersects(lines: &[usize], start: usize, end: usize) -> bool {
         .get(lines.partition_point(|line| *line < start))
         .is_some_and(|line| *line <= end)
 }
+/// Numbered source lines for an exact-text row: the matched line(s), never the span preamble.
 fn snippet(lines: &[&str], start: usize, end: usize) -> String {
-    lines[start.saturating_sub(1)..end.min(lines.len())]
-        .iter()
+    (start.max(1)..=end.min(lines.len()).max(start.max(1)))
         .take(3)
-        .map(|line| line.trim())
+        .filter_map(|line| lines.get(line - 1).map(|text| numbered(line, text)))
         .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(300)
-        .collect()
+        .join(" | ")
+}
+fn numbered(line: usize, text: &str) -> String {
+    let text = text.trim();
+    let cut = text.floor_char_boundary(160);
+    if cut < text.len() {
+        format!("{line}:{}…", &text[..cut])
+    } else {
+        format!("{line}:{text}")
+    }
+}
+/// The lines of a ranked span that actually contain query terms (up to three, the ones matching
+/// the most distinct terms), numbered and in source order. A row then shows why it matched instead
+/// of the span's first lines, which are often an unrelated preamble.
+fn matched_lines(
+    source: &cache::Source,
+    postings: &[&Vec<usize>],
+    start: usize,
+    end: usize,
+) -> String {
+    let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+    for lines in postings {
+        let first = lines.partition_point(|line| *line < start);
+        for &line in lines[first..].iter().take_while(|line| **line <= end) {
+            *counts.entry(line).or_default() += 1;
+        }
+    }
+    let mut best: Vec<(usize, usize)> = counts.into_iter().collect();
+    best.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut chosen: Vec<usize> = best.into_iter().take(3).map(|(line, _)| line).collect();
+    if chosen.is_empty() {
+        // Phrase or keyword evidence without a term posting: show the span's first lines.
+        chosen = (start..=end.min(start + 2)).collect();
+    }
+    chosen.sort_unstable();
+    chosen
+        .into_iter()
+        .filter(|line| *line >= 1 && *line <= source.lines())
+        .map(|line| numbered(line, source.body(line, line)))
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 fn query_and_limit(args: &Value) -> Result<(&str, u64), String> {
     let query = req_str(args, "query")?;
@@ -594,7 +670,7 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
         "behavior" => false,
         _ => return Err("mode must be behavior or exact".into()),
     };
-    let terms = tokens(query);
+    let terms = search_terms(query);
     let lexical = !exact && !semantic;
     let mut document_frequency = vec![0usize; terms.len()];
     let phrases = if exact { vec![] } else { quoted(query)? };
@@ -781,7 +857,7 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
             let filename_terms = if lexical {
                 path.file_stem()
                     .and_then(|name| name.to_str())
-                    .map_or_else(BTreeSet::new, tokens)
+                    .map_or_else(BTreeSet::new, search_terms)
             } else {
                 BTreeSet::new()
             };
@@ -863,15 +939,7 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
                         revision: &revision,
                     },
                     || {
-                        let snippet = body
-                            .split('\n')
-                            .take(3)
-                            .map(str::trim)
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .chars()
-                            .take(300)
-                            .collect();
+                        let snippet = matched_lines(&source, &postings, start, end);
                         let context = if semantic {
                             body.chars().take(2400).collect()
                         } else {
@@ -939,12 +1007,14 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
             .map(|df| (10.0 * (1.0 + scanned as f64 / (df + 1) as f64).ln()).round() as usize)
             .collect();
         let weighted = |indices: &[usize]| indices.iter().map(|&i| weights[i]).sum::<usize>();
+        let intent = SearchIntent::of(&terms);
         for hit in &mut ranked {
             if let Some(evidence) = &hit.lexical {
-                hit.evidence.score = weighted(&evidence.terms)
+                let raw = weighted(&evidence.terms)
                     + weighted(&evidence.header) / 3
                     + weighted(&evidence.filename)
                     + evidence.bonus;
+                hit.evidence.score = intent.adjust(&hit.evidence.path, raw);
             }
         }
         ranked.sort_unstable();
@@ -985,6 +1055,52 @@ fn retrieve(ws: &Workspace, args: &Value, semantic: bool) -> Result<Retrieval, S
         complete: !walk.truncated && !byte_capped && skipped == 0 && stale == 0 && !saturated,
     })
 }
+
+/// What kind of file a behavior query is after. Agents searching by behavior almost always want
+/// the implementing code, so prose (changelogs, docs, READMEs) and tests rank below source unless
+/// the query itself asks for them. Only the final lexical score changes; nothing is filtered out.
+struct SearchIntent {
+    prose: bool,
+    tests: bool,
+}
+impl SearchIntent {
+    fn of(terms: &BTreeSet<String>) -> Self {
+        let any = |words: &[&str]| words.iter().any(|word| terms.contains(*word));
+        Self {
+            prose: any(&[
+                "doc",
+                "readm",
+                "changelog",
+                "guid",
+                "markdown",
+                "documentation",
+                "releas",
+                "note",
+            ]),
+            tests: any(&["test", "spec", "fixtur"]),
+        }
+    }
+    fn adjust(&self, path: &str, score: usize) -> usize {
+        if !self.prose && prose_path(path) {
+            score / 3
+        } else if !self.tests && crate::tools::fs::search::conventional_test(Path::new(path)) {
+            score * 2 / 3
+        } else {
+            score
+        }
+    }
+}
+fn prose_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    [".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
+        || name.starts_with("changelog")
+        || lower
+            .split('/')
+            .any(|part| matches!(part, "docs" | "doc" | "documentation"))
+}
 /// Lexical find rows plus structured facts about those same rows. The text stays the model-facing
 /// result; `data` lets the controller count evidence and absence without parsing prose.
 struct Found {
@@ -999,9 +1115,11 @@ fn find(ws: &Workspace, args: &Value) -> Result<String, String> {
 
 fn find_result(ws: &Workspace, args: &Value) -> Result<Found, String> {
     let retrieved = retrieve(ws, args, false)?;
-    let mut out = String::from(
-        "Retrieval: deterministic lexical + syntax declarations; scores are relevance points (no embeddings).\n",
-    );
+    let mut out = String::from(if retrieved.exact {
+        "Exact-text matches; each row shows its numbered matching lines.\n"
+    } else {
+        "Ranked matches (word stems + syntax declarations; docs/tests rank below source unless asked for). Each row shows the numbered lines that matched; the source excerpts below are complete reads.\n"
+    });
     let mut chosen: Vec<(&str, usize, usize, &str)> = vec![];
     let mut shown = vec![];
     let mut summaries = Vec::new();
@@ -1036,26 +1154,22 @@ fn find_result(ws: &Workspace, args: &Value) -> Result<Found, String> {
             capped = true;
             break;
         }
-        if !retrieved.exact
-            && chosen
-                .iter()
-                .any(|(p, s, e, _)| *p == hit.path && *s <= hit.end && hit.start <= *e)
-        {
-            continue;
+        // Merge spans that overlap or nearly touch an earlier row of the same file, and keep at
+        // most three rows per file so one large file cannot crowd out the rest.
+        if !retrieved.exact {
+            let same_file = chosen.iter().filter(|(p, ..)| *p == hit.path);
+            let (mut rows, mut near) = (0, false);
+            for (_, s, e, _) in same_file {
+                rows += 1;
+                near |= *s <= hit.end + NEAR_LINES && hit.start <= *e + NEAR_LINES;
+            }
+            if near || rows >= MAX_ROWS_PER_FILE {
+                continue;
+            }
         }
         let prefix = format!(
-            "{}:{}-{} score={} via={} [{}] source_sha256={} ",
-            hit.path,
-            hit.start,
-            hit.end,
-            hit.score,
-            if retrieved.exact {
-                "exact-text"
-            } else {
-                "lexical"
-            },
-            hit.kind,
-            hit.source_sha256,
+            "{}:{}-{} score={} [{}] ",
+            hit.path, hit.start, hit.end, hit.score, hit.kind,
         );
         let compact_len = prefix.len() + 1; // newline
         let full_len = compact_len + hit.snippet.len();

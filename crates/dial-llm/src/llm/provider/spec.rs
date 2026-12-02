@@ -183,7 +183,8 @@ impl Wire {
             | ApiProtocol::FactoryDroid
             | ApiProtocol::DevinAgent
             | ApiProtocol::Cursor
-            | ApiProtocol::GitlabDuoAgent => Self::Transport,
+            | ApiProtocol::GitlabDuoAgent
+            | ApiProtocol::AgyAcp => Self::Transport,
         }
     }
 }

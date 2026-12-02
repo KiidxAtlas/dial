@@ -13,6 +13,9 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+mod role_readiness;
+pub use role_readiness::local_checkpoint_readiness;
+
 /// Preliminary MLX architecture availability; this does not verify adapter training targets.
 pub fn local_lora_support(user_dir: &Path, model: &Path) -> Option<bool> {
     lora_support(mlx_architectures(user_dir).as_deref(), model)
@@ -48,8 +51,17 @@ pub fn local_model_metadata(model: &Path) -> ModelMetadata {
             .architecture
             .as_deref()
             .is_some_and(|arch| GGUF_EMBEDDING_ARCHITECTURES.contains(&arch))
+            || (info
+                .chat_template
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+                && matches!(info.pooling_type, Some(1..=4)))
         {
-            metadata.kind = ModelKind::Embedding;
+            metadata.kind = if info.pooling_type == Some(4) {
+                ModelKind::Rerank
+            } else {
+                ModelKind::Embedding
+            };
         } else if let Some(template) = &info.chat_template {
             classify_template(&mut metadata, template);
         }
@@ -207,24 +219,49 @@ pub fn is_embedding_checkpoint(model: &Path) -> bool {
     {
         return true;
     }
+    if config
+        .get("use_bidirectional_attention")
+        .and_then(Value::as_bool)
+        == Some(true)
+        && architectures.contains(&"Gemma3TextModel")
+    {
+        return true;
+    }
     config
         .get("model_type")
         .and_then(Value::as_str)
         .is_some_and(|kind| EMBEDDING_MODEL_TYPES.contains(&kind))
 }
-/// Local embedding checkpoints cannot chat and Dial cannot run them directly, so they stay
-/// unavailable until an embeddings endpoint serves them. Classified from checkpoint metadata only.
+/// Match the embedding architectures supported by the pinned MLX-VLM loader, not its chat
+/// architectures. Require a complete local snapshot so assigning it never downloads weights.
+pub fn can_run_mlx_embedding(path: &Path) -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && path.is_absolute()
+        && read_json(&path.join("config.json"))
+            .and_then(|config| config["model_type"].as_str().map(str::to_owned))
+            .is_some_and(|kind| {
+                matches!(
+                    kind.as_str(),
+                    "gemma3_text" | "qwen3" | "qwen3_vl" | "lfm2" | "ministral3" | "xlm-roberta"
+                )
+            })
+        && local_model_metadata(path).kind == ModelKind::Embedding
+        && snapshot(path).is_some()
+}
+
+/// Embedding checkpoints never enter the chat picker. Only supported checkpoints can run locally.
 pub(super) fn annotate_embedding_checkpoints(models: &mut [ModelEntry]) {
     for entry in models {
         if entry.selection.provider == "mlx"
             && entry.selection.base_url.is_none()
             && entry.is_embedding()
         {
-            entry.available = false;
-            entry.source = format!(
-                "{} · embedding checkpoint, not served: serve it from LM Studio or an embeddings endpoint to use it",
-                entry.source
-            );
+            entry.available = can_run_mlx_embedding(Path::new(&entry.selection.model));
+            entry.source.push_str(if entry.available {
+                " · embedding checkpoint, run by Dial on MLX"
+            } else {
+                " · embedding checkpoint, not served: serve it from LM Studio or an embeddings endpoint to use it"
+            });
         }
     }
 }
@@ -234,6 +271,24 @@ pub(crate) fn read_json(path: &Path) -> Option<Value> {
 /// A diffusion component layout is evidence of image weights, not of a serving transport.
 /// Krea stores its transformer at the root; FLUX conversions can omit a root config entirely.
 fn is_image_checkpoint(path: &Path) -> bool {
+    declared_image_layout(path).is_some() || has_image_components(path)
+}
+
+fn declared_image_layout(path: &Path) -> Option<Value> {
+    let index = read_json(&path.join("model_index.json"))?;
+    let component = |name| {
+        index
+            .get(name)
+            .and_then(Value::as_array)
+            .is_some_and(|parts| parts.len() == 2 && parts.iter().all(Value::is_string))
+    };
+    (index["_class_name"].is_string()
+        && component("vae")
+        && (component("unet") || component("transformer")))
+    .then_some(index)
+}
+
+fn has_image_components(path: &Path) -> bool {
     path.join("vae").is_dir()
         && path.join("text_encoder").is_dir()
         && (path.join("transformer").is_dir()
@@ -256,8 +311,15 @@ pub(super) fn snapshot(path: &Path) -> Option<Option<u32>> {
         for component in [path.join("vae"), path.join("text_encoder")] {
             complete_safetensors(&component)?;
         }
+        let index = declared_image_layout(path);
         for component in ["text_encoder_2", "text_encoder_3"] {
-            if path.join(component).is_dir() {
+            if path.join(component).is_dir()
+                || index.as_ref().is_some_and(|v| {
+                    v[component]
+                        .as_array()
+                        .is_some_and(|parts| parts.iter().any(Value::is_string))
+                })
+            {
                 complete_safetensors(&path.join(component))?;
             }
         }
@@ -268,17 +330,44 @@ pub(super) fn snapshot(path: &Path) -> Option<Option<u32>> {
     complete_safetensors(path)?;
     Some(context(&config))
 }
+
+fn incomplete_image_entry(path: &Path, label: &str, origin: &str) -> Option<ModelEntry> {
+    (is_image_checkpoint(path) && snapshot(path).is_none()).then(|| ModelEntry {
+        selection: ModelSelection::new("mlx", &path.to_string_lossy()),
+        label: label.into(),
+        source: format!("{origin} · incomplete image checkpoint"),
+        available: false,
+        metadata: ModelMetadata {
+            kind: ModelKind::Image,
+            format: Some(LocalFormat::Mlx),
+            ..Default::default()
+        },
+    })
+}
 fn complete_safetensors(path: &Path) -> Option<()> {
-    if path.join("model.safetensors.index.json").exists() {
-        let index = read_json(&path.join("model.safetensors.index.json"))?;
+    let index = [
+        "model.safetensors.index.json",
+        "diffusion_pytorch_model.safetensors.index.json",
+    ]
+    .into_iter()
+    .map(|name| path.join(name))
+    .find(|index| index.is_file());
+    if let Some(index) = index {
+        let index = read_json(&index)?;
         let weights = index.get("weight_map")?.as_object()?;
-        if weights.is_empty()
-            || !weights.values().all(|v| {
-                v.as_str().is_some_and(|name| {
-                    Path::new(name).components().count() == 1
-                        && fs::metadata(path.join(name))
-                            .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
-                })
+        let shards = weights
+            .values()
+            .map(Value::as_str)
+            .collect::<Option<std::collections::BTreeSet<_>>>()?;
+        if shards.is_empty()
+            || !shards.iter().all(|name| {
+                let shard = Path::new(name);
+                matches!(
+                    (shard.components().next(), shard.components().count()),
+                    (Some(std::path::Component::Normal(_)), 1)
+                ) && shard.extension().is_some_and(|ext| ext == "safetensors")
+                    && fs::metadata(path.join(shard))
+                        .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
             })
         {
             return None;
@@ -307,6 +396,15 @@ pub(super) fn local_models_where(
     cache: &Path,
     trainable: Option<&Path>,
     keep: &dyn Fn(&str) -> bool,
+) -> Vec<ModelEntry> {
+    scan_hf_cache(cache, trainable, keep, false)
+}
+
+fn scan_hf_cache(
+    cache: &Path,
+    trainable: Option<&Path>,
+    keep: &dyn Fn(&str) -> bool,
+    incomplete_images_only: bool,
 ) -> Vec<ModelEntry> {
     let mut models = Vec::new();
     let Ok(repos) = fs::read_dir(cache) else {
@@ -360,6 +458,13 @@ pub(super) fn local_models_where(
         let mut quants = std::collections::BTreeMap::new();
         for path in candidates {
             if !seen.insert(path.clone()) || !path.is_dir() {
+                continue;
+            }
+            if incomplete_images_only {
+                if let Some(entry) = incomplete_image_entry(&path, &label, "Hugging Face cache") {
+                    models.push(entry);
+                    break;
+                }
                 continue;
             }
             if !mlx && let Some(window) = snapshot(&path) {
@@ -548,12 +653,18 @@ pub(super) fn resolve_local_model_in(
 pub(crate) use crate::config::paths::hf_cache;
 /// The `mlx_lm/models` directory of dial's Python environment (`dial setup` creates it under the user dir).
 pub(super) fn mlx_architectures(user_dir: &Path) -> Option<PathBuf> {
-    let lib = crate::config::paths::python_dir(user_dir).join(".venv/lib");
+    let venv = crate::config::paths::python_dir(user_dir).join(".venv");
+    python_package(&venv, "mlx_lm/models")
+}
+
+fn python_package(venv: &Path, package: &str) -> Option<PathBuf> {
+    let lib = venv.join("lib");
     fs::read_dir(&lib)
         .ok()?
         .filter_map(Result::ok)
+        .take(16)
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("python"))
-        .map(|entry| entry.path().join("site-packages/mlx_lm/models"))
+        .map(|entry| entry.path().join("site-packages").join(package))
         .find(|dir| dir.is_dir())
 }
 /// Whether mlx-lm implements the architecture in `model/config.json` (`model_type`, or the text model's
@@ -598,6 +709,16 @@ pub(super) fn lmstudio_mlx_models_where(
     trainable: Option<&Path>,
     keep: &dyn Fn(&str) -> bool,
 ) -> Vec<ModelEntry> {
+    scan_checkpoint_store(folder, trainable, keep, false, "LM Studio download")
+}
+
+fn scan_checkpoint_store(
+    folder: &Path,
+    trainable: Option<&Path>,
+    keep: &dyn Fn(&str) -> bool,
+    incomplete_images_only: bool,
+    origin: &str,
+) -> Vec<ModelEntry> {
     let sorted = |dir: &Path| -> Vec<fs::DirEntry> {
         let mut entries: Vec<_> = fs::read_dir(dir)
             .map(|it| it.filter_map(Result::ok).take(4096).collect())
@@ -620,6 +741,12 @@ pub(super) fn lmstudio_mlx_models_where(
                 continue;
             }
             let path = repo.path();
+            if incomplete_images_only {
+                if let Some(entry) = incomplete_image_entry(&path, &label, origin) {
+                    models.push(entry);
+                }
+                continue;
+            }
             let Some(window) = snapshot(&path) else {
                 continue;
             };
@@ -705,6 +832,34 @@ pub(super) fn lmstudio_gguf_models_where(
 pub fn downloaded_local_models(user_dir: &Path) -> Vec<ModelEntry> {
     local_model_entries(mlx_architectures(user_dir).as_deref())
 }
+
+/// Image packs whose structured layout is recognizable before their component downloads are
+/// complete. These supplement the inventory only, never the legacy installed-model listing.
+pub fn incomplete_local_image_candidates() -> Vec<ModelEntry> {
+    let mut entries = hf_cache()
+        .map(|path| scan_hf_cache(&path, None, &|_| true, true))
+        .unwrap_or_default();
+    for (path, origin) in [
+        (lmstudio_folder(), "LM Studio download"),
+        (
+            crate::config::paths::home_dir().map(|home| home.join(".mlx-serve/models")),
+            "MLX-Serve download",
+        ),
+    ] {
+        if let Some(path) = path {
+            let room = MAX_MODELS.saturating_sub(entries.len());
+            if room == 0 {
+                break;
+            }
+            entries.extend(
+                scan_checkpoint_store(&path, None, &|_| true, true, origin)
+                    .into_iter()
+                    .take(room),
+            );
+        }
+    }
+    entries
+}
 /// The listing behind [`downloaded_local_models`]; `trainable` is the mlx-lm model directory that
 /// LoRA support is checked against.
 pub(crate) fn local_model_entries(trainable: Option<&Path>) -> Vec<ModelEntry> {
@@ -745,6 +900,7 @@ pub(crate) fn local_model_entries(trainable: Option<&Path>) -> Vec<ModelEntry> {
         }
     }
     annotate_image_checkpoints(&mut models);
+    annotate_embedding_checkpoints(&mut models);
     models
 }
 

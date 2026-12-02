@@ -68,18 +68,26 @@ pub(in crate::agent) fn record(control: &mut Value, text: &str, entry_id: Value,
     });
 }
 
-/// Restore admitted user provenance when history no longer carries the latest request, as after
-/// compaction. A user turn is not repeated while its admitted entry is still in the model-visible
-/// history: reissuing it at every tool boundary costs tokens and can look like a new turn. Identity
-/// is the journal entry ID, never message text, which tool output or other notes can repeat.
-/// Turns without an entry ID, or with migrated `legacy_context`, are always re-attached. Steering keeps
-/// its explicit precedence reminder because it arrives mid-turn.
-/// With the turn optimizer on, this block is not projected: the reviewed draft is inline in the
-/// user message and is never compared against history text, so no draft-text match exists.
-pub(in crate::agent) fn request_context(
-    control: &Value,
-    is_visible: impl Fn(&str) -> bool,
-) -> Option<String> {
+/// Reuse the exact carry only when it contains this admission, not a historical target or draft.
+fn carry_has_latest(message: &Value, latest: &Value, entry_id: &str) -> bool {
+    if message["dial_compaction_critical"] != true {
+        return false;
+    }
+    let state = &message["dial_critical_state"];
+    let carried = &state["runtime_user_request"]["user_intent"]["latest"];
+    let text = carried["text"].as_str().or_else(|| {
+        (carried["text_ref"] == "/runtime_user_request/current_instruction")
+            .then(|| state["runtime_user_request"]["current_instruction"].as_str())
+            .flatten()
+    });
+    carried["entry_id"] == entry_id
+        && carried["kind"] == latest["kind"]
+        && text == latest["text"].as_str()
+}
+
+/// Restore admitted provenance only when neither the journal entry nor its exact carry is in the
+/// projected request. Never infer user authority from matching tool output or summary prose.
+pub(in crate::agent) fn request_context(control: &Value, messages: &[Value]) -> Option<String> {
     const MAX_TEXT_BYTES: usize = 4096;
     const OMITTED: &str =
         "\n[... middle omitted; full user message remains in session history ...]\n";
@@ -90,11 +98,13 @@ pub(in crate::agent) fn request_context(
     let text = latest["text"]
         .as_str()
         .filter(|text| !text.trim().is_empty())?;
-    // Legacy control state (migrated legacy_context present) cannot prove what is visible: re-attach.
-    if latest["kind"] == "user_turn"
-        && control["user_intent"]["legacy_context"].is_null()
-        && latest["entry_id"].as_str().is_some_and(&is_visible)
-    {
+    if latest["entry_id"].as_str().is_some_and(|id| {
+        messages.iter().any(|message| {
+            message["role"] == "user"
+                && (message["dial_context_source_entry_id"] == id
+                    || carry_has_latest(message, latest, id))
+        })
+    }) {
         return None;
     }
     let text_truncated = text.len() > MAX_TEXT_BYTES;

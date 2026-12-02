@@ -38,7 +38,6 @@ struct PreparedRequest {
     lightweight: bool,
     single_call: bool,
     planning_required: bool,
-    research_step: bool,
     repeat_streak: Option<crate::agent::safety::guard::RepeatedToolCall>,
 }
 
@@ -48,7 +47,6 @@ struct SentRequest {
     started: Instant,
     single_call: bool,
     planning_required: bool,
-    research_step: bool,
     repairing: bool,
     requested_tokens: u32,
     request_estimate: u64,

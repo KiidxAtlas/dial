@@ -77,7 +77,7 @@ fn a_repair_that_changes_no_declared_input_stops_early_with_the_failed_outcome()
         text("I reviewed it and it should be fine."),
     ]);
     with_agent(&check_config(), |agent| {
-        agent.approval = crate::config::types::Approval::Auto;
+        agent.set_approval(crate::config::types::Approval::Auto);
         connect(agent, &server.url);
         std::fs::write(agent.workspace.root().join("input"), "bad\n").unwrap();
         let report = agent.turn("Write the note", &mut NullUi).unwrap();
@@ -112,7 +112,7 @@ fn a_repair_that_changes_a_declared_input_gets_another_run_and_passes() {
         text("Fixed the input."),
     ]);
     with_agent(&check_config(), |agent| {
-        agent.approval = crate::config::types::Approval::Auto;
+        agent.set_approval(crate::config::types::Approval::Auto);
         connect(agent, &server.url);
         std::fs::write(agent.workspace.root().join("input"), "bad\n").unwrap();
         let report = agent.turn("Write the note", &mut NullUi).unwrap();
@@ -143,7 +143,7 @@ fn a_repair_that_changes_then_reverts_the_declared_input_stops_early() {
         text("Reverted the input."),
     ]);
     with_agent(&check_config(), |agent| {
-        agent.approval = crate::config::types::Approval::Auto;
+        agent.set_approval(crate::config::types::Approval::Auto);
         connect(agent, &server.url);
         std::fs::write(agent.workspace.root().join("input"), "bad\n").unwrap();
         let report = agent.turn("Write the note", &mut NullUi).unwrap();

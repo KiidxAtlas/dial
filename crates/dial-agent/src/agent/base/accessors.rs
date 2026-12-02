@@ -203,7 +203,13 @@ impl<'a> Agent<'a> {
         &self.todo
     }
     pub fn restore_todo(&mut self, snapshot: &Value) -> Result<()> {
-        self.todo.restore(snapshot).map_err(anyhow::Error::msg)
+        let control = self.session.control_state();
+        crate::agent::workflow::task_ledger::TaskLedger::restore_todos(
+            &mut self.todo,
+            snapshot,
+            &control,
+        )
+        .map_err(anyhow::Error::msg)
     }
     /// Progress for `/todo`: revalidates existing observations, then joins deliverables with
     /// controller-current check status and live worker acceptance. It never runs checks. Owners
@@ -220,10 +226,13 @@ impl<'a> Agent<'a> {
         self.checkpoints.as_ref()
     }
     pub fn set_approval(&mut self, approval: Approval) {
-        self.approval = approval;
+        self.approval.set(approval);
     }
     pub fn approval(&self) -> Approval {
-        self.approval
+        self.approval.get()
+    }
+    pub fn live_approval(&self) -> crate::config::types::LiveApproval {
+        self.approval.clone()
     }
     /// Shared UI control handle for the session-owned background process registry.
     pub fn background_control(&self) -> Option<Arc<dyn crate::tools::integrations::ext::Tool>> {
@@ -641,7 +650,11 @@ impl<'a> Agent<'a> {
             .collect();
         self.todo = TodoList::default();
         if let Some(snapshot) = state.get("todo")
-            && let Err(error) = self.todo.restore(snapshot)
+            && let Err(error) = crate::agent::workflow::task_ledger::TaskLedger::restore_todos(
+                &mut self.todo,
+                snapshot,
+                &state,
+            )
             && let Some(backend) = &mut self.backend
         {
             backend.remember_session_error(anyhow::anyhow!("todo list not restored: {error}"));

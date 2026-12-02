@@ -29,6 +29,12 @@ impl std::fmt::Display for HostedImageRefused {
     }
 }
 
+/// A chat/input-capable route is not necessarily an image-output route.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the assigned image model does not declare a supported image-generation capability; select an image model or clear the image role to follow main"
+)]
+pub(super) struct MissingImageOutput;
 impl std::error::Error for HostedImageRefused {}
 
 fn refused(dir: &Path, account: &str) -> bool {
@@ -147,10 +153,9 @@ pub(super) fn resolve_current(config: &Config) -> Result<Option<Target>> {
             (selection.provider == llm::chatgpt::PROVIDER).then_some(ImageGenerationApi::Responses)
         });
     let Some(api) = api.filter(|api| *api != ImageGenerationApi::Disabled) else {
-        ensure!(
-            config.role_selection("image").is_none(),
-            "the assigned image model does not declare a supported image-generation capability; select an image model or clear the image role to follow main"
-        );
+        if config.role_selection("image").is_some() {
+            return Err(MissingImageOutput.into());
+        }
         return Ok(None);
     };
     let endpoint = config
@@ -306,6 +311,7 @@ pub(super) fn responses(
     target: &Target,
     config: &Config,
     request: &Request,
+    cancel: Arc<AtomicBool>,
 ) -> Result<Vec<Vec<u8>>> {
     use base64::Engine as _;
     let headers = llm::model_config::resolve_headers(&target.headers)?;
@@ -315,7 +321,7 @@ pub(super) fn responses(
         Some(llm::chatgpt::scoped_account_access(
             &dir,
             account,
-            Arc::new(AtomicBool::new(false)),
+            cancel.clone(),
         )?)
     } else {
         None
@@ -329,7 +335,7 @@ pub(super) fn responses(
         "responses"
     };
     let url = format!("{}/{path}", target.base_url.trim_end_matches('/'));
-    let encoded = llm::responses::generate_image(
+    let encoded = llm::responses::generate_image_with_control(
         llm::responses::Endpoint {
             url: &url,
             token,
@@ -339,6 +345,7 @@ pub(super) fn responses(
         },
         &body(target, request),
         config.image.timeout_secs,
+        cancel,
     )
     .map_err(|error| headers.redact(error));
     let encoded = match (encoded, &target.account_id) {

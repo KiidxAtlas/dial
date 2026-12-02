@@ -1140,6 +1140,50 @@ fn rpc_projects_shared_results_and_exposes_a_resolvable_execution_tree() {
 }
 
 #[test]
+fn rpc_changes_approval_during_a_turn_without_resolving_the_pending_prompt() {
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    let original = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(config, format!("approval = \"ask\"\n{original}")).unwrap();
+    let server = Server::new(vec![
+        call("write", json!({"path":"first.txt","content":"first"})),
+        call("write", json!({"path":"second.txt","content":"second"})),
+        text("finished"),
+    ]);
+    let mut rpc = RpcChild::start(&env, &server);
+    // Back-to-back selections while idle must both apply, in request order.
+    rpc.send(5, "set_approval", json!({"mode":"readonly"}));
+    rpc.send(6, "set_approval", json!({"mode":"ask"}));
+    assert_eq!(rpc.result(5)["approval"], "readonly");
+    assert_eq!(rpc.result(6)["approval"], "ask");
+    rpc.send(1, "send", json!({"text":"write two files"}));
+    let pending = loop {
+        let event = rpc.next();
+        if event["event"] == "approval" {
+            break event["approval_id"].clone();
+        }
+    };
+    rpc.send(2, "set_approval", json!({"mode":"readonly"}));
+    assert_eq!(rpc.result(2)["approval"], "readonly");
+    rpc.send(3, "state", json!({}));
+    let state = rpc.result(3);
+    assert_eq!(state["busy"], true);
+    assert_eq!(state["approval"], "readonly");
+    rpc.send(
+        4,
+        "approve",
+        json!({"approval_id":pending,"decision":"deny"}),
+    );
+    rpc.result(4);
+    let (result, events) = rpc.result_with_events(1);
+    assert_eq!(result["text"], "finished");
+    assert!(!events.iter().any(|event| event["event"] == "approval"));
+    for file in ["first.txt", "second.txt"] {
+        assert!(!env.project.path().join(file).exists());
+    }
+}
+
+#[test]
 fn rpc_keeps_conversation_state_and_approval_does_not_bypass_policy() {
     let env = Env::new();
     // These tests exercise the approval round trip; the default `write` tier would run the write unprompted.

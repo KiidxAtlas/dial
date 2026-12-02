@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn antigravity_envelope_replays_scoped_state_and_honors_loopback() {
     let route = Route {
+        cwd: None,
         protocol: super::super::model_config::ApiProtocol::Antigravity,
         base_url: "http://127.0.0.1:9000",
         model: "gemini-3.1-pro-low",
@@ -142,6 +143,7 @@ fn antigravity_model_variant_selects_wire_model_only_with_a_declared_effort() {
     ];
     for (protocol, model, profile, expected) in cases {
         let route = Route {
+            cwd: None,
             protocol,
             base_url: "http://127.0.0.1:9000",
             model,
@@ -167,6 +169,7 @@ fn antigravity_model_variant_selects_wire_model_only_with_a_declared_effort() {
     }
     // An effort the profile does not list is refused, never replaced by a bare or representative ID.
     let route = Route {
+        cwd: None,
         protocol: antigravity,
         base_url: "http://127.0.0.1:9000",
         model: "gemini-3.5-flash",
@@ -184,14 +187,19 @@ fn antigravity_model_variant_selects_wire_model_only_with_a_declared_effort() {
 }
 
 #[test]
-fn antigravity_model_variant_exchange_sends_and_records_the_wire_model() {
+fn antigravity_model_variant_requests_and_streams_thought_summaries() {
+    use crate::llm::fake::{Script, body, serve};
     use crate::llm::profiles::{ModelCapabilities, ReasoningApi, ReasoningEffort};
     use std::sync::{Arc, atomic::AtomicBool};
-    // Fixture: one terminal Gemini stream event carrying text.
-    const SSE: &str = "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n";
-    let server = crate::llm::fake::serve(vec![crate::llm::fake::Script::Sse(SSE.into())]);
+    const THOUGHT: &str = "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"thought\":true,\"text\":\"Plan.\"}]}}]}}\n\n";
+    const ANSWER: &str = "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n";
+    let server = serve(vec![
+        Script::Sse(format!("{THOUGHT}{ANSWER}")),
+        Script::Sse(ANSWER.into()),
+    ]);
     let base = server.url.clone();
     let route = Route {
+        cwd: None,
         protocol: super::super::model_config::ApiProtocol::Antigravity,
         base_url: &base,
         model: "gemini-3.5-flash",
@@ -221,6 +229,7 @@ fn antigravity_model_variant_exchange_sends_and_records_the_wire_model() {
         max_tokens: 64,
         seed: None,
     };
+    let mut reasoning = String::new();
     let reply = exchange(
         &route,
         &chat,
@@ -228,26 +237,50 @@ fn antigravity_model_variant_exchange_sends_and_records_the_wire_model() {
         &mut None,
         Arc::new(AtomicBool::new(false)),
         Some(&profile),
+        &mut |event| {
+            if let StreamEvent::Reasoning(delta) = event {
+                reasoning.push_str(delta);
+            }
+            true
+        },
+    )
+    .unwrap();
+    let mut disabled = profile;
+    disabled.reasoning_effort = Some(ReasoningEffort::None);
+    disabled
+        .capabilities
+        .reasoning_efforts
+        .push(ReasoningEffort::None);
+    let disabled_reply = exchange(
+        &route,
+        &chat,
+        5,
+        &mut None,
+        Arc::new(AtomicBool::new(false)),
+        Some(&disabled),
         &mut |_| true,
     )
     .unwrap();
-    let raw = server.requests().remove(0);
-    let path = crate::llm::fake::request_line(&raw)
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    let path = crate::llm::fake::request_line(&requests[0])
         .split_whitespace()
         .nth(1)
         .unwrap_or_default()
         .to_owned();
-    let body = crate::llm::fake::body(&raw);
+    let request = body(&requests[0]);
     let wire =
         crate::llm::catalog::antigravity_effort_model("gemini-3.5-flash", ReasoningEffort::High)
             .expect("listed effort has a wire ID");
     assert_eq!(path, "/v1internal:streamGenerateContent?alt=sse");
-    assert_eq!(body["model"], wire);
-    assert!(
-        body["request"]["generationConfig"]
-            .get("thinkingConfig")
-            .is_none()
+    assert_eq!(request["model"], wire);
+    assert_eq!(
+        request["request"]["generationConfig"]["thinkingConfig"],
+        json!({"includeThoughts": true})
     );
+    assert_eq!(reasoning, "Plan.");
+    assert_eq!(reply.reasoning, "Plan.");
     assert_eq!(reply.text, "ok");
     // The replay carrier names the wire model, so the next turn's scope and model check agree.
     assert!(
@@ -256,4 +289,13 @@ fn antigravity_model_variant_exchange_sends_and_records_the_wire_model() {
             .iter()
             .any(|item| item["model"] == wire)
     );
+
+    let request = body(&requests[1]);
+    assert_eq!(request["model"], "gemini-3.5-flash-disabled");
+    assert!(
+        request["request"]["generationConfig"]
+            .get("thinkingConfig")
+            .is_none()
+    );
+    assert!(disabled_reply.reasoning.is_empty());
 }

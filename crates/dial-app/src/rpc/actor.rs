@@ -2,6 +2,12 @@
 //! model/tool work; the controller remains responsive to queries, approvals and cancellation.
 use super::*;
 
+fn parse_reasoning_level(level: &str) -> Result<crate::llm::profiles::ReasoningEffort> {
+    crate::agent::modes::switch::parse_effort(level).ok_or_else(|| {
+        coded(ErrorCode::InvalidParams, format!("unknown reasoning level: {level}; use default to restore the model default"))
+    })
+}
+
 /// Keep each parked session's execution surface and mode together. Removing a session
 /// cannot leave independently keyed tools or mode state behind.
 struct ParkedSession {
@@ -307,7 +313,6 @@ impl Actor {
                             resident,
                             coordination,
                             processes,
-                            model,
                         )) => {
                             let workspace = agent.prepare_session_workspace(&session)?;
                             agent.swap_session_prepared(session, workspace);
@@ -328,10 +333,8 @@ impl Actor {
                             agent.set_plan_mode(plan_mode);
                             agent.restore_plan_carry(plan_carry);
                             agent.set_permission_rules(rules);
-                            // A model chosen with `set_model` stays this session's model.
-                            if let Some(selection) = model {
-                                agent.switch_model(&selection, None)?;
-                            }
+                            // `swap_session_prepared` already reinstalls the journaled model and
+                            // level. Setting the model again here would erase its saved level.
                         }
                     }
                     // Rebuilds can retain a foreground lease across a project/model change.
@@ -449,8 +452,6 @@ impl Actor {
                     let processes = agent.take_live_processes();
                     agent.cancel_background_compaction();
                     let accounting = agent.runtime_accounting();
-                    let selection = agent.effective_config().selection();
-                    let model = (selection != config.selection()).then_some(selection);
                     launch = agent.modes().launch.clone();
                     let session = std::mem::replace(agent.session_mut(), Session::ephemeral());
                     handoff = Some((
@@ -465,7 +466,6 @@ impl Actor {
                         resident,
                         coordination,
                         processes,
-                        model,
                     ));
                     drop(agent);
                     if let Some(destination) = destination {
@@ -659,6 +659,12 @@ impl ActorRuntime<'_> {
                 request["method"].as_str(),
                 Some("send" | "live_listen" | "retry")
             ) {
+                if !self.acp {
+                    self.worker_query_cache
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .turn_running = true;
+                }
                 self.worker_prompt_queued.store(false, Ordering::SeqCst);
                 self.agent.note_compaction_input();
             }
@@ -693,6 +699,9 @@ impl ActorRuntime<'_> {
                     Ok(SettingsChange::Live(result)) => Ok(result),
                     Err(error) => Err(error),
                 },
+                "move_saved_session" if !self.acp => {
+                    maintenance::move_saved_session(self.layout, &request["params"])
+                }
                 "move_session" => match self.move_session(&request["params"]) {
                     Ok(next) => {
                         return Ok(Exit::Moved {
@@ -855,15 +864,16 @@ impl ActorRuntime<'_> {
             self.worker_closing.store(false, Ordering::SeqCst);
         }
         self.refresh_sides();
-        query_snapshot(
-            &self.agent,
-            &mut self
+        {
+            let mut projection = self
                 .worker_query_cache
                 .lock()
-                .unwrap_or_else(|p| p.into_inner()),
-        );
-        if !self.worker_closing.load(Ordering::SeqCst) {
-            self.active.store(false, Ordering::SeqCst);
+                .unwrap_or_else(|p| p.into_inner());
+            query_snapshot(&self.agent, &mut projection);
+            projection.turn_running = false;
+            if !self.worker_closing.load(Ordering::SeqCst) {
+                self.active.store(false, Ordering::SeqCst);
+            }
         }
         if request["_collaboration"] == true {
             match result {
@@ -1015,15 +1025,14 @@ impl ActorRuntime<'_> {
                 "leave the collaboration guest session before starting a local goal",
             ));
         }
-        if !self.acp
-            && matches!(method, "set_model" | "set_thinking")
-            && let Some(expected) = params.get("session_id")
-            && expected.as_str() != Some(self.agent.session().id())
-        {
-            return Err(coded(
-                ErrorCode::InvalidParams,
-                "The active session changed; reopen its model picker",
-            ));
+        let combined_selection = method == "set_model_selection";
+        if !self.acp && matches!(method, "set_model" | "set_thinking" | "set_model_selection") {
+            let expected = params.get("session_id");
+            if (combined_selection || expected.is_some())
+                && expected.and_then(Value::as_str) != Some(self.agent.session().id())
+            {
+                return Err(coded(ErrorCode::InvalidParams, "The active session changed; reopen its model picker"));
+            }
         }
         if self.acp
             && !matches!(
@@ -1064,7 +1073,8 @@ impl ActorRuntime<'_> {
                 None | Some("status" | "queue")
             );
         let goal_compute = method == "goal" && workflows::goal_has_prompt(&self.agent, params)?;
-        let prepare_local_model = method == "set_model" && params["prepare_local_model"] == true;
+        let prepare_local_model = matches!(method, "set_model" | "set_model_selection")
+            && params["prepare_local_model"] == true;
         if prepare_local_model && params["provider"] != "mlx" {
             return Err(coded(
                 ErrorCode::InvalidParams,
@@ -1230,7 +1240,19 @@ impl ActorRuntime<'_> {
                 );
                 Ok(json!({"enabled":self.agent.plan_mode()}))
             }
-            "set_model" => {
+            "set_model" | "set_model_selection" => {
+                if combined_selection && self.acp {
+                    return Err(super::unknown_method());
+                }
+                let (effort, reset) = if combined_selection {
+                    match params["level"].as_str() {
+                        Some("default") => (None, true),
+                        Some(level) => (Some(parse_reasoning_level(level)?), false),
+                        None => return Err(coded(ErrorCode::InvalidParams, "set_model_selection requires params.level")),
+                    }
+                } else {
+                    (None, false)
+                };
                 let provider = params["provider"].as_str().ok_or_else(|| {
                     coded(
                         ErrorCode::InvalidParams,
@@ -1243,21 +1265,45 @@ impl ActorRuntime<'_> {
                         "set_model requires params.model_id",
                     )
                 })?;
-                let discovered = self.scan.snapshot();
-                let selection = models::select_chat(
-                    self.config,
-                    &self.agent.effective_config().selection(),
-                    &self.layout.user_dir,
-                    provider,
-                    model_id,
-                    discovered.as_deref(),
-                )?;
+                let current = self.agent.effective_config().selection();
+                let inventory = models::inventory_opt_in(params)?;
+                let saved = if inventory {
+                    Some(crate::config::settings_store::load_config(
+                        self.layout,
+                        self.overlay,
+                    )?)
+                } else {
+                    None
+                };
+                let selection = if inventory {
+                    models::require_ready(
+                        self.layout,
+                        saved.as_ref().expect("inventory loaded settings"),
+                        &current,
+                        self.scan.as_ref(),
+                        crate::llm::catalog::readiness::Role::Chat,
+                        provider,
+                        model_id,
+                    )?
+                } else {
+                    models::select_chat(
+                        self.config,
+                        &current,
+                        &self.layout.user_dir,
+                        provider,
+                        model_id,
+                        self.scan.snapshot().as_deref(),
+                    )?
+                };
                 // Engine pins are load-time preferences, including in already-open sessions.
                 let pins = if provider == "mlx" && selection.base_url.is_none() {
-                    Some(
-                        crate::config::settings_store::load_config(self.layout, self.overlay)?
-                            .local_model_engines,
-                    )
+                    Some(match saved {
+                        Some(config) => config.local_model_engines,
+                        None => {
+                            crate::config::settings_store::load_config(self.layout, self.overlay)?
+                                .local_model_engines
+                        }
+                    })
                 } else {
                     None
                 };
@@ -1268,7 +1314,8 @@ impl ActorRuntime<'_> {
                 }
                 if let Err(error) = self.agent.switch_model_with_preparation(
                     &selection,
-                    None,
+                    effort,
+                    reset,
                     prepare_local_model,
                     pins,
                 ) {
@@ -1277,7 +1324,11 @@ impl ActorRuntime<'_> {
                     }
                     return Err(error);
                 }
-                let mut result = json!({"model":self.agent.effective_config().model});
+                let mut result = if combined_selection {
+                    models::current(self.agent.effective_config())
+                } else {
+                    json!({"model":self.agent.effective_config().model})
+                };
                 if prepare_local_model {
                     result["local_ready"] = json!(true);
                 }
@@ -1292,9 +1343,7 @@ impl ActorRuntime<'_> {
                     self.agent.reset_thinking()?;
                     Ok(json!({"level":Value::Null}))
                 } else {
-                    let effort = crate::agent::modes::switch::parse_effort(level).with_context(|| {
-                        format!("unknown reasoning level: {level}; use default to restore the model default")
-                    })?;
+                    let effort = parse_reasoning_level(level)?;
                     let selection = self.agent.effective_config().selection();
                     self.agent.switch_model(&selection, Some(effort))?;
                     Ok(json!({"level":effort.as_str()}))
@@ -1315,20 +1364,7 @@ impl ActorRuntime<'_> {
             "list_permission_rules" => permissions::list(&self.agent, params),
             "add_permission_rule" => permissions::add(&mut self.agent, params),
             "remove_permission_rule" => permissions::remove(&mut self.agent, params),
-            "set_approval" => {
-                // The config's own serde names (`ask`, `write`, `auto`, `readonly`).
-                let approval: crate::config::types::Approval =
-                    serde_json::from_value(params["mode"].clone()).map_err(|_| {
-                        coded(
-                            ErrorCode::InvalidParams,
-                            "set_approval requires params.mode: ask, write, auto, readonly or yolo",
-                        )
-                    })?;
-                self.agent.set_approval(approval);
-                Ok(
-                    json!({"approval":self.agent.approval(),"description":self.agent.approval().description()}),
-                )
-            }
+            "set_approval" => super::change_approval(&self.agent.live_approval(), params),
             "add_dir" | "remove_dir" => {
                 let path = params["path"]
                     .as_str()
@@ -1393,6 +1429,7 @@ impl ActorRuntime<'_> {
             "policy" => Ok(diagnostics::policy(&self.agent)),
             "reliability" => Ok(diagnostics::reliability(&self.agent)),
             "restore_checkpoint_files" => checkpoints::restore(self.agent.checkpoints(), params),
+            "restore_checkpoint_hunk" => checkpoints::restore_hunk(self.agent.checkpoints(), params),
             "undo" => {
                 let turns = checkpoints::undo_turns(params)?;
                 let result =
@@ -1668,6 +1705,10 @@ impl ActorRuntime<'_> {
         let text = prompt.unwrap_or(spoken);
         if !self.acp {
             self.sides.bind(&self.agent, Some(&text))?;
+            self.worker_query_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .turn_running = true;
         }
         let turn = if self.acp {
             self.agent.turn_prepared_preserving_interrupt(

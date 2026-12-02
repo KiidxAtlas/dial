@@ -15,7 +15,7 @@ pub(in crate::agent) const REASONING_REASON: &str =
 pub(in crate::agent) struct LengthFacts {
     /// `[reasoning_guard] enabled`.
     pub reasoning_guard: bool,
-    /// The retry must first record a todo plan (foreground `require_plan` with no open plan).
+    /// Prompt for a short plan when useful (foreground `require_plan` with no open plan).
     pub plan_gate: bool,
     pub requested_tokens: u32,
     pub window: u32,

@@ -332,7 +332,7 @@ remote_model_idle_timeout_secs = 60          # 0 disables; local model servers a
 enabled = true
 max_pre_action_secs = 0
 max_reasoning_bytes = 0
-require_plan = true         # after a gate hit with no open todo, only `todo` is offered until a plan exists
+require_plan = true         # suggest a short todo plan after a reasoning stall; tools stay available
 
 [codebase]
 enabled = true

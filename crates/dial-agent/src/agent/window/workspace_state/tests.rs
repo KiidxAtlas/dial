@@ -56,6 +56,7 @@ fn configured_checks_line_lists_sorted_unique_names() {
 fn client_context_formats_voice_and_quotes_untrusted_ui_fields() {
     let ctx = ClientContext {
         voice_mode: true,
+        collab_mode: false,
         active_panel: Some("files".into()),
         active_file: Some(ClientFileFocus {
             path: "src/main.rs".into(),
@@ -69,14 +70,56 @@ fn client_context_formats_voice_and_quotes_untrusted_ui_fields() {
             visible: Some(true),
         }),
     };
-    let rendered = format_client_context(&ctx).unwrap();
-    assert!(rendered.starts_with("<dial-notice kind=\"client_context\">"));
-    assert!(rendered.contains("Voice mode is active"));
+    let rendered = format_client_context(&ctx, "Explain this selection").unwrap();
+    assert!(rendered.contains("Voice reply"));
     assert!(rendered.contains("untrusted display metadata"));
     assert!(rendered.contains("src/main.rs"));
-    assert!(rendered.contains("http://localhost:1420"));
-    // Embedded closing tag must be escaped/quoted so it cannot close the outer notice.
+    assert!(!rendered.contains("http://localhost:1420"));
+    // Embedded closing tag cannot close the outer notice.
     assert_eq!(rendered.matches("</dial-notice>").count(), 1);
+    let ctx = ClientContext {
+        voice_mode: false,
+        ..ctx
+    };
+    for (request, file, browser) in [
+        ("Fix src/lib.rs", false, false),
+        ("Review the current tab", false, true),
+        ("What changed in this diff?", true, false),
+        ("Explain it", true, true),
+    ] {
+        let rendered = format_client_context(&ctx, request);
+        assert_eq!(rendered.is_some(), file || browser, "{request}");
+        let rendered = rendered.unwrap_or_default();
+        assert_eq!(rendered.contains("src/main.rs"), file, "{request}");
+        assert_eq!(
+            rendered.contains("http://localhost:1420"),
+            browser,
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn collab_context_stands_alone_without_ui_focus() {
+    let ctx = ClientContext {
+        collab_mode: true,
+        ..Default::default()
+    };
+    let notice = format_client_context(&ctx, "Let's work on the release").unwrap();
+    assert!(notice.contains("warm, curious, candid"));
+    assert!(notice.contains("build on rough ideas"));
+    assert!(notice.contains("saved conversation"));
+    assert!(notice.contains("memory tool at project scope"));
+    assert!(notice.contains("Never invent shared history"));
+    assert!(notice.contains("promising leads"));
+    assert!(notice.contains("Use the ask tool when an answer"));
+    assert!(notice.contains("open primary sources"));
+    assert!(notice.contains("Recall before updating"));
+    assert!(notice.contains("approval of a draft is not standing permission"));
+    assert!(notice.contains("does not authorize monitoring"));
+    assert!(
+        format_client_context(&ClientContext::default(), "Let's work on the release").is_none()
+    );
 }
 
 #[test]
@@ -90,11 +133,14 @@ fn vcs_orientation_reports_single_and_multi_repo_layouts() {
         .status()
         .unwrap();
     assert!(init.success());
+    let (roster, dirty) = vcs_orientation(dir.path()).unwrap();
+    assert!(roster.contains("child-repo") && roster.contains("main"));
+    assert!(dirty.is_none());
     std::fs::write(sub.join("hello.txt"), "hi\n").unwrap();
-    let notice = vcs_orientation(dir.path()).unwrap();
-    assert!(notice.contains("kind=\"workspace_vcs\""));
-    assert!(notice.contains("child-repo"));
-    assert!(notice.contains("main"));
+    let (_, dirty) = vcs_orientation(dir.path()).unwrap();
+    let dirty = dirty.unwrap();
+    assert!(dirty.contains("child-repo"));
+    assert!(!dirty.contains("main"));
 }
 
 #[test]
@@ -120,26 +166,19 @@ fn configured_checks_line_surfaces_required_behavioral_checks() {
 }
 
 #[test]
-fn active_jobs_and_runtime_limits_format_expected_notices() {
-    assert!(active_jobs_notice(&[], false).is_none());
-    let jobs = active_jobs_notice(&[("dev".into(), "npm run dev".into(), true)], true).unwrap();
-    assert!(jobs.contains("kind=\"active_jobs\""));
-    assert!(jobs.contains("npm run dev"));
-    assert!(jobs.contains("\"watches_armed\":true"));
-    let limits = runtime_limits_notice(
-        "openai",
-        "gpt-5",
-        128_000,
-        16_384,
-        Some("high"),
-        80,
-        Some(300),
-    );
-    assert!(limits.contains("kind=\"runtime_limits\""));
-    assert!(limits.contains("model=openai/gpt-5"));
-    assert!(limits.contains("context_window=128000"));
-    assert!(limits.contains("max_output_tokens=16384"));
-    assert!(limits.contains("thinking=high"));
-    assert!(limits.contains("max_steps=80"));
-    assert!(limits.contains("time_remaining≈300s"));
+fn only_relevant_background_handles_go_to_the_model() {
+    let running = [("preview".into(), "npm run dev".into(), true)];
+    let summary = active_jobs_summary(&running, true).unwrap();
+    assert!(summary.contains("npm run dev"));
+    for request in ["Update README", "Fix the previewer"] {
+        assert!(relevant_jobs_notice(&running, true, request).is_none());
+    }
+    for request in ["Stop PREVIEW", "Check the running server"] {
+        let note = relevant_jobs_notice(&running, true, request).unwrap();
+        assert!(note.contains("preview"));
+        assert!(!note.contains("npm run dev"));
+    }
+    let note = relevant_jobs_notice(&running, true, "Check the armed watch").unwrap();
+    assert!(note.contains("\"watches_armed\":true"));
+    assert!(!note.contains("preview"));
 }

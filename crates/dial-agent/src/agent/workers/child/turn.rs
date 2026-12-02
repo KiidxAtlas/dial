@@ -49,7 +49,7 @@ struct PreparedStep {
     prepared_recall: Option<crate::storage::memory_backend::PreparedRecall>,
     summary_step: bool,
     text_only: bool,
-    research_step: bool,
+    research_capped: bool,
 }
 struct GeneratedReply {
     result: Result<llm::Reply>,
@@ -562,17 +562,17 @@ impl<'a> ChildTurn<'a> {
         if summary_step {
             self.messages.push(json!({"role":"user","dial_transient":true,"content":"Step budget reached: this is your final request. Reply now with your findings: what you verified and its evidence, what remains unverified, and the exact next step. Call no tools."}));
         }
-        // Only a mutating worker on a lean local route gets the forced tool-free checkpoint;
-        // others get the advisory note once it would be due.
-        let forced = crate::agent::workflow::research::worker_checkpoint_forced(
+        let research_capped = crate::agent::workflow::research::worker_is_capped(
             job.model_routes
                 .first()
                 .map_or(env.config, |route| &route.config),
             !job.spec.mutates || env.plan_mode,
         );
-        let research_step = forced && !summary_step && engine.research_required();
-        if !summary_step && let Some(note) = engine.research_prompt(forced) {
-            self.messages.push(note);
+        if !summary_step && engine.research_exhausted(research_capped) {
+            return Ok(ControlFlow::Break(Tick::Finished(Outcome::incomplete(
+                self.steps,
+                crate::agent::workflow::research::LIMIT_REASON,
+            ))));
         }
         // Queued owner settings apply here, at a request boundary, to this worker's backend only.
         if let Some(settings) = approver.take_worker_settings() {
@@ -597,7 +597,7 @@ impl<'a> ChildTurn<'a> {
             prepared_recall,
             summary_step,
             text_only,
-            research_step,
+            research_capped,
         }))
     }
     fn prepare_request(
@@ -629,6 +629,11 @@ impl<'a> ChildTurn<'a> {
                 .iter()
                 .all(|name| self.names.iter().any(|offered| offered == name));
         children.project(&mut request, job, rule_state, experimental);
+        if !prepared.summary_step
+            && let Some(note) = engine.research_cue(prepared.research_capped)
+        {
+            request.messages.push(note);
+        }
         let selection = env.config.selection();
         let identity = crate::config::compaction::CompactionIdentity {
             provider: &selection.provider,
@@ -827,8 +832,8 @@ impl<'a> ChildTurn<'a> {
     }
     fn request_reply(
         &mut self,
-        engine: &Engine,
-        request: Chat,
+        engine: &mut Engine,
+        mut request: Chat,
         prepared: &PreparedStep,
     ) -> Result<ControlFlow<Tick<Outcome>, GeneratedReply>> {
         let env = self.env;
@@ -839,7 +844,12 @@ impl<'a> ChildTurn<'a> {
         let children = self.children;
         let rule_root = env.workspace.root();
         let text_only = prepared.text_only;
-        let research_step = prepared.research_step;
+        // Do not retain the cue in internal history, whether the request is sent or cancelled.
+        let cue = request
+            .messages
+            .iter()
+            .position(crate::agent::workflow::research::is_cue)
+            .map(|index| request.messages.remove(index));
         let observer = std::cell::RefCell::new(&mut *approver);
         let check_admission = || {
             self.pending_coordination
@@ -881,6 +891,7 @@ impl<'a> ChildTurn<'a> {
         // Project a request copy: the child's retained history and immutable archive keep full
         // paths, original observations and handle metadata across later requests/maintenance.
         let mut model_request = request.clone();
+        model_request.messages.extend(cue);
         crate::agent::compact::snapcompact::views::project(&mut model_request.messages);
         crate::agent::window::file_handles::project(env.workspace, &mut model_request.messages);
         let estimate_before =
@@ -1014,30 +1025,29 @@ impl<'a> ChildTurn<'a> {
             let (started, reused) = stream.statistics();
             self.scheduling.stream(started, reused);
         }
-        let mut streamed = (config.experimental.streaming_dispatch && !text_only && !research_step)
-            .then(|| {
-                crate::agent::run::streaming_dispatch::StreamingDispatch::new(
-                    env.workspace.clone(),
-                    config.clone(),
-                    env.ext.clone(),
-                    env.interrupt.clone(),
-                    crate::agent::run::streaming_dispatch::Admission {
-                        hooks: config.hooks.clone(),
-                        always: Vec::new(),
-                        schemas: provider_request.tools.clone(),
-                        names: self.names.clone(),
-                        failed_calls: engine.failed_calls(),
-                    },
-                )
-                // Same coverage rule as the parallel-read path: only results still held in full.
-                .with_reuse(engine.reusable_reads(|id| {
-                    self.superseded.holds_full(id)
-                        && self.messages.iter().any(|message| {
-                            message["tool_call_id"].as_str() == Some(id)
-                                && message["dial_execution"]["output"]["presentation"] != "partial"
-                        })
-                }))
-            });
+        let mut streamed = (config.experimental.streaming_dispatch && !text_only).then(|| {
+            crate::agent::run::streaming_dispatch::StreamingDispatch::new(
+                env.workspace.clone(),
+                config.clone(),
+                env.ext.clone(),
+                env.interrupt.clone(),
+                crate::agent::run::streaming_dispatch::Admission {
+                    hooks: config.hooks.clone(),
+                    always: Vec::new(),
+                    schemas: provider_request.tools.clone(),
+                    names: self.names.clone(),
+                    failed_calls: engine.failed_calls(),
+                },
+            )
+            // Same coverage rule as the parallel-read path: only results still held in full.
+            .with_reuse(engine.reusable_reads(|id| {
+                self.superseded.holds_full(id)
+                    && self.messages.iter().any(|message| {
+                        message["tool_call_id"].as_str() == Some(id)
+                            && message["dial_execution"]["output"]["presentation"] != "partial"
+                    })
+            }))
+        });
         let mut authorize = |call: &llm::ToolCall| {
             observer
                 .borrow_mut()
@@ -1056,7 +1066,7 @@ impl<'a> ChildTurn<'a> {
             provider_request,
             crate::agent::ChatOptions {
                 timeout: env.config.worker_timeout_secs,
-                render_text: !research_step,
+                render_text: true,
                 context_tokens: None,
                 policy: Some(&env.config.reasoning_guard),
                 recovery: Some(&config.request_recovery),
@@ -1109,6 +1119,9 @@ impl<'a> ChildTurn<'a> {
             && let Some(cost) = backend.reply_cost(reply)
         {
             approver.add_cost(cost);
+        }
+        if result.is_ok() {
+            engine.confirm_research_cue(&provider_request.messages);
         }
         record_child_request(env, &children.namespace, backend, &result, started);
         self.messages = request.messages;
@@ -1444,7 +1457,6 @@ impl<'a> ChildTurn<'a> {
         let PreparedStep {
             mut prepared_recall,
             summary_step,
-            research_step,
             ..
         } = prepared;
         if let Some(prepared) = prepared_recall.take() {
@@ -1483,44 +1495,6 @@ impl<'a> ChildTurn<'a> {
             return Ok(ControlFlow::Break(
                 crate::agent::run::engine::Tick::Finished(Outcome::incomplete(self.steps, reason)),
             ));
-        }
-        if research_step {
-            use crate::agent::workflow::research::Synthesis;
-            let message = match engine.synthesize(&reply) {
-                Synthesis::Accepted => {
-                    // Internal checkpoint records must not become child transcript answers.
-                    let archived = children.archive(&self.messages).and_then(|()| {
-                        let mut journal = children.journal.borrow_mut();
-                        let mut control = journal.session.control_state();
-                        control["research_checkpoint"] =
-                            json!({"response":reply.text,"verified":false});
-                        journal.session.set_control_state(control)
-                    });
-                    if let Err(error) = archived {
-                        return Ok(ControlFlow::Break(
-                            crate::agent::run::engine::Tick::Finished(Outcome::failed(
-                                self.steps,
-                                format!("archiving research synthesis: {error:#}"),
-                            )),
-                        ));
-                    }
-                    approver.notice("Research checkpoint recorded as unverified findings; following through on the next action.");
-                    None
-                }
-                Synthesis::Retry(message) => Some(message),
-                Synthesis::Incomplete(message) => {
-                    return Ok(ControlFlow::Break(
-                        crate::agent::run::engine::Tick::Finished(Outcome::incomplete(
-                            self.steps, message,
-                        )),
-                    ));
-                }
-            };
-            if let Some(message) = message {
-                self.messages
-                    .push(json!({"role":"user","dial_transient":true,"content":message}));
-            }
-            return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
         }
         let length_facts = crate::agent::run::reply_triage::LengthFacts {
             reasoning_guard: env.config.reasoning_guard.enabled,
@@ -2521,6 +2495,8 @@ impl<'a> ChildTurn<'a> {
                     tools::ToolStatus::from_output(&output)
                 },
                 &output,
+                // Worker calls are repaired the same way but not yet tracked per call.
+                false,
             );
             if let Some(uri) = &artifact {
                 crate::agent::workflow::efficiency::evidence_link(&mut body, uri, dropped);

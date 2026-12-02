@@ -412,19 +412,30 @@ pub(crate) fn set_setting(
     value: toml::Value,
     scope: Scope,
 ) -> Result<()> {
+    save_settings(layout, overlay, [(key.to_owned(), value)], scope)
+}
+
+/// Validate all values through the single-setting path, then publish the layer once.
+pub(crate) fn save_settings(
+    layout: &Layout,
+    overlay: &toml::Table,
+    entries: impl IntoIterator<Item = (String, toml::Value)>,
+    scope: Scope,
+) -> Result<()> {
     let current = merged(layout, overlay)?;
-    let value = crate::config::schema::coerce_value(&current, key, value);
-    crate::config::schema::check_value_for(&current, key, &value).map_err(anyhow::Error::msg)?;
-    check_written_value(&layout.user_dir, key, &value)?;
-    settings_store::save_config(
-        layout,
-        scope,
-        &[Change::Set {
-            path: key.to_owned(),
-            value,
-        }],
-    )
-    .map_err(|error| unknown_key_error(error, key, &current))?;
+    let changes = entries.into_iter().map(|(key, value)| {
+        let value = crate::config::schema::coerce_value(&current, &key, value);
+        crate::config::schema::check_value_for(&current, &key, &value).map_err(anyhow::Error::msg)?;
+        check_written_value(&layout.user_dir, &key, &value)?;
+        Ok(Change::Set { path: key, value })
+    }).collect::<Result<Vec<_>>>()?;
+    settings_store::save_config(layout, scope, &changes).map_err(|error| {
+        if let [Change::Set { path, .. }] = changes.as_slice() {
+            unknown_key_error(error, path, &current)
+        } else {
+            error
+        }
+    })?;
     Ok(())
 }
 

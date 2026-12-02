@@ -452,6 +452,84 @@ fn native_session_model_and_settings_methods_answer_during_a_turn() {
 }
 
 #[test]
+fn linked_settings_publish_together_or_leave_the_previous_layer_unchanged() {
+    let env = Env::new();
+    let server = Server::new(vec![]);
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(99, "hello", json!({"protocol_version":2}));
+    rpc.result(99);
+    let set = |max_steps, window| json!({"scope":"project", "values": {
+        "harness.max_steps":max_steps, "context_window":window
+    }});
+    rpc.send(1, "set_settings", set(json!(7), json!(4096)));
+    assert_eq!(rpc.result(1), json!({"scope":"project", "saved":true, "restart_required":true}));
+    rpc.send(2, "set_settings", set(json!(9), json!("not a window")));
+    assert!(error_response(&rpc, 2)["error"]["message"].is_string());
+    for (id, key, expected) in [(3, "harness.max_steps", 7), (4, "context_window", 4096)] {
+        rpc.send(id, "get_settings", json!({"key":key}));
+        let value = rpc.result(id);
+        assert_eq!(value["value"], expected);
+        assert_eq!(value["scope"], "project");
+    }
+    rpc.send(5, "set_settings", json!({"values":{"harness": {}, "harness.max_steps": 11}}));
+    assert_eq!(error_response(&rpc, 5)["error"]["code"], "invalid_params");
+}
+
+#[test]
+fn model_and_reasoning_change_together_and_survive_a_settings_rebuild() {
+    let env = Env::new();
+    let server = Server::new(vec![]);
+    let config = env.home.path().join("config.toml");
+    let previous = std::fs::read_to_string(&config).unwrap();
+    let mut text = previous;
+    for (role, model) in [("small", "beta"), ("tester", "gamma")] {
+        text.push_str(&format!(
+            "\n[model_roles.{role}]\nprovider = 'openai-compatible'\nmodel = '{model}'\nbase_url = '{}'\n\
+             [model_profiles.{model}]\nprovider = 'openai-compatible'\nmodel = '{model}'\nreasoning_effort = 'low'\n\
+             [model_profiles.{model}.capabilities]\nreasoning = 'openai-effort'\nreasoning_efforts = ['low', 'high']\n",
+            server.url
+        ));
+    }
+    std::fs::write(&config, text).unwrap();
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(1, "state", json!({}));
+    let state = rpc.result(1);
+    let session = state["session_id"].as_str().unwrap();
+    let select = |session: &str, model: &str, level: &str| json!({
+        "session_id":session, "provider":"openai-compatible", "model_id":model, "level":level
+    });
+
+    rpc.send(2, "set_model_selection", select(session, "beta", "high"));
+    let chosen = rpc.result(2);
+    assert_eq!(chosen["model_id"], "beta");
+    assert_eq!(chosen["thinking"]["level"], "high");
+    rpc.send(3, "set_model_selection", select(session, "gamma", "max"));
+    let invalid = error_response(&rpc, 3);
+    assert!(invalid["error"]["message"].as_str().unwrap().contains("reasoning"), "{invalid}");
+    rpc.send(4, "set_model_selection", select("another-chat", "gamma", "low"));
+    assert!(error_response(&rpc, 4)["error"]["message"].is_string());
+    let assert_choice = |rpc: &mut RpcChild, id| {
+        rpc.send(id, "state", json!({}));
+        let state = rpc.result(id);
+        assert_eq!(state["session_id"], session);
+        assert_eq!(state["current_model"]["model_id"], "beta");
+        assert_eq!(state["current_model"]["thinking"]["level"], "high");
+    };
+    assert_choice(&mut rpc, 5);
+    rpc.send(6, "apply_settings", json!({"reconnect":true}));
+    assert_eq!(rpc.result(6)["rebuilt"], true);
+    assert_choice(&mut rpc, 7);
+    rpc.send(8, "set_model_selection", select(session, "beta", "default"));
+    assert_eq!(rpc.result(8)["thinking"]["level"], "low");
+    rpc.send(9, "set_model", json!({"provider":"openai-compatible", "model_id":"gamma"}));
+    assert_eq!(rpc.result(9)["model"], "gamma");
+    rpc.send(10, "set_thinking", json!({"level":"high"}));
+    assert_eq!(rpc.result(10)["level"], "high");
+    rpc.send(11, "set_thinking", json!({"level":"default"}));
+    assert_eq!(rpc.result(11)["level"], Value::Null);
+}
+
+#[test]
 fn local_context_edits_reach_the_window_reported_to_chat() {
     let env = Env::new();
     let server = Server::new(vec![]);
@@ -479,6 +557,45 @@ fn local_context_edits_reach_the_window_reported_to_chat() {
             expected
         );
     }
+}
+
+#[test]
+fn voice_uses_settings_saved_by_another_rpc_connection() {
+    let env = Env::new();
+    let server = Server::new(vec![]);
+    let mut collab = RpcChild::start(&env, &server);
+    let mut settings = RpcChild::start(&env, &server);
+    settings.send(1, "set_settings", json!({"scope":"project","values":{
+        "voice.live.voice":"fixture-voice", "voice.stt.enabled":false, "voice.tts.backend":"piper"
+    }}));
+    assert_eq!(settings.result(1)["saved"], true);
+    collab.send(2, "live_start", json!({}));
+    assert_eq!(collab.result(2)["voice"], "fixture-voice");
+    collab.send(3, "live_listen", json!({}));
+    assert!(error_response(&collab, 3)["error"]["message"].as_str().unwrap()
+        .contains("speech recognition is disabled"));
+    collab.send(4, "live_stop", json!({}));
+    assert_eq!(collab.result(4)["live"], false);
+
+    let mut spoken_error = |id, expected: &str| {
+        collab.send(id, "live_speak", json!({"text":"hello"}));
+        let (response, mut events) = collab.result_with_events(id);
+        assert_eq!(response["speaking"], true);
+        loop {
+            if let Some(event) = events.iter().find(|event| event["event"] == "live_error") {
+                assert_eq!(event["speech_request_id"], id);
+                assert!(event["message"].as_str().unwrap().contains(expected), "{event}");
+                break;
+            }
+            events.push(collab.next());
+        }
+    };
+    spoken_error(5, "Piper needs voice.tts.piper_model");
+    settings.send(6, "set_settings", json!({"scope":"project","values":{
+        "voice.tts.backend":"say", "voice.tts.say_program":env.project.path().join("missing-say")
+    }}));
+    assert_eq!(settings.result(6)["saved"], true);
+    spoken_error(7, "macOS say is unavailable");
 }
 
 #[test]

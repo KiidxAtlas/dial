@@ -327,10 +327,20 @@ fn prepare_child_call(
     if let Some((kind, why)) = call_form_error(call, schemas, names) {
         let help = (kind == "schema")
             .then(|| parameter_help(env, &call.name))
-            .flatten()
-            .map(|help| format!("\nThis call was not executed. {help}"))
-            .unwrap_or_default();
-        return ControlFlow::Break(refuse(format!("invalid tool call: {why}{help}")));
+            .flatten();
+        let text = match help {
+            // The full parameter list replaces the short guide: one field list, not two.
+            Some(help) => {
+                let problem = why
+                    .split_once(crate::runtime::arguments::GUIDE_SEPARATOR)
+                    .map_or(why.as_str(), |(problem, _)| problem);
+                format!(
+                    "invalid tool call: {problem}. Not run; fix the arguments and call again.\n{help}"
+                )
+            }
+            None => format!("invalid tool call: {why}"),
+        };
+        return ControlFlow::Break(refuse(text));
     }
     if let Some(context) = rerank.as_ref() {
         let journal = context.children.journal.borrow();

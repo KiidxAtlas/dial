@@ -1622,7 +1622,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 "path": {"type": "string", "description": "File, directory or `;`-separated scopes, `artifact://<hash>`, or `ssh://host/path`."},
                 "glob": {"type": "string", "description": "Filter by glob; supports `;`-separated patterns and `!pattern` exclusions (e.g. `*.rs;!**/tests/**`)."},
                 "ignore_case": {"type": "boolean", "description": "Case-insensitive (default false)."},
-                "context": {"type": "integer", "minimum": 0, "description": "Lines before and after each match (default 0, max 10)."},
+                "context": {"type": "integer", "minimum": 0, "description": "Lines before and after each match (default: 2 when at most 8 lines match, otherwise 0; max 10)."},
                 "preview": {"type": "boolean", "description": "Bounded enclosing-source previews for first matching code files (default false)."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Most matching lines (default 400; otherwise at most 20 per file)."},
                 "output": {"type": "string", "enum": ["lines", "files", "count"], "description": "lines (default); files lists matching files with counts; count gives totals."},

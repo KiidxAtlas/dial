@@ -92,11 +92,11 @@ impl Agent<'_> {
             return Ok(crate::agent::run::engine::Tick::Finished(report));
         }
         if let Some(check) = self.auto_registered_checks(ui) {
-            if let Some(results) = check
+            let results = check
                 .data
                 .as_ref()
-                .and_then(|data| data["results"].as_array())
-            {
+                .and_then(|data| data["results"].as_array());
+            if let Some(results) = results {
                 let verdict = results
                     .iter()
                     .map(|result| result["status"].as_str().unwrap_or("unverified"))
@@ -104,12 +104,28 @@ impl Agent<'_> {
                     .join(",");
                 engine.note_check_verdict(&verdict);
             }
+            let receipts: Vec<_> = results
+                .into_iter()
+                .flatten()
+                .map(|result| {
+                    let mut receipt = json!({
+                        "name": result["name"],
+                        "status": result["status"],
+                        "evidence_ref": result["evidence_ref"],
+                    });
+                    if result["status"] != "passed" {
+                        receipt["command"] = result["command"].clone();
+                        receipt["process"] = result["process"].clone();
+                    }
+                    receipt
+                })
+                .collect();
             self.push(crate::agent::run::guidance::note(
                 crate::agent::run::guidance::Priority::Review,
                 format!(
                     "<dial-notice kind=\"registered_acceptance\">{}\n{}</dial-notice>",
                     check.text,
-                    check.data.unwrap_or(Value::Null)
+                    serde_json::to_string(&receipts)?,
                 ),
             ))?;
         }
@@ -405,7 +421,7 @@ impl Agent<'_> {
                 // Durable: the next reply follows this message in history, so it keeps the
                 // user/assistant alternation that providers require.
                 self.push(json!({"role":"user","content":format!(
-                        "<dial-notice kind=\"auto_continue\">\n{}\n\nDial is continuing the turn because the last round stopped short. Take a different concrete step toward the most recent request rather than repeating the unchanged call. If a decision or permission that only the user can give is genuinely needed, ask for it.\n</dial-notice>",
+                        "<dial-notice kind=\"auto_continue\">\n{}\nTake a different concrete step toward the latest request; ask only for needed user input or permission.\n</dial-notice>",
                         message.replace("</dial-notice", "<\\/dial-notice")
                     )}))?;
 

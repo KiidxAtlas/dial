@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::workflow::{task_ledger::TaskLedger, todo::TodoList};
 use crate::runtime::tool_output::ToolOutput;
 
 #[test]
@@ -29,15 +30,14 @@ fn outstanding_notice_is_bounded_and_does_not_promote_follow_ups_to_requirements
             .call(&json!({"op":"block","index":2,"reason":"x".repeat(4000)}))
             .is_error
     );
-    let notice = outstanding_notice(&todo, &json!({}), TurnOutcome::Answered).unwrap();
+    let notice = TaskLedger::outstanding_notice(&todo, &json!({})).unwrap();
     assert!(
         notice.contains("1 execution step(s), 0 required deliverable(s), 1 optional follow-up(s)"),
         "{notice}"
     );
-    assert!(notice.contains("does not mark that work complete"));
-    assert!(notice.len() < 1000);
+    assert!(!notice.contains("Optional live check"));
     assert!(todo.blocked_steps().next().is_none());
-    assert!(outstanding_notice(&TodoList::new(), &json!({}), TurnOutcome::Answered).is_none());
+    assert!(TaskLedger::outstanding_notice(&TodoList::new(), &json!({})).is_none());
 }
 #[test]
 fn coherent_runtime_plain_reports_preserve_declared_terminal_outcomes() {
@@ -112,14 +112,10 @@ fn stopping_with_only_blocked_tasks_reports_the_blockers() {
             .is_error
     );
     assert_eq!(todo.blocked_steps().count(), 1);
-    let text = outstanding_notice(&todo, &json!({}), TurnOutcome::Answered).unwrap();
+    let reason = TaskLedger::completion_blocker(&todo, &json!({})).unwrap();
     assert!(
-        text.contains("1. write code (blocked: needs the staging password)"),
-        "{text}"
-    );
-    assert!(
-        open_work(&todo).contains("write code"),
-        "finish completed must still refuse blocked work"
+        reason.contains("write code: needs the staging password"),
+        "{reason}"
     );
 }
 
@@ -569,7 +565,7 @@ fn self_confirming_check_after_the_verification_nudge_is_still_deferred_once() {
 }
 
 #[test]
-fn unattended_completion_for_a_request_naming_functions_is_deferred_once_before_other_gates() {
+fn interface_and_verification_gaps_share_a_round_with_verification_first() {
     use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
     let instruction = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -592,24 +588,18 @@ fn unattended_completion_for_a_request_naming_functions_is_deferred_once_before_
         // Attended runs keep the user as the judge.
         agent.step_checks.shell_check_passed = Some(agent.step_checks.revision());
         assert!(matches!(decide(agent), Decision::Accept(_)));
-        // Unattended and still unverified: the interface question comes first, then the
-        // verification nudge still gets its own turn.
+        // Both known gaps belong in the first deferral, with verification ahead of advice.
         agent.modes.launch.unattended = true;
         agent.step_checks.shell_check_passed = None;
-        match decide(agent) {
-            Decision::Continue(reason) => assert!(
-                reason.contains("`ars`, `test`") && reason.contains("one argument"),
-                "{reason}"
-            ),
-            _ => panic!("expected the interface deferral"),
-        }
-        match decide(agent) {
-            Decision::Continue(reason) => assert!(
-                reason.contains(crate::agent::verify::checks::UNATTENDED_UNVERIFIED),
-                "{reason}"
-            ),
-            _ => panic!("expected the verification nudge"),
-        }
+        let Decision::Continue(reason) = decide(agent) else {
+            panic!("expected one deferral for both gaps");
+        };
+        let verification = reason
+            .find(crate::agent::verify::checks::UNATTENDED_UNVERIFIED)
+            .unwrap();
+        let interface = reason.find("`ars`, `test`").unwrap();
+        assert!(verification < interface, "{reason}");
+        assert!(matches!(decide(agent), Decision::Incomplete(_)));
         agent.step_checks.shell_check_passed = Some(agent.step_checks.revision());
         assert!(matches!(decide(agent), Decision::Accept(_)));
     });

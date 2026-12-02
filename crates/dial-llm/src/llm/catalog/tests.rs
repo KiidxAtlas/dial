@@ -1,9 +1,9 @@
 use super::cache::selection_cache_key;
 use super::credentials::env_token;
 use super::local_models::{
-    annotate_image_checkpoints, lmstudio_gguf_models, lmstudio_gguf_models_where,
-    lmstudio_mlx_models, lmstudio_mlx_models_where, local_models, local_models_where,
-    model_card_kind_in, resolve_local_model_in,
+    annotate_embedding_checkpoints, annotate_image_checkpoints, lmstudio_gguf_models,
+    lmstudio_gguf_models_where, lmstudio_mlx_models, lmstudio_mlx_models_where, local_models,
+    local_models_where, model_card_kind_in, resolve_local_model_in,
 };
 use super::local_servers::{
     annotate_lmstudio, declared_kind, kind_from_declared, ollama_show, parse_lmstudio,
@@ -27,6 +27,16 @@ fn catalog_resolves_an_enabled_ollama_without_a_url_like_model_setup() {
     assert_eq!(
         Some(endpoints[0].1.base_url.clone()),
         local_server_endpoint("ollama")
+    );
+}
+
+#[test]
+fn ollama_endpoint_accepts_bare_environment_host_and_preserves_explicit_scheme() {
+    assert_eq!(ollama_host_url("localhost:11434"), "http://localhost:11434");
+    assert_eq!(ollama_host_url("[::1]:11434"), "http://[::1]:11434");
+    assert_eq!(
+        ollama_host_url("https://models.example/v1"),
+        "https://models.example/v1"
     );
 }
 
@@ -378,6 +388,14 @@ fn embedding_checkpoints_are_detected_from_metadata_not_names() {
     fs::create_dir_all(sentence.join("1_Pooling")).unwrap();
     fs::write(sentence.join("config.json"), r#"{"model_type":"qwen3"}"#).unwrap();
     assert!(is_embedding_checkpoint(&sentence));
+    let gemma = root.path().join("gemma-encoder");
+    fs::create_dir(&gemma).unwrap();
+    fs::write(
+        gemma.join("config.json"),
+        r#"{"architectures":["Gemma3TextModel"],"model_type":"gemma3_text","use_bidirectional_attention":true}"#,
+    )
+    .unwrap();
+    assert!(is_embedding_checkpoint(&gemma));
     let encoder = root.path().join("encoder");
     fs::create_dir_all(&encoder).unwrap();
     fs::write(
@@ -1052,11 +1070,15 @@ fn ollama_models_take_their_purpose_from_api_show_capabilities() {
         ("/api/tags", r#"{"models":[{"name":"qwen3:4b"}]}"#.into()),
         (
             "/api/show",
-            r#"{"capabilities":["completion","tools"]}"#.into(),
+            r#"{"capabilities":["completion","embedding","tools","insert"],"model_info":{"qwen3.context_length":32768}}"#.into(),
         ),
     ]);
     let (_, models) = probe_models(&test_probe(url, "ollama"));
     assert_eq!(models[0].metadata.kind, ModelKind::Chat);
+    assert!(models[0].metadata.declared_operations.chat);
+    assert!(models[0].metadata.declared_operations.embedding);
+    assert_eq!(models[0].metadata.insert, Some(true));
+    assert_eq!(models[0].metadata.declared_context_window, Some(32768));
     // The `/api/show` list is Ollama's own declaration: listed is supported, absent is not.
     assert_eq!(
         (
@@ -2812,6 +2834,56 @@ fn image_annotation_ignores_custom_endpoints_disabled_rows_and_vision() {
     );
     assert_eq!(entries[1].metadata.image_generation, None);
     assert_eq!(entries[1].metadata.vision, Some(true));
+}
+
+#[test]
+fn served_operation_declarations_are_per_role_and_never_inferred_from_input_or_names() {
+    let models = serde_json::json!({"data":[
+        {"id":"multimodal","architecture":{"output_modalities":["text","embedding","image"],"input_modalities":["image"]}},
+        {"id":"looks-like-an-embedding-model","architecture":{"input_modalities":["image"]}},
+        {"id":"router","architecture":{"tokenizer":"Router","output_modalities":["text","image"]}},
+    ]});
+    let rows = parse_models(
+        &models,
+        &test_probe("https://example.invalid/v1".into(), "custom"),
+    )
+    .unwrap();
+    assert!(
+        rows[0].metadata.declared_operations.chat
+            && rows[0].metadata.declared_operations.embedding
+            && rows[0].metadata.declared_operations.image
+    );
+    assert_eq!(rows[0].metadata.vision, Some(true));
+    assert_eq!(rows[1].metadata.declared_operations, Default::default());
+    assert_eq!(rows[2].metadata.declared_operations, Default::default());
+
+    let info = parse_lmstudio(&serde_json::json!({"data":[
+        {"id":"visual","type":"vlm","capabilities":["tool_use"]},
+        {"id":"vectors","type":"embeddings"},
+        {"id":"choice","type":"decision"},
+        {"id":"opaque"},
+    ]}));
+    let listing = serde_json::json!({"data":[{"id":"visual"},{"id":"vectors"},{"id":"choice"},{"id":"opaque"}]});
+    let mut rows = parse_models(
+        &listing,
+        &test_probe("https://example.invalid/v1".into(), "lm-studio"),
+    )
+    .unwrap();
+    annotate_lmstudio(&mut rows, &info);
+    assert!(rows[0].metadata.declared_operations.chat);
+    assert_eq!(
+        (rows[0].metadata.vision, rows[0].metadata.tools),
+        (Some(true), Some(true))
+    );
+    assert!(
+        rows[1].metadata.declared_operations.embedding
+            && rows[1].metadata.declared_operations.excludes_chat()
+    );
+    assert!(
+        rows[2].metadata.declared_operations.decision
+            && rows[2].metadata.declared_operations.excludes_chat()
+    );
+    assert_eq!(rows[3].metadata.declared_operations, Default::default());
 }
 
 /// MLX-Serve rows keep their native declaration; the documented-id fallback never touches them.

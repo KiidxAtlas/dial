@@ -40,7 +40,7 @@ impl Agent<'_> {
         }
         use sha2::Digest as _;
         let authority = json!({"name":name,"session":self.session.id(),"step":self.cur_step,"root":self.workspace.root(),
-            "approval":self.approval,"plan":self.plan_mode,"rules":self.always,
+            "approval":self.approval(),"plan":self.plan_mode,"rules":self.always,
             "sandbox":format!("{:?}",self.workspace.sandbox_policy()),"revision":tool.map(|tool| tool.contract_revision()),"schema":tool.map(|tool| tool.schema()),"builtin_schema":crate::tools::schemas(&[name], self.workspace.edit_mode()).ok()});
         Some(format!(
             "{:x}",
@@ -778,13 +778,18 @@ impl Agent<'_> {
                                         root: self.workspace.root(),
                                         extra_roots: self.workspace.additional_roots(),
                                         read_only: self.plan_mode
-                                            || self.approval
+                                            || self.approval()
                                                 == crate::config::types::Approval::Readonly,
                                     },
                                     original,
                                     &tool,
                                     &paths,
                                     unbounded,
+                                )?;
+                                crate::agent::safety::approval::authorize_contract_mutation_paths(
+                                    &self.config.contract,
+                                    &paths,
+                                    self.workspace.root(),
                                 )?;
                                 let observed = crate::agent::safety::rules::mutation_call(
                                     self.workspace.root(),
@@ -801,7 +806,7 @@ impl Agent<'_> {
                             let allowed = match original_call.as_ref() {
                                 Some(original) => {
                                     crate::agent::safety::approval::authorize_with_cancel(
-                                        self.approval,
+                                        self.approval(),
                                         &mut self.always,
                                         self.workspace.root(),
                                         original,

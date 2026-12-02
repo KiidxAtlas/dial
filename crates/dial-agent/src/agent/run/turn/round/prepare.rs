@@ -51,7 +51,7 @@ impl Agent<'_> {
             && !single_call
             && duplicates.is_none()
             && engine.pending_refusal().is_none()
-            && self.approval == crate::config::types::Approval::Ask
+            && self.approval() == crate::config::types::Approval::Ask
         {
             let prepared: Vec<_> = reply
                 .tool_calls

@@ -16,6 +16,52 @@ fn code(error: anyhow::Error) -> ErrorCode {
 }
 
 #[test]
+fn exact_move_requires_consent_and_an_idle_writer_and_preserves_history() {
+    let (_project, _home, source) = layout();
+    let destination = tempfile::tempdir().unwrap();
+    let target = Layout::with_user_dir(destination.path(), source.user_dir.clone()).unwrap();
+    let mut session = Session::create(
+        &source,
+        SessionMeta {
+            model: "test".into(),
+        },
+    )
+    .unwrap();
+    session
+        .append(json!({"role":"user","content":"Keep this transcript"}))
+        .unwrap();
+    session.rename("Move me").unwrap();
+    let id = session.id().to_owned();
+    let path = session.path().unwrap().to_owned();
+    let mut params = json!({"session_id": id, "path": destination.path()});
+    assert_eq!(
+        code(move_saved_session(&source, &params).unwrap_err()),
+        ErrorCode::InvalidParams
+    );
+    params["confirm"] = json!(true);
+    assert!(move_saved_session(&source, &params).is_err());
+    assert!(path.exists());
+    assert!(Session::find_exact(&target, &id).unwrap().is_none());
+    drop(session);
+    let result = move_saved_session(&source, &params).unwrap();
+    assert_eq!(
+        result,
+        json!({"moved": true, "path": target.project_root, "session_id": id})
+    );
+    assert!(!path.exists());
+    let moved = Session::find_exact(&target, &id).unwrap().unwrap();
+    assert_eq!(moved.title, "Move me");
+    assert_eq!(
+        Session::read(&moved.path).unwrap().messages()[0]["content"],
+        "Keep this transcript"
+    );
+    assert_eq!(
+        code(move_saved_session(&source, &params).unwrap_err()),
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
 fn schedules_require_consent_and_preserve_explicit_tool_access() {
     let (_project, _home, layout) = layout();
     for params in [

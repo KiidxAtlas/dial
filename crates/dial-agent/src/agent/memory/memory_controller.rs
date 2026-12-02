@@ -119,7 +119,7 @@ impl Runner<'_, '_> {
         if writes {
             ensure!(
                 !self.agent.plan_mode
-                    && self.agent.approval != crate::config::types::Approval::Readonly,
+                    && self.agent.approval() != crate::config::types::Approval::Readonly,
                 "memory mutation denied by read-only execution policy"
             );
         }
@@ -649,7 +649,7 @@ impl Agent<'_> {
         if busy
             || self.hermetic
             || self.plan_mode
-            || self.approval == crate::config::types::Approval::Readonly
+            || self.approval() == crate::config::types::Approval::Readonly
             || self.interrupt.load(std::sync::atomic::Ordering::SeqCst)
         {
             return Ok(false);
@@ -740,14 +740,14 @@ impl Agent<'_> {
                     json!({"scope":if scope == Scope::Global {"global"}else{"project"}}),
                 );
                 ensure!(
-                    !self.plan_mode && self.approval != crate::config::types::Approval::Readonly,
+                    !self.plan_mode && self.approval() != crate::config::types::Approval::Readonly,
                     "memory clear denied by read-only policy"
                 );
                 ensure!(
                     !approval::denied_by_rule(&self.always, &call, self.workspace.root()),
                     "memory clear denied by forget policy"
                 );
-                if !self.approval.is_automatic() {
+                if !self.approval().is_automatic() {
                     ensure!(
                         matches!(
                             ui.approve_with_cancel("memory", input, self.interrupt.as_ref()),
@@ -821,10 +821,10 @@ impl Agent<'_> {
         ensure!(
             !mutating
                 || (!runner.agent.plan_mode
-                    && runner.agent.approval != crate::config::types::Approval::Readonly),
+                    && runner.agent.approval() != crate::config::types::Approval::Readonly),
             "memory command denied by read-only execution policy"
         );
-        if mutating && !runner.agent.approval.is_automatic() {
+        if mutating && !runner.agent.approval().is_automatic() {
             ensure!(
                 matches!(
                     runner
@@ -850,7 +850,7 @@ impl Agent<'_> {
         ensure!(
             memory_backend::call_action(&call.name, &call.arguments)
                 .is_some_and(memory_backend::reads)
-                || (!self.plan_mode && self.approval != crate::config::types::Approval::Readonly),
+                || (!self.plan_mode && self.approval() != crate::config::types::Approval::Readonly),
             "memory mutation denied by read-only execution policy"
         );
         let memory = self
@@ -1079,7 +1079,7 @@ impl Agent<'_> {
             && !busy
             && !self.plan_mode
             && !self.interrupt.load(std::sync::atomic::Ordering::SeqCst)
-            && self.approval != crate::config::types::Approval::Readonly
+            && self.approval() != crate::config::types::Approval::Readonly
             && ui.maintenance_ready()
             && !self.maintenance_has_live_work()
             && controller.pass_due()

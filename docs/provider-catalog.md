@@ -411,6 +411,8 @@ across its efforts. If Google does not report one, Neon uses Dial's catalog valu
 tokens**. An explicit smaller cap still applies.
 The refreshed listing is tied to the active sign-in and Google project, even if the token has no
 account ID. After changing accounts or signing in again, refresh the picker before switching models.
+For Gemini variants with thinking enabled, Dial requests a thought summary without changing the
+selected effort. A summary appears only if Google returns one.
 
 If listing fails, Dial reports the provider as unavailable instead of offering bundled models as
 account models. Highlight **Google Antigravity** in `/providers` for the request error.
@@ -423,6 +425,13 @@ The **Google Gemini** API-key route does not use Antigravity subscription quota.
 If the project lists only the plain `gemini-3.1-pro` ID, its low and high levels still use Gemini's
 `thinkingLevel` instead of changing the ID. A successful `/usage` quota lookup does not confirm
 access to a particular model.
+
+**Antigravity CLI (`agy`).** This separate provider runs `agy` locally over ACP. In **Full auto**
+or **YOLO**, Dial selects `agy`'s native **Auto** mode if the CLI advertises it and the chat is
+not in Plan mode, sandboxed, or subject to Dial deny rules or tool hooks. Auto approves routine
+edits and safe commands; `agy` can still ask before irreversible actions. Dial does not use
+`agy`'s permission-skip flag. Other approval modes keep the CLI's starting mode, and permission
+requests that `agy` emits still come to Dial for a decision.
 
 **Use your ChatGPT/Codex subscription.** Restart Dial, open `/providers`, select **ChatGPT
 subscription**, and choose **Continue with ChatGPT (add account)**. In the browser, authorize Dial

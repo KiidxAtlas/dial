@@ -1,5 +1,4 @@
 //! Shared candidate reconciliation against observed work, with one durable recovery allowance.
-use crate::agent::workflow::todo::{Status, TodoList};
 use serde_json::{Value, json};
 
 pub use crate::runtime::Phase as TurnOutcome;
@@ -99,7 +98,7 @@ impl Finish {
 pub fn schema() -> Value {
     json!({"type":"function","function":{
         "name":"finish",
-        "description":"End the request; call last. Give the answer or result in summary. A plain final reply works the same. completed: requested work and steps done, jobs finished, checks passing. answered: information only. blocked: name the missing prerequisite in reason. needs_input: ask the unresolved question in reason; optionally give 1–8 options.",
+        "description":"End the request; call last. Give the answer or result in summary. A plain final reply works the same. completed: current work done, jobs finished, checks passing. answered: information only. blocked: name the missing prerequisite in reason. needs_input: ask the unresolved question in reason; optionally give 1–8 options.",
         "parameters":{"type":"object","properties":{
             "outcome":{"type":"string","enum":["completed","answered","blocked","needs_input"]},
             "summary":{"type":"string","minLength":1,"maxLength":8192,"description":"The user-facing reply itself: give the answer, or the result and how it was checked. Keep routine reports to a sentence or two, not a step recap."},
@@ -109,29 +108,6 @@ pub fn schema() -> Value {
     }})
 }
 
-/// Every task still owed, blocked ones with their reason: what `finish completed` refuses to leave behind.
-pub fn open_work(todo: &TodoList) -> String {
-    lines(todo, Status::is_open)
-}
-
-fn lines(todo: &TodoList, keep: impl Fn(Status) -> bool) -> String {
-    todo.tasks()
-        .iter()
-        .enumerate()
-        .filter(|(_, task)| keep(task.status))
-        .map(|(index, task)| format!("- {}", task.label(index + 1)))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// A bounded, separate notice, never a rewrite of the answer or a declaration of success.
-pub(in crate::agent) fn outstanding_notice(
-    todo: &TodoList,
-    working: &Value,
-    outcome: TurnOutcome,
-) -> Option<String> {
-    crate::agent::workflow::task_ledger::TaskLedger::outstanding_notice(todo, working, outcome)
-}
 /// A candidate is reconciled with controller observations before either delivery surface ends.
 pub(in crate::agent) enum Decision {
     Accept(TurnOutcome),
@@ -157,20 +133,14 @@ impl ValidationBlocker {
 
 pub(in crate::agent) const UNCHECKED_AFTER_LAUNCH_GAP: &str = "A validation command exited 127, and the current edits have no passing check. Test the saved artifact through its intended consumer with positive and negative cases (bash check:true or verify acceptance). For Python Eval, read the edited file with src = dial.read('path/to/file.py'), test that saved code, then use dial.check('behavior', actual == expected, src) in the same cell. The two-argument form is a local assertion; it does not verify an edited file. A different engine gives only partial coverage; disclose an unavailable consumer.";
 
-/// Nudge for a plain reply that asks the user a question while `finish` is offered: the typed pause is
-/// the supported protocol, so the model is asked to use it once before the question is accepted.
-pub(in crate::agent) const TYPED_PAUSE_NUDGE: &str = "This reply asks the user a question. Pause through the typed protocol instead: call finish with outcome=needs_input, put the question in reason, and offer up to 8 options when the choices are known. Do not end the reply with a plain question.";
-
 /// How a completion candidate reached the controller. Only plain replies may pause through the
 /// clarification path; explicit calls carry their own outcome.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::agent) enum ReplyChannel {
     /// A `finish` call, a goal completion or a side-question check: the outcome is explicit.
     Explicit,
-    /// A plain final reply. `signals` is classified once before any background wait; `typed_pause`
-    /// says whether `finish` is offered on this turn.
+    /// A plain final reply. `signals` is classified once before any background wait.
     Plain {
-        typed_pause: bool,
         asks_user: bool,
         signals: Option<crate::agent::verify::reply_signals::ReplySignals>,
     },
@@ -233,110 +203,17 @@ impl crate::agent::Agent<'_> {
             };
         }
         let lean = self.lean_completion_route();
-        let mut control = self.session.control_state();
+        let control = self.session.control_state();
         let instruction = control["current_instruction_entry_id"].clone();
         let nudged = control["completion_gate"]["instruction"] == instruction
             && control["completion_gate"]["nudged"] == true;
-        // A plain question for the user is a clarification. Where `finish` is offered, one nudge asks
-        // for the typed pause; otherwise, or after that nudge, the question stands as needs_input. The
-        // lean investigation nudge still runs first when no observation has been made.
-        if let ReplyChannel::Plain {
-            typed_pause,
-            asks_user: true,
-            ..
-        } = channel
-            && requested == TurnOutcome::NeedsInput
-            && typed_pause
-            && !nudged
-            && !(lean && self.step_checks.observations == 0)
-        {
-            control["completion_gate"] =
-                json!({"instruction":instruction,"nudged":true,"reason":TYPED_PAUSE_NUDGE});
-            if let Err(error) = self.session.set_control_state(control) {
-                return Decision::Incomplete(format!(
-                    "Completion recovery could not be recorded: {error:#}"
-                ));
-            }
-            self.efficiency_metrics.completion_nudges += 1;
-            ui.notice(&format!(
-                "Completion deferred for a plain question instead of finish(needs_input): {TYPED_PAUSE_NUDGE}"
-            ));
-            return Decision::Continue(format!("\n[Dial completion] {TYPED_PAUSE_NUDGE}"));
-        }
         let delivery = matches!(requested, TurnOutcome::Completed | TurnOutcome::Answered);
-        // A `bash &` process was stopped when its call returned. In an unattended run nobody can
-        // restart it afterwards, so ask once whether the task needed it before accepting.
-        if delivery
-            && self.modes.launch.unattended
-            && let Some(command) = self.step_checks.stopped_shell_job.take()
-        {
-            let reason = format!(
-                "This run started a background process with `&` in `bash` (`{command}`). Dial stopped it when that call returned, so it is not running now. If the task needs it running after you finish (a server or service), start it with `bg` action=start persist=true name=<name> (without `ready`) and confirm it serves; otherwise finish again."
-            );
-            ui.notice(&format!("Completion deferred: {reason}"));
-            return Decision::Continue(format!("\n[Dial completion] {reason}"));
-        }
-        // A check that pushed or posted to a service leaves its test data in the state the
-        // request's caller starts from; nobody can clean it up after an unattended run.
-        if delivery
-            && self.modes.launch.unattended
-            && !self.step_checks.service_write_noted
-            && let Some(command) = self.step_checks.service_write.take()
-        {
-            self.step_checks.service_write_noted = true;
-            let reason = format!(
-                "This run wrote to a service or repository through its client (`{command}`). A caller starts from the state you leave, so data your own checks added (test commits or branches, posted records, inserted rows) can conflict with theirs. Unless the request asks for that data, remove it and restore the state the request describes (for example re-create an empty repository and its hooks). Then rerun a check with check:true that confirms the setup still works without adding new test data (commands after a check make it stale), and finish again."
-            );
-            ui.notice(&format!("Completion deferred: {reason}"));
-            return Decision::Continue(format!("\n[Dial completion] {reason}"));
-        }
-        // A function the request names that only the model's own harness exercised: ask once,
-        // separately from the single verification nudge, for one call the way its caller would.
-        if delivery
-            && !self.step_checks.caller_interface_noted
-            && let Some(reason) = self.caller_interface_gap()
-        {
-            self.step_checks.caller_interface_noted = true;
-            ui.notice(&format!("Completion deferred: {reason}"));
-            return Decision::Continue(format!("\n[Dial completion] {reason}"));
-        }
-        // A request for speed: the model's usual self-check compares output, not time.
-        if delivery
-            && !self.step_checks.performance_noted
-            && let Some(reason) = self.performance_gap()
-        {
-            self.step_checks.performance_noted = true;
-            ui.notice(&format!("Completion deferred: {reason}"));
-            return Decision::Continue(format!("\n[Dial completion] {reason}"));
-        }
-        // A ground-truth tool the request names but no passing check ran.
-        if delivery
-            && !self.step_checks.reference_tool_noted
-            && let Some(reason) = self.reference_tool_gap()
-        {
-            self.step_checks.reference_tool_noted = true;
-            ui.notice(&format!("Completion deferred: {reason}"));
-            return Decision::Continue(format!("\n[Dial completion] {reason}"));
-        }
-        // A passing check that only restates values this run printed: asked once, independent of
-        // the single verification nudge, which often fires first and asks for exactly such a check.
-        let current_revision = self.step_checks.revision();
-        if delivery
-            && self.step_checks.self_confirming_noted_at != Some(current_revision)
-            && self.step_checks.self_confirming_nudges < 2
-            && let Some(reason) = self.self_confirming_gap()
-        {
-            self.step_checks.self_confirming_noted_at = Some(current_revision);
-            self.step_checks.self_confirming_nudges += 1;
-            ui.notice(&format!("Completion deferred: {reason}"));
-            return Decision::Continue(format!("\n[Dial completion] {reason}"));
-        }
         let obligations =
             crate::agent::workflow::task_ledger::TaskLedger::obligations(&self.todo, &control);
         let has_open_steps = obligations.has_open_steps();
         let has_open_deliverables = obligations.has_open_deliverables();
         let externally_blocked = obligations.has_external_blocker();
-        // shared boundary reports them (keeping each blocked step's recorded reason).
+        // Reconcile binding acceptance before softer advice and before consuming any reminders.
         let validation = if delivery {
             self.validate_completion(ui).err()
         } else {
@@ -407,14 +284,14 @@ impl crate::agent::Agent<'_> {
         }
         let investigation_only = blocker.is_none() && missing_observation;
         let missing = blocker.or_else(|| missing_observation.then(||
-            "No investigation has been observed for this request. Inspect available workspace evidence before asking the user or claiming completion; if it cannot answer the question, state the concrete missing information.".to_owned()));
-        let Some(reason) = missing else {
-            return self.accept_completion(requested, ui);
-        };
+            "No investigation observed. Inspect available workspace evidence; if it cannot answer the question, name what is missing.".to_owned()));
         // Closing-line hints only guide recovery once an independent gap exists. In particular,
         // an explicit finish decision never inspects the summary to invent or clear a blocker.
         let unfinished = matches!(channel, ReplyChannel::Plain { signals: Some(s), .. } if s.unfinished_closing());
-        if nudged || hard_blocker || externally_blocked || self.stop_boundary().is_some() {
+        let stopped = self.stop_boundary().is_some();
+        if let Some(reason) = &missing
+            && (nudged || hard_blocker || externally_blocked || stopped)
+        {
             // Ambiguous work gets advice, not a hard tool requirement. For a direct workspace
             // investigation, neither prose nor a typed finish replaces the missing observation.
             if investigation_only
@@ -433,37 +310,101 @@ impl crate::agent::Agent<'_> {
                 });
             return Decision::Incomplete(match reminded {
                 Some(earlier) => format!("{reason}\nEarlier completion reminder: {earlier}"),
-                None => reason,
+                None => reason.clone(),
             });
         }
-        control = self.session.control_state();
-        control["completion_gate"] =
-            json!({"instruction":instruction,"nudged":true,"reason":reason});
-        if let Err(error) = self.session.set_control_state(control) {
-            return Decision::Incomplete(format!(
-                "Completion recovery could not be recorded: {error:#}"
-            ));
-        }
-        self.efficiency_metrics.completion_nudges += 1;
-        if unstarted_run {
-            ui.notice("The requested run hasn't started yet.");
-            return Decision::Continue(format!("\n[Dial completion] {reason}"));
-        }
-        ui.notice(&format!(
-            "Completion deferred for unfinished work or investigation: {reason}"
-        ));
-        let wording = if unfinished {
-            crate::agent::safety::stream_guards::UNEXPECTED_STOP_RETRY.to_owned()
+        // Spend each heuristic only if we can include it in this round. New evidence (for
+        // example a self-confirming check after the first nudge) can expose a different gap.
+        let advice = if delivery && !stopped {
+            self.completion_advice()
         } else {
-            String::new()
+            Vec::new()
         };
-        Decision::Continue(format!(
-            "{wording}\n[Dial completion] {reason}\nContinue the permitted work or report a concrete blocker. This is the single completion nudge for this request."
-        ))
+        if missing.is_none() && advice.is_empty() {
+            return self.accept_completion(requested, ui);
+        }
+        let shared_gap = missing.is_some();
+        if let Some(reason) = &missing {
+            let mut control = self.session.control_state();
+            control["completion_gate"] =
+                json!({"instruction":instruction,"nudged":true,"reason":reason});
+            if let Err(error) = self.session.set_control_state(control) {
+                return Decision::Incomplete(format!(
+                    "Completion recovery could not be recorded: {error:#}"
+                ));
+            }
+        }
+        let reason = missing
+            .into_iter()
+            .chain(advice)
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.efficiency_metrics.completion_nudges += 1;
+        ui.notice(&format!("Completion deferred: {reason}"));
+        let wording = if shared_gap && unfinished && !unstarted_run {
+            crate::agent::safety::stream_guards::UNEXPECTED_STOP_RETRY
+        } else {
+            ""
+        };
+        let next = if shared_gap && !unstarted_run {
+            "\nContinue permitted work or report a concrete blocker."
+        } else {
+            ""
+        };
+        Decision::Continue(format!("{wording}\n[Dial completion] {reason}{next}"))
     }
 
-    /// Accept `requested`, disclosing what the answer leaves unverified. Accepted steps are never
-    /// closed implicitly: open execution steps refused the delivery before this point.
+    /// Optional quality/effect checks that already warranted a retry. Collect them together;
+    /// keep their existing per-turn / per-revision caps when a later check exposes new evidence.
+    fn completion_advice(&mut self) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if self.modes.launch.unattended
+            && let Some(command) = self.step_checks.stopped_shell_job.take()
+        {
+            reasons.push(format!(
+                "Dial stopped the background process (`{command}`) when `bash` returned. If it must outlive this run, start it with `bg` action=start persist=true name=<name> (without `ready`) and confirm it serves."
+            ));
+        }
+        if self.modes.launch.unattended
+            && !self.step_checks.service_write_noted
+            && let Some(command) = self.step_checks.service_write.take()
+        {
+            self.step_checks.service_write_noted = true;
+            reasons.push(format!(
+                "This run wrote to a service or repository (`{command}`). Unless the request asks for the test data, remove it and restore the requested state. Then rerun a check with check:true without adding test data; cleanup makes earlier checks stale."
+            ));
+        }
+        if !self.step_checks.caller_interface_noted
+            && let Some(reason) = self.caller_interface_gap()
+        {
+            self.step_checks.caller_interface_noted = true;
+            reasons.push(reason);
+        }
+        if !self.step_checks.performance_noted
+            && let Some(reason) = self.performance_gap()
+        {
+            self.step_checks.performance_noted = true;
+            reasons.push(reason);
+        }
+        if !self.step_checks.reference_tool_noted
+            && let Some(reason) = self.reference_tool_gap()
+        {
+            self.step_checks.reference_tool_noted = true;
+            reasons.push(reason);
+        }
+        let revision = self.step_checks.revision();
+        if self.step_checks.self_confirming_noted_at != Some(revision)
+            && self.step_checks.self_confirming_nudges < 2
+            && let Some(reason) = self.self_confirming_gap()
+        {
+            self.step_checks.self_confirming_noted_at = Some(revision);
+            self.step_checks.self_confirming_nudges += 1;
+            reasons.push(reason);
+        }
+        reasons
+    }
+
+    /// Accept `requested`, disclosing what the answer leaves unverified, without mutating todos.
     fn accept_completion(
         &mut self,
         requested: TurnOutcome,

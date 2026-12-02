@@ -405,9 +405,9 @@ pub struct ApprovalRequest {
 pub enum Decision {
     /// Allow this call.
     Allow,
-    /// Allow this kind of call from now on.
+    /// Allow matching calls for the rest of the current session; not saved.
     Always,
-    /// Allow this kind of call for the project.
+    /// Save permission for matching calls in this project, including future sessions.
     Project,
     /// Refuse this call.
     Deny,

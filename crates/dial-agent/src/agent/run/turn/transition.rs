@@ -73,6 +73,8 @@ impl TurnState<'_> {
             revalidated_paths: _,
             // Nothing from a refused edit landed, whatever the context or instruction now holds.
             last_edit_refused: _,
+            // Per-call bookkeeping for stats; consumed when each result is recorded.
+            repaired_calls: _,
             // Per-reply recovery owned by `reply_received` and the compaction helpers.
             compacted_without_reply: _,
             // Consumed by the step that set it.
@@ -98,7 +100,6 @@ impl TurnState<'_> {
             coach_turn,
             automatic_coach_pending,
             auto_continues,
-            planning_notice,
             plan_after_gate,
             wrap_up_next_step,
             reliability,
@@ -131,7 +132,6 @@ impl TurnState<'_> {
             *stall_continues = 0;
             *overflow_retries = 0;
             *reasoning_budget = None;
-            *planning_notice = false;
             *plan_after_gate = false;
             *wrap_up_next_step = false;
             *compaction_failed = false;

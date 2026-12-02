@@ -4,8 +4,10 @@
 //! (`provider = "laya"`) asks the local Laya service's typed `choice` API instead of a chat model.
 
 pub mod cache;
+mod readiness;
 pub mod resources;
 pub mod typesafe;
+pub use readiness::{decision_role_readiness, verify_decision_role};
 
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -342,6 +344,22 @@ fn with_judge(
         Some(path) => Some(cache::Cache::open(&path, ttl_secs, CACHE_MAX_ROWS)?),
         None => None,
     };
+    with_backend(main, usage, cancel, |backend, model| {
+        ask(cache.as_ref(), backend, model)
+    })
+}
+
+/// Select the same production adapter with or without a persistent judgment cache.
+fn with_backend<T>(
+    main: &Config,
+    usage: Option<&crate::llm::usage::Scope>,
+    cancel: Arc<AtomicBool>,
+    ask: impl FnOnce(&mut dyn Backend, &str) -> Result<T>,
+) -> Result<T> {
+    ensure!(
+        !cancel.load(std::sync::atomic::Ordering::SeqCst),
+        "judgment cancelled"
+    );
     if judge_uses_laya(main) {
         let config = main.laya_service();
         let model = laya_identity(&config).ok_or_else(|| {
@@ -349,7 +367,7 @@ fn with_judge(
                 "the decision role uses Laya, but no Laya checkpoint is configured or installed"
             )
         })?;
-        return ask(cache.as_ref(), &mut LayaBackend { config, cancel }, &model);
+        return ask(&mut LayaBackend { config, cancel }, &model);
     }
     if judge_uses_typesafe(main) {
         let selection = main
@@ -361,12 +379,11 @@ fn with_judge(
             cancel,
         )?;
         let model = format!("{}:{}", typesafe::PROVIDER, backend.model());
-        return ask(cache.as_ref(), &mut backend, &model);
+        return ask(&mut backend, &model);
     }
     let judge = judge_config(main);
     let model = judge.selection().display_name();
     ask(
-        cache.as_ref(),
         &mut ProviderBackend {
             config: &judge,
             usage,

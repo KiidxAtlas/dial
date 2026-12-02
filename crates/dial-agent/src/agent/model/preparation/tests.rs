@@ -22,7 +22,7 @@ fn agent<'a>(config: &'a Config, root: &Path) -> Agent<'a> {
     let mut agent = Agent::hermetic(config, backend, &version, root, None, None).unwrap();
     agent.hermetic = false;
     agent.session_lifecycle = true;
-    agent.approval = config.approval;
+    agent.set_approval(config.approval);
     agent
 }
 

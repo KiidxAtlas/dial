@@ -372,6 +372,81 @@ pub fn fetch(
     result
 }
 
+/// Replace a Dial-owned archive through a unique staging tree. Verify the digest and the expected
+/// executable before taking the old installation out of service; keep it if publishing fails.
+pub(super) fn fetch_update(
+    url: &str,
+    digest: &str,
+    format: Format,
+    dest: &Path,
+    binary: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+    validate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let parent = dest.parent().context("install directory has no parent")?;
+    let staging = tempfile::tempdir_in(parent)?;
+    let archive = staging.path().join("download");
+    progress(&format!("downloading {url}"));
+    download_to(url, &archive, 0, cancel, progress)?;
+    ensure!(
+        sha256_file(&archive)? == digest,
+        "download checksum mismatch"
+    );
+    progress("archive verified (sha256 ok)");
+    stage_update(&archive, format, dest, binary, staging, cancel, validate)
+}
+
+pub(super) fn stage_update(
+    archive: &Path,
+    format: Format,
+    dest: &Path,
+    binary: &Path,
+    staging: tempfile::TempDir,
+    cancel: &AtomicBool,
+    validate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let unpacked = staging.path().join("unpacked");
+    fs::create_dir(&unpacked)?;
+    match format {
+        Format::TarGz => extract_tar_gz(archive, &unpacked)?,
+        Format::Zip => extract_zip(archive, &unpacked, true)?,
+        Format::FlatZip => extract_zip(archive, &unpacked, false)?,
+    }
+    let expected = unpacked.join(binary);
+    ensure!(
+        crate::platform::fs::is_executable(&expected)
+            && expected
+                .canonicalize()?
+                .starts_with(unpacked.canonicalize()?),
+        "verified archive does not contain its expected executable: {}",
+        binary.display()
+    );
+    ensure!(
+        !cancel.load(std::sync::atomic::Ordering::Acquire),
+        "update cancelled"
+    );
+    validate(&expected)?;
+    ensure!(
+        !cancel.load(std::sync::atomic::Ordering::Acquire),
+        "update cancelled"
+    );
+    let old = staging.path().join("previous");
+    fs::rename(dest, &old).context("backing up active installation")?;
+    if let Err(error) = fs::rename(&unpacked, dest) {
+        if let Err(restore) = fs::rename(&old, dest) {
+            let kept = staging.keep();
+            bail!(
+                "could not publish update ({error}) or restore it ({restore}); prior install kept at {}",
+                kept.join("previous").display()
+            );
+        }
+        return Err(error)
+            .context("publishing verified installation (the previous version was restored)");
+    }
+    Ok(())
+}
+
 /// The path inside the archive without its top-level folder. `None` for that folder itself.
 /// Anything that is not a plain name (`..`, absolute paths, prefixes) is an error.
 pub(super) fn inside_top(raw: &Path, top_folder: bool) -> Result<Option<PathBuf>> {

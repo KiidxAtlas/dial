@@ -436,7 +436,7 @@ fn embedding_listing_offers_declared_embedding_models_with_the_id_a_role_saves()
 }
 
 #[test]
-fn role_list_hides_unrunnable_checkpoints_but_keeps_available_image_checkpoints() {
+fn role_list_shows_downloaded_embeddings_without_offering_them_as_runnable() {
     use catalog::ModelKind::{Embedding, Image};
     let home = tempfile::tempdir().unwrap();
     let entries = [
@@ -461,7 +461,7 @@ fn role_list_hides_unrunnable_checkpoints_but_keeps_available_image_checkpoints(
     for discovered in [None, Some(entries.as_slice())] {
         for (purpose, expected) in [
             (Purpose::Image, vec!["rpc-test-runnable-image"]),
-            (Purpose::Embedding, vec![]),
+            (Purpose::Embedding, vec!["rpc-test-downloaded-embedding"]),
         ] {
             let rows = role_list(&cfg, home.path(), Some("mlx"), purpose, discovered);
             let ids: Vec<_> = rows
@@ -478,7 +478,48 @@ fn role_list_hides_unrunnable_checkpoints_but_keeps_available_image_checkpoints(
                 "{purpose:?}; scanned: {}",
                 discovered.is_some()
             );
+            if purpose == Purpose::Embedding {
+                let row = rows
+                    .iter()
+                    .find(|row| row["model_id"] == expected[0])
+                    .unwrap();
+                assert_eq!(row["enabled"], false);
+                assert!(row["setup_hint"].as_str().unwrap().contains("endpoint"));
+            }
         }
+    }
+}
+
+#[test]
+fn assigning_an_embedding_after_a_project_clear_keeps_the_global_role() {
+    use crate::config::{
+        paths::Layout,
+        settings_store::{self, Change, Scope},
+    };
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_path_buf()).unwrap();
+    let change = |provider, model| Change::Set {
+        path: "model_roles.embedding".into(),
+        value: toml::Value::try_from(selection(provider, model)).unwrap(),
+    };
+    settings_store::save_config(&layout, Scope::Global, &[change("ollama", "other")]).unwrap();
+    settings_store::save_config(&layout, Scope::Project, &[change("inherit", "")]).unwrap();
+    save_listing(
+        home.path(),
+        &[("vectors", catalog::ModelKind::Embedding, None)],
+    );
+    let reply = set_role_model(
+        &layout,
+        &config(),
+        &json!({"role":"embedding","provider":"acme","model_id":"vectors"}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(reply["scope"], "project");
+    for (scope, model) in [(Scope::Global, "other"), (Scope::Project, "vectors")] {
+        let layer = settings_store::load_layer(&layout, scope).unwrap();
+        assert_eq!(layer["model_roles"]["embedding"]["model"].as_str(), Some(model));
     }
 }
 
@@ -497,6 +538,10 @@ fn role_list_accepts_embeddings_only_on_supported_resolved_routes() {
         },
     };
     let mut cfg = config();
+    // This test exercises fixture routes, not the host's cache or running Ollama.
+    for provider in ["mlx", "ollama"] {
+        cfg.providers.entry(provider.into()).or_default().enabled = false;
+    }
     cfg.providers.get_mut("acme").unwrap().protocol = Some(ApiProtocol::Anthropic);
     let with_wire = |model, protocol| ModelSelection {
         base_url: Some("https://acme.example/v1".into()),

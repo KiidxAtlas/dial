@@ -95,6 +95,7 @@ fn unsupported_scopes_are_absent_and_cannot_be_saved_by_legacy_choices() {
     let mut calls: Vec<_> = [
         "rm -rf file",
         "git reset --hard",
+        "git push -u origin feature/rate-limit",
         "cargo test && cargo build",
         "cargo test > output",
         "env cargo test",

@@ -20,22 +20,18 @@ outside agent turns and background servers left running after a turn are not cov
 
 ## Latest user request and corrected targets
 
-Non-hermetic parent requests include a request-only reminder of the latest admitted user message,
-including ordinary new-turn corrections as well as live steering. It follows task packets and
-tool results rather than relying on an older plan or a clipped packet excerpt. The reminder uses
-runtime-recorded user provenance, not model-authored working state, an effective turn draft,
-peer messages or monitor output. Long messages retain a bounded UTF-8-safe head and tail with an
-explicit omission marker; the full original remains authoritative in session history. This
-context is not journaled as a new user instruction, and failure advice cannot displace it.
+Non-hermetic parent requests use the latest admitted user turn or steering directly when it is
+visible in projected history. Built-in instructions give it precedence over conflicting older
+plans without adding a reminder after each tool call. When neither that journal entry nor its
+exact compaction carry is visible, Dial adds one request-only fallback based on admitted user
+provenance, not summary prose, model claims or peer messages. Long messages retain a bounded
+UTF-8-safe head and tail with an omission marker; the exact original remains in session history.
+When the turn optimizer is enabled, the reviewed draft remains the model-facing instruction;
+Dial does not reissue the raw original as a tail notice.
 
-The reminder asks the agent to inspect an explicitly named target directly before substituting
-a similarly named example or fixture, and to verify the requested behavior rather than merely
-the files it happened to change. Git-ignored directories can be inspected through an explicit
-`read` or search `path` without changing workspace permissions or expanding a broad search.
-This is request-context guidance, not a semantic path allowlist or proof of task completion.
-Focused projection and discovery regressions do not establish a live-model success improvement;
-the outcome effect is unmeasured. Rebuild/restart Dial to use source changes; an already running
-agent is not patched in place.
+Git-ignored targets can be inspected through an explicit `read` or search `path` without changing
+workspace permissions. Projection regressions verify retention of corrected targets, not whether
+a live model acts on them correctly.
 
 ## Efficient tool use
 
@@ -46,6 +42,11 @@ or works) rests on a lookup made for it, or says in plain words that it is infer
 excerpts; calls that need an earlier result stay sequential. One-call profiles and request-specific
 limits still take precedence. This is prompt guidance, not forced scheduling or a measured
 model-efficiency improvement.
+
+The built-in policy states general batching guidance once; the `bash` and `finish` schemas retain
+their ordering exceptions. Smaller schemas do not expand the automatic stable offer. Delegate
+only clearly independent work. Compact search footers still report counts, incomplete coverage,
+and a continuation cursor when available; they do not prove absence outside the searched scope.
 
 ## Streaming delivery and cancellation
 
@@ -106,6 +107,10 @@ Failure recovery preserves committed paths even when a later recording step fail
 advice must not describe those edits as unapplied. Correct the named cause and continue only the
 failed or unfinished operation, not the whole turn. Unknown effects require inspection, and
 controller-owned permission/interruption boundaries still decide whether continuation is allowed.
+Recovery notices refer to the original result rather than copying its output when a tool-call loop
+repeats. An unexecuted duplicate is not fresh evidence. A filtered command's exit status may hide
+upstream failures; inspect unfiltered output and upstream status before crediting a check.
+Todo-only coaching is omitted if the current offer cannot batch a todo update with real work.
 
 Tool-loading receipts describe effective next-request availability, not just requested pins.
 Loading and unloading the same tool in one request is refused before mutation; removing a pin
@@ -380,21 +385,17 @@ Routine reports normally need just a sentence or two with the result, the decisi
 material gap. This is a default, not a cap on a requested answer.
 If a `blocked` or `needs_input` summary repeats its reason exactly, the reply shows it only once.
 
-A question for the user is a typed pause when `finish` is offered: `finish(outcome=needs_input)` with
-the question in `reason` and up to 8 `options`. One classifier (`awaiting_input`) reads the plain final
-reply once, before any background-job wait: its last paragraph must end with `?` and either start with an
-explicit request ("could you clarify", "can you provide", "which option would you") or open a decision
-question ("should I", "should we", "do you", "would you", "shall I"). Such a question bypasses pending
-background-job waits. Where `finish` is offered it gets one nudge toward the typed pause; if the next
-plain reply still asks, it is accepted as `needs_input`, and on lean routes the investigation nudge
-takes that single allowance first. Where `finish` is unavailable, the plain question is accepted as
-`needs_input` directly. Words such as "which" alone do not make a question, and questions inside code
-are not clarifications.
+A genuine plain clarification is returned as `needs_input` without asking the model to repeat it
+through `finish`. The optional typed form, `finish(outcome=needs_input)`, can supply a question and
+up to eight choices. The plain reply classifier runs before waiting for background jobs; rhetorical
+questions and questions inside code do not request input. The lean-route investigation reminder still
+applies if available workspace evidence could answer the question.
 
-Open execution steps refuse `completed` and `answered` on every route. A final reply never closes
-todos. Use `todo done` for finished work, or record a real blocker with `todo block` and report it
-with `finish(outcome=blocked)`. A blocked step remains outstanding. Optional follow-ups stay open
-without preventing delivery and are listed in the outstanding-work notice.
+Open steps authored or explicitly resumed for the active instruction refuse `completed` and
+`answered`. Earlier or unscoped planning steps stay in the ledger without vetoing a new answer.
+A final reply never closes todos or removes required deliverables. Use `todo done` for finished work,
+or record a real prerequisite with `todo block` and report it with `finish(outcome=blocked)`.
+The separate UI notice counts retained work without adding a disclaimer to an accepted answer.
 
 With verification enabled, an unattended turn that recorded a workspace or environment effect
 needs current evidence before either `completed` or `answered`. Use a configured foreground
@@ -413,12 +414,13 @@ In an unattended run, a passing shell check whose expected values (the numbers a
 which the request states, shows only that the output is reproducible. When it is the only current
 evidence, completion is deferred once and the model is asked to compare those values with
 independent evidence (the input, the task's examples or tests, a worked case or a second method);
-finishing again is accepted. This deferral is its own once-per-turn step, so it still applies
-when the check was written in answer to the generic unverified-completion nudge.
-In an unattended run with effects, when the request names a function (`function named "ars"`, a
-`` `parse()` `` function, a method called `` `run` ``), completion is deferred once, before the
-other completion checks: the model is asked to write down the call a reader of the request would
-most likely make (the primary input as the first positional argument, then each input the request
+the model can finish after addressing that concern. This advice shares the current completion
+round with other known gaps and still applies to a new self-confirming check written after an
+earlier nudge.
+
+In an unattended run with effects, when the request names a function (`function named "ars"`,
+a `` `parse()` `` function, a method called `` `run` ``), Dial asks once for the call a reader of
+the request would make (the primary input as the first positional argument, then each input the request
 names as one argument in the request's terms) and to run exactly that call once in a fresh process,
 outside its own test helpers. A harness the model wrote calls the function its own way, so it
 cannot show the interface a caller reading the request will use.
@@ -488,7 +490,10 @@ not deliver a diagnosis. An explicit blocker can stop immediately. For ambiguous
 reminder stays advisory, so a self-contained explanation need not manufacture a tool call.
 Hosted and full-tier local routes skip this reminder. Peer and monitor callbacks carry an existing
 task rather than creating a new obligation. Investigation, missing work and post-edit evidence share
-one model reminder per instruction. Spending it on unfinished work does not skip the final check:
+one model reminder per instruction. The round reports binding gaps before any applicable advice;
+known advisory gaps share that round rather than taking successive requests. A newly observed
+quality gap can still earn its original bounded reminder. Spending the binding reminder on
+unfinished work does not skip the final check:
 after the task closes, Dial runs applicable checks that have never run and refreshes stale passes.
 Finishing again does not automatically retry a failure or refusal. An observed attempt is not proof
 that the resulting finding is correct.
@@ -497,17 +502,17 @@ that the resulting finding is correct.
 
 | Gate | Trigger | Extra model rounds | Routes |
 |---|---|---|---|
-| Completion nudge | Open deliverables, unverified edits, failed checks or other completion blockers on a `completed` or `answered` candidate | 1 per instruction (shared by every reason below), then `Incomplete` | All |
+| Completion nudge | Open deliverables, unverified edits, failed checks or other binding blockers on a `completed` or `answered` candidate | 1 per instruction; same round includes applicable advice. A binding gap that persists ends `Incomplete` or `Blocked`. | All |
 | Unstarted named run | A success claim before any non-bookkeeping tool attempt, with a launch tool available and no higher-priority blocker | Shares the completion nudge; a second claim without the run ends `Incomplete` | All routes tracking requested targets |
 | Hard completion blocker | A blocker with no open steps or deliverables to work on (for example a failure introduced this turn after the nudge) | 0, ends `Incomplete` | All |
 | Disclosed gaps | Environment, permission, timeout, unchanged pre-existing or asked-to-diagnose failures | 0, accepted with a notice | All |
-| Open execution steps | `kind=step` todos still open | Shares the completion nudge | All: `completed` and `answered` refuse; accepted text never closes steps |
-| Typed pause for a question | A plain reply's last paragraph asks the user to choose or confirm while `finish` is offered | One nudge toward `finish(outcome=needs_input)`, then `needs_input` | All |
+| Open execution steps | `kind=step` todos open for the active instruction | Shares the completion nudge; accepted text never closes steps | All |
+| Plain clarification | A genuine decision or information request for the user | No protocol retry; `finish` is optional | All |
 | Investigation nudge | Fresh workspace work request with no observed tool attempt | Shares the completion nudge; a direct workspace investigation with no subsequent observation ends `Incomplete` | Lean local only |
 | Capability-search reminder | The answer says, in the first person, that a capability is unavailable, with loadable tools and no search this instruction | 1 per instruction | All |
 | Unverified-edit check run | Current edits with no passing applicable check (`automatic_checks` off) | 0, the controller runs the checks itself | All |
-| Research advisory note | 12 observation rounds without progress where the checkpoint is forced; 60 elsewhere (one threshold for the parent and workers) | 0, a request-tail note | All |
-| Research checkpoint | 24 observation rounds without progress | 1 tool-free request, up to 3 attempts | Lean local routes: the foreground turn, and workers that may change files |
+| Research cue | 24 observation rounds without progress on capped lean routes; 60 elsewhere | 0, one request-tail cue per observation window | All |
+| Research limit | 27 observation rounds without progress | 0, ends `Incomplete` without removing tools from earlier requests | Lean local foreground turns and workers that may change files |
 | Subagent step limit | A worker reaches its role's default or the task's `max_steps` | 1 reserved tool-free summary request | Workers |
 | Coach review | Configured coach review and a change with uncheckpointed effects, `min_changed_files`, a sensitive path or uncovered declared requirements | Up to `verification.review.max_rounds` | Where a coach route is usable |
 
@@ -515,7 +520,7 @@ Planning distinguishes three records: user-required durable deliverables belong 
 state (`todo` `state_*` ops); execution steps are `todo` items with `kind=step` (also the default for omitted
 kinds and older snapshots); optional experiments and future checks use `kind=follow_up`.
 Pending follow-ups are not automatically started, and blocked follow-ups do not gate completion.
-Outstanding follow-ups remain recorded and visible in notices rather than being silently closed.
+Earlier steps and optional follow-ups remain recorded in UI state rather than silently closed.
 Required deliverables must not be relabeled as optional todos to bypass completion safeguards.
 
 Full and compact prompts prioritize the active request, hard boundaries, investigation before
@@ -601,48 +606,27 @@ attempt budget remains in effect. A primary that cannot be rebuilt when the fall
 ends keeps the fallback and is retried 5 minutes later. With `retry.fallback_revert = "never"` the
 session does not return at cooldown end at all; see [model routing](model-routing.md).
 
-Different successful lookups also have a shared foreground/worker synthesis boundary. After twelve
-observation-bearing model rounds without a novel committed change or accepted task resolution,
-Dial requests synthesis; after 24 it reserves a tool-free checkpoint request. Workers get the
-tool-free request only when they may change files and run on a lean local route; read-only workers
-and hosted routes keep their tools and get only the advisory note, from round 24. Batches count as one
-round. Successful skill, memory (`recall` and `codebase_memory` read actions), capability discovery
-(`tool_search`) and peer-list lookups count too; remembering findings, loading tools or sending peer
-messages do not. The checkpoint must return JSON with a new nonempty `finding`, `evidence` containing
-actual returned observation tool-call IDs, and a nonempty `next_action`. It does not complete the
-task or verify the claims. Referenced IDs establish provenance only; Dial cannot prove that a
-paraphrased finding is substantively new or that it follows from the cited result.
+After a long run of successful observations without a novel committed change or accepted task
+resolution, Dial asks once to act on the evidence, answer, or name the specific missing evidence
+and seek only that. On lean local foreground turns and mutating workers this cue is due after 24
+observation rounds; if those runs reach 27, Dial stops incomplete without another request. Hosted,
+full-tier local and read-only worker routes get the cue after 60 rounds and no research-specific
+stop. The cue does not change available tools or require checkpoint JSON. A worker's reserved final
+summary still takes precedence over the research limit.
 
-A valid synthesis renews the research window, including for read-only agents with no working-state
-tool. Dial keeps the accepted finding and concrete next action in request-tail follow-through
-guidance until a novel committed change, accepted task resolution or new instruction. Advisory
-work should answer from the established evidence; further retrieval should address a specific
-remaining question or contradiction rather than restart a broad survey. These are model claims
-and guidance, not verification or a semantic proof that a lookup is necessary. There is no total
-research cap and no requirement to edit files or manufacture todos.
-If a foreground checkpoint rejects a reply, its correction goes to the retry. Once a valid
-synthesis arrives, the next ordinary request gets the follow-through, not another demand for
-checkpoint JSON. Unrelated pending notices keep their usual delivery rules.
+Batches count as one round. Successful skill, memory recall, capability discovery and peer-list
+lookups count too. No-op edits, todo polling, failures, automatic continuation and compaction do
+not reset the window. Novel committed changes, accepted task resolution and new user steering or
+worker coordination reset it.
+
+The opt-in `reasoning_guard.require_plan` setting now suggests a short todo plan if it helps after
+a reasoning stall. It neither requires a todo update nor restricts access to tools.
 
 Focused full and lean prompts also connect discovery to action: once a likely target is supported,
 state the concrete defect or hypothesis and run the smallest check that distinguishes it before a
 reversible implementation. Reopen discovery for contradictory evidence or a specific missing fact,
 not simply to reconfirm the same target. A focused question is appropriate when ambiguity changes
 scope or correctness; advisory questions still require an answer, not an edit.
-
-Checkpoint text and reasoning are not streamed as an answer. Accepted JSON is retained in the
-session's internal `research_checkpoint` control record with `verified: false`, rather than as an
-ordinary assistant message, so it does not replay as a user-facing answer. Tool schemas remain
-for provider-history compatibility, but structured calls, speculative streaming dispatch, inline
-edits and completion handling cannot execute on a checkpoint response. A valid checkpoint is
-accepted even when the reply also requested tools (the calls are discarded, never run), and one
-surrounding Markdown code fence is tolerated; small local models often do both. A reply that only
-calls tools gets a correction naming those tools and showing the expected JSON shape with a real
-evidence ID. Three invalid checkpoint
-responses leave the work incomplete with earlier effects preserved. No-op edits, todo polling,
-state bookkeeping, failures, automatic continuation and compaction do not reset the window; new
-user steering/worker coordination does. A worker's final reserved summary request still takes
-precedence over research synthesis.
 
 Completed edit-preview rejections also consume bounded no-progress recovery, even with an unlimited
 task budget. Exhaustion returns an incomplete result with the preview diagnosis and executes no
@@ -1681,8 +1665,8 @@ limits, reasoning budgets, approvals or verification requirements:
   `efficiency.enabled = false`) to plan against the full window; an explicit
   `compaction.threshold_tokens` / `threshold_percent` or model threshold is applied to the capped
   window.
-- The transient task evidence packet is off by default (`efficiency.task_packet`); requests carry the
-  conversation plus a one-line task focus while a todo is in progress.
+- The transient task evidence packet is off by default (`efficiency.task_packet`). Dial no longer
+  repeats a todo focus after each tool result.
 - Request accounting measures serialized JSON bytes once for context estimates, overhead events and
   economy metrics, without allocating full JSON strings just to count their bytes. Owned projected
   messages are normalized in place; immutable session evidence and provider validation are unchanged.
@@ -1933,10 +1917,13 @@ it does not pause an otherwise safe foreground continuation.
 
 Preparation reserves estimated space for regenerated evidence notes, exact session-control carry
 and the positive provider-token calibration offset before requesting a summary. Superseded exact
-carry is replaced, not counted again in the portable history tail. Portable summaries retain whole
-assistant/tool groups according to the remaining budget (including image-token policy), rather
-than a fixed fraction of the context window. If the emitted summary needs more space, one bounded
-incremental pass folds only newly hidden groups into it. An indivisible newest group that cannot fit
+carry is replaced, not counted again in the portable history tail. Portable replacements put the
+exact current request and approved plan before summary prose, which focuses on next actions,
+blockers, evidence and requirements not otherwise carried. Provider-owned native prefixes keep
+their required replay order. Portable summaries retain whole assistant/tool groups according to
+the remaining budget (including image-token policy), rather than a fixed fraction of the context
+window. If the emitted summary needs more space, one bounded incremental pass folds only newly
+hidden groups into it. An indivisible newest group that cannot fit
 with required context is refused before a summary request is spent. These are planning estimates;
 commit still validates the exact live projection, output reserve, strict reduction and snapshot
 freshness before replacing history.

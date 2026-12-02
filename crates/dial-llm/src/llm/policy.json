@@ -86,6 +86,9 @@
     "google-gemini-cli": {
       "protocol": "cloud-code-assist"
     },
+    "antigravity-cli": {
+      "protocol": "agy-acp"
+    },
     "google-antigravity": {
       "protocol": "antigravity"
     },

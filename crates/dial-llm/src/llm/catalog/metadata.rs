@@ -124,6 +124,70 @@ pub struct ModelMetadata {
     /// Thinking mode and effort levels the live listing declares for this exact model.
     #[serde(default)]
     pub declared_reasoning: Option<DeclaredReasoning>,
+    /// Immutable digest advertised by an Ollama `/api/tags` row for this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ollama_digest: Option<[u8; 32]>,
+    /// Operations explicitly advertised by this served model's endpoint, not inferred tags.
+    #[serde(default, skip_serializing_if = "DeclaredOperations::is_empty")]
+    pub declared_operations: DeclaredOperations,
+    /// Trained context reported by `/api/show`; not the active Ollama runner's context limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclaredOperations {
+    pub chat: bool,
+    pub image: bool,
+    pub embedding: bool,
+    pub decision: bool,
+}
+
+impl DeclaredOperations {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn supports(self, role: super::readiness::Role) -> bool {
+        use super::readiness::Role::*;
+        match role {
+            Chat => self.chat,
+            Image => self.image,
+            Embedding => self.embedding,
+            Decision => self.decision,
+        }
+    }
+
+    pub fn excludes_chat(self) -> bool {
+        !self.chat && !self.is_empty()
+    }
+    pub fn excludes_embedding(self) -> bool {
+        !self.embedding && !self.is_empty()
+    }
+}
+
+pub(super) fn declared_output_operations(row: &Value) -> DeclaredOperations {
+    if row
+        .pointer("/architecture/tokenizer")
+        .and_then(Value::as_str)
+        == Some("Router")
+    {
+        return DeclaredOperations::default();
+    }
+    let output = row
+        .pointer("/architecture/output_modalities")
+        .or_else(|| row.get("output_modalities"))
+        .and_then(Value::as_array);
+    let has =
+        |modality: &str| output.is_some_and(|values| values.iter().any(|value| value == modality));
+    DeclaredOperations {
+        chat: has("text"),
+        image: has("image"),
+        embedding: has("embedding") || has("embeddings"),
+        decision: false,
+    }
 }
 /// Reasoning controls a live model listing declares for one exact model (Anthropic Models API
 /// `capabilities.thinking.types` and `capabilities.effort`). A model released after this build
@@ -548,6 +612,37 @@ pub fn model_metadata(layout: &Layout, selection: &ModelSelection) -> ModelMetad
         .or_else(|| bundled::selection_model(selection).map(|model| model.metadata()))
         .unwrap_or_default();
     bundled::complete_metadata(selection, metadata)
+}
+
+/// Last listed digest for the exact Ollama route, never a fresh resolution of the mutable tag.
+pub fn cached_ollama_digest(user_dir: &Path, selection: &ModelSelection) -> Option<[u8; 32]> {
+    if selection
+        .protocol
+        .unwrap_or_else(|| ApiProtocol::builtin(&selection.provider))
+        != ApiProtocol::Ollama
+    {
+        return None;
+    }
+    let cache = cached(user_dir);
+    let entries = cache.get(&selection_cache_key(selection))?;
+    let find = |selection: &ModelSelection| {
+        entries.iter().find(|entry| {
+            same_model(&entry.selection, selection)
+                && entry.selection.allow_insecure == selection.allow_insecure
+        })
+    };
+    if let Some(exact) = find(selection) {
+        return exact.metadata.ollama_digest;
+    }
+    let mut alias = selection.clone();
+    if let Some(model) = alias.model.strip_suffix(":latest") {
+        alias.model = model.to_owned();
+    } else if !alias.model.rsplit('/').next()?.contains(':') && !alias.model.contains('@') {
+        alias.model.push_str(":latest");
+    } else {
+        return None;
+    }
+    find(&alias)?.metadata.ollama_digest
 }
 /// The published list price of `selection`'s exact bundled card, matched by endpoint origin so a
 /// custom proxy never inherits a first-party card. An estimate, not a provider-reported price:

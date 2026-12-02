@@ -337,3 +337,69 @@ fn bundled_model_wire_applies_only_on_the_bundled_route() {
         chat
     );
 }
+
+#[test]
+fn gemini_requests_and_streams_thought_summaries_without_a_saved_profile() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    const SSE: &str = concat!(
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Summary.\",\"thought\":true}]}}]}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Answer.\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+    );
+    let server = llm::fake::serve(vec![llm::fake::Script::Sse(SSE.into())]);
+    let mut fixture = Fixture::new("gemini", &server.url);
+    fixture.save_key(&server.url);
+    fixture.config.model = "gemini-2.5-flash".into();
+    assert!(fixture.config.active_model_profile().is_none());
+    let mut backend = make_backend(&fixture.config).unwrap();
+    let chat = llm::Chat {
+        messages: vec![json!({"role":"user","content":"Solve the example"})],
+        tools: vec![],
+        temperature: 0.2,
+        max_tokens: 4096,
+        seed: None,
+    };
+    let mut thinking = String::new();
+    let reply = backend
+        .chat_with_control_events(
+            None,
+            &chat,
+            llm::Limits {
+                timeout_secs: 5,
+                interrupt: Arc::new(AtomicBool::new(false)),
+            },
+            None,
+            &mut |_| {},
+            &mut |event| {
+                if let llm::StreamEvent::Reasoning(delta) = event {
+                    thinking.push_str(delta);
+                }
+                true
+            },
+        )
+        .unwrap();
+    let body = llm::fake::body(&server.requests().remove(0));
+    assert_eq!(
+        body["generationConfig"]["thinkingConfig"],
+        json!({"includeThoughts":true})
+    );
+    assert_eq!(thinking, "Summary.");
+    assert_eq!(reply.reasoning, "Summary.");
+    assert_eq!(reply.text, "Answer.");
+
+    fixture.config.model = "gemini-2.0-flash".into();
+    assert!(
+        make_backend(&fixture.config)
+            .unwrap()
+            .model_profile()
+            .is_none()
+    );
+    fixture.config.model = "gemini-2.5-flash".into();
+    fixture.config.endpoint.as_mut().unwrap().protocol =
+        Some(llm::model_config::ApiProtocol::ChatCompletions);
+    assert!(
+        make_backend(&fixture.config)
+            .unwrap()
+            .model_profile()
+            .is_none()
+    );
+}

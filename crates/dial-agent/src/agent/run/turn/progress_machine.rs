@@ -25,8 +25,7 @@ pub(in crate::agent::run::turn) struct RequestAdvisories {
 pub(in crate::agent::run::turn) fn evaluate_request_advisories(
     messages: &[Value],
     pace: &guard::PaceGuard,
-    planning_required: bool,
-    research_step: bool,
+    recovery_cue: bool,
     names: &[String],
     single_call: bool,
 ) -> RequestAdvisories {
@@ -43,8 +42,7 @@ pub(in crate::agent::run::turn) fn evaluate_request_advisories(
         repetition_event = Some(event);
         notes.push(guidance::note(Priority::Repetition, guidance));
     }
-    if !planning_required
-        && !research_step
+    if !recovery_cue
         && !names.is_empty()
         && let Some(advice) = pace.lookup_advice(single_call, names.iter().any(|n| n == "read"))
     {
@@ -130,14 +128,10 @@ pub(in crate::agent::run::turn) fn repeated_call_hard_stop(
         return None;
     }
     let attempts = repeat.count + 1;
-    let result = if repeat.result_summary.is_empty() {
-        "(no text result)"
-    } else {
-        repeat.result_summary.as_str()
-    };
+    let result = crate::agent::prompts::recovery::prior_result(repeat.result_id.as_deref());
     let reason = format!(
-        "Blocked: the model sent the identical `{}` call {attempts} times in a row and kept repeating it after being told it would not run again.\nArguments: `{}`\nLast executed result: `{result}`\nCompleted effects and the conversation are kept; no completion was recorded. Send a direction (for example the corrected command) or say \"continue\" to resume.",
-        repeat.tool_name, repeat.arguments_summary
+        "Blocked after {attempts} identical `{}` call sets, including withheld repeats. {result} Completed effects are kept; the task is not complete. Send a correction or say \"continue\" to resume.",
+        repeat.tool_name
     );
     Some(HardStop {
         outcome: TurnOutcome::Blocked,

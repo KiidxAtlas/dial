@@ -277,6 +277,54 @@ fn prepare(
     }
 }
 
+#[test]
+fn external_changes_reach_the_request_once_without_advancing_write_authority() {
+    crate::agent::run::coordination::tests::with_agent("", |agent| {
+        let peer =
+            crate::storage::coordination::Participant::join(agent.layout().unwrap(), "observer")
+                .unwrap();
+        let path = agent.workspace.root().join("example.txt");
+        std::fs::write(&path, "old\n").unwrap();
+        let read =
+            crate::tools::execute(&agent.workspace, "read", &json!({"path":"example.txt"}), 5);
+        assert!(!read.is_error, "{}", read.text);
+        let mut backend = agent.backend.take().unwrap();
+        let mut turn = agent
+            .begin_turn(&mut backend, &[], 10, "Inspect", &mut NullUi)
+            .unwrap();
+        std::fs::write(&path, "new\n").unwrap();
+        fn notices(request: &PreparedRequest) -> Vec<&str> {
+            request
+                .request
+                .messages
+                .iter()
+                .filter_map(|m| m["content"].as_str())
+                .filter(|m| m.contains("kind=\"external_file_changes\""))
+                .collect()
+        }
+        let prepared = prepare(agent, &mut turn, &mut backend, 0);
+        let changes = notices(&prepared);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].contains("example.txt"));
+        turn.notices.reply_received(agent.session.messages().len());
+        agent
+            .session
+            .append(json!({"role":"assistant","content":"Observed"}))
+            .unwrap();
+        let prepared = prepare(agent, &mut turn, &mut backend, 1);
+        assert!(notices(&prepared).is_empty());
+        let write = crate::tools::execute(
+            &agent.workspace,
+            "write",
+            &json!({"path":"example.txt","content":"replacement\n"}),
+            5,
+        );
+        assert!(write.is_error, "notification is not a fresh write witness");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "new\n");
+        drop(peer);
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn live_job_diagnostic_reaches_the_model_before_exit_without_consuming_output() {

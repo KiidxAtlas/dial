@@ -114,7 +114,15 @@ pub(in crate::agent) fn canonical_name<'a>(name: &'a str, catalog: &[String]) ->
     found.map_or(Cow::Borrowed(name), |n| Cow::Owned(n.to_owned()))
 }
 
-pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) {
+/// Repair `args` in place against `schema` and report whether anything changed, so the caller
+/// can count repaired calls. Repairs never invent values; the validator still decides.
+pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) -> bool {
+    let before = args.clone();
+    normalize_in_place(name, schema, args);
+    *args != before
+}
+
+fn normalize_in_place(name: &str, schema: &Value, args: &mut Value) {
     // Recorded or habitual pre-rename parameter names map onto the current ones.
     crate::tools::surface::contracts::legacy_arguments(name, schema, args);
     // For `edit`, allow normalizing aliases for any supported edit grammar (Replace, Patch,
@@ -305,8 +313,8 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
         }
     }
     normalize_scalars(effective_schema, args);
-    // Wrap unambiguous singleton string arguments for native string-array fields after
-    // container decoding has handled JSON arrays and unbracketed string lists.
+    // Singleton strings for string-array fields are wrapped generically in `normalize_scalars`;
+    // these fields also accept a value with commas, because their items never contain lists.
     let singleton_array_fields: &[&str] = match name {
         "verify" => &["targets"],
         "find" => &["keywords"],
@@ -411,13 +419,17 @@ fn normalize_container(schema: &Value, value: &mut Value) {
     if let (Some(object), Some(properties)) =
         (value.as_object_mut(), schema["properties"].as_object())
     {
+        let closed =
+            schema["additionalProperties"] == false && schema.get("patternProperties").is_none();
         object.retain(|key, child| {
+            let Some(sub) = properties.get(key) else {
+                // An undeclared field with no value asks for nothing, so dropping it cannot
+                // change what the call does. Undeclared fields with a value stay errors.
+                return !(closed && is_empty_value(child));
+            };
             if !child.is_null() {
                 return true;
             }
-            let Some(sub) = properties.get(key) else {
-                return true;
-            };
             let required = schema["required"]
                 .as_array()
                 .is_some_and(|keys| keys.iter().any(|k| k == key));
@@ -427,6 +439,30 @@ fn normalize_container(schema: &Value, value: &mut Value) {
             // Unknown/union/nullable types and required values remain the validator's decision.
             required || nullable_enum || sub["type"].as_str().is_none_or(|kind| kind == "null")
         });
+    }
+}
+
+fn is_empty_value(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
+}
+
+/// One plain string where the schema declares a list of strings is a one-item list. A string
+/// with a comma or line break may be a list that lost its brackets, so it stays an error.
+fn singleton_list(schema: &Value, value: &mut Value) {
+    if schema["type"] == "array"
+        && schema["items"]["type"] == "string"
+        && let Some(text) = value.as_str()
+        && !text.trim().is_empty()
+        && !text.contains([',', '\n', '\r'])
+    {
+        let single = value.take();
+        *value = Value::Array(vec![single]);
     }
 }
 
@@ -522,6 +558,18 @@ fn scalar_kind(kind: &Value) -> Option<&str> {
 
 fn normalize_scalars(schema: &Value, value: &mut Value) {
     normalize_container(schema, value);
+    singleton_list(schema, value);
+    // A number or boolean where a string is declared is its JSON text (`"from": 3` is "3"),
+    // when that text is an allowed value.
+    if scalar_kind(&schema["type"]) == Some("string") && (value.is_number() || value.is_boolean()) {
+        let text = value.to_string();
+        if schema["enum"]
+            .as_array()
+            .is_none_or(|choices| choices.iter().any(|choice| choice == text.as_str()))
+        {
+            *value = Value::from(text);
+        }
+    }
     if let Some(text) = value.as_str() {
         let converted = match scalar_kind(&schema["type"]) {
             Some("string") => schema["enum"]

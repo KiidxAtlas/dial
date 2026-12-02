@@ -2027,6 +2027,7 @@ fn a_writable_sqlite3_open_is_refused_before_it_can_destroy_a_damaged_wal() {
         assert!(message.contains("`main.db-wal`"), "{message}");
         assert!(message.contains("header NOT valid"), "{message}");
         assert!(message.contains("sqlite3 -readonly"), "{message}");
+        assert!(message.contains("XOR with 0x42"), "{message}");
     }
     // Read-only opens, other programs and other databases run.
     for command in [

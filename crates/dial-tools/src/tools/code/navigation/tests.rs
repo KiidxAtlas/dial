@@ -746,24 +746,23 @@ fn retrieval_identity_changes_only_with_supporting_source() {
     let path = dir.path().join("a.txt");
     fs::write(&path, "network timeout\n").unwrap();
     let query = json!({"query":"network", "mode":"exact"});
-    let first = find(&ws, &query).unwrap();
-    assert!(first.contains("source_sha256="));
-    let identity = |text: String| {
-        text.split("source_sha256=")
-            .nth(1)
-            .unwrap()
-            .split_whitespace()
-            .next()
+    let first = find_result(&ws, &query).unwrap();
+    assert!(!first.text.contains("source_sha256="), "{}", first.text);
+    let identity = |found: Found| {
+        found.data["find"]["shown"][0]["source_sha256"]
+            .as_str()
             .unwrap()
             .to_owned()
     };
+    assert!(first.text.contains("1:network timeout"), "{}", first.text);
     fs::write(dir.path().join("unrelated.txt"), "other\n").unwrap();
     assert_eq!(
-        identity(first.clone()),
-        identity(find(&ws, &query).unwrap())
+        identity(find_result(&ws, &query).unwrap()),
+        identity(find_result(&ws, &query).unwrap())
     );
+    let before = identity(first);
     fs::write(&path, "network timeout changed\n").unwrap();
-    assert_ne!(identity(first), identity(find(&ws, &query).unwrap()));
+    assert_ne!(before, identity(find_result(&ws, &query).unwrap()));
 }
 
 /// A language server that fails every request, as one that exits during startup does.
@@ -834,7 +833,11 @@ fn related_bundle_states_provenance_and_is_bounded() {
     )
     .unwrap();
     let out = find(&ws, &json!({"query":"reconnect network"})).unwrap();
-    assert!(out.contains("via=lexical"), "{out}");
+    assert!(
+        out.contains("retry.rs:") || out.contains("caller.rs:"),
+        "{out}"
+    );
+    assert!(!out.contains("source_sha256="), "{out}");
     assert!(out.contains("Related evidence"), "{out}");
     assert!(out.contains("NOT edit witnesses"), "{out}");
     assert!(
@@ -854,7 +857,7 @@ fn related_bundle_states_provenance_and_is_bounded() {
     let plain = find(&ws, &json!({"query":"reconnect network","related":false})).unwrap();
     assert!(!plain.contains("Related evidence"), "{plain}");
     let exact = find(&ws, &json!({"query":"reconnect_network(","mode":"exact"})).unwrap();
-    assert!(exact.contains("via=exact-text") && !exact.contains("Related evidence"));
+    assert!(exact.contains("Exact-text matches") && !exact.contains("Related evidence"));
     assert!(find(&ws, &json!({"query":"reconnect","related":"yes"})).is_err());
 }
 
@@ -1146,4 +1149,64 @@ fn retrieval_measurement_graph() {
             .filter(|h| h.path == "clock.rs")
             .all(|h| !h.verify_current())
     );
+}
+
+/// Real-repository recall measurement over logged agent queries; see the case file header.
+#[test]
+#[ignore = "needs DIAL_FIND_EVAL_ROOT pointing at a real checkout; run with --ignored --nocapture"]
+fn find_recall_eval() {
+    let Ok(root) = std::env::var("DIAL_FIND_EVAL_ROOT") else {
+        return;
+    };
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../../../examples/benchmarks/find-recall-cases.json"
+    ))
+    .unwrap();
+    let ws = Workspace::new(Path::new(&root)).unwrap();
+    let (mut top1, mut top3, mut bytes) = (0, 0, 0);
+    let total = cases["cases"].as_array().unwrap().len();
+    for case in cases["cases"].as_array().unwrap() {
+        let args = json!({"query":case["query"], "path":case["path"], "limit":10});
+        let text = find(&ws, &args).unwrap();
+        bytes += text.len();
+        if std::env::var_os("DIAL_FIND_EVAL_SHOW").is_some() {
+            println!("{}", text.split(SOURCE_SECTION).next().unwrap_or_default());
+        }
+        let retrieved = retrieve(&ws, &args, false).unwrap();
+        let mut files: Vec<&Evidence> = Vec::new();
+        for hit in &retrieved.results {
+            if !files.iter().any(|seen| seen.path == hit.path) {
+                files.push(hit);
+            }
+        }
+        let gold = |hit: &Evidence| {
+            case["gold"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| hit.path.contains(g.as_str().unwrap()))
+        };
+        let rank = files.iter().position(|hit| gold(hit));
+        let span_ok = match (rank, case["contains"].as_str()) {
+            (Some(i), Some(needle)) => fs::read_to_string(Path::new(&root).join(&files[i].path))
+                .unwrap()
+                .lines()
+                .skip(files[i].start - 1)
+                .take(files[i].end + 1 - files[i].start)
+                .any(|line| line.to_lowercase().contains(needle)),
+            (found, _) => found.is_some(),
+        };
+        top1 += usize::from(rank == Some(0) && span_ok);
+        top3 += usize::from(rank.is_some_and(|r| r < 3) && span_ok);
+        let shown: Vec<_> = files
+            .iter()
+            .take(3)
+            .map(|h| format!("{}:{}", h.path, h.start))
+            .collect();
+        println!(
+            "FIND_RECALL rank={rank:?} span_ok={span_ok} query={} top={shown:?}",
+            case["query"]
+        );
+    }
+    println!("FIND_RECALL_SUMMARY top1={top1}/{total} top3={top3}/{total} output_bytes={bytes}");
 }

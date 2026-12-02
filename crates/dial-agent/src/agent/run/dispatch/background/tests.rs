@@ -68,7 +68,7 @@ fn with_config(mut config: Config, f: impl FnOnce(&mut Agent<'_>, Arc<AtomicUsiz
     agent.ext.register(Arc::new(Probe(hits.clone())));
     agent.version.harness.tools.push("bg_probe".into());
     agent.hermetic = false; // Use the live registered-tool catalog without host/session storage.
-    agent.approval = Approval::Auto;
+    agent.set_approval(Approval::Auto);
     f(&mut agent, hits);
 }
 
@@ -143,7 +143,7 @@ fn nested_approval_denial_cannot_be_replaced_by_bg_approval() {
         }
     }
     with_agent(|agent, hits| {
-        agent.approval = Approval::Ask;
+        agent.set_approval(Approval::Ask);
         let mut ui = Answers(Vec::new());
         let output = agent.dispatch(
             &mut backend(),

@@ -11,7 +11,8 @@ use crate::runtime::{
 /// blocked, skipped, timed-out and aborted calls are already told apart by the status itself.
 ///
 /// `check_failed` and `nonzero_exit` describe a check or command that ran, not a failure
-/// to execute it. Generic or missing labels do not establish why the call failed.
+/// to execute it. `bad_args` and `unknown_tool` are calls the dispatcher refused before running
+/// them. Generic or missing labels do not establish why the call failed.
 pub fn error_class(tool: &str, status: ToolStatus, output: &ToolOutput) -> Option<&'static str> {
     if status != ToolStatus::Error {
         return None;
@@ -20,6 +21,13 @@ pub fn error_class(tool: &str, status: ToolStatus, output: &ToolOutput) -> Optio
         return Some("effects_unknown");
     }
     let data = output.data.as_ref();
+    if let Some(kind) = data.and_then(|data| data["call_form"]["kind"].as_str()) {
+        return Some(match kind {
+            "schema" | "malformed_arguments" | "invalid_arguments" => "bad_args",
+            "unknown_tool" => "unknown_tool",
+            _ => "call_refused",
+        });
+    }
     match tool {
         "edit" | "ast_edit" => {
             return Some(

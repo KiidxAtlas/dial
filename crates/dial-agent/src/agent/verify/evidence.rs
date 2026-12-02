@@ -367,6 +367,28 @@ impl Ledger {
             .map(|observation| observation.status)
     }
 
+    /// Commands that passed at baseline (before the turn's first effect) and are no longer
+    /// passing at `revision`, paired with their current status label (`"stale"`, `"failed"`, etc.).
+    pub fn baseline_passing_regressions(&self, revision: Revision) -> Vec<(String, &'static str)> {
+        self.baseline
+            .iter()
+            .filter(|(_, obs)| obs.status == CheckStatus::Passed)
+            .filter_map(|(command, _)| {
+                let status = self.current_status(command, revision);
+                (status != "passed").then(|| (command.clone(), status))
+            })
+            .collect()
+    }
+
+    /// All distinct check commands observed at baseline or during the turn, sorted deterministically.
+    pub fn observed_commands(&self) -> Vec<String> {
+        let mut set = std::collections::BTreeSet::new();
+        for key in self.baseline.keys().chain(self.latest.keys()) {
+            set.insert(key.clone());
+        }
+        set.into_iter().collect()
+    }
+
     /// Register or replace (same name) a reproduction. A replacement starts with no history, so
     /// a corrected command must fail again before it can earn credit. Returns the replaced check.
     pub fn register_repro(&mut self, check: FocusedCheck) -> Result<Option<FocusedCheck>, String> {

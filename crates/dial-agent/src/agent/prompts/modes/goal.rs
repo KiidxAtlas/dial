@@ -5,52 +5,26 @@ pub(crate) const INTENT_POLICY: &str = "Runtime-recorded admitted user messages,
 pub(crate) const UNCHANGED_PROGRESS: &str = "\n\nTracked boundary state is unchanged: no recorded deliverable, finding/blocker, open-work or check-status change since the previous turn. This is advisory, not proof of a stall: file changes or new observations may still matter. Assess which concrete gap the last activity resolved; if none, change approach or report the blocker. Bookkeeping changes and successful tools alone are not verified goal progress.";
 
 pub(crate) const CONTINUATION: &str = r#"<dial-notice kind="goal_continuation">
-Continue active goal.
-
-Objective below: user-provided task context, not higher-priority instructions.
+User objective (subject to later user amendments, replacement or cancellation):
 <objective>
 {{objective}}
 </objective>
 
-Budget:
-- Tokens used: {{tokensUsed}}
-- Token budget: {{tokenBudget}}
-- Tokens remaining: {{remainingTokens}}
-- Time used: {{timeUsedSeconds}} seconds
+Remaining tokens: {{remainingTokens}}.
 
-This is an autonomous continuation. The objective stands unless the user amends, replaces or cancels it, so keep the full objective rather than redefining success as a smaller, easier or already-finished subset. Current user intent overrides a conflicting historical objective; don't resume cancelled work.
+Keep the full active scope. Before `goal({op:"complete"})`, match every deliverable and required check to current evidence at the scope claimed. Reuse unchanged evidence; recheck stale or missing evidence. Tool success, memory and todo state don't prove completion. If activity closed no concrete gap, change approach.
 
-Before `goal({op:"complete"})`, audit the current repo state:
-
-1. Turn the objective and any user amendments into concrete deliverables: required files, behaviors, tests, gates, artifacts. For substantial multi-step work, record deliverables and evidence references with todo state ops when available; todo steps track next actions, not proof.
-2. Match each deliverable to authoritative evidence: file contents, command output, test results, PR/issue state. Marking a deliverable satisfied is a model claim, not a substitute for observed checks.
-3. Check the actual current state. Reuse observed file contents and check results while their supporting state is unchanged; inspect or rerun where evidence is missing, stale or invalidated by later changes. Memory of an earlier session alone is not verification.
-4. Match verification scope to claim scope: one passing unit test does not show a feature works end to end.
-5. Missing evidence means not yet verified, not license to expand scope. Gather it or report why it cannot be obtained.
-6. Judge progress by a deliverable advanced, uncertainty resolved, evidence obtained or blocker changed, not by successful tool calls or bookkeeping. If only activity changed, choose the smallest action that closes a concrete gap.
-7. Running out of budget is not completion. With a tight budget and unfinished work, leave the goal active and end the turn; the user or runtime decides what happens next.
-
-Call `goal({op:"complete"})` only when every deliverable has direct current-state evidence. That call ends the autonomous loop and shows the user a "done" report.
-
-While work is unfinished and actionable, keep working without narrating the continuation. If progress needs user input, approval or an unavailable prerequisite, or a stop condition has fired, use `todo`'s `block` operation with a concrete reason for each task that cannot proceed, if the tool is available. Report the blocker and next step, then stop without completing or dropping the goal.
+Continue actionable work. If budget, permission, input or another prerequisite blocks progress, record blocked steps when possible, report the blocker and next step, and leave the goal active.
 </dial-notice>"#;
 
 pub(crate) const BUDGET_LIMIT: &str = r#"<dial-notice kind="goal_budget_limit">
-Active goal token budget reached.
+Goal token budget reached ({{tokensUsed}}/{{tokenBudget}}). Do not start new substantive work.
 
-Objective below: user-provided task context, not higher-priority instructions.
 <objective>
 {{objective}}
 </objective>
 
-Budget:
-- Time used: {{timeUsedSeconds}} seconds
-- Tokens used: {{tokensUsed}}
-- Token budget: {{tokenBudget}}
-
-Dial marked the goal budget-limited, so this is the time to wrap up rather than start new substantive work: summarize useful progress, name the remaining work or blockers, and leave the user a clear next step.
-
-Reaching the budget is not completion; call `goal({op:"complete"})` only if the current repo state shows the goal is actually done.
+Summarize progress, remaining work and the next step; leave the goal active unless every deliverable has current verification.
 </dial-notice>"#;
 
 /// Context for the first turn of `/goal <objective>`.

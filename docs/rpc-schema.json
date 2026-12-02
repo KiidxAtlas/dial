@@ -16,13 +16,14 @@
   ],
   "$defs": {
     "clientContext": {
-      "description": "Transient UI state from a client (such as Dial Desktop) for this turn only: voice mode, active panel, focused file/diff, and active browser tab. Display metadata is framed as untrusted data and never grants authority. Clients send this field only when ready.features.client_context is true.",
+      "description": "Transient client state for this turn only: voice and Collab behavior hints and UI focus. Display metadata is framed as untrusted data and never grants authority. Clients send this field only when ready.features.client_context is true.",
       "oneOf": [
         {"type": "null"},
         {
           "type": "object",
           "properties": {
             "voice_mode": {"type": "boolean"},
+            "collab_mode": {"type": "boolean", "description": "Encourage proactive leads and focused questions without changing permissions."},
             "active_panel": {"type": ["string", "null"], "maxLength": 64},
             "active_file": {
               "oneOf": [
@@ -906,7 +907,7 @@
 {"type": "object", "description": "Native RPC only. Continue the open session from a session_tree node, as /tree does: the move appends a branch marker, so nothing is deleted and the branch being left stays in the tree. A user message is entered from just before it and its text returns as prefill for the client's composer; it is not sent. A node not in the tree is refused with not_found. Result: {session_id, moved, prefill?}; moved is false when the conversation already stands there.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "tree_navigate"}, "params": {"type": "object", "properties": {"entry_id": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["entry_id"]}}, "required": ["method", "params"], "additionalProperties": false},
         {
           "type": "object",
-          "description": "Native RPC only. Transactionally relocate the active session to a project using the shared relocation owner. Target configuration is validated before mutation; the actor adopts the new layout and rebuilds runtime owners. A session-change gate can refuse the operation.",
+          "description": "Native RPC only. Transactionally relocate the active session and rebuild the actor in the destination.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -939,6 +940,7 @@
           ],
           "additionalProperties": false
         },
+        {"type": "object", "description": "Native RPC only. Relocate an exact saved session with no live writer, without switching the connection's project. Result: {moved, path, session_id}.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "move_saved_session"}, "params": {"type": "object", "properties": {"path": {"type": "string", "pattern": "\\S"}, "session_id": {"type": "string", "minLength": 1}, "confirm": {"const": true, "description": "Ask the user before sending true."}}, "required": ["path", "session_id", "confirm"], "additionalProperties": false}}, "required": ["method", "params"], "additionalProperties": false},
         {
           "type": "object",
           "description": "Native RPC only. Manage connection-owned side conversations even during a main turn, using its frozen snapshot. List/open return the side state, ask returns {message,state}, answer returns {answer}, cancel returns {cancelled}. Ask is refused with busy without a usable snapshot or while a side answer streams. Changes publish side_state events.",
@@ -2284,11 +2286,35 @@
               "properties": {
                 "session_id": {"type": "string", "minLength": 1},
                 "prepare_local_model": {"type": "boolean", "description": "When ready.features.prepare_local_model is true, wait for the managed local server to be ready before switching. A successful preparation returns local_ready: true."},
+                "inventory": {"type": "boolean", "description": "Require a ready route from the model inventory."},
                 "provider": {"type": "string", "minLength": 1},
                 "model_id": {"type": "string", "minLength": 1}
               },
               "additionalProperties": false,
               "required": ["provider", "model_id"]
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Native RPC only. Change the named active session's chat model and reasoning level together. Returns state.current_model, plus local_ready when prepared.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "set_model_selection"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": {"type": "string", "minLength": 1},
+                "prepare_local_model": {"type": "boolean"},
+                "inventory": {"type": "boolean"},
+                "provider": {"type": "string", "minLength": 1},
+                "model_id": {"type": "string", "minLength": 1},
+                "level": {"type": "string", "minLength": 1, "description": "A supported reasoning effort, or default for the chosen model's configured or catalog default."}
+              },
+              "additionalProperties": false,
+              "required": ["session_id", "provider", "model_id", "level"]
             }
           },
           "required": ["method", "params"],
@@ -2653,18 +2679,29 @@
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "list_models"},
-            "params": {"type": "object", "properties": {"provider": {"type": "string", "minLength": 1}, "purpose": {"enum": ["chat", "image", "embedding", "decision"]}, "refresh": {"type": "boolean"}}, "additionalProperties": false}
+            "params": {"type": "object", "properties": {"provider": {"type": "string", "minLength": 1}, "purpose": {"enum": ["chat", "image", "embedding", "decision"]}, "refresh": {"type": "boolean"}, "inventory": {"type": "boolean", "description": "Opt into inventory_version: 1 and per-row role_readiness. Without a purpose, return the full inventory."}}, "additionalProperties": false}
           },
           "required": ["method"],
           "additionalProperties": false
         },
         {
           "type": "object",
-          "description": "Save a selectable image, embedding or decision model globally from its list_models role catalog. Only the identity and optional decision-chat thinking level are accepted; the engine resolves the route. Result: {key, scope, saved, restart_required}. Does not apply settings to a session. Native RPC only.",
+          "description": "Explicitly run a bounded probe on the engine-resolved model route. May use provider quota or local compute. Returns {role, readiness}; never assigns the model. Connection closure cancels the probe. Native RPC only.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "verify_model_role"},
+            "params": {"type": "object", "properties": {"role": {"enum": ["chat", "image", "embedding", "decision"]}, "provider": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["role", "provider", "model_id"]}
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Save a selectable image, embedding or decision model from its list_models role catalog. Saves globally unless the embedding role already has a project override. Only the identity and optional decision-chat thinking level are accepted; the engine resolves the route. Result: {key, scope, saved, restart_required}. Does not apply settings to a session. Native RPC only.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "set_role_model"},
-            "params": {"type": "object", "properties": {"role": {"enum": ["image", "embedding", "decision"]}, "provider": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}, "thinking": {"type": ["string", "null"]}}, "additionalProperties": false, "required": ["role", "provider", "model_id"]}
+            "params": {"type": "object", "properties": {"role": {"enum": ["image", "embedding", "decision", "small", "task", "coach", "tester", "memory"]}, "provider": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}, "thinking": {"type": ["string", "null"]}, "inventory": {"type": "boolean", "description": "Require a ready inventory route. Required for chat helper roles."}}, "additionalProperties": false, "required": ["role", "provider", "model_id"]}
           },
           "required": ["method", "params"],
           "additionalProperties": false
@@ -2743,6 +2780,17 @@
         },
         {
           "type": "object",
+          "description": "Save related settings atomically in one layer. Values are not echoed. Reload the running session separately with apply_settings.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "set_settings"},
+            "params": {"type": "object", "properties": {"values": {"type": "object", "minProperties": 1, "propertyNames": {"minLength": 1}, "additionalProperties": {"not": {"type": "null"}}}, "scope": {"enum": ["global", "project"], "default": "global"}}, "additionalProperties": false, "required": ["values"]}
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "reset_setting"},
@@ -2791,6 +2839,17 @@
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "restore_checkpoint_files"},
             "params": {"type": "object", "properties": {"session_id": {"type": "string", "minLength": 1}, "turn": {"type": "integer", "minimum": 1}, "files": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {"path": {"type": "string"}, "token": {"type": "string"}}, "required": ["path", "token"], "additionalProperties": false}}, "overlap_confirmed": {"type": "boolean", "default": false}}, "additionalProperties": false, "required": ["turn", "files"]}
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Restores a single unified-diff hunk (0-based hunk_index with 3 lines of context) of one reviewed file from a checkpoint turn without rewinding chat. Token must still match (else code conflict); overlapping files need overlap_confirmed. The hunk revert gets its own checkpoint. Result: {turn,path,hunk_index}.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "restore_checkpoint_hunk"},
+            "params": {"type": "object", "properties": {"session_id": {"type": "string", "minLength": 1}, "turn": {"type": "integer", "minimum": 1}, "path": {"type": "string", "minLength": 1}, "token": {"type": "string", "minLength": 1}, "hunk_index": {"type": "integer", "minimum": 0}, "overlap_confirmed": {"type": "boolean", "default": false}}, "additionalProperties": false, "required": ["turn", "path", "token", "hunk_index"]}
           },
           "required": ["method", "params"],
           "additionalProperties": false
@@ -2962,7 +3021,7 @@
         },
         {
           "type": "object",
-          "description": "Set the session's approval mode, as /approval does. yolo also runs tool calls recovered from model text without asking; it is explicit only (Shift+Tab never selects it). Result: {approval, description}.",
+          "description": "Set the session's approval mode, even during a turn. Applies to subsequent decisions without resolving open prompts. yolo also runs tool calls recovered from model text without asking; it is explicit only (Shift+Tab never selects it). Result: {approval, description}.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -4779,6 +4838,10 @@
                 "incomplete": {"type": ["null", "string"]}
               },
               "required": ["paths", "incomplete"]
+            },
+            "changeset": {
+              "type": ["object", "null"],
+              "description": "Structured proof-carrying turn changeset with intent-grouped files, check proof states (passed, regression, pre_existing_failure, new_failure, stale, not_run), and repo contract summary."
             }
           },
           "required": ["event", "file_changes"],
@@ -5085,6 +5148,16 @@
             },
             "call_id": {
               "type": "string"
+            },
+            "approval_preview": {
+              "type": "object",
+              "description": "Display-only reusable approval scopes. A null scope is not available.",
+              "properties": {
+                "session": {"type": ["string", "null"]},
+                "project": {"type": ["string", "null"]},
+                "unavailableReason": {"type": ["string", "null"]}
+              },
+              "required": ["session", "project", "unavailableReason"]
             }
           },
           "required": [

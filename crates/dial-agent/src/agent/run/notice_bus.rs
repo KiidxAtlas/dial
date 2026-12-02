@@ -38,18 +38,6 @@ impl NoticeBus {
         }));
     }
 
-    /// A checkpoint reply is control state, not an assistant history entry. Replace just its
-    /// retry notice before `settle_delivered` restores the other notes from that request.
-    pub(in crate::agent) fn replace_research_correction(&mut self, correction: Option<String>) {
-        const KIND: &str = "research_correction";
-        self.delivered.retain(|note| note["dial_reminder"] != KIND);
-        if let Some(content) = correction {
-            self.push_raw(json!({
-                "role": "user", "dial_transient": true, "dial_reminder": KIND, "content": content
-            }));
-        }
-    }
-
     /// Queue a pre-built transient message (marked context, review, or hook note).
     pub(in crate::agent) fn push_raw(&mut self, note: Value) {
         self.pending.push(note);

@@ -54,12 +54,15 @@ impl Agent<'_> {
                     crate::agent::window::workspace_state::date_rollover_notice(&today),
                 );
             }
-            if let Some(vcs) =
+            if let Some((vcs, dirty)) =
                 crate::agent::window::workspace_state::vcs_orientation(self.workspace.root())
                 && self.last_vcs_notice.as_deref() != Some(vcs.as_str())
             {
-                self.last_vcs_notice = Some(vcs.clone());
-                turn.notices.push_protocol(vcs);
+                ui.notice(&vcs);
+                self.last_vcs_notice = Some(vcs);
+                if let Some(dirty) = dirty {
+                    turn.notices.push_protocol(dirty);
+                }
             }
             let running_jobs: Vec<(String, String, bool)> = self
                 .ext
@@ -74,23 +77,27 @@ impl Agent<'_> {
                 })
                 .unwrap_or_default();
             let has_watches = self.ext.has_monitors();
-            if let Some(jobs_note) = crate::agent::window::workspace_state::active_jobs_notice(
+            if let Some(jobs_summary) = crate::agent::window::workspace_state::active_jobs_summary(
                 &running_jobs,
                 has_watches,
             ) {
-                if self.last_jobs_notice.as_deref() != Some(jobs_note.as_str()) {
-                    self.last_jobs_notice = Some(jobs_note.clone());
-                    turn.notices.push_protocol(jobs_note);
+                if self.last_jobs_notice.as_deref() != Some(jobs_summary.as_str()) {
+                    ui.notice(&jobs_summary);
+                    self.last_jobs_notice = Some(jobs_summary);
+                    let control = self.session.control_state();
+                    let request = control["current_instruction"].as_str().unwrap_or_default();
+                    if let Some(note) = crate::agent::window::workspace_state::relevant_jobs_notice(
+                        &running_jobs,
+                        has_watches,
+                        request,
+                    ) {
+                        turn.notices.push_protocol(note);
+                    }
                 }
             } else {
                 self.last_jobs_notice = None;
             }
             let selection = self.auth_config.selection();
-            let deadline_secs = self
-                .modes
-                .launch
-                .deadline
-                .map(|deadline| deadline.saturating_duration_since(Instant::now()).as_secs());
             let thinking = turn
                 .turn_effort
                 .or_else(|| {
@@ -102,18 +109,31 @@ impl Agent<'_> {
                 })
                 .map(|effort| format!("{effort:?}").to_lowercase())
                 .or_else(|| self.last_auto_thinking.clone());
-            let limits_note = crate::agent::window::workspace_state::runtime_limits_notice(
+            let limits_note = crate::agent::window::workspace_state::runtime_limits_summary(
                 &selection.provider,
                 &selection.model,
                 self.budget_window(),
                 turn.max_tokens,
                 thinking.as_deref(),
                 turn.harness.max_steps,
-                deadline_secs,
             );
             if self.last_route_notice.as_deref() != Some(limits_note.as_str()) {
-                self.last_route_notice = Some(limits_note.clone());
-                turn.notices.push_protocol(limits_note);
+                // Surface route status interactively without emitting it as a print-mode notice.
+                if self.modes.launch.unattended {
+                    ui.diagnostic(&limits_note);
+                } else {
+                    ui.notice(&limits_note);
+                }
+                self.last_route_notice = Some(limits_note);
+            }
+            if let Some(ctx) = &self.active_client_context {
+                ui.notice(&format!(
+                    "Client context: voice={}, panel={}, file={}, browser={}",
+                    ctx.voice_mode,
+                    ctx.active_panel.is_some(),
+                    ctx.active_file.is_some(),
+                    ctx.browser.is_some()
+                ));
             }
         }
         if turn.budget.stalled_without_reply() {

@@ -149,8 +149,45 @@ class AuditTests(unittest.TestCase):
         result = audit.execute(self.root, "regression", self.check, out)
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["passed_tests"], 1)
+        self.assertGreater(result["command_elapsed_ns"], 0)
         with self.assertRaises(ValueError):
             audit.execute(self.root, "regression", self.check, out)
+
+    def test_prebuilt_native_plan_preserves_exact_filters_and_rejects_other_commands(self):
+        prefix = ["python3", "scripts/embedded-host.py", "--", "cargo", "test",
+                  "--locked", "-p", "dial-tools", "--lib"]
+        checks = {key: dict(self.check, adapter="cargo", argv=prefix + [name, "--", "--exact", "--nocapture"])
+                  for key, name in [("one", "suite::first"), ("two", "suite::second")]}
+        self.assertEqual(audit.native_filters(checks), {"one": "suite::first", "two": "suite::second"})
+        checks["two"]["argv"].remove("--exact")
+        with self.assertRaisesRegex(ValueError, "exact dial-tools"):
+            audit.native_filters(checks)
+
+    def test_native_artifacts_reject_missing_or_ambiguous_test_binaries(self):
+        host = self.root / "dial"
+        test = self.root / "dial_tools-test"
+        host.touch()
+        test.touch()
+        message = {"reason": "compiler-artifact", "target": {"name": "dial_tools"},
+                   "profile": {"test": True}, "executable": str(test)}
+        log = f"embedded host: {host}\n{{diagnostic text\n{json.dumps(message)}\n"
+        self.assertEqual(audit.native_artifacts(log), (str(test), str(host)))
+        duplicate = json.dumps(dict(message, executable=str(host)))
+        with self.assertRaisesRegex(ValueError, "did not identify"):
+            audit.native_artifacts(log + duplicate)
+        test.unlink()
+        with self.assertRaisesRegex(ValueError, "did not produce"):
+            audit.native_artifacts(log)
+
+    def test_prebuilt_execution_refuses_changed_sources_before_launch(self):
+        out = self.root / "out"
+        out.mkdir()
+        prepared = audit.snapshot(self.root)
+        self.put("src/owner.rs", "// changed after build\n")
+        with self.assertRaisesRegex(ValueError, "changed since preparation"):
+            audit.execute(self.root, "regression", self.check, out,
+                          prebuilt=(sys.executable, sys.executable, "suite::test", prepared))
+        self.assertFalse((out / "regression.log").exists())
 
     def test_timeout_and_inputs_changed_never_pass(self):
         out = self.root / "out"

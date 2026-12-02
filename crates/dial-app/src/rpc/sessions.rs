@@ -153,7 +153,7 @@ pub(super) fn resolve(layout: &Layout, params: &Value) -> Result<Value> {
 }
 
 /// The one journal of this project whose id is exactly `wanted`.
-fn find(layout: &Layout, wanted: &str) -> Result<crate::storage::session::SessionInfo> {
+pub(super) fn find(layout: &Layout, wanted: &str) -> Result<crate::storage::session::SessionInfo> {
     if wanted.is_empty() {
         return Err(invalid("session_id must not be empty"));
     }

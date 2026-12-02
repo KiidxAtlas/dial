@@ -72,7 +72,7 @@ fn open_execution_steps_refuse_a_final_reply_on_every_route_and_are_never_closed
 #[test]
 fn the_investigation_nudge_is_lean_only_and_never_ends_a_turn_incomplete() {
     let prompt = "Explain why the parser module exists";
-    let nudge = "No investigation has been observed";
+    let nudge = "No investigation observed";
     // Non-lean: a tool-free explanation is accepted in one request.
     let server = serve(vec![Reply::Text("It turns tokens into a tree.")]);
     let e = route_env(&server.url, false);
@@ -96,7 +96,7 @@ fn the_investigation_nudge_is_lean_only_and_never_ends_a_turn_incomplete() {
 }
 
 #[test]
-fn a_question_for_the_user_pauses_through_finish_when_offered_and_plain_otherwise() {
+fn a_question_for_the_user_pauses_once_with_or_without_finish() {
     let typed = serve(vec![Reply::Call(
         "finish",
         json!({"outcome":"needs_input","summary":"Need the target branch.","reason":"Which branch should I use?","options":["main","feature/parser"]}),
@@ -115,14 +115,12 @@ fn a_question_for_the_user_pauses_through_finish_when_offered_and_plain_otherwis
     );
 
     for lean in [false, true] {
-        let plain = serve(vec![
-            Reply::Text("Which branch should I use?"),
-            Reply::Text("Which branch should I use?"),
-        ]);
+        let question = "Which branch should I use?";
+        let plain = serve(vec![Reply::Text(question)]);
         let e = route_env(&plain.url, lean);
         let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
         let report = a
-            .turn("Update the parser", &mut Recorder::default())
+            .turn("Help me choose a branch", &mut Recorder::default())
             .unwrap();
         assert_eq!(
             report.outcome,
@@ -130,13 +128,7 @@ fn a_question_for_the_user_pauses_through_finish_when_offered_and_plain_otherwis
             "lean={lean}: {}",
             report.text
         );
-        // Hosted routes spend their one completion nudge on the typed pause; lean routes spend it on
-        // the investigation nudge first, so a question is never accepted as Completed on either.
-        let requests = plain.requests.lock();
-        assert_eq!(
-            contains(&requests, "call finish with outcome=needs_input"),
-            usize::from(!lean),
-            "lean={lean}"
-        );
+        assert_eq!(report.text, question);
+        assert_eq!(plain.requests.lock().len(), 1, "lean={lean}");
     }
 }

@@ -17,7 +17,6 @@ fn failing(name: &str) -> ToolCall {
 
 #[test]
 fn first_failure_preserves_the_diagnostic_and_adds_compact_recovery_for_any_tool() {
-    use crate::agent::run::failure_guidance::FIRST_FAILURE;
     let dir = tempfile::tempdir().unwrap();
     let workspace = Workspace::new(dir.path()).unwrap();
     for (name, output) in [
@@ -42,14 +41,16 @@ fn first_failure_preserves_the_diagnostic_and_adds_compact_recovery_for_any_tool
         assert!(output.text.starts_with(&diagnostic));
         assert!(output.text.contains("<dial-notice kind="));
         let uncertain = output.execution.effects == Effects::Unknown;
-        assert!(output.text.contains(FIRST_FAILURE), "{name}");
+        assert_eq!(
+            output.text.contains("automatic continuation stopped"),
+            uncertain
+        );
         assert_eq!(stop.is_some(), uncertain);
     }
 }
 
 #[test]
 fn repeated_failure_keeps_feedback_compact_and_success_resets_the_counter() {
-    use crate::agent::run::failure_guidance::FIRST_FAILURE;
     let dir = tempfile::tempdir().unwrap();
     let workspace = Workspace::new(dir.path()).unwrap();
     let mut engine = Engine::default();
@@ -62,15 +63,17 @@ fn repeated_failure_keeps_feedback_compact_and_success_resets_the_counter() {
         output.text
     };
     let first = settle("read", "a.rs", ToolOutput::err("missing file"));
-    assert!(first.contains("<dial-notice kind=\"tool_failure\">") && first.contains(FIRST_FAILURE));
+    assert!(
+        first.contains("<dial-notice kind=\"tool_failure\">")
+            && first.contains("retry only this call")
+    );
     // Another tool's failure is its own first failure.
-    assert!(settle("grep", "src", ToolOutput::err("bad regex")).contains(FIRST_FAILURE));
+    assert!(!settle("grep", "src", ToolOutput::err("bad regex")).contains("times in a row"));
     let second = settle("read", "b.rs", ToolOutput::err("missing file"));
     assert!(
         second.contains("<dial-notice kind=\"tool_failure\">"),
         "{second}"
     );
-    assert!(second.contains(FIRST_FAILURE));
     assert!(second.contains("2 times in a row"), "{second}");
     let probe = crate::agent::prompts::recovery::REPEATED_DIAGNOSTIC;
     assert!(!first.contains(probe) && second.contains(probe));
@@ -78,7 +81,7 @@ fn repeated_failure_keeps_feedback_compact_and_success_resets_the_counter() {
     // A success of the tool ends its streak.
     settle("read", "c.rs", ToolOutput::ok("1:fn main() {}".into()));
     let again = settle("read", "d.rs", ToolOutput::err("missing file"));
-    assert!(again.contains(FIRST_FAILURE) && !again.contains("times in a row"));
+    assert!(!again.contains("times in a row"));
     assert!(!again.contains(probe));
 }
 
@@ -707,11 +710,7 @@ fn a_blocked_call_contract_failure_asks_for_corrected_arguments() {
     assert!(stop.is_none());
     assert_eq!(output.execution, facts, "only guidance changes");
     assert!(output.text.contains("call_contract"), "{}", output.text);
-    assert!(
-        output.text.contains("Fix the arguments and retry"),
-        "{}",
-        output.text
-    );
+    assert!(output.text.contains("Fix the arguments"), "{}", output.text);
     assert!(
         !output.text.contains("permission_or_policy"),
         "{}",

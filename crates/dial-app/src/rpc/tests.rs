@@ -524,6 +524,7 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
         "live_speak",
         "list_peers",
         "send_peer_message",
+        "set_model_selection",
     ] {
         assert!(!acp_methods.contains(&json!(method)), "{method}");
         assert!(
@@ -861,7 +862,8 @@ fn a_failed_turn_replies_with_its_diagnostic_and_not_the_guidance_written_for_th
                 .context("reading chat stream"),
         )
     };
-    assert!(format!("{:#}", failure()).starts_with("Recovery state:"));
+    // The fixture must contain an extra model-facing context, otherwise filtering it is untested.
+    assert!(failure().chain().count() > 2);
     let diagnostic = "reading chat stream: Responses error (code: model_not_found)";
     assert_eq!(
         Sender::result_frame(&json!(7), Err(failure()), 2),

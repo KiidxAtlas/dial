@@ -17,6 +17,24 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- RPC voice mode and explicit read-aloud use the voice settings currently saved for the project, including changes saved from another Desktop tab.
+- Native RPC clients can save linked settings atomically in one configuration layer with `set_settings`. Existing single-setting methods remain supported.
+- Native RPC clients can switch a session's conversation model and reasoning effort together with `set_model_selection`. Existing single-choice methods remain supported.
+- Desktop and native RPC clients can change approval mode during a running turn. New approval decisions use the selected mode without closing existing prompts; eligible Antigravity CLI sessions update native Auto on the active ACP prompt.
+- The transient `client_context.collab_mode` hint gives the project companion a consistent AI coworker persona, cues it to build on ideas and saved decisions, and encourages initiative without changing approvals.
+- Collab treats informal handoffs as requests to investigate, compare primary sources, and propose a concrete next step. It uses configured project memory and codebase memory rather than keeping a second set of facts in the widget.
+- Google Antigravity requests thought summaries for Gemini model variants without changing the selected effort.
+- Dial Full auto now selects the Antigravity CLI's native Auto mode when eligible, so routine edits and safe commands no longer require repeated confirmation. `agy` can still ask about irreversible actions.
+- Supported native Gemini routes request thought summaries even without a saved thinking profile, while keeping the provider's default effort.
+- RPC approval requests include available reusable scopes or a one-time-only explanation so clients can show the choices the policy supports.
+- RPC `move_saved_session` moves an idle saved chat by exact ID without switching the connection's project.
+- Damaged SQLite WAL diagnostics report a uniform byte mask only when the decoded WAL passes header, frame, and commit checks, avoiding repeated raw-byte inspection. The shell guard still blocks the original writable open and no files are modified ([tools](docs/tools.md)).
+- Native model inventory lists discovered chat, image, embedding, and typed decision routes with separate readiness and evidence. Explicit role verification checks real responses without assigning models or running inference from a listing ([RPC and ACP](docs/rpc-and-acp.md)). Semantic indexes no longer mix equal-size vectors from incompatible model spaces ([model embeddings](docs/model-embeddings.md)).
+- The embedding picker discovers installed Ollama models and downloaded checkpoints. Apple Silicon can use supported MLX embeddings such as EmbeddingGemma directly from the cache. Ollama setup accepts bare environment host addresses and gives an actionable error for disabled or invalid endpoints ([model embeddings](docs/model-embeddings.md)).
+- Runtime updates can apply verified package-manager updates, SHA-256-verified Dial archive replacements, and the bundled browser manifest through one reviewed flow. Dial leaves unproven or unsafe installations alone and explains the blocker ([setup](docs/setup.md#keeping-external-runtimes-and-tools-current)).
+- Capped parallel `grep` pages no longer walk the same directories twice to report coverage. Result order, cursors, and search budgets are unchanged ([tools](docs/tools.md)).
+- Native tool audits can build once and time exact library tests separately from Cargo and embedded-host preparation ([tool audit](docs/tool-audit.md)).
+
 ## [0.4.4] - 2026-11-30
 
 - RPC settings, computer status and offline model lists have their own bounded read slots, so slow provider probes and session-history reads no longer refuse them merely by filling the general read slots ([RPC and ACP](docs/rpc-and-acp.md)).
@@ -65,6 +83,12 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - `dial rpc` and `dial acp` refuse chat, print and session options and `--mode`/subcommand conflicts instead of ignoring them; `dial rpc --no-ui` is accepted. `dial doctor --fix <unknown>` exits 1 with the message on stderr, and `dial doctor --fix <id> -y` is accepted like `--yes`. `dial config set` rejects a value that contains extra TOML assignments. CLI errors name the flag values as typed, and the stdin-timeout error advises redirecting stdin from the null device.
 - KoboldCpp and Xinference local servers are discovered like the other built-in local providers ([provider catalog](docs/provider-catalog.md)).
 - Docs: `README.md`, the quickstart and `docs/release-and-install.md` say that `dial.rootatlas.dev/install` serves the website's installer (the CLI plus Dial Desktop) and give `--cli` for a CLI-only install; `docs/tools.md` matches `docs/windows.md` on Windows sandbox modes.
+- Keep runtime and routine workspace state in UI notices, while model requests retain applicable client focus, deadlines, shared claims, changed files and actionable background observations.
+- Shortened batching, delegation, search and recovery guidance in model requests without expanding the default tool offer or changing check credit; search results retain coverage gaps and continuation cursors.
+- Use the visible user request or exact compaction carry instead of repeating steering and todo focus after tools. Portable compaction leads with exact user intent and keeps summary prose focused on next actions, blockers and evidence.
+- Reasoning and research recovery keep productive tools available and replace forced todo and JSON checkpoint rounds with concise next-step guidance and a bounded observation window.
+- Shorten failure and loop notices while retaining retry barriers, uncertain effects and check failures. Repeated-call notices point to the original result, and todo-only batching advice appears only when it is actionable.
+- Deliver plain clarifications without a protocol retry, keep earlier planning steps from blocking a new answer, and group known completion gaps with binding checks first.
 
 ## [0.4.3] - 2026-11-29
 
@@ -234,6 +258,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ### Changed
 
+- Agent prompt: the built-in policy now asks the model to act on what the user means and finish end to end (make implied changes instead of proposing them; resolve blockers before reporting them). It is 57 bytes shorter per request: two low-value lines were removed, and the per-turn restated-request notice is 95 bytes shorter. Effect on live completion is unmeasured.
 - `--append-system-prompt` is now a global flag, so it may follow `rpc` and `acp`. Clients that start `dial rpc` (Dial Desktop) can add standing guidance for their surface ([docs/rpc-and-acp.md](docs/rpc-and-acp.md)).
 - The default provider retry budget is now 150 seconds: a first remote request that goes silent for the default 60 seconds no longer uses up the entire budget before a retry can start. Explicit retry budgets are unchanged ([configuration](docs/configuration.md#request-and-persistence-economy)).
 

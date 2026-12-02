@@ -16,7 +16,7 @@ use crate::tools::{MAX_LIST, Workspace, io_message, opt_bool, opt_str, opt_u64, 
 use anyhow::Result;
 use ast_grep_core::Language as _;
 use regex::bytes::{Regex, RegexBuilder};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Read as _;
@@ -39,6 +39,9 @@ const MAX_GREP_BYTES: u64 = 64 * 1024 * 1024;
 /// Matching lines one file may add to a page when `limit` is defaulted. An explicit
 /// `limit` lifts it; otherwise the rest of that file is named in the footer.
 const GREP_PER_FILE: usize = 20;
+/// Unset `context` on a lines search with at most this many matches gets `GREP_AUTO_CONTEXT`.
+const GREP_AUTO_CONTEXT_MATCHES: usize = 8;
+const GREP_AUTO_CONTEXT: usize = 2;
 /// Files handed to worker threads at a time, the smallest batch worth the threads, and their cap.
 const PARALLEL_BATCH: usize = 64;
 const PARALLEL_MIN_FILES: usize = 16;
@@ -446,7 +449,7 @@ fn page_footer(
         .transpose()?;
     Ok(format_page_footer(
         next.as_deref(),
-        "sorted component/depth-first; unchanged query and workspace required",
+        "depth-first; resume unchanged query/workspace",
         remaining_skip,
         coverage,
     ))
@@ -475,19 +478,7 @@ fn empty_body(partial: usize, unreadable: usize) -> String {
     if partial == 0 && unreadable == 0 {
         return "no matches\n".to_string();
     }
-    let mut gaps = Vec::new();
-    if partial > 0 {
-        gaps.push(format!(
-            "{partial} file(s) scanned only up to the 4 MiB limit"
-        ));
-    }
-    if unreadable > 0 {
-        gaps.push(format!("{unreadable} file(s) unreadable"));
-    }
-    format!(
-        "no matches in the scanned bytes, but {}: absence there is unknown. Page a large text file with read format=text offset/limit, or search it with bash\n",
-        gaps.join(" and ")
-    )
+    "no matches in the scanned bytes; absence in unscanned content is unknown\n".into()
 }
 
 /// Skipped binary files matter only when there were some.
@@ -1055,17 +1046,15 @@ pub(in crate::tools) fn glob_tool(ws: &Workspace, args: &Value) -> Result<String
     };
     if count == 0 && unpaged && gitignore && !glob.prefix.as_os_str().is_empty() {
         coverage.push_str(&format!(
-            "; ignored_hint=the literal directory {prefix} may be excluded by ignore rules or built-in skipped directories, so this empty result does not prove there is no match; read that directory explicitly, or set path={prefix} and keep the workspace-relative pattern (or use a bare filename pattern); use gitignore=false only deliberately for intended ignored descendants; access restrictions still apply",
+            "; ignored_hint={prefix} may be excluded by ignore rules or policy; read it explicitly or set path={prefix}. Empty does not prove absence",
             prefix = serde_json::json!(glob.prefix.to_string_lossy())
         ));
     }
     if count == 0 && pattern.contains(char::is_whitespace) {
-        coverage.push_str(
-            "; pattern_hint=whitespace is literal in a glob and does not separate patterns; for alternatives use {a,b} or one glob per call",
-        );
+        coverage.push_str("; pattern_hint=whitespace is literal; use {a,b} for alternatives");
     }
     let footer = if sort == "mtime" && !walk.is_complete() {
-        coverage.push_str("; partial mtime ranking: narrow path and restart without a cursor; omitted entries may rank ahead of these results");
+        coverage.push_str("; partial mtime ranking: omitted entries may rank higher; narrow path and restart without a cursor");
         format_page_footer(None, "", 0, &coverage)
     } else if let Some(cursor) = mtime_cursor.as_deref() {
         format_page_footer(Some(cursor), "mtime descending", skip, &coverage)
@@ -1436,7 +1425,7 @@ impl GrepState {
         batch: &mut Vec<PathBuf>,
         bytes: &mut Vec<u8>,
         mut prepare: Option<&mut ProbeMap<'_>>,
-    ) {
+    ) -> Option<usize> {
         let paths = std::mem::take(batch);
         let parallel = prepare.is_some() && paths.len() >= PARALLEL_MIN_FILES;
         let mut index = 0;
@@ -1470,10 +1459,11 @@ impl GrepState {
                 self.search_file(ws, &paths[index], bytes, probed);
                 index += 1;
                 if self.next.is_some() {
-                    return;
+                    return Some(index - 1);
                 }
             }
         }
+        None
     }
 
     /// Account for a file's content (`bytes`) and, when it can contribute, search it.
@@ -1615,16 +1605,16 @@ impl GrepState {
             let limited =
                 !walk_complete || next.is_some() || self.unreadable > 0 || self.oversized > 0;
             let omitted = if next.is_some() {
-                let cap = self.continuation_cap();
                 format!(
-                    "; page_capped_by={cap}; files and matches past the cap are omitted from this page and not counted; continue by repeating this grep with cursor=next_cursor from [page]"
+                    "; page_capped_by={}; counts are for this page",
+                    self.continuation_cap()
                 )
             } else {
                 String::new()
             };
             let coverage = if limited {
                 format!(
-                    "files={}; matches={}; scanned_files={}; bytes={}; unreadable_files={}; partial_files={}; binary_files={}; file_limit=4MiB; byte_limit=64MiB; {walk_coverage}{omitted}; omitted coverage is not exhaustive",
+                    "files={}; matches={}; scanned_files={}; bytes={}; unreadable_files={}; partial_files={}; binary_files={}; {walk_coverage}{omitted}; coverage incomplete",
                     self.summary_files,
                     self.matches,
                     self.scanned,
@@ -1951,7 +1941,7 @@ impl GrepState {
             // without scanning on, so the footer says so instead of guessing.
             let mut omitted = if next.is_some() {
                 format!(
-                    "; page_capped_by={}; page_files_with_matches={}; matches and files past the cap are omitted from this page and not counted; continue by repeating this grep with cursor=next_cursor from [page]",
+                    "; page_capped_by={}; page_files_with_matches={}; counts are for this page",
                     self.continuation_cap(),
                     self.matched_files.len(),
                 )
@@ -1977,7 +1967,7 @@ impl GrepState {
                     String::new()
                 };
                 omitted.push_str(&format!(
-                    "; per_file_cap={} reached in: {}{more}; rows past it are not shown; repeat with path=<file> and an explicit limit (which lifts the per-file cap) to see them",
+                    "; per_file_cap={} reached in: {}{more}; search that path with explicit limit for remaining matches",
                     self.per_file,
                     listed.join(", "),
                 ));
@@ -1988,7 +1978,7 @@ impl GrepState {
             let walk_coverage = format!("{walk_coverage}{omitted}");
             let coverage = if limited {
                 format!(
-                    "results={}; scanned_files={}; bytes={}; unreadable_files={}; partial_files={}; binary_files={}; context_rows_capped={}; file_limit=4MiB; byte_limit=64MiB; {}; omitted coverage is not exhaustive",
+                    "results={}; scanned_files={}; bytes={}; unreadable_files={}; partial_files={}; binary_files={}; context_rows_capped={}; {}; coverage incomplete",
                     self.matches,
                     self.scanned,
                     self.bytes,
@@ -2136,6 +2126,40 @@ impl GrepState {
 }
 
 pub(in crate::tools) fn grep_tool(ws: &Workspace, args: &Value) -> Result<String, String> {
+    let found = grep_tool_once(ws, args)?;
+    // A handful of bare matching lines usually forces a follow-up read to see the surrounding
+    // code. When the caller left `context` unset and the result is small, show a little context.
+    let auto = args.get("context").is_none_or(Value::is_null)
+        && matches!(args["output"].as_str(), None | Some("lines"))
+        && args["ast"] != true
+        && args["multiline"] != true
+        && args["invert"] != true
+        && args.get("cursor").is_none_or(Value::is_null);
+    if !auto {
+        return Ok(found);
+    }
+    let matches = found
+        .split_once("[coverage: results=")
+        .and_then(|(_, rest)| {
+            rest.split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse::<usize>()
+                .ok()
+        });
+    if !matches.is_some_and(|n| (1..=GREP_AUTO_CONTEXT_MATCHES).contains(&n)) {
+        return Ok(found);
+    }
+    let mut with_context = args.clone();
+    with_context["context"] = json!(GREP_AUTO_CONTEXT);
+    match grep_tool_once(ws, &with_context) {
+        Ok(text) => Ok(format!(
+            "{text}[context={GREP_AUTO_CONTEXT} added for a small result; pass context=0 for bare lines]\n"
+        )),
+        Err(_) => Ok(found),
+    }
+}
+
+fn grep_tool_once(ws: &Workspace, args: &Value) -> Result<String, String> {
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(MAX_GREP_WORKERS);
@@ -2284,8 +2308,7 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
     };
     let hidden = bool_default(args, "hidden", true)?;
     let gitignore = bool_default(args, "gitignore", true)?;
-    // Batched discovery can walk beyond the page. Reconstruct only its coverage
-    // counters when needed, never repeat content reads or matching.
+    // Keep coverage at each candidate so a speculative batch does not inflate the footer.
     let batched = workers > 1;
     let mut walk = SearchWalk::new(
         ws,
@@ -2351,49 +2374,58 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
         invert,
         mode,
         |mut prepare| {
+            let mut coverage = Vec::new();
             for root in roots {
                 let (pattern_root, prefix) = walk_pattern(root);
-                walk.run_with_prefix(root, &prefix, &mut |path| {
+                let mut stopped_at = None;
+                let mut visit = |path: &Path, observed| {
                     if glob
                         .as_ref()
                         .is_none_or(|g| g.matches_path(path, pattern_root))
                         && !state.before_resume(path)
                     {
                         batch.push(path.to_path_buf());
+                        if let Some(observed) = observed {
+                            coverage.push(observed);
+                        }
                         if batch.len() >= batch_size {
-                            state.search_batch(ws, &mut batch, &mut bytes, prepare.as_deref_mut());
+                            stopped_at = state.search_batch(
+                                ws,
+                                &mut batch,
+                                &mut bytes,
+                                prepare.as_deref_mut(),
+                            );
+                            if stopped_at.is_none() {
+                                coverage.clear();
+                            }
                         }
                     }
-                    state.next.is_none()
-                });
-                if state.next.is_none() {
-                    state.search_batch(ws, &mut batch, &mut bytes, prepare.as_deref_mut());
+                    stopped_at.is_none()
+                };
+                if batched {
+                    walk.run_with_file_coverage(root, &prefix, &mut |path, observed| {
+                        visit(path, Some(observed))
+                    });
+                } else {
+                    walk.run_with_prefix(root, &prefix, &mut |path| visit(path, None));
                 }
-                if state.next.is_some() || walk.next.is_some() {
+                if stopped_at.is_none() {
+                    stopped_at =
+                        state.search_batch(ws, &mut batch, &mut bytes, prepare.as_deref_mut());
+                }
+                if let Some(index) = stopped_at {
+                    if batched {
+                        walk.stop_at_file(coverage.swap_remove(index));
+                    }
+                    break;
+                }
+                coverage.clear();
+                if walk.next.is_some() {
                     break;
                 }
             }
         },
     );
-    if let Some((stop, _)) = state.next.as_ref().filter(|_| batched) {
-        walk = SearchWalk::new(
-            ws,
-            hidden,
-            gitignore,
-            resume.as_ref().map(|(p, _)| p.clone()),
-        );
-        let mut reached = false;
-        for root in roots {
-            let (_, prefix) = walk_pattern(root);
-            walk.run_with_prefix(root, &prefix, &mut |path| {
-                reached = path == stop;
-                !reached
-            });
-            if reached || walk.next.is_some() {
-                break;
-            }
-        }
-    }
     let next = state
         .next
         .take()

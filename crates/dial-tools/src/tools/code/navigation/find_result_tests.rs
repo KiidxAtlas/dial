@@ -33,7 +33,8 @@ fn code_context_returns_bounded_revision_citations_without_a_model() {
     let path = rows[0]["path"].as_str().unwrap();
     let sha = rows[0]["source_sha256"].as_str().unwrap();
     assert!(output.text.contains(&format!("{path}:2-2")));
-    assert!(output.text.contains(&format!("source_sha256={sha}")));
+    assert!(!output.text.contains(&format!("source_sha256={sha}")));
+    assert!(output.text.contains(&format!("[Source raw SHA256:{sha}]")));
     assert!(output.text.contains("2:fn reconnect_network() {}"));
     let mut invalid = args;
     invalid["ranking"] = json!("semantic");
@@ -68,10 +69,11 @@ fn lexical_find_metadata_separates_complete_absence_from_capped_rows() {
     assert_eq!(capped.data["find"]["complete"], false, "{}", capped.data);
     let shown = capped.data["find"]["shown"].as_array().unwrap();
     assert_eq!(shown.len(), 1, "{}", capped.data);
-    // Structured revisions name the same rows the model reads, never a different digest.
+    // Structured revisions name the same rows the model reads, never a different digest. Rows keep
+    // the digest out of their visible text; the excerpt header shows it for the same revision.
     let sha = shown[0]["source_sha256"].as_str().unwrap();
     assert!(
-        capped.text.contains(&format!("source_sha256={sha}")),
+        capped.text.contains(&format!("[Source raw SHA256:{sha}]")),
         "{}",
         capped.text
     );
@@ -113,8 +115,10 @@ fn broad_lexical_find_keeps_file_rows_and_prints_source_within_budget() {
         assert_eq!(row["path"], path);
         assert!(found.text.contains(&format!("\n{path}:1-1 score=")));
     }
-    assert_eq!(found.data["find"]["capped"], true);
-    assert_eq!(found.data["find"]["complete"], false);
+    // Rows without per-row digests are small enough that all 65 may fit; any omission is capped.
+    let all = shown.len() == 65;
+    assert_eq!(found.data["find"]["capped"], !all);
+    assert_eq!(found.data["find"]["complete"], all);
 }
 
 #[test]
@@ -255,4 +259,74 @@ fn spare_vue_find_excerpt_preserves_screening_and_restores_only_returned_rows() 
         source_targets(&ws, &args, &screened).is_empty(),
         "{screened}"
     );
+}
+
+#[test]
+fn behavior_terms_fold_common_word_forms() {
+    assert_eq!(stem("persisted"), stem("persists"));
+    assert_eq!(stem("persisting"), stem("persist"));
+    assert_eq!(stem("stopped"), "stop");
+    assert_eq!(stem("queries"), "query");
+    assert_eq!(stem("class"), "class");
+    assert_eq!(stem("v2s"), "v2s");
+    let (dir, ws) = crate::tools::testkit::workspace();
+    fs::write(
+        dir.path().join("store.rs"),
+        "fn save() {\n    persist_chat_binding();\n}\n",
+    )
+    .unwrap();
+    let out = find(&ws, &json!({"query":"persisted chats", "related":false})).unwrap();
+    assert!(out.contains("store.rs:"), "{out}");
+}
+
+#[test]
+fn behavior_ranks_source_above_prose_and_tests_unless_asked() {
+    let (dir, ws) = crate::tools::testkit::workspace();
+    let line = "reconnect the network session after timeout\n";
+    fs::write(dir.path().join("CHANGELOG.md"), line.repeat(3)).unwrap();
+    fs::write(
+        dir.path().join("net_tests.rs"),
+        format!("// {line}").repeat(3),
+    )
+    .unwrap();
+    fs::write(dir.path().join("net.rs"), format!("// {line}")).unwrap();
+    let first = |query: &str| {
+        let found = find_result(&ws, &json!({"query":query, "related":false})).unwrap();
+        found.data["find"]["shown"][0]["path"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(first("reconnect network session"), "net.rs");
+    assert_eq!(first("reconnect network session changelog"), "CHANGELOG.md");
+    assert_eq!(first("reconnect network session tests"), "net_tests.rs");
+}
+
+#[test]
+fn behavior_rows_show_numbered_matching_lines_and_merge_neighbors() {
+    let (dir, ws) = crate::tools::testkit::workspace();
+    let mut source = String::from("// preamble one\n// preamble two\n// preamble three\n");
+    source.push_str("fn unrelated() {}\n".repeat(4).as_str());
+    source.push_str("fn rotate_journal_segment() {}\n");
+    source.push_str("fn other() {}\n".repeat(40).as_str());
+    fs::write(dir.path().join("journal.rs"), &source).unwrap();
+    let found = find_result(
+        &ws,
+        &json!({"query":"rotate journal segment", "related":false}),
+    )
+    .unwrap();
+    let rows: Vec<_> = found
+        .text
+        .lines()
+        .filter(|l| l.starts_with("journal.rs:"))
+        .collect();
+    assert!(!rows.is_empty(), "{}", found.text);
+    assert!(
+        rows[0].contains("8:fn rotate_journal_segment() {}"),
+        "{}",
+        found.text
+    );
+    assert!(!rows[0].contains("preamble"), "{}", found.text);
+    // Overlapping/adjacent windows around line 8 merge into one row.
+    assert_eq!(rows.len(), 1, "{}", found.text);
 }

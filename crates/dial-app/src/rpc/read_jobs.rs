@@ -33,6 +33,7 @@ pub(super) const MAX_CONCURRENT_SETTINGS_READS: usize = 6;
 pub(super) enum ReadLane {
     General,
     Settings,
+    ModelVerification,
 }
 
 /// Runtime update checks one connection may have in flight at once. A check probes package
@@ -45,6 +46,7 @@ pub(super) const MAX_CONCURRENT_RUNTIME_CHECKS: usize = 2;
 pub(super) struct ReadJobs {
     general: Arc<AtomicUsize>,
     settings: Arc<AtomicUsize>,
+    model_verification: Arc<AtomicUsize>,
     /// Runtime update checks in flight, counted apart from the other two lanes.
     runtime_checks: Arc<AtomicUsize>,
     /// Connection lifetime. Set once the connection ends; it is also the cancel token that
@@ -57,6 +59,7 @@ impl ReadJobs {
         Self {
             general: Arc::new(AtomicUsize::new(0)),
             settings: Arc::new(AtomicUsize::new(0)),
+            model_verification: Arc::new(AtomicUsize::new(0)),
             runtime_checks: Arc::new(AtomicUsize::new(0)),
             closed: Arc::new(AtomicBool::new(false)),
         }
@@ -77,6 +80,15 @@ impl ReadJobs {
         let (in_flight, limit) = match lane {
             ReadLane::General => (&self.general, MAX_CONCURRENT_READS),
             ReadLane::Settings => (&self.settings, MAX_CONCURRENT_SETTINGS_READS),
+            ReadLane::ModelVerification => {
+                return self.spawn_in(
+                    &self.model_verification,
+                    2,
+                    "model verifications",
+                    work,
+                    deliver,
+                );
+            }
         };
         self.spawn_in(in_flight, limit, "reads", work, deliver)
     }
@@ -149,6 +161,7 @@ impl ReadJobs {
         self.general.load(Ordering::SeqCst)
             + self.settings.load(Ordering::SeqCst)
             + self.runtime_checks.load(Ordering::SeqCst)
+            + self.model_verification.load(Ordering::SeqCst)
     }
 }
 

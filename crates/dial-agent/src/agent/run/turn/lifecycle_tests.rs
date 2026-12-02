@@ -4,6 +4,41 @@ use super::*;
 use crate::agent::run::tool_exposure::default_offer_tests::with_default_agent as with_agent;
 
 #[test]
+fn clarification_is_delivered_in_one_request_even_when_finish_is_offered() {
+    for (reply, outcome) in [
+        (
+            "Could you clarify which account to use?",
+            TurnOutcome::NeedsInput,
+        ),
+        (
+            "The answer is two. Why does that matter?",
+            TurnOutcome::Completed,
+        ),
+    ] {
+        let server = serve(vec![response(reply, None)]);
+        with_agent(
+            "[compaction]\nenabled=false\n[assistance]\nlean_local=false",
+            |agent| {
+                assert!(!agent.lean_completion_route());
+                connect(agent, &server.url);
+                let report = agent.turn("Explain the choice", &mut NullUi).unwrap();
+                assert_eq!(report.outcome, outcome);
+                assert_eq!(report.text, reply);
+            },
+        );
+        let requests = completion_requests(&server);
+        assert!(
+            requests[0]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == "finish")
+        );
+        assert_eq!(requests.len(), 1);
+    }
+}
+
+#[test]
 fn open_execution_steps_cannot_finish_through_either_delivery_surface() {
     for outcome in [None, Some("completed"), Some("answered")] {
         let candidate = || {
@@ -19,12 +54,19 @@ fn open_execution_steps_cannot_finish_through_either_delivery_surface() {
                 response("The answer is ready.", None)
             }
         };
-        let server = serve(vec![candidate(), candidate()]);
+        let plan = response(
+            "",
+            Some((
+                "todo",
+                json!({"op":"set","tasks":[{"content":"Produce the requested output"}]}),
+            )),
+        );
+        let server = serve(vec![plan, candidate(), candidate()]);
         with_agent(
             "[compaction]\nenabled=false\n[retry]\nmax_attempts=1",
             |agent| {
+                agent.enabled_tools.insert("todo".into());
                 connect(agent, &server.url);
-                assert!(!agent.todo.call(&json!({"op":"set","tasks":[{"content":"Produce the requested output"}]})).is_error);
                 let report = agent.turn("Complete the delivery", &mut NullUi).unwrap();
                 assert_eq!(
                     report.outcome,
@@ -43,7 +85,7 @@ fn open_execution_steps_cannot_finish_through_either_delivery_surface() {
                 );
             },
         );
-        assert!(completion_requests(&server).len() <= 2);
+        assert_eq!(completion_requests(&server).len(), 3);
     }
 }
 

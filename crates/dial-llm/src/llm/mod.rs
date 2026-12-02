@@ -13,6 +13,7 @@
 pub mod anthropic;
 mod anthropic_cache;
 pub mod anthropic_oauth;
+pub mod agy;
 pub mod apple;
 pub mod auth;
 mod aws_credentials;

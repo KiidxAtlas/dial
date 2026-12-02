@@ -351,7 +351,7 @@ fn approval_turn(
         connect(agent, &server.url);
         let root = agent.workspace.root().to_owned();
         std::fs::write(root.join("a.txt"), "alpha\n").unwrap();
-        agent.approval = Approval::Ask;
+        agent.set_approval(Approval::Ask);
         let mut ui = Prompted {
             allow,
             asked: Vec::new(),
@@ -460,7 +460,7 @@ fn calls_that_run_without_a_prompt_start_no_reads_beside_them() {
     with_agent("[compaction]\nenabled=false\n", |agent| {
         connect(agent, &server.url);
         std::fs::write(agent.workspace.root().join("a.txt"), "alpha\n").unwrap();
-        agent.approval = Approval::Write;
+        agent.set_approval(Approval::Write);
         let mut ui = Prompted {
             allow: true,
             asked: Vec::new(),

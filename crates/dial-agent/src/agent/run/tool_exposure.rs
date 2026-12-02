@@ -1156,7 +1156,30 @@ impl<'a> Agent<'a> {
             &self.ext,
             self.compact_search_schema_parameters(),
         );
-        schemas.pop().map(|schema| schema.to_string().len() + 1)
+        // Do not spend the retired batching boilerplate on newly automatic schemas. Count its
+        // previous serialized footprint only for admission; no descriptions are copied to do so.
+        schemas.pop().map(|schema| {
+            let reserved = if self.local_one_call() {
+                0
+            } else {
+                match name {
+                    "bash" => 107 - BASH_ORDER.len(),
+                    "finish" => 45 - FINISH_ORDER.len(),
+                    "read" | "glob" | "grep" | "ast_search" => 103,
+                    _ if self.ext.get(name).is_some_and(|tool| {
+                        let args = json!({});
+                        tool.concurrency(&args) == tools::integrations::ext::Concurrency::Shared
+                            && !tool.supports_tool_dispatch()
+                            && !tool.needs_approval(&args)
+                    }) =>
+                    {
+                        103
+                    }
+                    _ => 67,
+                }
+            };
+            schema.to_string().len() + 1 + reserved
+        })
     }
 
     fn compact_search_schema_parameters(&self) -> bool {
@@ -1278,7 +1301,7 @@ impl<'a> Agent<'a> {
                 "skill" => skills::skill_tool::schema(),
                 "skill_manage" => skills::manage_tool::schema(),
                 "session_search" => session::session_search_tool::schema(),
-                "tool_search" => json!({"type":"function","function":{"name":"tool_search","description":"Discover or load tools without granting permissions. Search query by capability/exact name, select:a,b, or * (paged catalog); load:true loads search matches next request. Alternatively names:[exact names] explicitly loads and unload:[exact names] unpins schemas. Selection takes effect next request, never in this batch. Returns readiness and status; a miss lists catalog page 0.","parameters":{"type":"object","properties":{"query":{"type":"string"},"load":{"type":"boolean"},"names":{"type":"array","maxItems":32,"items":{"type":"string"}},"unload":{"type":"array","maxItems":32,"items":{"type":"string"}}},"additionalProperties":false}}}),
+                "tool_search" => json!({"type":"function","function":{"name":"tool_search","description":"Find and load more tools. query: search by task or exact name (`select:a,b` for several, `*` to browse the catalog by page). load:true loads the matches; names:[...] loads exact names; unload:[...] removes loaded tools. Loaded tools are callable from your next request, not in this batch. Loading grants no permissions. Returns each tool's readiness; a miss shows the first catalog page.","parameters":{"type":"object","properties":{"query":{"type":"string"},"load":{"type":"boolean"},"names":{"type":"array","maxItems":32,"items":{"type":"string"}},"unload":{"type":"array","maxItems":32,"items":{"type":"string"}}},"additionalProperties":false}}}),
                 "tool_load" => json!({"type":"function","function":{"name":"tool_load","description":"Explicitly enable or unload exact eligible tool names. Changes take effect next round, never in this batch, and grant no permissions.","parameters":{"type":"object","properties":{"names":{"type":"array","maxItems":32,"items":{"type":"string"}},"unload":{"type":"array","maxItems":32,"items":{"type":"string"}}},"additionalProperties":false}}}),
                 "exit_plan" => json!({"type":"function","function":{"name":"exit_plan","description":"Ask the user to approve this plan and leave plan mode.","parameters":{"type":"object","properties":{"plan":{"type":"string","minLength":1}},"required":["plan"],"additionalProperties":false}}}),
                 other => {
@@ -1386,46 +1409,20 @@ impl<'a> Agent<'a> {
                     _ => {}
                 }
             }
-            // Say how each tool batches, matching dispatch: read-only shared calls form parallel
-            // groups, everything else runs in order, and `finish` must come last. One-call
-            // routes state their own limit instead.
-            if !self.local_one_call() {
+            // General batching policy lives in the system prompt. Keep the exceptions here so
+            // they also reach custom prompts and tools loaded after that prefix is assembled.
+            if !self.local_one_call()
+                && let Some(order) = tool_order(name)
+            {
                 let schema = schemas.last_mut().expect("schema was just inserted");
                 let description = schema["function"]["description"]
                     .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                schema["function"]["description"] =
-                    json!(format!("{description} {}", self.batching_note(name)));
+                    .unwrap_or_default();
+                schema["function"]["description"] = json!(format!("{description}{order}"));
             }
         }
         crate::tools::surface::catalog::Catalog::validate_schemas(&schemas)?;
         Ok(schemas)
-    }
-
-    /// The batching sentence appended to `name`'s description. It depends only on the tool, not
-    /// the offer, so a tool's schema is identical whichever subset is requested.
-    fn batching_note(&self, name: &str) -> &'static str {
-        let parallel = match name {
-            "read" | "glob" | "grep" | "ast_search" => true,
-            "bash" | "finish" => false,
-            _ => self.ext.get(name).is_some_and(|tool| {
-                let args = json!({});
-                tool.concurrency(&args) == crate::tools::integrations::ext::Concurrency::Shared
-                    && !tool.supports_tool_dispatch()
-                    && !tool.needs_approval(&args)
-            }),
-        };
-        match name {
-            "bash" => {
-                "Batch: independent calls may share a response; read-only ones run in parallel with reads, others in order."
-            }
-            "finish" => "Batch: may follow other calls; must be last.",
-            _ if parallel => {
-                "Batch: independent calls may share a response, in parallel with `read`/`grep`/`glob`/read-only `bash`."
-            }
-            _ => "Batch: may share a response with independent calls; runs in order.",
-        }
     }
 
     pub(in crate::agent) fn record(&self, step: u32, kind: &str, mut data: Value) -> Result<()> {
@@ -1524,6 +1521,17 @@ impl CapabilityGap {
     }
 }
 
+const BASH_ORDER: &str = " Read-only calls can run alongside reads; others run in order.";
+const FINISH_ORDER: &str = " Must be last in a batch.";
+
+fn tool_order(name: &str) -> Option<&'static str> {
+    match name {
+        "bash" => Some(BASH_ORDER),
+        "finish" => Some(FINISH_ORDER),
+        _ => None,
+    }
+}
+
 impl Agent<'_> {
     /// Every eligible catalog tool with its description and search-index text, in catalog order.
     /// This is the candidate set `tool_search` ranks, so dispatch and gap routing share one boundary.
@@ -1551,11 +1559,10 @@ impl Agent<'_> {
             let Some(schema) = schemas.ok().and_then(|mut schemas| schemas.pop()) else {
                 continue;
             };
-            // Listings show the tool's own text; the batching note is part of an offered schema.
+            // Listings keep the tool's own text, without offer-specific order guidance.
             let description = schema["function"]["description"].as_str().unwrap_or("");
-            let note = format!(" {}", self.batching_note(&name));
-            let description = description
-                .strip_suffix(note.as_str())
+            let description = tool_order(&name)
+                .and_then(|order| description.strip_suffix(order))
                 .unwrap_or(description)
                 .to_owned();
             let indexed = super::dispatch::search_index::text(&schema);

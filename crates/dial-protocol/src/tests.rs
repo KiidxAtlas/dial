@@ -75,6 +75,7 @@ fn error_codes_round_trip_and_match_the_schema() {
 fn read_only_classification_is_conservative() {
     assert!(is_read_only("state") && is_read_only("list_sessions"));
     assert!(!is_read_only("send") && !is_read_only("set_setting"));
+    assert!(!is_read_only("set_settings"));
     assert!(!is_read_only("not_a_method"));
     assert!(SUPPORTED_PROTOCOL_VERSIONS.contains(&PROTOCOL_VERSION));
 }

@@ -198,20 +198,7 @@ pub trait Ui {
         preview: &crate::agent::safety::approval::ApprovalPreview,
         cancel: Option<&AtomicBool>,
     ) -> Decision {
-        let mut summary = format!("{summary}\nOnce: {}", preview.once);
-        if !preview.undo.is_empty() {
-            summary.push_str(&format!("\nUndo: {}", preview.undo));
-        }
-        if let Some(scope) = &preview.session {
-            summary.push_str(&format!("\nSession: {scope}"));
-        }
-        if let Some(scope) = &preview.project {
-            summary.push_str(&format!("\nProject: {scope}"));
-        }
-        if let Some(reason) = &preview.unavailable_reason {
-            summary.push_str(&format!("\nReusable approval unavailable: {reason}"));
-        }
-        self.approve_call(call_id, tool, &summary, cancel)
+        self.approve_call(call_id, tool, &preview.format_summary(summary), cancel)
     }
     /// Approve only these exact calls, once. No response can create a reusable grant.
     /// Adapters may return per-call choices; missing choices deny. The default presents

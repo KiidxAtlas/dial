@@ -139,7 +139,7 @@ Built-in roles include `scout`, `planner`, `reviewer`, `worker`, and `test-runne
 
 Each built-in role has a default step limit (model requests): `scout` 30, `planner` 30, `reviewer` 40, `test-runner` 60, `worker` 80 and `seance` 20. The last allowed request is a reserved, tool-free summary step, so a worker that reaches its limit reports its findings, what it verified and what remains instead of stopping mid-call. A task's own `max_steps` overrides the default (`0` means unlimited), as does `max_steps` in a custom agent definition.
 
-The research checkpoint (see [agent loop](agent-loop.md#completion-and-loop-gates)) forces its tool-free synthesis request only on workers that may change files and run on a lean local route. Read-only workers (`scout`, `planner`, `reviewer`, `seance`, or any worker in plan mode) and hosted routes keep their tools and get only the advisory note, after 60 observation rounds without progress.
+The [research cue](agent-loop.md#completion-and-loop-gates) leaves tools available. Lean local workers that may change files get the cue after 24 observation rounds without progress and stop incomplete after 27. Read-only workers and other routes get the cue after 60 rounds and have no research-specific limit. The reserved final summary request takes precedence.
 
 The reviewer supports both change reviews (defects introduced by the supplied change) and area audits (existing defects in the requested scope). It performs read-only contextual inspection, not commands or checks. An output schema is optional: when supplied it is followed exactly; otherwise the reviewer returns a prose review with ranked, located findings and evidence gaps. A missing diff or schema is not permission to invent one.
 

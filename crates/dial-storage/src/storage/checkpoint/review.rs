@@ -326,4 +326,129 @@ impl Checkpoints {
         }
         Ok(done.into_iter().map(|(p, ..)| p.to_owned()).collect())
     }
+
+    /// Revert a single unified-diff hunk (`hunk_index`, 0-based with 3 lines of context, matching
+    /// `review_file` / `checkpoint_diff`) of `path` from checkpoint `turn` without rewinding chat
+    /// or touching other hunks. The revert itself gets a new reversible checkpoint turn.
+    pub fn restore_hunk(
+        &self,
+        turn: u64,
+        path: &str,
+        hunk_index: usize,
+        token: &str,
+        overlap_confirmed: bool,
+    ) -> Result<String> {
+        ensure!(
+            crate::storage::experience::safe_path(path),
+            "private path cannot be reverted here"
+        );
+        let mut inner = self.lock();
+        let manifest = self.manifest_in(&inner, turn)?;
+        let later = self.later_manifests(&inner, turn)?;
+        let (index, entry) = manifest
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.display() == path)
+            .with_context(|| format!("{path} is not in this checkpoint"))?;
+        let later_turns: Vec<u64> = later
+            .iter()
+            .filter(|m| m.entries.iter().any(|e| e.display() == path))
+            .map(|m| m.turn)
+            .collect();
+        let file = ReviewFile {
+            path: path.to_owned(),
+            writers: entry.writers.clone(),
+            later_turns,
+        };
+        if let Some(reason) = file.overlap()
+            && !overlap_confirmed
+        {
+            bail!(
+                "{path} overlaps other work ({reason}); nothing restored. Review it on its own and confirm."
+            );
+        }
+        ensure!(
+            self.review_token(&manifest, path)? == token,
+            "{path} or its saved checkpoint changed after review; nothing restored"
+        );
+        let (target, _) = self.target_of(entry)?;
+        let before_bytes = if entry.existed {
+            fs::read(turn_dir(&self.dir, turn).join("files").join(index.to_string()))
+                .with_context(|| format!("could not read checkpoint pre-image for {path}"))?
+        } else {
+            Vec::new()
+        };
+        let after_bytes = if target.exists() {
+            fs::read(&target).with_context(|| format!("could not read {path}"))?
+        } else {
+            Vec::new()
+        };
+        let before = std::str::from_utf8(&before_bytes)
+            .map_err(|_| anyhow::anyhow!("per-hunk revert is supported only for UTF-8 text files; use file restore instead"))?;
+        let after = std::str::from_utf8(&after_bytes)
+            .map_err(|_| anyhow::anyhow!("per-hunk revert is supported only for UTF-8 text files; use file restore instead"))?;
+        let diff = similar::TextDiff::from_lines(before, after);
+        let groups = diff.grouped_ops(3);
+        let group = groups.get(hunk_index).with_context(|| {
+            format!(
+                "hunk {hunk_index} out of range for {path} ({} hunk(s) in diff)",
+                groups.len()
+            )
+        })?;
+        let (Some(first), Some(last)) = (group.first(), group.last()) else {
+            bail!("empty diff hunk {hunk_index} for {path}");
+        };
+        let old_start = first.old_range().start;
+        let old_end = last.old_range().end;
+        let new_start = first.new_range().start;
+        let new_end = last.new_range().end;
+        let before_lines = diff.old_slices();
+        let after_lines = diff.new_slices();
+        let mut rebuilt = String::with_capacity(after.len().max(before.len()));
+        for line in &after_lines[..new_start] {
+            rebuilt.push_str(line);
+        }
+        for line in &before_lines[old_start..old_end] {
+            rebuilt.push_str(line);
+        }
+        for line in &after_lines[new_end..] {
+            rebuilt.push_str(line);
+        }
+
+        let revert = inner.next_turn;
+        inner.next_turn += 1;
+        inner.journal.reset(&self.dir, None);
+        inner.current = Some(Manifest {
+            turn: revert,
+            label: one_line(&format!("Selective hunk revert: {path} #{}", hunk_index + 1)),
+            ..Manifest::default()
+        });
+        let abandon = |inner: &mut Inner| {
+            let _ = discard_turn(&self.dir, revert);
+            inner.current = None;
+            inner.journal.reset(&self.dir, None);
+        };
+        let prepared = self.resolve(&target).and_then(|(resolved, root, rel)| {
+            self.record_first_write(&mut inner, &resolved, root.clone(), rel.clone())?;
+            self.record_revision(&mut inner, &resolved, root, rel);
+            Ok(())
+        });
+        if let Err(error) = prepared {
+            abandon(&mut inner);
+            return Err(error.context("could not checkpoint the hunk revert; nothing restored"));
+        }
+        if self.review_token(&manifest, path).ok().as_deref() != Some(token) {
+            abandon(&mut inner);
+            bail!("{path} changed after review; hunk was not reverted");
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if let Err(error) = fs::write(&target, rebuilt.as_bytes()) {
+            abandon(&mut inner);
+            return Err(error.into());
+        }
+        Ok(path.to_owned())
+    }
 }

@@ -554,11 +554,7 @@ fn a_tool_that_keeps_failing_with_different_arguments_is_warned_then_escalated()
     let Stall::Warn(advice) = guard.call(&edit(5), true) else {
         panic!("warns at the fifth")
     };
-    assert!(
-        advice.contains("`edit`")
-            && advice.contains("5 times in a row")
-            && advice.contains("different arguments")
-    );
+    assert!(advice.contains("`edit`") && advice.contains("5 times in a row"));
     for n in 6..10 {
         assert!(
             matches!(guard.call(&edit(n), true), Stall::None),
@@ -572,33 +568,23 @@ fn a_tool_that_keeps_failing_with_different_arguments_is_warned_then_escalated()
 }
 
 #[test]
-fn escalation_text_names_the_last_error_of_the_failing_tool() {
+fn escalation_names_the_latest_failed_result_id() {
     let mut guard = StallGuard::default();
-    let edit = |n: u32| {
-        call(
+    let edit = |n: u32| ToolCall {
+        id: format!("edit-{n}"),
+        ..call(
             "edit",
             json!({"path": "a.rs", "old_string": format!("guess {n}"), "new_string": "x"}),
         )
     };
     for n in 1..10 {
-        guard.note_error(
-            "edit",
-            &format!("\n  old_string not found in a.rs\nattempt {n}"),
-        );
         guard.call(&edit(n), true);
     }
-    guard.note_error("edit", "old_string not found in a.rs\nattempt 10");
     let Stall::Warn(text) = guard.call(&edit(10), true) else {
         panic!("escalates at the tenth")
     };
-    assert!(
-        text.contains("`edit`") && text.contains("Last error: old_string not found in a.rs."),
-        "{text}"
-    );
-    assert!(
-        !text.contains("attempt"),
-        "only the first line is kept: {text}"
-    );
+    assert!(text.contains("tool_call_id `edit-10`"), "{text}");
+    assert!(!text.contains("tool_call_id `edit-9`"), "{text}");
 }
 
 #[test]

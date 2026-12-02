@@ -1277,7 +1277,7 @@ fn a_repeat_that_stops_after_one_duplicate_reference_completes() {
 }
 
 #[test]
-fn repeating_after_the_duplicate_reference_stops_blocked_with_the_real_error() {
+fn repeating_after_the_duplicate_reference_stops_blocked_with_the_original_result_id() {
     // The model keeps sending one failing read. Failures are withheld by the retry barrier, then
     // answered with a reference; repeating once more ends the turn instead of looping on. Every
     // scripted reply is consumed, so a ninth request would fail the fake server.
@@ -1295,7 +1295,7 @@ fn repeating_after_the_duplicate_reference_stops_blocked_with_the_real_error() {
     assert_eq!(outcome, TurnOutcome::Blocked, "{text}");
     assert_eq!(requests.len(), 8, "no request after the repeat persists");
     assert!(
-        text.contains("identical `read` call 8 times") && text.contains("missing.txt"),
+        text.contains("tool_call_id `call_missing_0`") && !text.contains("missing.txt"),
         "{text}"
     );
     assert!(!text.contains("retry barrier"), "{text}");
@@ -1313,13 +1313,18 @@ fn repeating_after_the_duplicate_reference_stops_blocked_with_the_real_error() {
     );
     let reference = results.last().unwrap();
     assert!(reference.starts_with("[Not executed:"), "{reference}");
-    // The reference quotes the executed failure, not a barrier refusal or another reference.
+    // The reference names the executed failure, not a barrier refusal or another reference.
     assert_eq!(reference.matches("[Not executed").count(), 1, "{reference}");
     assert!(
         reference.contains("tool_call_id `call_missing_0`"),
         "{reference}"
     );
     assert!(!reference.contains("retry barrier"), "{reference}");
+    assert!(!reference.contains("missing.txt"), "{reference}");
+    assert!(
+        results[0].contains("missing.txt"),
+        "original diagnostic lost"
+    );
     assert!(messages.iter().any(|message| {
         message["role"] == "user"
             && message["content"]
@@ -1378,7 +1383,7 @@ fn a_stalled_stream_after_partial_text_continues_the_turn() {
     );
     assert_eq!(requests.len(), 2);
     assert!(sent_messages(&requests[1]).contains("partial answer"));
-    assert!(sent_messages(&requests[1]).contains("Continue from where it stopped"));
+    assert!(sent_messages(&requests[1]).contains("Continue without repeating it"));
     assert!(!sent_messages(&requests[1]).contains("connection dropped"));
 }
 

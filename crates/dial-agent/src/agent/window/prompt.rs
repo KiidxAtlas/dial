@@ -181,7 +181,7 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
     if has("todo") {
         rules.push_str(TODO_RULE);
     }
-    rules.push_str(if lean {
+    rules.push_str(if compact {
         "\n- Ordinary edit: locate the target, change it, check it. No separate plan. Update affected callers and docs.\n- Test settled changes, not after each edit: narrowest useful check first. Broaden for affected interfaces, risks or gates."
     } else {
         CHANGE_RULES
@@ -233,12 +233,10 @@ fn scoped_guidance_for(
         out.push_str(MONITOR_RULES);
     }
     if has("task") {
-        out.push_str(match (prefer_subagents, lean || concise) {
-            (true, _) => TESTER_DELEGATION_RULES,
-            (false, true) => LEAN_SELECTIVE_DELEGATION_RULES,
-            (false, false) => SELECTIVE_DELEGATION_RULES,
-        });
         out.push_str(DELEGATION_RULES);
+        if prefer_subagents {
+            out.push_str(TESTER_DELEGATION_RULES);
+        }
     }
     out
 }

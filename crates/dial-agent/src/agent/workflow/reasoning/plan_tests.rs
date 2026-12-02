@@ -1,10 +1,9 @@
 use super::*;
 
 #[test]
-fn planned_recovery_demands_a_todo_and_stays_bounded() {
+fn planned_recovery_stays_bounded() {
     let mut recovery = Recovery::default();
-    let message = recovery.intercept_planned("time limit").unwrap();
-    assert!(message.contains("call todo"));
+    recovery.intercept_planned("time limit").unwrap();
     assert!(
         recovery
             .intercept_planned("again")

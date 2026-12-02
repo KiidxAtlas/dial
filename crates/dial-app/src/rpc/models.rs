@@ -9,10 +9,36 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+mod chat_verifier;
+mod inventory;
+pub(super) use inventory::{inventory_list, require_ready, verify_role};
+
+pub(super) fn inventory_opt_in(params: &Value) -> anyhow::Result<bool> {
+    match params.get("inventory") {
+        Some(value) => value.as_bool().ok_or_else(|| {
+            super::coded(
+                dial_protocol::ErrorCode::InvalidParams,
+                "inventory must be a boolean",
+            )
+        }),
+        None => Ok(false),
+    }
+}
+
+impl From<Purpose> for catalog::readiness::Role {
+    fn from(purpose: Purpose) -> Self {
+        match purpose {
+            Purpose::Image => Self::Image,
+            Purpose::Embedding => Self::Embedding,
+            Purpose::Decision => Self::Decision,
+        }
+    }
+}
+
 /// One full discovery per RPC connection. A project/config rebuild or newer scan invalidates
 /// in-flight writers; provider filters and picker purpose never truncate the shared snapshot.
 #[derive(Default)]
-pub(super) struct ModelScan(Mutex<ScanState>);
+pub(super) struct ModelScan(Mutex<ScanState>, Mutex<inventory::Observations>);
 
 #[derive(Default)]
 struct ScanState {
@@ -403,17 +429,35 @@ fn role_entry_assignable(
     if (!entry.available && (scanned || local)) || !purpose.accepts(entry) {
         return false;
     }
-    // A checkpoint in the download catalog isn't a served embedder, even if its files
-    // are complete. Use the same endpoint precedence and supported protocols as the
-    // memory backend without resolving chat metadata or probing providers again.
     purpose != Purpose::Embedding
-        || (!local
-            && matches!(
-                config
-                    .selection_endpoint(&entry.selection)
-                    .and_then(|endpoint| endpoint.protocol),
-                Some(ApiProtocol::ChatCompletions | ApiProtocol::Ollama | ApiProtocol::Gemini)
-            ))
+        || if local {
+            catalog::can_run_mlx_embedding(Path::new(&entry.selection.model))
+        } else {
+            config
+                .selection_endpoint(&entry.selection)
+                .is_some_and(|endpoint| {
+                    matches!(
+                        endpoint.protocol,
+                        Some(
+                            ApiProtocol::ChatCompletions
+                                | ApiProtocol::Ollama
+                                | ApiProtocol::Gemini
+                        )
+                    ) && crate::llm::provider::endpoint_url(
+                        &endpoint.base_url,
+                        endpoint.allow_insecure,
+                    )
+                    .is_ok()
+                })
+        }
+}
+
+fn downloaded_embedding(purpose: Purpose, entry: &catalog::ModelEntry) -> bool {
+    purpose == Purpose::Embedding && entry_source(entry) == "local" && entry.is_embedding()
+}
+
+fn ollama_identity(model: &str) -> &str {
+    model.strip_suffix(":latest").unwrap_or(model)
 }
 
 fn role_entries(
@@ -423,22 +467,47 @@ fn role_entries(
     purpose: Purpose,
     discovered: Option<&[catalog::ModelEntry]>,
 ) -> BTreeMap<String, catalog::ModelEntry> {
-    let entries = picker_entries(config, user_dir, provider, discovered);
-    let installed = if purpose == Purpose::Embedding
-        && discovered.is_none()
-        && provider.is_none_or(|id| id == "ollama")
+    let mut entries = picker_entries(config, user_dir, provider, discovered);
+    if purpose == Purpose::Embedding
+        && discovered.is_some()
+        && !provider_disabled(config, "mlx")
+        && provider.is_none_or(|id| id == "mlx")
     {
+        // Cached provider scans must not hide downloads added since the scan ran.
+        let mut downloads: Vec<_> = catalog::downloaded_local_models(user_dir)
+            .into_iter()
+            .filter(|e| downloaded_embedding(purpose, e))
+            .collect();
+        downloads.append(&mut entries);
+        entries = downloads;
+    }
+    let installed = if purpose == Purpose::Embedding && provider.is_none_or(|id| id == "ollama") {
         let declared: BTreeSet<_> = entries
             .iter()
-            .filter(|entry| {
-                entry.selection.provider == "ollama"
-                    && entry.metadata.kind != catalog::ModelKind::Unknown
+            .filter(|e| {
+                e.selection.provider == "ollama"
+                    && e.available
+                    && e.metadata.kind != catalog::ModelKind::Unknown
             })
-            .map(|entry| (&entry.selection.model, entry.selection.base_url.as_deref()))
+            .map(|e| {
+                (
+                    ollama_identity(&e.selection.model),
+                    e.selection
+                        .base_url
+                        .as_deref()
+                        .map(|url| url.trim_end_matches('/')),
+                )
+            })
             .collect();
         let mut installed = catalog::installed_ollama_embeddings(config.providers.get("ollama"));
-        installed.retain(|entry| {
-            !declared.contains(&(&entry.selection.model, entry.selection.base_url.as_deref()))
+        installed.retain(|e| {
+            !declared.contains(&(
+                ollama_identity(&e.selection.model),
+                e.selection
+                    .base_url
+                    .as_deref()
+                    .map(|url| url.trim_end_matches('/')),
+            ))
         });
         installed
     } else {
@@ -446,7 +515,9 @@ fn role_entries(
     };
     let mut rows = BTreeMap::new();
     for entry in entries.into_iter().chain(installed) {
-        if role_entry_assignable(config, purpose, &entry, discovered.is_some()) {
+        if downloaded_embedding(purpose, &entry)
+            || role_entry_assignable(config, purpose, &entry, discovered.is_some())
+        {
             rows.entry(key(&entry.selection)).or_insert(entry);
         }
     }
@@ -461,6 +532,16 @@ pub(super) fn set_role_model(
     params: &Value,
     discovered: Option<&[catalog::ModelEntry]>,
 ) -> anyhow::Result<Value> {
+    set_role_model_for_scan(layout, config, params, discovered, None)
+}
+
+pub(super) fn set_role_model_for_scan(
+    layout: &crate::config::paths::Layout,
+    config: &Config,
+    params: &Value,
+    discovered: Option<&[catalog::ModelEntry]>,
+    scan: Option<&ModelScan>,
+) -> anyhow::Result<Value> {
     use super::coded;
     use dial_protocol::ErrorCode;
 
@@ -471,14 +552,16 @@ pub(super) fn set_role_model(
         provider: String,
         model_id: String,
         thinking: Option<String>,
+        inventory: Option<bool>,
     }
 
     let choice: Choice =
         serde_json::from_value(params.clone()).map_err(|e| coded(ErrorCode::InvalidParams, e))?;
     let purpose = match choice.role.as_str() {
-        "image" => Purpose::Image,
-        "embedding" => Purpose::Embedding,
-        "decision" => Purpose::Decision,
+        "image" => Some(Purpose::Image),
+        "embedding" => Some(Purpose::Embedding),
+        "decision" => Some(Purpose::Decision),
+        "small" | "task" | "coach" | "tester" | "memory" if choice.inventory == Some(true) => None,
         _ => {
             return Err(coded(
                 ErrorCode::InvalidParams,
@@ -493,7 +576,33 @@ pub(super) fn set_role_model(
             "provider and model_id must not be empty",
         ));
     }
-    let (mut selection, supports_thinking) = if purpose == Purpose::Decision {
+    let (mut selection, supports_thinking) = if choice.inventory == Some(true) {
+        let role = purpose.map_or(catalog::readiness::Role::Chat, Into::into);
+        let selection = require_ready(
+            layout,
+            config,
+            &config.selection(),
+            scan.ok_or_else(|| {
+                coded(
+                    ErrorCode::InvalidParams,
+                    "Inventory assignment requires an inventory route",
+                )
+            })?,
+            role,
+            p,
+            m,
+        )?;
+        (
+            selection,
+            role == catalog::readiness::Role::Chat
+                || (role == catalog::readiness::Role::Decision
+                    && !matches!(
+                        p,
+                        crate::config::laya::PROVIDER
+                            | crate::config::selection::TYPESAFE_JUDGE_PROVIDER
+                    )),
+        )
+    } else if purpose == Some(Purpose::Decision) {
         if let Some((provider, model, _, enabled, hint)) = decision_services(config)
             .into_iter()
             .find(|(provider, model, ..)| {
@@ -518,8 +627,10 @@ pub(super) fn set_role_model(
             )
         }
     } else {
+        let purpose = purpose.expect("legacy caller validated its role");
         let entry = role_entries(config, &layout.user_dir, Some(p), purpose, discovered)
             .remove(&format!("{p}/{m}"))
+            .filter(|entry| role_entry_assignable(config, purpose, entry, discovered.is_some()))
             .ok_or_else(|| {
                 coded(
                     ErrorCode::NotFound,
@@ -543,21 +654,35 @@ pub(super) fn set_role_model(
     }
     use crate::config::settings_store::Scope;
     let key = format!("model_roles.{}", choice.role);
+    // Reassigning an embedding role after a project-only clear replaces its project marker,
+    // not the global role that the marker intentionally kept intact.
+    let scope = if purpose == Some(Purpose::Embedding)
+        && crate::config::settings_store::load_layer(layout, Scope::Project)?
+            .get("model_roles")
+            .and_then(|roles| roles.get("embedding"))
+            .is_some()
+    {
+        Scope::Project
+    } else {
+        Scope::Global
+    };
     crate::cli::config_models::set_setting(
         layout,
         &toml::Table::new(),
         &key,
         toml::Value::try_from(selection)?,
-        Scope::Global,
+        scope,
     )?;
-    Ok(json!({"key": key, "scope": "global", "saved": true, "restart_required": true}))
+    Ok(
+        json!({"key": key, "scope": super::settings::scope_name(scope), "saved": true, "restart_required": true}),
+    )
 }
 
 /// RPC `list_models` with `purpose: "image"` or `"embedding"`: the models a non-chat role or
 /// setting can take. A model qualifies when its saved provider listing, persisted capability cache,
-/// or local metadata admits it (`ModelEntry::accepts_image_role` for images, matching the terminal's
-/// image role picker; embeddings also need a served endpoint with a supported protocol).
-/// Names are never guessed. Without a refresh this reads only downloads and saved listings.
+/// or local metadata admits it (`ModelEntry::accepts_image_role` for images). Embeddings can
+/// use a supported endpoint or run a compatible local checkpoint. Other downloads are listed
+/// as disabled. Names are never guessed; without a refresh this reads only local state.
 /// `provider` is the id a role assignment saves and `provider_label` the name to show. `current`
 /// marks the assigned `image` role (or `image.model` when unset) or the assigned `embedding` role;
 /// `base_url` is the endpoint the selection needs and `image_api` (image rows) what `image.api`
@@ -600,6 +725,13 @@ pub(super) fn role_list(
                 "current": current,
                 "base_url": entry.selection.base_url,
             });
+            if downloaded_embedding(purpose, &entry) {
+                let enabled = role_entry_assignable(config, purpose, &entry, discovered.is_some());
+                row["enabled"] = json!(enabled);
+                if !enabled {
+                    row["setup_hint"] = json!("Downloaded; serve this model through a compatible embedding endpoint to use it.");
+                }
+            }
             if purpose == Purpose::Image {
                 row["image_api"] = json!(entry.metadata.image_generation);
                 let cached = catalog::image_capabilities::lookup(user_dir, &entry.selection);

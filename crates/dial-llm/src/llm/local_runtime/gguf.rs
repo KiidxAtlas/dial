@@ -58,11 +58,16 @@ pub enum GgufLoader {
 
 impl GgufLoader {
     pub fn resolve(file: &std::path::Path, engine: super::LocalEngine) -> anyhow::Result<Self> {
-        use super::LocalEngine;
-        use crate::llm::local_format::{LocalFormat, gguf_info};
+        use crate::llm::local_format::gguf_info;
         let engines = gguf_info(file)
             .map(|info| info.engines())
             .unwrap_or_default();
+        Self::for_engines(engines, engine)
+    }
+
+    pub(crate) fn for_engines(engines: GgufEngines, engine: super::LocalEngine) -> anyhow::Result<Self> {
+        use super::LocalEngine;
+        use crate::llm::local_format::LocalFormat;
         let choices = LocalEngine::choices(LocalFormat::Gguf, engines);
         if engine == LocalEngine::Auto {
             if engines == GgufEngines::AtomicOnly {

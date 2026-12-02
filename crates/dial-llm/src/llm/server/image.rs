@@ -118,6 +118,8 @@ pub fn components(model: &Path) -> Result<Vec<Component>> {
         .join("diffusion_pytorch_model.safetensors")
         .is_file()
     {
+        weights(&model.join("vae")).context("VAE (vae/)")?;
+        weights(&model.join("text_encoder")).context("text encoder (text_encoder/)")?;
         return Ok(vec![Component::new("--model", model.to_path_buf())]);
     }
     let components_layout = model.join("vae").is_dir() && model.join("text_encoder").is_dir();
@@ -138,6 +140,10 @@ pub fn components(model: &Path) -> Result<Vec<Component>> {
             "--vae",
             weights(&model.join("vae")).context("VAE (vae/)")?,
         ));
+        ensure!(
+            model.join("text_encoder").is_dir(),
+            "missing text encoder (text_encoder/)"
+        );
         for name in ["text_encoder", "text_encoder_2", "text_encoder_3"] {
             let dir = model.join(name);
             if !dir.is_dir() {

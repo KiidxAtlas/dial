@@ -84,9 +84,16 @@ pub struct Task {
     pub finding: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<String>,
+    // Controller provenance: persisted separately from model-visible and UI task records.
+    #[serde(skip)]
+    instruction_entry: Option<String>,
 }
 
 impl Task {
+    pub(in crate::agent) fn belongs_to_instruction(&self, entry: Option<&str>) -> bool {
+        self.instruction_entry.as_deref() == entry
+    }
+
     /// `N. content`, with the blocker or abandonment reason when there is one.
     pub fn label(&self, number: usize) -> String {
         let kind = if self.kind == Kind::FollowUp {
@@ -208,6 +215,7 @@ fn parse_items(args: &Value, op: &str, mut inherited: Option<String>) -> Result<
             investigation,
             finding: None,
             evidence: Vec::new(),
+            instruction_entry: None,
         });
     }
     Ok(tasks)
@@ -412,6 +420,26 @@ impl TodoList {
         serde_json::to_value(&self.tasks).unwrap_or_else(|_| json!([]))
     }
 
+    pub(in crate::agent) fn instruction_scope(&self) -> Value {
+        json!(
+            self.tasks
+                .iter()
+                .map(|task| task.instruction_entry.as_deref())
+                .collect::<Vec<_>>()
+        )
+    }
+
+    pub(in crate::agent) fn restore_instruction_scope(&mut self, scope: &Value) {
+        if let Some(entries) = scope
+            .as_array()
+            .filter(|entries| entries.len() == self.tasks.len())
+        {
+            for (task, entry) in self.tasks.iter_mut().zip(entries) {
+                task.instruction_entry = entry.as_str().map(str::to_owned);
+            }
+        }
+    }
+
     /// Replace the list from a previously persisted snapshot. The snapshot is validated like model
     /// input (it comes from disk); on error the current list is left untouched.
     pub fn restore(&mut self, snapshot: &Value) -> Result<(), String> {
@@ -445,9 +473,12 @@ impl TodoList {
     }
 
     /// Accept the lenient shapes models send: `findings` is `finding`, `task` is `index`,
-    /// `done: true` is `op: done`, a missing `op` is inferred from `tasks`, and unknown keys fail
-    /// with a corrected call (keeping the given task number) instead of the generic schema guide.
-    fn normalize(&self, args: &Value) -> Result<Value, String> {
+    /// `done: true` is `op: done`, and a missing `op` is inferred from `tasks`. A `note` becomes
+    /// the `finding` of done or the `reason` of drop/block. Other stray keys (a top-level
+    /// `status`/`phase`, unknown task fields) change nothing the op does, so they are dropped and
+    /// named in the returned notes rather than failing the call. Only `done: true` beside a
+    /// different op is refused: the two requests contradict each other.
+    fn normalize(&self, args: &Value) -> Result<(Value, Vec<String>), String> {
         let Some(map) = args.as_object() else {
             return Err(format!("todo arguments must be a JSON object. {OPS_HINT}"));
         };
@@ -468,19 +499,54 @@ impl TodoList {
             map.remove("done");
             map.insert("op".to_string(), json!("done"));
         }
-        if let Some(key) = map.keys().find(|key| !TOP_KEYS.contains(&key.as_str())) {
+        if map.contains_key("done") {
             let op = map.get("op").and_then(Value::as_str).unwrap_or("done");
-            let mut corrected = json!({ "op": op });
-            if let Some(index) = map
-                .get("index")
-                .or_else(|| map.get("task"))
-                .filter(|v| v.is_u64())
-            {
-                corrected["index"] = index.clone();
-            }
             return Err(format!(
-                "unknown key {key:?}. Allowed keys: op, tasks, index, reason, finding, evidence. Corrected call: {corrected}; put findings in \"finding\" and evidence in \"evidence\"."
+                "unknown key \"done\" beside op \"{op}\": send one op. Corrected call: {{\"op\":\"done\"}} to close the active task, or {}",
+                json!({ "op": op })
             ));
+        }
+        let op = map.get("op").and_then(Value::as_str).map(str::to_owned);
+        // A single task written at the top level of set/append.
+        if matches!(op.as_deref(), Some("set" | "append") | None)
+            && !map.contains_key("tasks")
+            && map.get("content").is_some_and(Value::is_string)
+        {
+            let mut item = serde_json::Map::new();
+            for key in ITEM_KEYS {
+                if let Some(value) = map.remove(*key) {
+                    item.insert((*key).to_string(), value);
+                }
+            }
+            map.insert("tasks".to_string(), Value::Array(vec![Value::Object(item)]));
+        }
+        if let Some(note) = map.remove("note").or_else(|| map.remove("notes")) {
+            let slot = match op.as_deref() {
+                Some("drop" | "block") => "reason",
+                _ => "finding",
+            };
+            map.entry(slot.to_string()).or_insert(note);
+        }
+        let mut ignored: Vec<String> = Vec::new();
+        map.retain(|key, _| {
+            let keep = TOP_KEYS.contains(&key.as_str());
+            if !keep {
+                ignored.push(key.clone());
+            }
+            keep
+        });
+        if let Some(items) = map.get_mut("tasks").and_then(Value::as_array_mut) {
+            for (i, item) in items.iter_mut().enumerate() {
+                if let Some(fields) = item.as_object_mut() {
+                    fields.retain(|key, _| {
+                        let keep = ITEM_KEYS.contains(&key.as_str());
+                        if !keep {
+                            ignored.push(format!("tasks[{}].{key}", i + 1));
+                        }
+                        keep
+                    });
+                }
+            }
         }
         if !map.contains_key("op") {
             let op = if !map.contains_key("tasks") {
@@ -492,13 +558,44 @@ impl TodoList {
             };
             map.insert("op".to_string(), serde_json::json!(op));
         }
-        Ok(Value::Object(map))
+        let notes = if ignored.is_empty() {
+            Vec::new()
+        } else {
+            vec![format!(
+                "Ignored {} (not todo fields; allowed: op, tasks, index, reason, finding, evidence).",
+                ignored.join(", ")
+            )]
+        };
+        Ok((Value::Object(map), notes))
     }
     pub fn call(&mut self, args: &Value) -> ToolOutput {
-        let args = match self.normalize(args) {
-            Ok(args) => args,
-            Err(error) => return fail(error),
+        self.call_for_instruction(args, None)
+    }
+
+    /// Scope authored or explicitly resumed work to the admitted instruction. Automatic
+    /// advancement and unrelated operations must not re-adopt items from an earlier request.
+    pub(in crate::agent) fn call_for_instruction(
+        &mut self,
+        args: &Value,
+        entry: Option<&str>,
+    ) -> ToolOutput {
+        let (args, notes) = match self.normalize(args) {
+            Ok(normalized) => normalized,
+            Err(error) => {
+                let mut output = fail(error);
+                output.data = Some(json!({"call_form": {"kind": "invalid_arguments"}}));
+                return output;
+            }
         };
+        let mut output = self.call_normalized(&args, entry);
+        if !notes.is_empty() {
+            output.text = format!("{} {}", notes.join(" "), output.text);
+        }
+        output
+    }
+
+    fn call_normalized(&mut self, args: &Value, entry: Option<&str>) -> ToolOutput {
+        let args = args.clone();
         let Some(op) = args.get("op").and_then(Value::as_str) else {
             return fail(format!("missing \"op\". {OPS_HINT}"));
         };
@@ -516,7 +613,7 @@ impl TodoList {
             };
         }
         let mut next = self.tasks.clone();
-        let event = match Self::apply(&mut next, op, &args) {
+        let event = match Self::apply(&mut next, op, &args, entry) {
             Ok(event) => event,
             Err(error) => {
                 let mut output = fail(format!(
@@ -571,19 +668,31 @@ impl TodoList {
     }
 
     /// Apply one mutating op to `tasks`; the returned sentence says what changed.
-    fn apply(tasks: &mut Vec<Task>, op: &str, args: &Value) -> Result<String, String> {
+    fn apply(
+        tasks: &mut Vec<Task>,
+        op: &str,
+        args: &Value,
+        entry: Option<&str>,
+    ) -> Result<String, String> {
+        let scope = |task: &mut Task| {
+            if task.kind == Kind::Step {
+                task.instruction_entry = entry.map(str::to_owned);
+            }
+        };
         match op {
             "set" => {
                 *tasks = parse_items(args, op, None)?;
+                tasks.iter_mut().for_each(scope);
                 Ok(format!("Planned {} task(s).", tasks.len()))
             }
             "append" => {
-                let added = parse_items(args, op, tasks.last().and_then(|t| t.phase.clone()))?;
+                let mut added = parse_items(args, op, tasks.last().and_then(|t| t.phase.clone()))?;
                 if added.is_empty() {
                     return Err("op \"append\" needs at least one task".into());
                 }
                 let first = tasks.len() + 1;
                 let count = added.len();
+                added.iter_mut().for_each(scope);
                 tasks.extend(added);
                 Ok(if count == 1 {
                     format!("Added task {first}.")
@@ -601,6 +710,13 @@ impl TodoList {
                         })?,
                     _ => target(args, tasks, op, false)?,
                 };
+                if tasks[slot].status == Status::InProgress {
+                    // Restarting the active task would only erase its finding and evidence.
+                    return Ok(format!(
+                        "Task {} is already in progress; nothing changed. Use op=done when it is finished.",
+                        slot + 1
+                    ));
+                }
                 let paused = tasks
                     .iter()
                     .position(|t| t.status == Status::InProgress)
@@ -611,6 +727,7 @@ impl TodoList {
                     event.push_str(&format!("Paused {}. ", p + 1));
                 }
                 let task = &mut tasks[slot];
+                scope(task);
                 task.status = Status::InProgress;
                 task.note = None;
                 task.finding = None;
@@ -632,7 +749,10 @@ impl TodoList {
                         "op \"block\" needs \"reason\": the concrete missing prerequisite".into(),
                     );
                 }
-                if task.status == status {
+                let adopt_blocker = status == Status::Blocked
+                    && task.kind == Kind::Step
+                    && !task.belongs_to_instruction(entry);
+                if task.status == status && !adopt_blocker {
                     return Ok(format!(
                         "Task {} was already {}.",
                         slot + 1,
@@ -645,6 +765,9 @@ impl TodoList {
                     let (answer, refs) = finding(args)?;
                     task.finding = answer;
                     task.evidence = refs;
+                }
+                if status == Status::Blocked {
+                    scope(task);
                 }
                 task.status = status;
                 task.note = if status == Status::Completed {

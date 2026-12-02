@@ -625,7 +625,7 @@ impl crate::agent::Agent<'_> {
             model: &selection.model,
             agent: None,
         };
-        let fixed_tokens = self.projected_tokens(&self.projected_request(&[], template)?);
+        let fixed_tokens = self.projected_tokens(&self.projected_fixed_request(template)?);
         let keep_recent =
             self.config
                 .compaction
@@ -748,7 +748,7 @@ impl crate::agent::Agent<'_> {
             self.experimental_context_owner(),
             "notes-backed context rollover is unavailable for this session owner"
         );
-        let before = self.projected_request(&self.session.messages(), template)?;
+        let before = self.projected_request(&self.session.model_history(), template)?;
         let tokens_before = self.projected_tokens(&before);
         let owner = self.session.id().to_owned();
         let request = maintenance_request(&self.session, &owner, true, &self.interrupt)?;

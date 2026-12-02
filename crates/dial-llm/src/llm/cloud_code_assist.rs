@@ -326,7 +326,16 @@ pub(super) fn exchange(
         route.auth,
         &headers,
     );
-    let request = super::gemini::request_for_proxy(&endpoint, req, profile, &scope)?;
+    let mut request = super::gemini::request_for_proxy(&endpoint, req, profile, &scope)?;
+    if route.protocol == super::model_config::ApiProtocol::Antigravity
+        && model.starts_with("gemini-")
+        && !model.ends_with("-disabled")
+        && profile
+            .is_some_and(|p| p.capabilities.reasoning == ReasoningApi::AntigravityModelVariant)
+    {
+        // The wire model already selects effort. Only ask for the resulting summary.
+        request["generationConfig"]["thinkingConfig"] = json!({"includeThoughts": true});
+    }
     let body = envelope(route, model.as_str(), request, req, &scope)?;
     let patience = super::Patience::for_stream(timeout, false);
     let mut response = match super::send_with_headers(

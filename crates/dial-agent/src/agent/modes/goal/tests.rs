@@ -60,15 +60,14 @@ fn rendering_preserves_literal_template_markers_in_objective() {
     );
     state.account(12, 3);
     let goal = state.goal.as_ref().unwrap();
-    for template in [GOAL_MODE_ACTIVE, CONTINUATION, BUDGET_LIMIT] {
+    for (template, budget_state) in [
+        (GOAL_MODE_ACTIVE, "Tokens remaining: 88"),
+        (CONTINUATION, "Remaining tokens: 88"),
+        (BUDGET_LIMIT, "12/100"),
+    ] {
         let prompt = render(template, goal);
         assert!(prompt.contains("<objective>\nCheck &lt;tag&gt; &amp; {{objective}} {{tokensUsed}} {{tokenBudget}} {{remainingTokens}} {{timeUsedSeconds}}\n</objective>"));
-        assert!(prompt.contains("Tokens used: 12"));
-        assert!(prompt.contains("Token budget: 100"));
-        if template != BUDGET_LIMIT {
-            assert!(prompt.contains("Tokens remaining: 88"));
-        }
-        assert!(prompt.contains("Time used: 3 seconds"));
+        assert!(prompt.contains(budget_state), "{prompt}");
     }
 }
 
@@ -289,7 +288,7 @@ fn coach_respects_readonly_approval_without_contacting_backend() {
     let config = coached_config(&server.url);
     let dir = workspace();
     let mut agent = new_agent(&config, &server.url, dir.path());
-    agent.approval = crate::config::types::Approval::Readonly;
+    agent.set_approval(crate::config::types::Approval::Readonly);
     agent.set_advisor(true);
     assert_eq!(
         agent.turn("Answer the question", &mut NullUi).unwrap().text,
@@ -387,7 +386,7 @@ fn goal_runs_two_continuations_then_completes_through_the_goal_tool() {
     );
     let last = messages(requests.last().unwrap());
     assert_eq!(
-        last.matches("Continue active goal.").count(),
+        last.matches("goal_continuation").count(),
         3,
         "every continuation is sent to the model"
     );
@@ -433,7 +432,7 @@ fn goal_stops_with_budget_limit_message_when_the_budget_is_spent() {
         2,
         "one budget-limit turn, then the loop stops"
     );
-    assert!(messages(requests.last().unwrap()).contains("Active goal token budget reached."));
+    assert!(messages(requests.last().unwrap()).contains("goal_budget_limit"));
 }
 
 #[test]
@@ -641,7 +640,7 @@ fn goal_continuations_carry_the_admitted_instruction_as_context_not_as_a_new_ins
     let requests = server.requests();
     assert_eq!(requests.len(), 3);
     let continuation = messages(&requests[1]);
-    assert!(continuation.contains("Continue active goal."));
+    assert!(continuation.contains("goal_continuation"));
     assert!(continuation.contains("Runtime-recorded admitted user messages"));
     assert!(continuation.contains("user_turn"));
     let control = agent.session.control_state();
@@ -651,7 +650,7 @@ fn goal_continuations_carry_the_admitted_instruction_as_context_not_as_a_new_ins
     assert!(
         !control["user_intent"]
             .to_string()
-            .contains("Continue active goal.")
+            .contains("goal_continuation")
     );
 }
 
@@ -692,14 +691,14 @@ fn admitted_steering_amendment_stays_latest_through_goal_continuations_and_keeps
     assert_eq!(intent["earlier"][0]["text"], "ship the parser");
     assert_eq!(intent["earlier"][0]["kind"], "user_turn");
     assert_eq!(control["current_instruction"], "use the v2 parser instead");
-    assert!(!intent.to_string().contains("Continue active goal."));
+    assert!(!intent.to_string().contains("goal_continuation"));
 
     // The continuation that follows the amendment carries both the original and the amendment.
     let continuation = server
         .requests()
         .into_iter()
         .map(|request| messages(&request))
-        .find(|body| body.contains("Continue active goal."))
+        .find(|body| body.contains("goal_continuation"))
         .expect("a goal continuation was sent");
     assert!(continuation.contains("ship the parser"));
     assert!(continuation.contains("use the v2 parser instead"));

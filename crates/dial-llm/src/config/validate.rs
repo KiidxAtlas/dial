@@ -28,6 +28,7 @@ impl Config {
         self.validate_verification_commands()?;
         self.validate_verification_inputs()?;
         self.validate_verification_requirements()?;
+        self.validate_contract()?;
         self.validate_endpoint_and_gate()?;
         self.validate_tool_integrations()?;
         self.validate_agents()?;
@@ -39,6 +40,55 @@ impl Config {
 
     fn validate_context_files(&self) -> Result<()> {
         types::validate_context_file_names(&self.context_files.extra).map_err(anyhow::Error::msg)
+    }
+
+    fn validate_contract(&self) -> Result<()> {
+        ensure!(
+            self.contract.rules.len() <= 64,
+            "contract.rules supports at most 64 rules"
+        );
+        let mut names = BTreeSet::new();
+        for (idx, rule) in self.contract.rules.iter().enumerate() {
+            let name = rule.name.trim();
+            ensure!(
+                !name.is_empty() && name.len() <= 64,
+                "contract.rules[{idx}].name must be 1..=64 characters"
+            );
+            ensure!(
+                names.insert(name),
+                "duplicate contract rule name {name:?}"
+            );
+            ensure!(
+                !rule.paths.is_empty() && rule.paths.len() <= 32,
+                "contract rule {name:?} must declare 1..=32 path patterns"
+            );
+            for pattern in &rule.paths {
+                let p = pattern.trim();
+                ensure!(
+                    !p.is_empty()
+                        && p.len() <= 256
+                        && !p.starts_with('/')
+                        && !p.contains('\0')
+                        && !p.split('/').any(|seg| seg == ".."),
+                    "contract rule {name:?} has invalid project-relative path pattern {pattern:?}"
+                );
+            }
+            ensure!(
+                rule.required_checks.len() <= 16,
+                "contract rule {name:?} supports at most 16 required_checks"
+            );
+            for check in &rule.required_checks {
+                ensure!(
+                    !check.trim().is_empty() && check.len() <= 256,
+                    "contract rule {name:?} has invalid required_checks entry {check:?}"
+                );
+            }
+            ensure!(
+                rule.approval.is_some() || !rule.required_checks.is_empty(),
+                "contract rule {name:?} must set approval or required_checks"
+            );
+        }
+        Ok(())
     }
 
     /// Registry-declared value checks plus sections that own their own validation.

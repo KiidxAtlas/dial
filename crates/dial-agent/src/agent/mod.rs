@@ -440,7 +440,7 @@ pub struct Agent<'a> {
     system_messages: Vec<Value>,
     agents_messages: Vec<Value>,
     parts: PromptParts,
-    approval: Approval,
+    approval: crate::config::types::LiveApproval,
     always: Vec<safety::approval::PermissionRule>,
     plan_mode: bool,
     session_cost: Option<f64>,

@@ -734,7 +734,7 @@ impl<'a> Agent<'a> {
         } else if self.hermetic {
             crate::config::types::Approval::Auto
         } else {
-            self.approval
+            self.approval()
         };
         // Model-registered reproductions are untrusted shell text: they take the approval path a
         // configured command (and a model `bash` call) takes, never the generated-check boundary.
@@ -1169,7 +1169,7 @@ impl<'a> Agent<'a> {
                 &args,
             );
             let gate = crate::agent::safety::approval::authorize_automatic_check(
-                self.approval,
+                self.approval(),
                 &mut self.always,
                 self.workspace.root(),
                 &crate::agent::safety::approval::AutomaticCheck {
@@ -1493,6 +1493,14 @@ impl<'a> Agent<'a> {
                 ));
             }
         }
+        // Repo contract required checks triggered by edited paths.
+        for (check, _) in self.contract_required_checks(paths) {
+            if !checks.iter().any(|(existing, _)| {
+                existing.command == check.command || existing.name == check.name
+            }) {
+                checks.push((check, "repo_contract_required"));
+            }
+        }
         // This turn's registered reproductions are selected like any other check.
         for repro in self.step_checks.evidence.repros() {
             if !checks
@@ -1503,6 +1511,119 @@ impl<'a> Agent<'a> {
             }
         }
         checks
+    }
+
+    /// Repo-contract required checks triggered by `paths`, paired with the matching rule names.
+    pub(in crate::agent) fn contract_required_checks(
+        &self,
+        paths: &[PathBuf],
+    ) -> Vec<(verify::verification::FocusedCheck, Vec<String>)> {
+        if !self.config.contract.is_active() || paths.is_empty() {
+            return Vec::new();
+        }
+        let rel_paths: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                path.strip_prefix(self.workspace.root())
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        crate::agent::safety::contract::required_checks_for_paths(&self.config.contract, &rel_paths)
+            .into_iter()
+            .map(|(entry, rules)| {
+                let check = if let Some(custom) = self
+                    .config
+                    .verification
+                    .commands
+                    .iter()
+                    .find(|c| c.name == entry)
+                {
+                    verify::verification::FocusedCheck {
+                        name: custom.name.clone(),
+                        command: custom.command.clone(),
+                        timeout_secs: custom.timeout_secs,
+                    }
+                } else {
+                    verify::verification::FocusedCheck {
+                        name: entry.clone(),
+                        command: entry,
+                        timeout_secs: 60,
+                    }
+                };
+                (check, rules)
+            })
+            .collect()
+    }
+
+    /// Deterministic repo-contract completion blocker: enforces path-scoped `required_checks`
+    /// and `block_regressions` on baseline-passing checks regardless of model wording.
+    fn contract_completion_blocker(&self) -> Option<String> {
+        if !self.config.contract.is_active() {
+            return None;
+        }
+        let revision = self.step_checks.revision();
+        let changed_paths: Vec<PathBuf> = self
+            .step_checks
+            .turn
+            .and_then(|turn| self.checkpoints.as_ref().map(|cp| cp.changed_files(turn)))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rel| self.workspace.root().join(rel))
+            .collect();
+        let required = self.contract_required_checks(&changed_paths);
+        let mut missing = Vec::new();
+        for (check, rules) in required {
+            let evidence_passed = self
+                .step_checks
+                .evidence
+                .current_status(&check.command, revision)
+                == "passed";
+            let shell_passed = self
+                .step_checks
+                .shell_check_runs
+                .iter()
+                .rev()
+                .find(|(cmd, _, _)| cmd == &check.command)
+                .is_some_and(|(_, passed, at)| *passed && *at == revision);
+            if !evidence_passed && !shell_passed {
+                let status = self
+                    .step_checks
+                    .evidence
+                    .current_status(&check.command, revision);
+                missing.push(format!(
+                    "- `{}` (status: {status}, required by contract rule(s): {})",
+                    check.name,
+                    rules.join(", ")
+                ));
+            }
+        }
+        if !missing.is_empty() {
+            return Some(format!(
+                "Cannot complete: repo contract required checks have not passed on the current revision:\n{}\nRun the required checks on the current revision before completing.",
+                missing.join("\n")
+            ));
+        }
+        if self.config.contract.block_regressions {
+            let regressions = self
+                .step_checks
+                .evidence
+                .baseline_passing_regressions(revision);
+            if !regressions.is_empty() {
+                let lines = regressions
+                    .iter()
+                    .map(|(cmd, status)| {
+                        format!("- `{cmd}` (was passing at baseline, now {status})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Some(format!(
+                    "Cannot complete: repo contract blocks regressions on previously passing checks:\n{lines}\nRepair and rerun these checks on the current revision before completing."
+                ));
+            }
+        }
+        None
     }
 
     pub(in crate::agent) fn related_test_plan(
@@ -2032,6 +2153,11 @@ impl<'a> Agent<'a> {
             return Err(reason);
         }
         if !self.hermetic
+            && let Some(reason) = self.contract_completion_blocker()
+        {
+            return Err(reason);
+        }
+        if !self.hermetic
             && let Some(reason) = self.caller_obligation_blocker()
         {
             return Err(reason);
@@ -2067,12 +2193,28 @@ impl<'a> Agent<'a> {
             return None;
         }
         let passed_before = evidence.baseline_status(&check.command) == Some(CheckStatus::Passed);
-        let required = self
-            .config
-            .verification
-            .requirements
-            .values()
-            .any(|requirement| requirement.checks.contains(&check.name));
+        if self.config.contract.block_regressions && passed_before {
+            return None;
+        }
+        let changed_paths: Vec<PathBuf> = self
+            .step_checks
+            .turn
+            .and_then(|turn| self.checkpoints.as_ref().map(|cp| cp.changed_files(turn)))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rel| self.workspace.root().join(rel))
+            .collect();
+        let contract_required = self
+            .contract_required_checks(&changed_paths)
+            .iter()
+            .any(|(req, _)| req.name == check.name || req.command == check.command);
+        let required = contract_required
+            || self
+                .config
+                .verification
+                .requirements
+                .values()
+                .any(|requirement| requirement.checks.contains(&check.name));
         match evidence.latest_status(&check.command)? {
             CheckStatus::EnvironmentUnavailable if !passed_before => {
                 Some("verification environment unavailable")
@@ -2457,6 +2599,39 @@ impl<'a> Agent<'a> {
                 self.step_checks.observations = attempts;
             }
         }
+        if !self.hermetic
+            && !self.plan_mode
+            && self.config.contract.is_active()
+            && self.config.verification.automatic_checks
+        {
+            let revision = self.step_checks.revision();
+            let changed_paths: Vec<PathBuf> = self
+                .step_checks
+                .turn
+                .and_then(|turn| self.checkpoints.as_ref().map(|cp| cp.changed_files(turn)))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|rel| self.workspace.root().join(rel))
+                .collect();
+            let required: Vec<_> = self
+                .contract_required_checks(&changed_paths)
+                .into_iter()
+                .map(|(check, _)| check)
+                .filter(|check| {
+                    matches!(
+                        self.step_checks
+                            .evidence
+                            .current_status(&check.command, revision),
+                        "missing" | "stale" | "not_observed"
+                    )
+                })
+                .collect();
+            if !required.is_empty() {
+                let attempts = self.step_checks.observations;
+                self.run_checks(&required, ui);
+                self.step_checks.observations = attempts;
+            }
+        }
         // `finish` is refused once while an unattended run would silently kill a session service.
         if let Some(notice) = self.exit_bound_jobs_notice() {
             return Err(verify::completion::ValidationBlocker::Prerequisite(notice));
@@ -2484,6 +2659,8 @@ impl<'a> Agent<'a> {
         let unpassed_links = self.unpassed_check_links(&working["working_state"]);
         let declared_blocker =
             crate::agent::workflow::working_state::completion_blocker(&working["working_state"]);
+        let obligations =
+            crate::agent::workflow::task_ledger::TaskLedger::obligations(&self.todo, &working);
         let revision = self.step_checks.revision();
         let checks = self.step_checks.evidence.snapshot(revision);
         let visual = self.step_checks.visual.status(revision);
@@ -2508,7 +2685,7 @@ impl<'a> Agent<'a> {
             "version": 1,
             "execution_outcome": outcome,
             "work_completion_accepted": accepted,
-            "deliverable_coverage": if remaining.iter().any(|task| task.kind == crate::agent::workflow::todo::Kind::Step) || declared_blocker.is_some() || !unpassed_links.is_empty() { "open_obligations" } else { requirements["coverage"].as_str().unwrap_or("not_independently_assessed") },
+            "deliverable_coverage": if obligations.has_open_steps() || declared_blocker.is_some() || !unpassed_links.is_empty() { "open_obligations" } else { requirements["coverage"].as_str().unwrap_or("not_independently_assessed") },
             "outstanding_tasks": remaining,
             "optional_follow_ups": remaining.iter().filter(|task| task.kind == crate::agent::workflow::todo::Kind::FollowUp).collect::<Vec<_>>(),
             "declared_deliverables": working["working_state"]["deliverables"],
@@ -2654,13 +2831,13 @@ pub(in crate::agent) fn uncounted_pass_note(
         .collect();
     (!excluded.is_empty()).then(|| {
         format!(
-            "\n[Dial check] Not counted as a passing check: it excludes {}, which failed earlier in this turn. Excluding a failing test hides the failure rather than fixing it. Fix the cause and run the check with that test included, or report it as a remaining failure.",
+            "\n[Dial check] Not counted as a passing check: it excludes {} that failed this turn; include them or report the remaining failure.",
             excluded.join(", ")
         )
     })
 }
 
-const DISPLAY_ONLY_CHECK: &str = "\n[Dial check] Not counted as a passing check: this command only displays or lists files, so it shows the deliverable exists, not that it is right. Check the content with a command that fails when it is wrong, such as a test, an assertion or a computation that derives the expected result independently.";
+const DISPLAY_ONLY_CHECK: &str = "\n[Dial check] Not counted as a passing check: displaying files does not verify their contents; use a check that fails on wrong content.";
 
 /// Commands that only show files or text and cannot fail on wrong content.
 const DISPLAY_PROGRAMS: &[&str] = &[
@@ -3124,15 +3301,13 @@ pub(in crate::agent) fn requested_functions(instruction: &str) -> Vec<String> {
 /// (after `cd dir &&`, or before several commands) cannot tell from a generic note what is wrong.
 pub(in crate::agent) fn masked_check_note(command: &str) -> String {
     let fix = if trailing_display_masks(command) {
-        "The command ends with a display command (`echo`, `tail`, `cat` ...) after the check, so its exit status is that command's, not the check's. End with the check itself (put any display before it, or use `cmd > log 2>&1 && tail log`), or run the check alone."
+        "it ends with a display command; end with the check or use `cmd > log 2>&1 && tail log`."
     } else if command.contains("pipefail") {
         pipefail_masked_hint(command)
     } else {
-        "Rerun without the pipe (redirect output to a file and check that file), or start the command with `set -o pipefail;` followed by the checked pipeline (or `&&`-chain ending in it). Set the directory with the bash `cwd` argument instead of a leading `cd`."
+        "the pipeline can mask failure; run the check alone or lead with `set -o pipefail;` (set directory via `cwd`)."
     };
-    format!(
-        "\n[Dial check] Not counted as a passing check: the shell's zero exit does not establish that the checked command passed. {fix}"
-    )
+    format!("\n[Dial check] Not counted as a passing check: {fix}")
 }
 
 fn is_enable_pipefail(text: &str, kind: &str) -> bool {

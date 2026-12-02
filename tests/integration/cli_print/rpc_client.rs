@@ -41,6 +41,274 @@ fn next(client: &mut Client) -> Message {
 }
 
 #[test]
+fn collab_turn_recovers_project_decisions_after_restarting() {
+    const DECISION: &str = "We chose a small offline pilot called Lantern.";
+    let env = Env::new();
+    let server = Server::new(vec![text("Let's plan the pilot."), text("Lantern.")]);
+    let launch = launch(&env, &server);
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    let session = client.ready().session_id.clone();
+    client
+        .call(
+            "send",
+            json!({"text": DECISION, "client_context": {"collab_mode": true}}),
+            WAIT,
+        )
+        .unwrap();
+    assert!(client.shutdown(WAIT).unwrap().success());
+
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    client.resume(&session, WAIT).unwrap();
+    assert_eq!(client.state(WAIT).unwrap()["session_id"], session);
+    let reply = client
+        .call(
+            "send",
+            json!({"text": "What did we decide to do first?", "client_context": {"collab_mode": true}}),
+            WAIT,
+        )
+        .unwrap();
+    assert_eq!(reply["text"], "Lantern.");
+    let requests = server.requests.lock();
+    let messages = requests[1]["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|message| {
+        message["role"] == "user" && message["content"].to_string().contains(DECISION)
+    }));
+    assert!(messages.iter().any(|message| {
+        message["content"]
+            .to_string()
+            .contains("Collab partner: you are Collab")
+    }));
+    drop(requests);
+    assert!(client.shutdown(WAIT).unwrap().success());
+}
+
+#[test]
+fn collab_turn_saves_project_memory_for_another_session() {
+    const FACT: &str = "Lantern pilot targets small libraries.";
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    let previous = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{previous}\n[memory]\nbackend = \"provenance\"\n"),
+    )
+    .unwrap();
+    let server = Server::new(vec![
+        call(
+            "memory",
+            json!({"action":"retain","scope":"project","content":FACT,"source":"user"}),
+        ),
+        text("Noted the pilot audience."),
+        call(
+            "memory",
+            json!({"action":"recall","scope":"project","query":"Lantern"}),
+        ),
+        text("Small libraries."),
+    ]);
+    let launch = launch(&env, &server);
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    let first = client.ready().session_id.clone();
+    let request = client
+        .request(
+            "send",
+            json!({
+                "text": format!("Remember this for the project: {FACT}"),
+                "client_context": {"collab_mode": true}
+            }),
+        )
+        .unwrap();
+    loop {
+        match next(&mut client) {
+            Message::Event(event) => {
+                if let Some(approval) = event.approval() {
+                    assert_eq!(approval.tool, "memory");
+                    client
+                        .approve(&approval.approval_id, Decision::Allow, WAIT)
+                        .unwrap();
+                }
+            }
+            Message::Response { id, result, .. } if id == request => {
+                result.unwrap();
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(client.shutdown(WAIT).unwrap().success());
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    assert_ne!(client.ready().session_id, first);
+    client
+        .call(
+            "send",
+            json!({"text":"Who is the Lantern pilot for?"}),
+            WAIT,
+        )
+        .unwrap();
+    let requests = server.requests.lock();
+    assert!(
+        requests[3]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message["role"] == "tool" && message["content"].to_string().contains(FACT)
+            })
+    );
+    drop(requests);
+    assert!(client.shutdown(WAIT).unwrap().success());
+}
+
+#[test]
+fn collab_turn_does_not_offer_memory_when_disabled() {
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    let previous = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{previous}\n[memory]\nbackend = 'off'\n")).unwrap();
+    let server = Server::new(vec![text("Project memory is off.")]);
+    let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
+    client
+        .call(
+            "send",
+            json!({"text":"Remember our pilot audience", "client_context":{"collab_mode":true}}),
+            WAIT,
+        )
+        .unwrap();
+    let requests = server.requests.lock();
+    let tools = requests[0]["tools"].as_array().unwrap();
+    assert!(!tools.is_empty());
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "memory")
+    );
+    drop(requests);
+    assert!(client.shutdown(WAIT).unwrap().success());
+}
+
+#[test]
+fn collab_turn_can_raise_a_lead_and_get_an_answer_without_leaking_mode() {
+    let env = Env::new();
+    let server = Server::new(vec![
+        call(
+            "ask",
+            json!({"questions": [{
+                "id": "lead", "header": "Promising lead",
+                "question": "The failing test points to startup. Should we trace startup or retry?",
+                "options": [{"label": "Trace startup"}, {"label": "Trace retry"}]
+            }]}),
+        ),
+        text("We'll trace startup."),
+        text("Ordinary turn."),
+    ]);
+    let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
+    let turn = client
+        .request(
+            "send",
+            json!({
+                "text": "Help me investigate the failing test",
+                "client_context": {"collab_mode": true}
+            }),
+        )
+        .unwrap();
+    let question = loop {
+        if let Message::Event(event) = next(&mut client)
+            && event.kind == "question"
+        {
+            break event.body["request"].clone();
+        }
+    };
+    assert_eq!(question["questions"][0]["header"], "Promising lead");
+    let mut correlation = json!({
+        "question_id": question["question_id"],
+        "generation": question["generation"],
+        "session_id": question["session_id"],
+    });
+    client
+        .call("question_presented", correlation.clone(), WAIT)
+        .unwrap();
+    correlation["kind"] = json!("answers");
+    correlation["results"] = json!([{"id":"lead", "selectedOptions":["Trace startup"]}]);
+    client.call("question_answer", correlation, WAIT).unwrap();
+    let reply = loop {
+        if let Message::Response { id, result, .. } = next(&mut client)
+            && id == turn
+        {
+            break result.unwrap();
+        }
+    };
+    assert_eq!(reply["text"], "We'll trace startup.");
+
+    client
+        .call("send", json!({"text":"Ordinary turn"}), WAIT)
+        .unwrap();
+    let requests = server.requests.lock();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[0]["messages"]
+            .to_string()
+            .contains("Collab partner")
+    );
+    assert!(
+        requests[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message["role"] == "tool"
+                    && message["content"].to_string().contains("Trace startup")
+            })
+    );
+    assert!(
+        !requests[2]["messages"]
+            .to_string()
+            .contains("Collab partner")
+    );
+    drop(requests);
+    assert!(client.shutdown(WAIT).unwrap().success());
+}
+
+#[test]
+fn collab_turn_can_compare_sources_and_return_a_draft_in_one_handoff() {
+    let env = Env::new();
+    let context = "The Lantern pilot is for small libraries.";
+    let bulletin = "The library association bulletin accepts pilot announcements.";
+    let forum = "The librarians' forum does not allow promotional posts.";
+    for (name, contents) in [
+        ("README.md", context),
+        ("association-rules.md", bulletin),
+        ("forum-rules.md", forum),
+    ] {
+        std::fs::write(env.project.path().join(name), contents).unwrap();
+    }
+    let recommendation = "Start with the association bulletin (association-rules.md), not the forum (forum-rules.md). I don't know its current reach. Draft: Small libraries, would you like to try Lantern?";
+    let server = Server::new(vec![
+        call("read", json!({"path":"README.md"})),
+        call("read", json!({"path":"association-rules.md"})),
+        call("read", json!({"path":"forum-rules.md"})),
+        text(recommendation),
+    ]);
+    let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
+    let reply = client
+        .call(
+            "send",
+            json!({"text":"Ugh, I don't know where to start with marketing. We saved both channels' rules in the project.", "client_context":{"collab_mode":true}}),
+            WAIT,
+        )
+        .unwrap();
+    assert_eq!(reply["text"], recommendation);
+    let requests = server.requests.lock();
+    assert_eq!(requests.len(), 4);
+    let messages = requests[3]["messages"].as_array().unwrap();
+    for finding in [context, bulletin, forum] {
+        assert!(messages.iter().any(|message| {
+            message["role"] == "tool" && message["content"].to_string().contains(finding)
+        }));
+    }
+    drop(requests);
+    assert!(client.shutdown(WAIT).unwrap().success());
+}
+
+#[test]
 fn installed_ollama_embedding_lists_and_assigns_without_a_refresh_or_server() {
     let env = Env::new();
     let store = tempfile::tempdir().unwrap();
@@ -329,6 +597,18 @@ fn client_negotiates_and_drives_an_approved_turn_with_coded_refusals() {
         if let Message::Event(event) = next(&mut client)
             && let Some(approval) = event.approval()
         {
+            let preview = &event.body["approval_preview"];
+            assert!(
+                preview["session"]
+                    .as_str()
+                    .is_some_and(|scope| scope.contains("not saved"))
+            );
+            assert!(
+                preview["project"]
+                    .as_str()
+                    .is_some_and(|scope| scope.contains("until revoked"))
+            );
+            assert_eq!(preview["unavailableReason"], Value::Null);
             break approval;
         }
     };
@@ -355,7 +635,7 @@ fn client_negotiates_and_drives_an_approved_turn_with_coded_refusals() {
         "invalid_params"
     );
     client
-        .approve(&approval.approval_id, Decision::Allow, WAIT)
+        .approve(&approval.approval_id, Decision::Project, WAIT)
         .unwrap();
     let reply = loop {
         if let Message::Response { id, result, .. } = next(&mut client)
@@ -380,6 +660,33 @@ fn client_negotiates_and_drives_an_approved_turn_with_coded_refusals() {
     );
     assert!(client.outstanding().is_empty());
     assert!(client.shutdown(WAIT).unwrap().success());
+
+    // A fresh engine in the same project should use the saved rule without asking again.
+    let server = Server::new(vec![
+        call("write", json!({"path":"after-restart.txt","content":"allowed"})),
+        text("written after restart"),
+    ]);
+    let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
+    let turn = client
+        .request("send", json!({"text":"write another file"}))
+        .unwrap();
+    loop {
+        match next(&mut client) {
+            Message::Event(event) => {
+                assert_ne!(event.kind, "approval", "project rule was not reused")
+            }
+            Message::Response { id, result, .. } if id == turn => {
+                assert_eq!(result.unwrap()["text"], "written after restart");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        std::fs::read_to_string(env.project.path().join("after-restart.txt")).unwrap(),
+        "allowed"
+    );
+    assert!(client.shutdown(WAIT).unwrap().success());
 }
 
 #[test]
@@ -388,6 +695,7 @@ fn a_lost_engine_reports_unknown_outcomes_and_a_new_connection_resumes_the_sessi
     let server = Server::new(vec![
         text("first answer"),
         json!({"wait_for_interrupt":true}),
+        text("answer after recovery"),
     ]);
     let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
     let session = client.ready().session_id.clone();
@@ -417,6 +725,7 @@ fn a_lost_engine_reports_unknown_outcomes_and_a_new_connection_resumes_the_sessi
         Err(ClientError::Disconnected { .. })
     ));
     drop(client);
+    server.stopped.send(()).unwrap();
 
     // Reconnect: a fresh process, negotiated again, resumes the persisted session.
     let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
@@ -430,6 +739,36 @@ fn a_lost_engine_reports_unknown_outcomes_and_a_new_connection_resumes_the_sessi
         history["messages"].to_string().contains("first answer"),
         "{history}"
     );
+    assert_eq!(
+        server.requests.lock().len(),
+        2,
+        "resume must not replay the lost send"
+    );
+    assert_eq!(
+        client
+            .call("send", json!({"text":"explicit recovery prompt"}), WAIT)
+            .unwrap()["text"],
+        "answer after recovery"
+    );
+    {
+        let requests = server.requests.lock();
+        assert_eq!(
+            requests.len(),
+            3,
+            "only the explicit recovery prompt starts inference"
+        );
+        let user = requests[2]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|message| message["role"] == "user")
+            .unwrap();
+        assert!(
+            user["content"].to_string().contains("explicit recovery prompt"),
+            "{user}"
+        );
+    }
     assert!(client.shutdown(WAIT).unwrap().success());
 }
 

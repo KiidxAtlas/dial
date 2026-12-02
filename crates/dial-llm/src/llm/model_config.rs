@@ -42,6 +42,8 @@ pub enum ApiProtocol {
     Cursor,
     /// GitLab Duo Agent Platform: workflow sessions over WebSocket (OAuth or GITLAB_TOKEN).
     GitlabDuoAgent,
+    /// Antigravity CLI (`agy acp`): Agent Client Protocol over a local process's stdio.
+    AgyAcp,
 }
 impl ApiProtocol {
     pub fn as_str(self) -> &'static str {
@@ -63,6 +65,7 @@ impl ApiProtocol {
             Self::DevinAgent => "devin-agent",
             Self::Cursor => "cursor",
             Self::GitlabDuoAgent => "gitlab-duo-agent",
+            Self::AgyAcp => "agy-acp",
         }
     }
     pub fn builtin(provider: &str) -> Self {

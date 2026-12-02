@@ -127,7 +127,7 @@ fn program_text(path: &Path) -> String {
 }
 
 /// `npm` on `PATH`, or the one that comes with a Node.js Dial installed.
-fn find_npm(env: &Env) -> Option<PathBuf> {
+pub(super) fn find_npm(env: &Env) -> Option<PathBuf> {
     env.find("npm").or_else(|| {
         let node = locate(recipe("node")?, env)?;
         let npm = node.parent()?.join("npm");
@@ -176,7 +176,7 @@ fn npm_plan(recipe: &Recipe, env: &Env, destination: &Path, packages: &[&str], n
     }
 }
 
-fn uv_plan(recipe: &Recipe, destination: &Path, package: &str, uv: &Path) -> Plan {
+pub(super) fn uv_plan(recipe: &Recipe, destination: &Path, package: &str, uv: &Path) -> Plan {
     let mut args = vec!["tool".into(), "install".into()];
     let mut env = vec![
         ("UV_TOOL_DIR".into(), program_text(&destination.join("uv"))),

@@ -291,11 +291,13 @@ impl Server {
         }
     }
 
-    /// URL of a native Ollama API path. A trailing `/v1` (the OpenAI-compatible base some configs
-    /// use) is dropped, as the embedding route does.
+    /// A configured `/v1` or `/api` suffix is not part of the server's native API root.
     fn api(&self, path: &str) -> String {
         let root = self.base_url.trim_end_matches('/');
-        let root = root.strip_suffix("/v1").unwrap_or(root);
+        let root = root
+            .strip_suffix("/v1")
+            .or_else(|| root.strip_suffix("/api"))
+            .unwrap_or(root);
         format!("{root}{path}")
     }
 
@@ -310,7 +312,7 @@ impl Server {
             return false;
         };
         url::Url::parse(&self.base_url).is_ok_and(|url| {
-            matches!(url.path().trim_end_matches('/'), "" | "/v1")
+            matches!(url.path().trim_end_matches('/'), "" | "/api" | "/v1")
                 && url.port_or_known_default() == Some(port)
         })
     }
@@ -543,11 +545,18 @@ fn ensure_ollama(
 /// The Ollama endpoint `ollama` resolves to in config: a configured provider's URL, headers and key,
 /// else the local default. The same resolution feeds `wiring`, so the pull and the role agree.
 fn resolve_server(layout: &Layout, config: &Config) -> Result<Server> {
+    ensure!(
+        config
+            .providers
+            .get("ollama")
+            .is_none_or(|provider| provider.enabled),
+        "Ollama is disabled in Dial. Enable Ollama in Settings → Providers before downloading a model."
+    );
     let endpoint = config
         .selection_endpoint(&ModelSelection::new("ollama", ""))
         .context("Ollama has no endpoint configured")?;
     crate::llm::provider::endpoint_url(&endpoint.base_url, endpoint.allow_insecure)
-        .context("Ollama endpoint")?;
+        .context("Ollama endpoint: set providers.ollama.base_url or OLLAMA_BASE_URL to an HTTP(S) address such as http://127.0.0.1:11434")?;
     let token = crate::llm::catalog::resolve_credential(
         &layout.user_dir,
         &endpoint.base_url,
@@ -650,7 +659,9 @@ fn preview_with(model: &str, env: &Env) -> String {
     if env.find("ollama").is_some() {
         lines.push("Ollama is installed. Dial starts the local server if needed; a remote endpoint or proxy must already be running.".to_owned());
     } else if deps::recipe("ollama").is_some() {
-        lines.push("Ollama is not installed. For a direct local server, it is set up first:".to_owned());
+        lines.push(
+            "Ollama is not installed. For a direct local server, it is set up first:".to_owned(),
+        );
         lines.push(deps::run::preview_text("ollama", env));
     } else {
         lines.push(INSTALL_HINT.to_owned());

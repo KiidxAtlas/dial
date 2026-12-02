@@ -142,6 +142,9 @@ pub struct Backend {
     key_pool: Option<llm::key_pool::KeyPool>,
     /// Stable conversation identity for provider proxy attribution and live steering.
     session_id: Option<String>,
+    /// Project root for providers that run a local agent in the workspace (`agy`).
+    workspace: Option<PathBuf>,
+    agy_approval: Option<crate::config::types::LiveApproval>,
     /// A generated transport correlation ID is not a persistent conversation binding.
     /// Set only when an owner supplies a session ID or binds session state.
     session_bound: bool,
@@ -241,6 +244,8 @@ impl Backend {
             usage_scope: None,
             account_id,
             session_id: llm::factory_droid::new_request_id().ok(),
+            workspace: None,
+            agy_approval: None,
             session_bound: false,
             prompt_cache_key: None,
             session_identity_error,
@@ -259,6 +264,11 @@ impl Backend {
 
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
+    }
+
+    /// Give an eligible primary `agy` request the live policy for native Auto mode.
+    pub fn set_agy_approval(&mut self, approval: Option<crate::config::types::LiveApproval>) {
+        self.agy_approval = approval;
     }
     pub fn with_codex_websocket(mut self, enabled: bool) -> Self {
         self.codex_websocket = enabled;
@@ -351,6 +361,18 @@ impl Backend {
         config: &crate::config::types::Config,
         session: &mut impl BoundSession,
     ) -> Result<()> {
+        let mut state = session.control_state();
+        self.bind_session_control(config, session, &mut state)?;
+        session.set_control_state(state)
+    }
+
+    /// Stage provider identity alongside other session changes before journaling them together.
+    pub fn bind_session_control(
+        &mut self,
+        config: &crate::config::types::Config,
+        session: &impl BoundSession,
+        state: &mut serde_json::Value,
+    ) -> Result<()> {
         if self.session_id.as_deref() != Some(session.id()) {
             self.image_notices = Default::default();
             self.tool_template_noticed = false;
@@ -359,9 +381,8 @@ impl Backend {
         self.session_id = Some(session.id().to_owned());
         self.session_bound = true;
         use sha2::{Digest, Sha256};
-        let mut state = session.control_state();
         if !state.is_object() {
-            state = serde_json::json!({});
+            *state = serde_json::json!({});
         }
         let previous = &state["provider_identity"];
         let mut selection = config.selection();
@@ -423,7 +444,6 @@ impl Backend {
         let role_accounts = state["provider_identity"]["role_accounts"].clone();
         state["provider_identity"] = serde_json::json!({"selection":selection,"cache_key":key,
             "role_accounts":role_accounts,"history_generation":history_generation});
-        session.set_control_state(state)?;
         self.session_identity_error = None;
         Ok(())
     }
@@ -481,6 +501,11 @@ impl Backend {
 
     pub fn with_protocol(mut self, protocol: Option<ApiProtocol>) -> Self {
         self.protocol = protocol;
+        self
+    }
+    /// The project root a local agent provider (`agy`) runs in.
+    pub fn with_workspace(mut self, root: PathBuf) -> Self {
+        self.workspace = (!root.as_os_str().is_empty()).then_some(root);
         self
     }
 
@@ -940,6 +965,7 @@ impl Backend {
     pub fn reset_provider_stream(&mut self) {
         llm::codex_ws::forget(self.session_id.as_deref().unwrap_or("codex-default"));
         llm::gitlab_duo_agent::forget(self.session_id.as_deref().unwrap_or(""));
+        llm::agy::forget(self.session_id.as_deref().unwrap_or(""));
     }
     /// After the caller's silence watchdog has settled an attempt, avoid retrying a stuck Codex
     /// WebSocket route. This backend uses HTTP streaming until rebuilt; configuration is unchanged.
@@ -2200,9 +2226,11 @@ impl Backend {
                             .as_ref()
                             .and_then(|access| access.project_id.as_deref()),
                         allow_insecure: self.allow_insecure,
+                        cwd: self.workspace.as_deref(),
                     },
                     req,
                     timeout_secs,
+                    self.agy_approval.as_ref(),
                     &mut on_text,
                     Arc::clone(&interrupt),
                     state.profile.as_ref(),

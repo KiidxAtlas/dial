@@ -18,6 +18,7 @@ mod local_servers;
 mod metadata;
 mod ollama_store;
 mod probe;
+pub mod readiness;
 mod subscription;
 use crate::config::paths::Layout;
 use crate::llm::model_config::{ApiProtocol, ModelSelection, ProviderSpec};
@@ -30,14 +31,15 @@ pub use credentials::{
     set_cli_api_key, stored_credential_urls,
 };
 use credentials::{bundled_endpoints, validated_url};
-use local_models::{annotate_embedding_checkpoints, lora_support, mlx_architectures, snapshot};
+pub use local_models::{
+    can_run_mlx_embedding, downloaded_local_models, incomplete_local_image_candidates,
+    is_embedding_checkpoint, local_checkpoint_readiness, local_lora_support, local_model_metadata,
+    resolve_local_model,
+};
 pub(crate) use local_models::{
     chat_template, hf_cache, local_model_entries, local_weights_present, read_json, uses_mlx_vlm,
 };
-pub use local_models::{
-    downloaded_local_models, is_embedding_checkpoint, local_lora_support, local_model_metadata,
-    resolve_local_model,
-};
+use local_models::{lora_support, mlx_architectures, snapshot};
 pub use local_removal::{
     LocalRemoval, ModelInUse, ensure_not_in_use, models_in_use, models_in_use_with_current,
     plan_local_model_removal, remove_local_model,
@@ -55,7 +57,7 @@ pub(crate) use local_servers::{
 pub(crate) use metadata::{CacheWriteSplit, ONE_HOUR_WRITE_INPUT_MULTIPLIER, model_context_window};
 pub use metadata::{
     DeclaredReasoning, LoraCheck, ModelEntry, ModelKind, ModelMetadata, TokenPricing,
-    declared_reasoning, image_generation_api, list_pricing, model_metadata,
+    cached_ollama_digest, declared_reasoning, image_generation_api, list_pricing, model_metadata,
 };
 use probe::{Probe, prepare, probe_models, status};
 pub use probe::{UNREACHABLE_DETAIL, verify_and_save_credential};
@@ -205,25 +207,29 @@ const LOCAL_SERVERS: &[(&str, &str, &str, &str)] = &[
         "http://127.0.0.1:9997/v1",
     ),
 ];
-/// The base URL for one local server: its override variable, `OLLAMA_HOST` for Ollama, else the default.
+/// Use the same URL for discovery, model setup, and inference. Ollama accepts a bare host:port.
+fn ollama_host_url(host: &str) -> String {
+    if host.contains("://") {
+        host.to_owned()
+    } else {
+        format!("http://{host}")
+    }
+}
+
 fn local_server_url(id: &str, variable: &str, default: &str) -> String {
-    std::env::var(variable)
-        .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
+    let setting = |name| {
+        std::env::var(name)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    setting(variable)
+        .or_else(|| (id == "ollama").then(|| setting("OLLAMA_HOST")).flatten())
+        .map(|s| {
             if id == "ollama" {
-                std::env::var("OLLAMA_HOST")
-                    .ok()
-                    .filter(|s| !s.is_empty())
-                    .map(|s| {
-                        if s.contains("://") {
-                            s
-                        } else {
-                            format!("http://{s}")
-                        }
-                    })
+                ollama_host_url(&s)
             } else {
-                None
+                s
             }
         })
         .unwrap_or_else(|| default.into())
@@ -386,6 +392,10 @@ pub fn discover(
     if let Some((status, entry)) = super::apple::discover() {
         discovery.providers.push(status);
         discovery.models.extend(entry);
+    }
+    if let Some((status, models)) = super::agy::discover() {
+        discovery.providers.push(status);
+        discovery.models.extend(models);
     }
     let mut endpoints = BTreeMap::new();
     for &(id, label, variable, default) in LOCAL_SERVERS {
@@ -767,7 +777,6 @@ pub fn discover(
             status.models = 0;
         }
     }
-    annotate_embedding_checkpoints(&mut discovery.models);
     if storage_safe {
         let _ = image_capabilities::update_from_discovery(&layout.user_dir, &discovery.models);
         image_capabilities::apply_cached(&layout.user_dir, &mut discovery.models);

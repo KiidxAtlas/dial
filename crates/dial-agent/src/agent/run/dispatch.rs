@@ -884,6 +884,15 @@ impl<'a> Agent<'a> {
                 && self.memory_runtime.as_ref().is_some_and(|memory| {
                     memory.id() == crate::config::memory_backend::MemoryBackendId::Local
                 });
+        let contract_approval = if self.config.contract.is_active()
+            && crate::agent::safety::contract::is_mutating_path_call(call)
+        {
+            let paths =
+                crate::agent::safety::approval::call_project_paths(call, self.workspace.root());
+            crate::agent::safety::contract::effective_approval(&self.config.contract, &paths)
+        } else {
+            None
+        };
         let result = if crate::agent::safety::approval::denied_by_rule(
             &self.always,
             call,
@@ -896,6 +905,19 @@ impl<'a> Agent<'a> {
                 &self.always,
                 crate::agent::safety::approval::Effect::Deny,
             );
+            Err(crate::agent::safety::approval::Denial::Rule)
+        } else if let Some((crate::config::types::ContractApproval::Deny, rules)) =
+            &contract_approval
+        {
+            crate::agent::safety::approval::explain(
+                ui,
+                call,
+                crate::agent::safety::approval::PolicyReason::DenyRule,
+            );
+            ui.notice(&format!(
+                "Denied by repo contract rule(s): {}",
+                rules.join(", ")
+            ));
             Err(crate::agent::safety::approval::Denial::Rule)
         } else if self.plan_mode
             && !matches!(call.name.as_str(), "request_directory" | "exit_plan")
@@ -912,10 +934,25 @@ impl<'a> Agent<'a> {
                 crate::agent::safety::approval::PolicyReason::PlanMode,
             );
             Err(crate::agent::safety::approval::Denial::ReadOnly)
+        } else if let Some((crate::config::types::ContractApproval::Ask, rules)) =
+            &contract_approval
+        {
+            crate::agent::safety::approval::authorize_mandatory_ask(
+                self.approval(),
+                call,
+                &describe(call),
+                &format!(
+                    "Repo contract rule(s) `{}` require human approval for this path.",
+                    rules.join(", ")
+                ),
+                ui,
+                Some(self.interrupt.as_ref()),
+            )
+            .map(|_| ())
         } else if provenance == crate::agent::safety::approval::CallProvenance::RecoveredText {
             crate::agent::safety::approval::authorize_recovered_call(
                 &crate::agent::safety::approval::WorkerPolicy {
-                    approval: self.approval,
+                    approval: self.approval(),
                     rules: &mut self.always,
                     root: self.workspace.root(),
                     read_only: self.plan_mode,
@@ -928,7 +965,7 @@ impl<'a> Agent<'a> {
             )
         } else if let Some(allowed) = once {
             crate::agent::safety::approval::authorize_once(
-                self.approval,
+                self.approval(),
                 &mut self.always,
                 self.workspace.root(),
                 call,
@@ -937,11 +974,30 @@ impl<'a> Agent<'a> {
                 allowed,
             )
             .map(|_| ())
+        } else if matches!(
+            &contract_approval,
+            Some((crate::config::types::ContractApproval::Allow, _))
+        ) && matches!(
+            self.approval(),
+            crate::config::types::Approval::Ask | crate::config::types::Approval::Write
+        ) && crate::agent::safety::approval::asked_by_rule(
+            &self.always,
+            call,
+            self.workspace.root(),
+        )
+        .is_none()
+        {
+            crate::agent::safety::approval::explain(
+                ui,
+                call,
+                crate::agent::safety::approval::PolicyReason::AllowRule,
+            );
+            Ok(())
         } else if local_memory_write
             || crate::agent::safety::approval::needs_approval(&self.ext, call)
         {
             crate::agent::safety::approval::authorize_with_cancel(
-                self.approval,
+                self.approval(),
                 &mut self.always,
                 self.workspace.root(),
                 call,
@@ -1005,9 +1061,31 @@ impl<'a> Agent<'a> {
         {
             return false;
         }
+        if self.config.contract.is_active()
+            && crate::agent::safety::contract::is_mutating_path_call(call)
+        {
+            let paths = approval::call_project_paths(call, self.workspace.root());
+            match crate::agent::safety::contract::effective_approval(&self.config.contract, &paths)
+            {
+                Some((crate::config::types::ContractApproval::Deny, _)) => return false,
+                Some((crate::config::types::ContractApproval::Ask, _)) => {
+                    return self.approval() != crate::config::types::Approval::Readonly;
+                }
+                Some((crate::config::types::ContractApproval::Allow, _))
+                    if matches!(
+                        self.approval(),
+                        crate::config::types::Approval::Ask | crate::config::types::Approval::Write
+                    ) && approval::asked_by_rule(&self.always, call, self.workspace.root())
+                        .is_none() =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
         let mut probe = Probe::default();
         let _ = approval::authorize_with_cancel(
-            self.approval,
+            self.approval(),
             &mut self.always.clone(),
             self.workspace.root(),
             call,
@@ -1829,13 +1907,14 @@ impl<'a> Agent<'a> {
                     }
                     return self.working_state_tool(&legacy, ui);
                 }
+                let mut state = self.session.control_state();
                 let mut next = self.todo.clone();
-                let output = next.call(args);
+                let output =
+                    next.call_for_instruction(args, state["current_instruction_entry_id"].as_str());
                 if output.is_error || next == self.todo {
                     return output;
                 }
-                let mut state = self.session.control_state();
-                state["todo"] = next.snapshot();
+                crate::agent::workflow::task_ledger::TaskLedger::store_todos(&next, &mut state);
                 if let Err(error) = self.session.set_control_state(state) {
                     return denied(&format!("could not persist todos: {error:#}"));
                 }
@@ -1990,7 +2069,9 @@ impl<'a> Agent<'a> {
                         })
                         .collect(),
                     None if search_index::is_conversation_lookup(query)
-                        && !descriptions.keys().any(|name| name.eq_ignore_ascii_case(query.trim())) =>
+                        && !descriptions
+                            .keys()
+                            .any(|name| name.eq_ignore_ascii_case(query.trim())) =>
                     {
                         candidates
                             .iter()

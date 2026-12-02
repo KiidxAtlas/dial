@@ -662,7 +662,7 @@ fn lenient_shapes_reach_the_tool_and_infer_the_obvious_target() {
 }
 
 #[test]
-fn findings_alias_and_unknown_keys_get_a_corrected_call() {
+fn findings_and_note_aliases_and_unknown_keys_are_ignored_with_a_note() {
     let mut list = TodoList::new();
     assert!(
         !list
@@ -672,15 +672,40 @@ fn findings_alias_and_unknown_keys_get_a_corrected_call() {
     let out = list.call(&json!({"op": "done", "findings": "ans", "evidence": ["a.rs:1"]}));
     assert!(!out.is_error, "{}", out.text);
     assert_eq!(list.tasks[0].finding.as_deref(), Some("ans"));
-    let out = list.call(&json!({"op": "done", "task": 1, "note": "x"}));
-    assert!(out.is_error);
-    assert!(out.text.contains("unknown key \"note\""), "{}", out.text);
-    // The corrected call keeps the task number the model gave.
+    // A top-level status/phase (task fields) changes nothing done does: ignored and named.
+    assert!(!list.call(&json!({"tasks": [{"content": "Next"}]})).is_error);
+    let out = list.call(&json!({"op": "done", "status": "completed", "phase": "x", "note": "why"}));
+    assert!(!out.is_error, "{}", out.text);
     assert!(
-        out.text.contains("{\"index\":1,\"op\":\"done\"}"),
+        out.text.starts_with("Ignored phase, status"),
         "{}",
         out.text
     );
+    assert_eq!(list.tasks()[1].status, Status::Completed);
+    assert_eq!(list.tasks()[1].finding.as_deref(), Some("why"));
+}
+
+#[test]
+fn starting_the_active_task_changes_nothing() {
+    let mut list = TodoList::new();
+    set(&mut list, json!([{"content":"One"},{"content":"Two"}]));
+    let out = list.call(&json!({"op": "start", "index": 1}));
+    assert!(!out.is_error, "{}", out.text);
+    assert!(
+        out.text.contains("already in progress; nothing changed"),
+        "{}",
+        out.text
+    );
+    assert_eq!(statuses(&list), [Status::InProgress, Status::Pending]);
+}
+
+#[test]
+fn a_top_level_task_is_one_task() {
+    let mut list = TodoList::new();
+    let out = list.call(&json!({"op": "set", "content": "Only", "phase": "p"}));
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(list.tasks()[0].content, "Only");
+    assert_eq!(list.tasks()[0].phase.as_deref(), Some("p"));
 }
 
 #[test]
@@ -713,12 +738,16 @@ fn done_true_and_task_number_shorthand_are_accepted() {
 }
 
 #[test]
-fn unknown_item_keys_name_the_allowed_keys() {
+fn unknown_item_keys_are_ignored_and_named() {
     let mut list = TodoList::new();
     let out = list.call(&json!({"tasks": [{"content": "A", "done": true}]}));
-    assert!(out.is_error);
-    assert!(out.text.contains("unknown key \"done\""), "{}", out.text);
-    assert!(out.text.contains("content, status, phase, investigation"));
+    assert!(!out.is_error, "{}", out.text);
+    assert!(
+        out.text.starts_with("Ignored tasks[1].done"),
+        "{}",
+        out.text
+    );
+    assert_eq!(list.tasks()[0].content, "A");
 }
 
 #[test]

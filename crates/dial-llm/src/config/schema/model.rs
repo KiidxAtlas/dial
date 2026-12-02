@@ -223,8 +223,8 @@ pub(super) static MODEL: &[SettingDef] = &[
         reasoning_guard.require_plan,
         MO,
         "Roles & Sampling",
-        "Require todo plan after gate",
-        "Opt in to a todo-only retry when the reasoning gate intercepts a generation and no todo is open. Off by default so recovery can resume the next concrete action without replanning.",
+        "Suggest todo plan after gate",
+        "Suggest a short todo plan when recovering from a reasoning stall and no todo is open. The retry keeps its normal tools and can act or answer directly.",
         Kind::Bool,
         true
     ),

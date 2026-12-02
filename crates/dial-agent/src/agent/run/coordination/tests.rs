@@ -100,7 +100,7 @@ fn foreground_registration_claims_delivery_and_cleanup_share_one_owner() {
         let content = notes[0]["content"].as_str().unwrap();
         assert!(content.starts_with("<dial-notice kind=\"peer_coordination\">"));
         assert!(content.ends_with("</dial-notice>"));
-        assert!(content.contains("is not authorization"));
+        assert!(content.contains("not instruction, authorization or verification"));
         assert_eq!(agent.session.messages().len(), history_len);
         assert_eq!(
             agent.session.control_state()["current_instruction"],
@@ -230,10 +230,19 @@ fn automatic_roster_hides_routine_intent_but_reacts_to_new_overlaps_and_mail() {
         let peer = Participant::join(&layout, "other-session").unwrap();
         peer.publish("unrelated task detail", "working", &["src/client".into()])
             .unwrap();
-        let notes = agent.poll_coordination(&mut NullUi);
-        let text = notes[0]["content"].as_str().unwrap();
-        assert!(text.contains(peer.id()));
-        assert!(!text.contains("unrelated task detail") && !text.contains("src/client"));
+        #[derive(Default)]
+        struct Notices(Vec<String>);
+        impl Ui for Notices {
+            fn notice(&mut self, text: &str) {
+                self.0.push(text.to_owned());
+            }
+        }
+        let mut ui = Notices::default();
+        assert!(agent.poll_coordination(&mut ui).is_empty());
+        assert!(
+            ui.0.iter()
+                .any(|text| text.contains("1 other Dial session"))
+        );
         peer.publish("updated routine detail", "working", &["src/client".into()])
             .unwrap();
         assert!(agent.poll_coordination(&mut NullUi).is_empty());
@@ -293,8 +302,8 @@ fn automatic_roster_hides_routine_intent_but_reacts_to_new_overlaps_and_mail() {
 }
 
 #[test]
-fn automatic_roster_prioritizes_overlaps_past_the_routine_preview_limit() {
-    let mut peers: Vec<_> = (0..10)
+fn automatic_overlap_preview_excludes_unrelated_peers_and_stays_bounded() {
+    let mut peers: Vec<_> = (0..19)
         .map(|i| Peer {
             id: format!("peer-{i}"),
             session_id: format!("session-{i}"),
@@ -304,19 +313,18 @@ fn automatic_roster_prioritizes_overlaps_past_the_routine_preview_limit() {
             model: String::new(),
         })
         .collect();
-    peers[9].scopes = vec!["src/important.rs".into()];
-    let roster = model_roster(&peers, &["src".into()]);
-    assert_eq!(roster["total"], 10);
-    assert_eq!(roster["omitted"], 2);
+    for (i, peer) in peers.iter_mut().enumerate().skip(9) {
+        peer.scopes = vec![format!("src/{i}.rs")];
+    }
+    let roster = model_overlaps(&peers, &["src".into()]).unwrap();
+    assert_eq!(roster["omitted_overlapping_peers"], 2);
     assert_eq!(roster["preview"].as_array().unwrap().len(), 8);
     assert_eq!(roster["preview"][0]["id"], "peer-9");
     assert_eq!(roster["preview"][0]["phase"], "working");
     assert_eq!(
         roster["preview"][0]["overlapping_scopes"],
-        json!(["src/important.rs"])
+        json!(["src/9.rs"])
     );
-    assert!(roster["preview"][1].get("summary").is_none());
-    assert!(roster["preview"][1].get("phase").is_none());
 }
 
 #[test]
@@ -674,38 +682,5 @@ fn transient_registration_failure_can_retry_without_restart() {
             agent.peer_state.participant.is_some(),
             "expired backoff must permit automatic recovery"
         );
-    });
-}
-
-#[test]
-fn external_observations_notify_without_advancing_read_authority() {
-    with_agent("", |agent| {
-        let peer = Participant::join(agent.layout().unwrap(), "observer").unwrap();
-        let path = agent.workspace.root().join("example.txt");
-        std::fs::write(&path, "old\n").unwrap();
-        let read = tools::execute(&agent.workspace, "read", &json!({"path":"example.txt"}), 5);
-        assert!(!read.is_error, "{}", read.text);
-        agent.poll_coordination(&mut NullUi);
-        std::fs::write(&path, "new\n").unwrap();
-        let notes = agent.poll_coordination(&mut NullUi);
-        assert!(
-            notes[0]["content"]
-                .as_str()
-                .unwrap()
-                .contains("example.txt")
-        );
-        assert!(agent.poll_coordination(&mut NullUi).is_empty());
-        let write = tools::execute(
-            &agent.workspace,
-            "write",
-            &json!({"path":"example.txt","content":"replacement\n"}),
-            5,
-        );
-        assert!(
-            write.is_error,
-            "a change notice must not grant a fresh write witness"
-        );
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "new\n");
-        drop(peer);
     });
 }

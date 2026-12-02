@@ -421,6 +421,8 @@ pub struct GgufInfo {
     /// KV heads; per-layer arrays report their maximum.
     pub head_count_kv: Option<u64>,
     pub embedding_length: Option<u64>,
+    /// `0` is none; the numbered llama.cpp pooling modes are embedding/ranking metadata.
+    pub pooling_type: Option<u64>,
     pub key_length: Option<u64>,
     pub value_length: Option<u64>,
     /// MLA latent rank (DeepSeek-style attention), which replaces per-head K/V in the cache.
@@ -465,6 +467,7 @@ pub fn gguf_info(path: &Path) -> Option<GgufInfo> {
         head_count: number("attention.head_count"),
         head_count_kv: number("attention.head_count_kv"),
         embedding_length: number("embedding_length"),
+        pooling_type: number("pooling_type"),
         key_length: number("attention.key_length"),
         value_length: number("attention.value_length"),
         kv_lora_rank: number("attention.kv_lora_rank"),
@@ -611,6 +614,12 @@ fn read_gguf_metadata<R: Read + Seek>(reader: &mut R) -> std::io::Result<GgufMet
                         seek_forward(reader, count.saturating_mul(width))?;
                     }
                     Some(_) => {
+                        if count > GGUF_MAX_KEYS {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "GGUF numeric array too long",
+                            ));
+                        }
                         let mut largest = None;
                         for _ in 0..count {
                             largest = largest.max(read_value(reader, item, true)?);
@@ -621,6 +630,12 @@ fn read_gguf_metadata<R: Read + Seek>(reader: &mut R) -> std::io::Result<GgufMet
                     }
                     // Strings vary in size and are skipped one by one; nested arrays are rejected.
                     None => {
+                        if count > (1 << 22) {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "GGUF metadata array too long",
+                            ));
+                        }
                         for _ in 0..count {
                             read_value(reader, item, false)?;
                         }

@@ -36,11 +36,11 @@ impl Contract {
     }
     pub fn instruction(&self, single: bool, examples: bool) -> String {
         let mut out = format!(
-            "Call only: {}. Follow supplied JSON schemas. Loads apply next request, not this batch.",
+            "Offered only: {}. Follow schemas; loads apply next request.",
             self.names.join(", ")
         );
         if single {
-            out.push_str(" Emit at most one tool call; wait for its result.");
+            out.push_str(" One call at most; wait for its result.");
         }
         if examples {
             for name in ["read", "grep", "todo"] {
@@ -66,7 +66,7 @@ impl Contract {
                     .is_ok()
                     {
                         out.push_str(&format!(
-                            "\n{name} argument shape (replace example values): {example}"
+                            "\n{name} argument shape: {example} (replace values)"
                         ));
                     }
                 }

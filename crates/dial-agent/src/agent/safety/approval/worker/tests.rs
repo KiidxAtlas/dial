@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::{
     Decision,
-    safety::approval::{Effect, PermissionRule},
+    safety::approval::{ApprovalPreview, Effect, PermissionRule},
 };
 use serde_json::json;
 
@@ -265,4 +265,53 @@ fn yolo_cannot_arm_a_recovered_application_watch_without_consent() {
     assert!(matches!(result, Err(Denial::User)));
     assert_eq!(view.0, 1);
     assert!(rules.is_empty());
+}
+
+#[test]
+fn worker_preview_only_offers_scopes_it_can_remember() {
+    struct Capture(Option<ApprovalPreview>);
+    impl Ui for Capture {
+        fn approve_call_with_preview(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            preview: &ApprovalPreview,
+            _: Option<&AtomicBool>,
+        ) -> Decision {
+            self.0 = Some(preview.clone());
+            Decision::AllowAlways
+        }
+    }
+    for provenance in [CallProvenance::Structured, CallProvenance::RecoveredText] {
+        let mut rules = vec![];
+        let mut view = Capture(None);
+        authorize_worker_call(
+            WorkerPolicy {
+                approval: Approval::Ask,
+                rules: &mut rules,
+                root: Path::new("/project"),
+                read_only: false,
+                cancel: None,
+                interrupt: None,
+            },
+            &ToolCall {
+                id: "worker-call".into(),
+                name: "write".into(),
+                arguments: json!({"path":"file"}),
+                malformed_arguments: false,
+            },
+            "Write file",
+            true,
+            provenance,
+            &mut view,
+        )
+        .unwrap_or_else(|denial| panic!("{}", denial.message()));
+        let preview = view.0.unwrap();
+        let reusable = provenance == CallProvenance::Structured;
+        assert_eq!(preview.session.is_some(), reusable);
+        assert!(preview.project.is_none());
+        assert_eq!(preview.unavailable_reason.is_none(), reusable);
+        assert_eq!(rules.len(), usize::from(reusable));
+    }
 }

@@ -51,7 +51,7 @@ fn with_agent(f: impl FnOnce(&mut Agent<'_>, &Path)) {
     };
     let mut agent = Agent::hermetic(&config, endpoint(), &version, &project, None, None).unwrap();
     agent.hermetic = false; // Exercise the interactive control path without reading host/session storage.
-    agent.approval = Approval::Auto;
+    agent.set_approval(Approval::Auto);
     f(&mut agent, tmp.path());
 }
 fn call(path: &Path, sensitive: bool) -> ToolCall {

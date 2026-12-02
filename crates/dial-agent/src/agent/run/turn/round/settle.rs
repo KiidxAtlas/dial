@@ -151,12 +151,9 @@ impl Agent<'_> {
                         .slow_checks
                         .insert(key, self.step_checks.mutations);
                 }
-                let note = if repeated {
-                    "The same slow check was repeated with no intervening native source edit observed. Reuse its retained output for diagnostics; rerun only for changed inputs or a new verification need. This hint is not proof that external inputs stayed unchanged."
-                } else {
-                    "This check took more than five seconds. Use its retained output for diagnostics and prefer a scoped check during iteration; do not rerun a build just to filter or recover its output."
-                };
-                output.text.push_str(&format!("\n[Check cost] {note}"));
+                if repeated {
+                    output.text.push_str("\n[Check cost] Same slow check with no recorded edit; reuse its output unless inputs or verification needs changed.");
+                }
             }
         }
         if call.name == "read"
@@ -545,7 +542,7 @@ impl Agent<'_> {
             let instruction = control["current_instruction"].as_str().unwrap_or_default();
             if let Some(word) = crate::agent::verify::checks::requested_speed(instruction) {
                 output.text.push_str(&format!(
-                    "\n[Dial] The request asks for speed (\"{word}\"). Run a slow original only once, saving its output and time to files, and compare each later version against those files; time the final version on the real input in a check:true."
+                    "\n[Dial] For requested speed (\"{word}\"), save one baseline output and timing; compare against those files and time the final real-input run with check:true."
                 ));
             }
         }
@@ -786,8 +783,11 @@ impl Agent<'_> {
             && !output.is_error
             && let Some(note) = crate::agent::workflow::todo_recovery::solo_update_note(
                 &reply.tool_calls,
-                planning_required,
-                single_call,
+                !planning_required && !single_call,
+                turn.names
+                    .iter()
+                    .filter(|name| !request.compatibility_loaded.contains(*name))
+                    .map(String::as_str),
                 turn.solo_todo_noted,
             )
         {
@@ -880,9 +880,6 @@ impl Agent<'_> {
             ));
             output.text.push_str("\n\n");
             output.text.push_str(&advice);
-        }
-        if output.is_error {
-            turn.stall.note_error(&call.name, &output.text);
         }
         match turn.stall.call(call, output.is_error) {
             crate::agent::safety::guard::Stall::Warn(advice) => {

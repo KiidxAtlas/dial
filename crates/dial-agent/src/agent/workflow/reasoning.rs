@@ -517,7 +517,7 @@ impl Recovery {
             .unwrap_or_default();
         if plan {
             return Ok(format!(
-                "Reasoning gate: {reason}. The generation was discarded and no tool from it ran. Write your thinking down as a todo plan before anything else: call todo with 1-3 concrete unresolved questions (investigation=true) plus the known next steps. Only todo is offered until a plan exists. Then act on the first item; do not restart broad planning in hidden reasoning.{summary}"
+                "Reasoning gate: {reason}. The generation was discarded and no tool from it ran. Take the next useful action, answer, or name the specific evidence you need. If a short todo plan helps, pair it with the first action.{summary}"
             ));
         }
         Ok(format!(

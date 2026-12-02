@@ -1194,12 +1194,22 @@ fn stream_body(
 /// # Errors
 /// Fails on transport errors, unfinished responses or a response without an image.
 pub fn generate_image(endpoint: Endpoint<'_>, body: &Value, timeout: u64) -> Result<Vec<String>> {
+    generate_image_with_control(endpoint, body, timeout, Arc::new(AtomicBool::new(false)))
+}
+
+/// Cancellable variant of [`generate_image`].
+pub fn generate_image_with_control(
+    endpoint: Endpoint<'_>,
+    body: &Value,
+    timeout: u64,
+    cancel: Arc<AtomicBool>,
+) -> Result<Vec<String>> {
     let reply = stream_body_inner(
         endpoint,
         body,
         timeout,
         &mut None,
-        Arc::new(AtomicBool::new(false)),
+        cancel,
         &mut |_| true,
         StreamPurpose::Image,
     )?;

@@ -479,6 +479,32 @@ fn a_server_that_dies_mid_session_yields_clear_errors_without_hanging() {
 }
 
 #[test]
+fn stdio_reconnect_restores_a_fresh_catalog_without_another_tool_call() {
+    let loaded = load_fake();
+    let session = &loaded.sessions[0];
+    let previous = session.health().generation;
+    let died = call(&loaded, "mcp__fake__die", json!({}));
+    assert!(died.is_error, "{}", died.text);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let health = session.health();
+        if health.generation > previous && health.catalog == CatalogFreshness::Fresh {
+            assert_eq!(health.connection, ConnectionHealth::Connected);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "background reconnect did not recover: {health:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let echo = call(&loaded, "mcp__fake__echo", json!({"text":"new process"}));
+    assert!(!echo.is_error, "{}", echo.text);
+    assert_eq!(echo.text, "echo: new process");
+}
+
+#[test]
 fn dropping_the_tools_kills_the_server_process() {
     let loaded = load_fake();
     let pid: u32 = call(&loaded, "mcp__fake__pid", json!({}))
@@ -777,6 +803,14 @@ pub(super) fn http_server_with(
     token: &'static str,
     challenge: &'static str,
 ) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    http_server_fixture(token, challenge, false)
+}
+
+fn http_server_fixture(
+    token: &'static str,
+    challenge: &'static str,
+    expire_first_call: bool,
+) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!(
@@ -786,20 +820,21 @@ pub(super) fn http_server_with(
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
     std::thread::spawn(move || {
+        let mut generation = 0;
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut stream = stream;
             let (mut length, mut auth, mut session) = (0usize, String::new(), String::new());
-            let mut get = false;
+            let mut request = String::new();
+            if reader.read_line(&mut request).unwrap_or(0) == 0 {
+                continue;
+            }
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
                     break;
                 }
                 let lower = line.to_lowercase();
-                if line.starts_with("GET ") {
-                    get = true;
-                }
                 if let Some(v) = lower.strip_prefix("content-length:") {
                     length = v.trim().parse().unwrap();
                 }
@@ -810,10 +845,11 @@ pub(super) fn http_server_with(
                     session = line.split_once(':').unwrap().1.trim().to_owned();
                 }
             }
-            if get {
+            if request.starts_with("GET ") || request.starts_with("DELETE ") {
                 let _ = stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 continue;
             }
+            assert!(request.starts_with("POST "), "{request}");
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             let message: Value = serde_json::from_slice(&body).unwrap();
@@ -840,10 +876,15 @@ pub(super) fn http_server_with(
             }
             let id = message["id"].clone();
             match method.as_str() {
-                "initialize" => respond("200 OK", "application/json", "Mcp-Session-Id: sess-1\r\n",
-                    json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"h","version":"1"}}}).to_string()),
+                "initialize" => {
+                    generation += 1;
+                    respond("200 OK", "application/json", &format!("Mcp-Session-Id: sess-{generation}\r\n"),
+                        json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"h","version":"1"}}}).to_string());
+                }
                 "tools/list" => respond("200 OK", "text/event-stream", "", format!("event: message\ndata: {}\n\n",
                     json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name":"hello","description":"d","inputSchema":{"type":"object"}}]}}))),
+                "tools/call" if expire_first_call && session == "sess-1" =>
+                    respond("404 Not Found", "text/plain", "", String::new()),
                 "tools/call" => respond("200 OK", "application/json", "",
                     json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"hi over http"}]}}).to_string()),
                 _ => respond("202 Accepted", "text/plain", "", String::new()),
@@ -980,6 +1021,53 @@ fn http_servers_handshake_with_a_bearer_token_session_and_sse_replies() {
         log.iter()
             .any(|l| l.starts_with("notifications/initialized")),
         "{log:?}"
+    );
+}
+
+#[test]
+fn http_expired_session_fails_the_original_call_and_reconnects_for_the_next() {
+    let (url, seen) = http_server_fixture("fixture", "", true);
+    let server = McpServerConfig {
+        url: Some(url),
+        headers: [("Authorization".into(), "Bearer fixture".into())].into(),
+        ..Default::default()
+    };
+    let loaded = load(&config_with(vec![("web", server)]));
+    assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+    let expired = call(&loaded, "mcp__web__hello", json!({}));
+    assert!(
+        expired.is_error && expired.text.contains("HTTP 404"),
+        "{}",
+        expired.text
+    );
+    let recovered = call(&loaded, "mcp__web__hello", json!({}));
+    assert!(
+        !recovered.is_error && recovered.text.contains("hi over http"),
+        "{}",
+        recovered.text
+    );
+
+    let log = seen.lock().unwrap();
+    let relevant: Vec<_> = log
+        .iter()
+        .map(String::as_str)
+        .filter(|row| {
+            row.starts_with("initialize|")
+                || row.starts_with("tools/list|")
+                || row.starts_with("tools/call|")
+        })
+        .collect();
+    assert_eq!(
+        relevant,
+        [
+            "initialize|Bearer fixture|",
+            "tools/list|Bearer fixture|sess-1",
+            "tools/call|Bearer fixture|sess-1",
+            "initialize|Bearer fixture|",
+            "tools/list|Bearer fixture|sess-2",
+            "tools/call|Bearer fixture|sess-2",
+        ],
+        "never replay the failed call; reauthenticate and refresh before dispatching again"
     );
 }
 

@@ -97,6 +97,24 @@ fn wal_summary_validates_checksum_chain_and_reports_damage() {
 }
 
 #[test]
+fn wal_report_only_suggests_a_transform_after_full_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    wal_database(dir.path());
+    let original = fs::read(dir.path().join("main.db-wal")).unwrap();
+    for key in [0x17, 0xa5] {
+        let mut damaged: Vec<_> = original.iter().map(|b| b ^ key).collect();
+        let hint = format!("XOR with 0x{key:02x}");
+        assert!(wal(&damaged).contains(&hint));
+        damaged.push(0);
+        assert!(!wal(&damaged).contains(&hint), "trailing byte");
+        damaged.pop();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(!wal(&damaged).contains(&hint), "bad frame checksum");
+    }
+    assert!(!wal(&original).contains("XOR with"));
+}
+
+#[test]
 fn journal_summary_distinguishes_hot_and_finished() {
     let mut hot = JOURNAL_MAGIC.to_vec();
     hot.extend_from_slice(&[0, 0, 0, 3, 0, 0, 0, 9, 0, 0, 0, 2, 0, 0, 2, 0, 0, 0, 16, 0]);

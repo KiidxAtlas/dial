@@ -40,6 +40,7 @@ impl Agent<'_> {
                 if canonical != call.name {
                     ui.diagnostic(&format!("Tool compatibility: {} -> {canonical}", call.name));
                     call.name = canonical;
+                    turn.repaired_calls.insert(call.id.clone());
                 }
                 if let Some(parameters) = sent
                     .offer
@@ -47,20 +48,20 @@ impl Agent<'_> {
                     .find(|s| s["function"]["name"] == call.name)
                     .and_then(|s| s.pointer("/function/parameters"))
                 {
-                    crate::agent::run::tool_compat::normalize(
+                    if crate::agent::run::tool_compat::normalize(
                         &call.name,
                         parameters,
                         &mut call.arguments,
-                    );
+                    ) {
+                        turn.repaired_calls.insert(call.id.clone());
+                    }
                     if !self.stable_tool_offer()
-                        && !sent.planning_required
                         && !self.plan_mode
                         && let Some(route) = self.argument_owners(call, &sent.offer)
                     {
                         argument_routes.insert(call.id.clone(), route);
                     }
                 } else if !self.stable_tool_offer()
-                    && !sent.planning_required
                     && !self.plan_mode
                     && engine.rejection_at(&self.workspace, call).is_none()
                     && catalog.contains(&call.name)
@@ -118,12 +119,13 @@ impl Agent<'_> {
                         .iter()
                         .find(|s| s["function"]["name"] == call.name)
                         .and_then(|s| s.pointer("/function/parameters"))
-                    {
-                        crate::agent::run::tool_compat::normalize(
+                        && crate::agent::run::tool_compat::normalize(
                             &call.name,
                             parameters,
                             &mut call.arguments,
-                        );
+                        )
+                    {
+                        turn.repaired_calls.insert(call.id.clone());
                     }
                 }
                 ui.event(&crate::agent::ui::ui_event::UiEvent::new(

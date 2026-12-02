@@ -938,7 +938,7 @@ fn an_unattended_request_for_speed_is_told_up_front_and_asked_once_to_time_it() 
     );
     assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
     let requests = completion_requests(&server);
-    let hint = "Run a slow original only once";
+    let hint = "save one baseline output and timing";
     assert_eq!(requests.len(), 4, "one speed deferral round");
     assert!(!mentions(&requests[0], hint));
     assert!(mentions(&requests[1], hint));
@@ -946,8 +946,8 @@ fn an_unattended_request_for_speed_is_told_up_front_and_asked_once_to_time_it() 
     let count = |request: &Value| request.to_string().matches(hint).count();
     assert_eq!(
         count(&requests[3]),
-        2,
-        "the hint once, plus the deferral's own wording"
+        1,
+        "the hint once; the deferral asks to time it without repeating the hint"
     );
 }
 
@@ -1254,9 +1254,9 @@ fn most_of_the_time_budget_used_asks_once_to_prioritize_finishing() {
 }
 
 #[test]
-fn a_request_narrowed_by_the_planning_gate_leaves_the_turn_offer_intact() {
+fn a_planned_recovery_does_not_narrow_the_tool_offer() {
     let server = llm::fake::serve(vec![response("Already answered.", None)]);
-    let kept = with_agent("[compaction]\nenabled=false\n", |agent| {
+    let expected = with_agent("[compaction]\nenabled=false\n", |agent| {
         connect(agent, &server.url);
         let mut backend = agent.backend.take().unwrap();
         let names = agent.offered();
@@ -1277,21 +1277,18 @@ fn a_request_narrowed_by_the_planning_gate_leaves_the_turn_offer_intact() {
             )
             .unwrap();
         assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
-        agent.backend = Some(backend);
-        schemas.len() == names.len()
+        names.into_iter().collect::<std::collections::BTreeSet<_>>()
     });
-    assert!(
-        kept,
-        "the gate narrows only its own request, not the turn's offer"
-    );
     let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 1);
     let offered: std::collections::BTreeSet<_> = requests[0]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+        .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
         .collect();
-    assert_eq!(offered, ["finish".to_owned(), "todo".to_owned()].into());
+    assert!(expected.contains("read"));
+    assert_eq!(offered, expected);
 }
 
 #[test]
@@ -1741,7 +1738,7 @@ fn a_known_tool_typed_into_bash_gets_direct_coaching_and_the_unchanged_retry_sta
     assert_eq!(first.len(), 1, "{first:?}");
     assert!(
         first[0].contains("tool_not_shell")
-            && first[0].contains("Call it directly with its supplied schema")
+            && first[0].contains("Call it directly using its schema")
             && !first[0].contains("tool_load"),
         "{}",
         first[0]
