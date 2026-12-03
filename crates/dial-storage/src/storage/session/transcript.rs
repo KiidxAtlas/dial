@@ -99,7 +99,9 @@ impl Session {
                 continue;
             };
             if role_of(m) == "dial_state" && summary.is_none() {
-                summary = control_entry_field(m, "turn_summary");
+                summary = control_entry_field(m, "turn_summary").filter(|turn| {
+                    !self.uncertain_run_sync || turn["run_id"].as_str() != self.live_run.as_deref()
+                });
             } else if role_of(m) == "user"
                 && m["dial_checkpoint"].is_object()
                 && let Some(s) = summary.take()
@@ -163,6 +165,11 @@ impl Session {
             .iter()
             .map(|&i| self.client_message(i).into_owned())
             .collect()
+    }
+
+    /// Recent client messages, newest first. Borrow journal rows unless they need projection.
+    pub fn recent_client_messages(&self, limit: usize) -> impl Iterator<Item = std::borrow::Cow<'_, Value>> {
+        self.active.client_messages.iter().rev().take(limit).map(|&i| self.client_message(i))
     }
 
     fn client_message(&self, index: usize) -> std::borrow::Cow<'_, Value> {

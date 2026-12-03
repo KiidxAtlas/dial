@@ -105,7 +105,7 @@ fn provider_disabled(config: &Config, provider: &str) -> bool {
 }
 
 fn is_account_scoped_provider(provider: &str) -> bool {
-    matches!(provider, "chatgpt" | "google-antigravity")
+    provider == "chatgpt"
 }
 
 /// Every model `set_model` accepts offline, sorted by `provider/model`. `current` is the model in
@@ -170,11 +170,18 @@ fn chat_rows(
     ) {
         let row = rows.entry(key(selection)).or_insert_with(|| Row {
             selection: selection.clone(),
-            label: label.unwrap_or(&selection.model).to_owned(),
+            label: label.map_or_else(|| selection.model_name(), str::to_owned),
             sources: Vec::new(),
             local: None,
             image_output: None,
         });
+        // Configured rows are added before discovery names a local path; take that name.
+        if let Some(label) = label
+            && std::path::Path::new(&selection.model).is_absolute()
+            && row.label == selection.model_name()
+        {
+            label.clone_into(&mut row.label);
+        }
         if !row.sources.contains(&source) {
             row.sources.push(source);
         }
@@ -268,8 +275,8 @@ fn chat_rows(
         }
     }
     // Fall back to static bundled catalog entries only when an enabled provider has no saved live
-    // listing yet and is not strictly account-scoped (ChatGPT/Antigravity listings come from the
-    // signed-in account, never static bundled IDs).
+    // listing yet and is not strictly account-scoped (ChatGPT listings come from the signed-in
+    // account, never static bundled IDs).
     for provider in &providers {
         if discovered.is_some()
             || listed_providers.contains(provider)
@@ -1017,8 +1024,7 @@ fn thinking_profile<'a>(
 }
 
 /// Reasoning levels declared for `provider/model`: the profile's documented efforts, else the
-/// efforts a model group's listing declares (`listed`; its wire IDs accept only those), else the
-/// bundled catalog row's, else the efforts any other saved listing declares.
+/// bundled catalog row's, else the efforts a saved listing declares (`listed`).
 fn thinking_levels(
     config: &Config,
     provider: &str,
@@ -1028,15 +1034,9 @@ fn thinking_levels(
     let listed_efforts = |listed: catalog::DeclaredReasoning| {
         Some(listed.efforts()).filter(|levels| !levels.is_empty())
     };
-    let grouped = listed
-        .filter(|listed| listed.mode == catalog::ThinkingMode::ModelVariant)
-        .and_then(listed_efforts);
-    let declared = grouped
-        .or_else(|| {
-            thinking_profile(config, provider, model)
-                .map(|profile| profile.capabilities.reasoning_efforts.clone())
-                .filter(|levels| !levels.is_empty())
-        })
+    let declared = thinking_profile(config, provider, model)
+        .map(|profile| profile.capabilities.reasoning_efforts.clone())
+        .filter(|levels| !levels.is_empty())
         .or_else(|| catalog::bundled_model(provider, model).map(|bundled| bundled.thinking_efforts))
         .or_else(|| listed.and_then(listed_efforts))
         .or_else(|| local_thinking_levels(config, provider, model))
@@ -1082,16 +1082,6 @@ fn local_thinking_levels(
 fn current_reasoning(config: &Config) -> Option<(crate::llm::profiles::ModelProfile, bool)> {
     let selection = config.selection();
     if let Some(profile) = thinking_profile(config, &selection.provider, &selection.model) {
-        // A saved model-group profile takes its levels from the current listing. When that listing
-        // cannot be read the saved levels may be stale, so the model offers none rather than them.
-        if profile.capabilities.reasoning
-            == crate::llm::profiles::ReasoningApi::AntigravityModelVariant
-        {
-            return crate::config::thinking::reasoning_profile(config)
-                .ok()
-                .flatten()
-                .map(|fresh| (fresh, true));
-        }
         return Some((profile.clone(), true));
     }
     let ambiguous = config

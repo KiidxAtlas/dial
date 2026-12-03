@@ -29,7 +29,7 @@ pub(super) fn agent(app: &App, session: Session) -> Agent<'_> {
     .unwrap()
 }
 
-pub(super) fn shell() -> (tempfile::TempDir, tempfile::TempDir, App, Shell) {
+pub(in crate::app) fn shell() -> (tempfile::TempDir, tempfile::TempDir, App, Shell) {
     let (home, project, layout, _) = crate::app::tests::config();
     crate::config::settings_store::save_config(
         &layout,

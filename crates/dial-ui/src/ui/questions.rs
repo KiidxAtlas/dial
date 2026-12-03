@@ -94,6 +94,24 @@ enum Mode {
     Text(Field, Editor),
     Attach(Field, Editor, Editor),
 }
+
+#[derive(Default)]
+struct ImagePaths {
+    custom: Vec<String>,
+    note: Vec<String>,
+}
+impl ImagePaths {
+    fn field(&self, field: Field) -> &[String] {
+        match field {
+            Field::Custom => &self.custom,
+            Field::Note => &self.note,
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.custom.len() + self.note.len()
+    }
+}
 pub struct Dialog<'a> {
     request: &'a QuestionRequest,
     answers: Vec<QuestionAnswer>,
@@ -107,6 +125,10 @@ pub struct Dialog<'a> {
     deadline: Option<Instant>,
     paused_timeout: Option<Duration>,
     feedback: String,
+    remote: bool,
+    // Transport inputs, not verified QuestionAnswer references. Only the service opens them.
+    remote_images: Option<Vec<ImagePaths>>,
+    pending_image_paths: Vec<String>,
     /// What a timeout chose for the user, one line per question.
     timeout_notes: Vec<String>,
     hints: Hints,
@@ -124,6 +146,9 @@ impl<'a> Dialog<'a> {
             presented: false,
             deadline: None,
             paused_timeout: None,
+            remote: false,
+            remote_images: None,
+            pending_image_paths: Vec::new(),
             feedback: String::new(),
             timeout_notes: Vec::new(),
             hints: Hints::new(&Keymap::defaults()),
@@ -134,6 +159,35 @@ impl<'a> Dialog<'a> {
         self.hints = Hints::new(keys);
         self
     }
+    /// Use the RPC owner's deadline; when advertised, collect paths without opening them here.
+    pub fn remote(mut self, images: bool) -> Self {
+        self.remote = true;
+        self.remote_images = images.then(|| {
+            (0..self.request.questions.len())
+                .map(|_| ImagePaths::default())
+                .collect()
+        });
+        self
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.remote
+    }
+
+    pub fn should_notify(&self) -> bool {
+        self.request.notify
+    }
+
+    pub fn remote_image_paths(&self, index: usize) -> (&[String], &[String]) {
+        self.remote_images
+            .as_ref()
+            .and_then(|paths| paths.get(index))
+            .map_or((&[], &[]), |paths| (&paths.custom, &paths.note))
+    }
+
+    fn accepts_image_paths(&self) -> bool {
+        !self.remote || self.remote_images.is_some()
+    }
     pub fn presented(&mut self) -> Result<(), String> {
         if !self.presented {
             self.presented = true;
@@ -142,7 +196,7 @@ impl<'a> Dialog<'a> {
         Ok(())
     }
     fn arm(&mut self) -> Result<(), String> {
-        self.deadline = if self.request.timeout_seconds == 0 {
+        self.deadline = if self.remote || self.request.timeout_seconds == 0 {
             None
         } else {
             Some(
@@ -269,11 +323,41 @@ impl<'a> Dialog<'a> {
             Field::Custom => &answer.custom_input,
             Field::Note => &answer.note,
         };
+        self.pending_image_paths = self
+            .remote_images
+            .as_ref()
+            .map_or_else(Vec::new, |paths| paths[self.page].field(field).to_vec());
         let mut editor = Editor::default();
         if let Some(text) = prefill {
             editor.insert(text);
         }
         self.mode = Mode::Text(field, editor);
+    }
+
+    fn queue_remote_image(
+        &mut self,
+        field: Field,
+        text_len: usize,
+        path: &str,
+    ) -> Result<(), String> {
+        let paths = self
+            .remote_images
+            .as_ref()
+            .expect("remote image paths enabled");
+        let committed: usize = paths.iter().map(ImagePaths::count).sum();
+        let editing = paths[self.page].field(field).len();
+        let pending = self.pending_image_paths.len();
+        if committed - editing + pending >= questions::MAX_IMAGES {
+            return Err("At most 16 images across all question answers are supported.".into());
+        }
+        if text_len + 12 * (pending + 1) > questions::MAX_TEXT {
+            return Err("Answer text has no room for an image marker.".into());
+        }
+        if path.is_empty() {
+            return Err("Enter an image path to attach.".into());
+        }
+        self.pending_image_paths.push(path.to_owned());
+        Ok(())
     }
     pub fn key(&mut self, key: KeyEvent, keys: &Keymap) -> Option<QuestionOutcome> {
         if key.kind == KeyEventKind::Release {
@@ -301,6 +385,14 @@ impl<'a> Dialog<'a> {
                     self.mode = Mode::Text(field, editor);
                 }
                 _ if keys.matches(Action::SelectConfirm, &key) => {
+                    if let Some(paths) = &mut self.remote_images {
+                        let paths = &mut paths[self.page];
+                        let saved = match field {
+                            Field::Custom => &mut paths.custom,
+                            Field::Note => &mut paths.note,
+                        };
+                        *saved = std::mem::take(&mut self.pending_image_paths);
+                    }
                     let answer = &mut self.answers[self.page];
                     match field {
                         Field::Custom => {
@@ -317,7 +409,7 @@ impl<'a> Dialog<'a> {
                     self.presented = false;
                 }
                 // Ctrl+A stays line start; attaching an image path uses the attach-image key.
-                _ if keys.matches(Action::PasteImage, &key) => {
+                _ if self.accepts_image_paths() && keys.matches(Action::PasteImage, &key) => {
                     self.mode = Mode::Attach(field, editor, Editor::default())
                 }
                 _ => {
@@ -330,6 +422,26 @@ impl<'a> Dialog<'a> {
                     self.mode = Mode::Text(field, answer_editor)
                 }
                 _ if keys.matches(Action::SelectConfirm, &key) => {
+                    if self.remote {
+                        match self.queue_remote_image(
+                            field,
+                            answer_editor.text.len(),
+                            path_editor.text.trim(),
+                        ) {
+                            Ok(()) => {
+                                self.feedback = format!(
+                                    "{} image path(s) queued for the service.",
+                                    self.pending_image_paths.len()
+                                );
+                                self.mode = Mode::Text(field, answer_editor);
+                            }
+                            Err(error) => {
+                                self.feedback = error;
+                                self.mode = Mode::Attach(field, answer_editor, path_editor);
+                            }
+                        }
+                        return None;
+                    }
                     let count: usize = self
                         .answers
                         .iter()
@@ -423,6 +535,9 @@ impl<'a> Dialog<'a> {
                                 answer.selected_options = vec![label];
                                 answer.custom_input = None;
                                 answer.custom_input_images.clear();
+                                if let Some(paths) = &mut self.remote_images {
+                                    paths[self.page].custom.clear();
+                                }
                                 self.cursor = count + 3;
                             }
                         } else {
@@ -570,11 +685,11 @@ impl<'a> Dialog<'a> {
                         Field::Note => " · Note",
                     });
                     (input, cursor_row) = input_rows(editor, inner.saturating_sub(4).max(1));
-                    extra_keys.extend([
-                        keyed(&hints.newline, "newline"),
-                        keyed(&hints.attach, "attach image path"),
-                        keyed(&hints.interrupt, "cancel turn"),
-                    ]);
+                    extra_keys.push(keyed(&hints.newline, "newline"));
+                    if self.accepts_image_paths() {
+                        extra_keys.push(keyed(&hints.attach, "attach image path"));
+                    }
+                    extra_keys.push(keyed(&hints.interrupt, "cancel turn"));
                     [
                         keyed(
                             &hints.confirm,

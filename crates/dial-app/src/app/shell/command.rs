@@ -29,7 +29,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// Native path rules are not a shell sandbox or a cross-tool filesystem policy.
-pub(super) const PERMISSION_PATH_SCOPE: &str = "Path rules apply only to native read, write, edit and ast_edit tools. Denying read --path '*.pem' does not block bash cat, grep, glob or other tools. Deny those tools explicitly or use filesystem confinement to protect those files.";
+pub(in crate::app) const PERMISSION_PATH_SCOPE: &str = "Path rules apply only to native read, write, edit and ast_edit tools. Denying read --path '*.pem' does not block bash cat, grep, glob or other tools. Deny those tools explicitly or use filesystem confinement to protect those files.";
 
 impl Shell {
     /// Favorites only need the saved settings and discovery snapshot. The active agent is optional:
@@ -103,18 +103,13 @@ impl Shell {
     /// Reject a malformed command with a closed grammar before either dispatch path disturbs
     /// ongoing work: a typo never stops the turn, changes the session or waits in the after-turn
     /// queue only to fail later.
-    pub(super) fn reject_syntax(&mut self, name: &str, args: &str) -> bool {
+    pub(in crate::app) fn reject_syntax(&mut self, name: &str, args: &str) -> bool {
         let registered = |name: &str| crate::app::shell::help::usage_line(name);
         let (title, usage) = match name {
             "new" | "exit" | "fork" if !args.is_empty() => ("Session", registered(name)),
-            "undo" if turn_count(args).is_none() => (
+            "undo" if turn_count(undo_target(args).1).is_none() => (
                 "Session",
                 "Usage: /undo [n] or /undo files [n]; n must be a positive whole number.".into(),
-            ),
-            "rollback" if turn_count(args).is_none() => (
-                "Session",
-                "Usage: /undo files [n] (or /rollback [n]); n must be a positive whole number."
-                    .into(),
             ),
             "plan" if !matches!(args, "" | "on" | "off") => ("Plan", registered(name)),
             "approval" if !args.is_empty() && !Approval::NAMES.contains(&args) => {
@@ -143,8 +138,19 @@ impl Shell {
 
     /// A worker command's reply, as text on both the idle and the busy route.
     pub(super) fn note_worker_reply(&mut self, result: Result<Value>) {
+        self.note_worker_reply_with_panel(result, true);
+    }
+
+    pub(in crate::app) fn note_worker_reply_with_panel(
+        &mut self,
+        result: Result<Value>,
+        panel: bool,
+    ) {
         match result {
-            Ok(value) => self.note("Jobs", crate::app::shell::worker_replies::text(&value)),
+            Ok(value) => self.note(
+                "Jobs",
+                crate::app::shell::worker_replies::text(&value, panel),
+            ),
             Err(error) => self.note("Jobs", format!("{error:#}")),
         }
     }
@@ -281,7 +287,6 @@ impl Shell {
             "help" | "?" => self.note("Help", self.help_response(args)),
             "queue" => self.queue_command(args),
             "review" => return self.review_command(app, agent, args),
-            "review-file" => self.review_checkpoints(agent, args),
             "seance" => return self.seance_command(app, agent, args),
             "model" if args == "restart" => {
                 if self.ask("Restart managed model?", "Unload only this session's Dial-managed local model. The same model reloads on the next request; files and conversation stay intact. External servers are never restarted.", &[("Restart", 'r'), ("Cancel", 'n')]) == Some(0) {
@@ -424,24 +429,6 @@ impl Shell {
             },
             "compact" => return self.compact_command(app, agent, args),
             "undo" => return self.undo_command(app, agent, args),
-            "rollback" => {
-                let turns = turn_count(args).unwrap_or(1);
-                match agent.checkpoints() {
-                    Some(checkpoints) => match checkpoints.rollback(turns) {
-                        Ok(report) => {
-                            let mut lines = restore_report_lines(&report);
-                            if !report.warnings.is_empty() {
-                                lines.push(
-                                    "Restoration incomplete. Inspect files before retrying.".into(),
-                                );
-                            }
-                            self.note("Rollback", lines.join("\n"));
-                        }
-                        Err(error) => self.note("Rollback", format!("{error:#}")),
-                    },
-                    None => self.note("Rollback", "Checkpoints are unavailable in this session."),
-                }
-            }
             "skills" => self.skills_command(app, args),
             "laya" => {
                 if matches!(args, "on" | "off") {
@@ -532,7 +519,6 @@ impl Shell {
                     format!("{label} ({mode}) · {meaning}\nChange it with /approval ask|write|auto|readonly|yolo or Shift+Tab."),
                 );
             }
-            "outcome" => self.outcome_command(app, args),
             other if other.starts_with("skill:") => {
                 let skill = &other["skill:".len()..];
                 let known = skills::discover(&app.layout)
@@ -565,6 +551,10 @@ impl Shell {
     }
 
     fn review_command(&mut self, app: &App, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
+        if let ("files", rest) = split_invocation(args) {
+            self.review_checkpoints(agent, rest);
+            return Ok(Step::Done);
+        }
         if args.is_empty()
             && agent
                 .checkpoints()
@@ -627,14 +617,7 @@ impl Shell {
                 Ok(report) => report.clone(),
                 Err(error) => format!("{error:#}"),
             };
-            if let Err(error) = crate::cli::watch::append(
-                &app.layout,
-                &self.session_id,
-                crate::cli::watch::Event::Text {
-                    title: "Review".into(),
-                    body,
-                },
-            ) {
+            if let Err(error) = crate::cli::watch::text_event(&app.layout, &self.session_id, "Review", body) {
                 self.note("Live feed", format!("Could not record review: {error:#}"));
             }
         }
@@ -752,16 +735,7 @@ impl Shell {
             )
         };
         if args == "why" {
-            let text = if self.policy_log.is_empty() {
-                "No tool call has passed the approval policy in this session yet.".to_owned()
-            } else {
-                let rows: Vec<&str> = self.policy_log.iter().rev().map(String::as_str).collect();
-                format!(
-                    "Most recent first. Each row names the rule that decided the call and what would change it.\n{}",
-                    rows.join("\n")
-                )
-            };
-            self.note("Permissions", text);
+            self.note("Permissions", crate::policy_history::text(self.policy_log.rows()));
             return Ok(Step::Done);
         }
         self.note("Permissions", PERMISSION_PATH_SCOPE);
@@ -883,7 +857,7 @@ impl Shell {
 }
 
 /// The current session's cost and usage report, shared by `/cost` and the first tab of `/stats`.
-pub(in crate::app) fn session_cost_text(agent: &Agent<'_>) -> String {
+pub(crate) fn session_cost_text(agent: &Agent<'_>) -> String {
     {
         let (total, turn) = agent.usage();
         if total.all.requests == 0 {
@@ -1068,7 +1042,26 @@ impl Shell {
 
     fn undo_command(&mut self, app: &App, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
         // `reject_syntax` admitted only an omitted or positive whole count.
-        let turns = turn_count(args).unwrap_or(1);
+        let (files_only, count) = undo_target(args);
+        let turns = turn_count(count).unwrap_or(1);
+        if files_only {
+            match agent.checkpoints() {
+                Some(checkpoints) => match checkpoints.rollback(turns) {
+                    Ok(report) => {
+                        let mut lines = restore_report_lines(&report);
+                        if !report.warnings.is_empty() {
+                            lines.push(
+                                "Restoration incomplete. Inspect files before retrying.".into(),
+                            );
+                        }
+                        self.note("Undo files", lines.join("\n"));
+                    }
+                    Err(error) => self.note("Undo files", format!("{error:#}")),
+                },
+                None => self.note("Undo files", "Checkpoints are unavailable in this session."),
+            }
+            return Ok(Step::Done);
+        }
         // The engine owner validates the range, runs the gate, restores files, then rewinds.
         let mut lines = Vec::new();
         let trajectory = self.last_trajectory;
@@ -1268,6 +1261,14 @@ impl Shell {
             .unwrap_or_else(|error| format!("Estimated next request unavailable: {error:#}. Prior usage is not a next-request estimate."));
         self.note("Context", text);
         Ok(Step::Done)
+    }
+}
+
+/// File-only mode selects file-changing checkpoints instead of conversation turns.
+fn undo_target(args: &str) -> (bool, &str) {
+    match split_invocation(args) {
+        ("files", count) => (true, count),
+        _ => (false, args),
     }
 }
 

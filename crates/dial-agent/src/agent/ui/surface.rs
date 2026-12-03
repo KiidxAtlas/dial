@@ -264,6 +264,8 @@ pub trait Ui {
     fn request_latency(&self) -> Value {
         Value::Null
     }
+    /// The owning journal confirmed an admission before any prompt hook or tool work.
+    fn run_started(&mut self, _run_id: &str) {}
     fn completion(&mut self, _summary: &Value) {}
     /// Mark only a failed inference attempt as discarded; completed work is untouched.
     fn inference_discarded(&mut self, reason: &str) {

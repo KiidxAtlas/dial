@@ -17,7 +17,14 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const READ_ONLY: &[&str] = &["read", "glob", "grep", "skill", "session_search"];
+const READ_ONLY: &[&str] = &[
+    "read",
+    "glob",
+    "grep",
+    "skill",
+    "session_search",
+    crate::agent::run::public_tools::memory::SEARCH_OWNER,
+];
 
 /// One plain argv of literal shell words. Unsupported syntax asks, never guesses.
 /// The shared lexer owns quoting and escaping; this consumer rejects every operator
@@ -931,7 +938,15 @@ impl PermissionRule {
         // applying, and an allow rule for the successor never widens to its members. Deny rules for
         // the successor still cover every member.
         let owner = crate::tools::surface::facade::owner_view(&call.name, &call.arguments).0;
-        let applies = self.tool == owner || (self.effect == Effect::Deny && self.tool == call.name);
+        let applies = self.tool == owner
+            || (self.effect == Effect::Deny
+                && (self.tool == call.name
+                    || (matches!(self.tool.as_str(), "read" | "memory")
+                        && crate::agent::run::public_tools::public_action(
+                            &call.name,
+                            &call.arguments,
+                        )
+                        .is_some_and(|(public, _)| self.tool == public))));
         if !applies {
             return false;
         }
@@ -1277,6 +1292,18 @@ pub fn save(path: &Path, rules: &[PermissionRule]) -> Result<()> {
 /// concurrent Dial sessions cannot lose each other's edits. Readers take no lock: `save` replaces
 /// the file atomically, so `load` always sees a complete file.
 pub fn update(path: &Path, edit: impl FnOnce(&mut Vec<PermissionRule>)) -> Result<()> {
+    try_update(path, |rules| {
+        edit(rules);
+        true
+    })
+    .map(|_| ())
+}
+
+/// As `update`, but the edit can decline under the lock without replacing the file.
+pub(crate) fn try_update(
+    path: &Path,
+    edit: impl FnOnce(&mut Vec<PermissionRule>) -> bool,
+) -> Result<bool> {
     let parent = path.parent().context("permissions path has no parent")?;
     fs::create_dir_all(parent)?;
     let lock = fs::OpenOptions::new()
@@ -1288,8 +1315,11 @@ pub fn update(path: &Path, edit: impl FnOnce(&mut Vec<PermissionRule>)) -> Resul
         .context("opening project permissions lock")?;
     lock.lock().context("locking project permissions")?;
     let mut rules = load(path)?;
-    edit(&mut rules);
-    save(path, &rules)
+    if !edit(&mut rules) {
+        return Ok(false);
+    }
+    save(path, &rules)?;
+    Ok(true)
 }
 
 /// Observational provenance, never an authorization token.
@@ -1376,11 +1406,21 @@ pub(crate) fn explain_rule(
         &PolicyExplanation { reason, rule_scope },
     );
 }
+#[derive(Debug)]
 pub enum Denial {
     ReadOnly,
     User,
     Rule,
 }
+
+impl std::fmt::Display for Denial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for Denial {}
+
 impl Denial {
     /// Model-facing text for the tool result. Never shown as a user notice: the user sees the
     /// policy explanation (or made the decision themselves).

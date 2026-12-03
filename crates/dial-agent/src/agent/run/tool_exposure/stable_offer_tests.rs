@@ -32,6 +32,20 @@ fn notebook_recovery_is_callable_within_the_stable_budget_and_on_small_window_re
                         serde_json::to_vec(&schemas).unwrap().len() <= agent.core_schema_budget()
                     );
                 }
+                let mut public = schemas;
+                crate::agent::run::public_tools::project(&mut public);
+                let mut recovery = crate::llm::ToolCall {
+                    id: "notebook-recovery".into(),
+                    name: "memory".into(),
+                    arguments: json!({"action":"session","query":"","history":true,"all_branches":true}),
+                    malformed_arguments: false,
+                };
+                crate::agent::run::public_tools::decode(&mut recovery, &public).unwrap();
+                assert_eq!(recovery.name, "session_search");
+                assert_eq!(
+                    recovery.arguments,
+                    json!({"query":"","history":true,"all_branches":true})
+                );
             }
             agent.modes.launch.tools = Some(["read".to_owned()].into());
             assert!(!agent.offered().iter().any(|tool| matches!(
@@ -407,9 +421,9 @@ fn searching_a_specialist_leaves_the_offer_and_cached_prefix_unchanged() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|entry| entry["name"] == "git"
+                .any(|entry| entry["name"] == "git.native"
                     && entry["status"] == "not_loaded"
-                    && entry["next"].as_str().unwrap().contains("tool_search"))
+                    && entry["next"].as_str().unwrap().contains("action:load"))
         );
         assert_eq!(agent.offered(), before);
         assert_eq!(agent.system_messages(), system);
@@ -442,12 +456,13 @@ fn batch_order_exceptions_remain_visible_in_the_offer() {
 }
 
 #[test]
-fn bash_names_bg_as_loadable_only_where_the_core_offer_lacks_it() {
+fn shell_names_job_controls_as_loadable_only_where_the_core_offer_lacks_them() {
+    const LOADER: &str = "`tools` action=load names:[\"bg\"]";
     with_agent(HOSTED, |agent| {
         assert!(!agent.bg_loadable());
         let bash = &agent.schemas(&["bash".into()]).unwrap()[0];
         let text = bash["function"]["description"].as_str().unwrap();
-        assert!(!text.contains("not offered yet"), "{text}");
+        assert!(!text.contains(LOADER), "{text}");
         // Hosted routes keep the tools' own texts: dialect, output format, sandbox.
         let grep = &agent.schemas(&["grep".into()]).unwrap()[0];
         assert!(
@@ -463,9 +478,16 @@ fn bash_names_bg_as_loadable_only_where_the_core_offer_lacks_it() {
         assert!(agent.bg_loadable());
         let bash = &agent.schemas(&["bash".into()]).unwrap()[0];
         let text = bash["function"]["description"].as_str().unwrap();
+        assert!(text.contains(LOADER), "{text}");
+        let operations = agent.selection_owners(&["bg".into()]).unwrap();
+        agent.select_tools(&operations, &[]).unwrap();
+        assert!(agent.offered().iter().any(|name| name == "bg"));
+        let refreshed = &agent.schemas(&["bash".into()]).unwrap()[0];
         assert!(
-            text.contains("Dial loads it for the next request"),
-            "{text}"
+            !refreshed["function"]["description"]
+                .as_str()
+                .unwrap()
+                .contains(LOADER)
         );
         // The shorter local texts keep the facts a first call depends on.
         assert!(text.contains("$TMPDIR") || cfg!(windows), "{text}");
@@ -535,7 +557,7 @@ fn tool_search_with_load_selects_the_match_in_one_step() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|entry| entry["name"] == "git")
+            .find(|entry| entry["name"] == "git.native")
             .unwrap();
         assert_eq!(git["status"], "loaded_next_request", "{git}");
         assert!(
@@ -557,7 +579,7 @@ fn select_queries_name_exact_tools_and_report_unknown_ones() {
         let entries: Value = serde_json::from_str(&result.text).unwrap();
         let entries = entries.as_array().unwrap();
         assert_eq!(entries.len(), 2, "{entries:?}");
-        assert_eq!(entries[0]["name"], "lsp");
+        assert_eq!(entries[0]["name"], "code_intel.language_server");
         assert_eq!(entries[0]["status"], "not_loaded");
         assert_eq!(entries[1]["name"], "nonexistent");
         assert_eq!(entries[1]["status"], "unavailable");
@@ -663,8 +685,12 @@ fn stable_offer_surfaces_loadable_tools_without_churning_the_prefix_on_load() {
         assert!(agent.stable_tool_offer());
         let before = agent.system_messages();
         let prompt = serde_json::to_string(&before).unwrap();
-        assert!(prompt.contains("Loadable tools, not in the schema yet"));
-        for specialist in ["git", "lsp", "ast_edit"] {
+        assert!(prompt.contains("Loadable tools and operations, not in the schema yet"));
+        for specialist in [
+            "git.native",
+            "code_intel.language_server",
+            "edit.structural",
+        ] {
             assert!(prompt.contains(specialist), "missing loadable {specialist}");
         }
         let loaded = load_tools(agent, json!({"names":["lsp"]}));

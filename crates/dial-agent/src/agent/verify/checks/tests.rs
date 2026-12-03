@@ -2250,6 +2250,53 @@ fn closing_a_reminded_task_still_runs_its_unobserved_check() {
 }
 
 #[test]
+fn shrinking_the_pending_check_set_earns_one_more_completion_attempt() {
+    use crate::agent::verify::completion::{Decision, ReplyChannel};
+    use crate::agent::verify::verification::CheckStatus;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.verification.enabled = true;
+    config.verification.automatic_checks = false;
+    config.verification.commands = vec![
+        command("first", "echo first"),
+        command("second", "echo second"),
+    ];
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.step_checks.mutations += 1;
+    observe_at(&mut agent, "echo first", CheckStatus::Passed);
+    observe_at(&mut agent, "echo second", CheckStatus::CodeFailed);
+    let mut control = agent.session.control_state();
+    control["completion_gate"] = json!({
+        "instruction": control["current_instruction_entry_id"],
+        "nudged": true,
+        "nudges": 1,
+        "remaining_work": 0,
+        "outstanding_checks": ["first", "second"],
+    });
+    agent.session.set_control_state(control).unwrap();
+    let decide = |agent: &mut Agent<'_>| {
+        agent.completion_decision(TurnOutcome::Completed, ReplyChannel::Explicit, &mut NullUi)
+    };
+    let before_retry = agent.session.control_state();
+    let mut exhausted = before_retry.clone();
+    exhausted["completion_gate"]["nudges"] = json!(8);
+    agent.session.set_control_state(exhausted).unwrap();
+    assert!(matches!(decide(&mut agent), Decision::Incomplete(_)));
+    agent.session.set_control_state(before_retry).unwrap();
+    let Decision::Continue(note) = decide(&mut agent) else {
+        panic!("the first check passing should allow work on the second");
+    };
+    assert!(note.contains("second"), "{note}");
+    assert!(matches!(decide(&mut agent), Decision::Incomplete(_)));
+    observe_at(&mut agent, "echo second", CheckStatus::Passed);
+    assert!(matches!(
+        decide(&mut agent),
+        Decision::Accept(TurnOutcome::Completed)
+    ));
+}
+
+#[test]
 fn current_check_blocker_does_not_repeat_a_resolved_failure() {
     use crate::agent::verify::completion::{Decision, ReplyChannel};
     use crate::agent::verify::verification::CheckStatus;
@@ -2523,4 +2570,73 @@ fn unattended_eval_evidence_must_be_bound_to_a_file_this_turn_changed() {
     );
     observe(&mut agent, "solve.py");
     assert!(agent.unattended_verification_gap().is_none());
+}
+
+#[test]
+fn unattended_visual_evidence_requires_the_declared_target_at_the_current_revision() {
+    use crate::config::types::VerificationRequirement;
+    use base64::Engine;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    let target = "url:http://localhost:3000/preview";
+    config.verification.requirements.insert(
+        "appearance".into(),
+        VerificationRequirement {
+            visual: true,
+            visual_target: Some(target.into()),
+            ..Default::default()
+        },
+    );
+    let mut with_missing_check = config.clone();
+    with_missing_check.verification.commands.push(
+        crate::config::types::VerificationCommand::new(
+            "interaction",
+            "check-interaction",
+            vec![],
+            30,
+        )
+        .unwrap(),
+    );
+    with_missing_check
+        .verification
+        .requirements
+        .get_mut("appearance")
+        .unwrap()
+        .checks
+        .push("interaction".into());
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.modes.launch.unattended = true;
+    agent.step_checks.mutations = 1;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY4cAAAAASUVORK5CYII=")
+        .unwrap();
+    let images = json!([crate::llm::images::inline_attachment(&bytes).unwrap()]);
+    let capture = |agent: &mut Agent<'_>, locator: &str| {
+        let output = ToolOutput::ok("captured".into()).with_captures(vec![
+            crate::runtime::execution::NativeCapture::new(
+                &bytes,
+                "image/png",
+                Some(locator.into()),
+            ),
+        ]);
+        let revision = agent.step_checks.revision();
+        agent
+            .step_checks
+            .visual
+            .capture_output(&output, revision, &images);
+    };
+    capture(&mut agent, "url:http://localhost:3000/unrelated");
+    agent.step_checks.visual.delivered();
+    assert!(agent.unattended_verification_gap().is_some());
+    capture(&mut agent, target);
+    assert!(agent.unattended_verification_gap().is_some());
+    agent.step_checks.visual.delivered();
+    assert!(agent.unattended_verification_gap().is_none());
+    agent.config = &with_missing_check;
+    assert!(agent.unattended_verification_gap().is_some());
+    agent.config = &config;
+    agent.step_checks.mutations += 1;
+    assert!(agent.unattended_verification_gap().is_some());
 }

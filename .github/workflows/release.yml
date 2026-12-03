@@ -411,3 +411,5 @@ jobs:
     secrets:
       # Optional: lets the packaging pull request run CI and merge itself (release-publish.yml).
       RELEASE_PACKAGING_TOKEN: ${{ secrets.RELEASE_PACKAGING_TOKEN }}
+      # Optional: refreshes dial.rootatlas.dev/release.json immediately after publishing.
+      DIAL_WEB_REFRESH_TOKEN: ${{ secrets.DIAL_WEB_REFRESH_TOKEN }}

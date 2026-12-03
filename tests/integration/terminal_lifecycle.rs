@@ -2,6 +2,11 @@
 //! Port rebinding establishes listener closure, not independent proof of child reaping.
 #![cfg(unix)]
 
+mod expert_help;
+mod loop_mode;
+mod onboarding;
+mod weights_improve;
+
 use anyhow::{Context, Result, ensure};
 use dial::platform::{process, terminal};
 use std::{
@@ -21,6 +26,7 @@ const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 
 struct Session {
     child: Child,
+    child_reaped: bool,
     master: File,
     slave: File,
     original: libc::termios,
@@ -32,10 +38,19 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if self.child_reaped {
+            return;
+        }
         // Kill before reaping so the leader's identity cannot be recycled while cleaning up
         // descendants. All behavioral assertions run before this fallback, including on error.
         let _ = process::kill_group(self.child.id());
-        let _ = self.child.wait();
+        // On Darwin the session leader can wait for pending terminal output on exit.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while matches!(process::exited(&self.child), Ok(false)) && Instant::now() < deadline {
+            let _ = self.drain(deadline);
+            let _ = poll(&self.master, libc::POLLIN, deadline);
+        }
+        let _ = self.child.try_wait();
     }
 }
 
@@ -101,6 +116,21 @@ fn occurrences(bytes: &[u8], needle: &[u8]) -> usize {
     bytes.windows(needle.len()).filter(|w| *w == needle).count()
 }
 
+fn wait_for_pty_screen(
+    terminal: &mut Session,
+    label: &str,
+    matches: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let render = |output: &[u8]| {
+        let mut parser = vt100::Parser::new(32, 140, 0);
+        parser.process(output);
+        parser.screen().contents()
+    };
+    terminal
+        .until(label, |output| matches(&render(output)))
+        .with_context(|| format!("screen while {label}:\n{}", render(&terminal.output)))
+}
+
 /// Answers Dial's llama.cpp capability probe (`GET /props`), which is local-server detection and not
 /// inference, and returns the request line of every other request the backend received.
 fn unexpected_backend_requests(backend: &TcpListener) -> Vec<String> {
@@ -141,44 +171,48 @@ fn unexpected_backend_requests(backend: &TcpListener) -> Vec<String> {
     unexpected
 }
 
+enum FixtureAuthority {
+    Private,
+    Saved,
+}
+
 impl Session {
-    fn start(backend: &TcpListener) -> Result<Self> {
+    fn start(endpoint: &str) -> Result<Self> {
+        Self::start_with_authority(
+            std::path::Path::new(env!("CARGO_BIN_EXE_dial")),
+            endpoint,
+            FixtureAuthority::Private,
+            "",
+            &[],
+            |_, _| Ok(()),
+        )
+    }
+
+    fn start_with_authority(
+        program: &std::path::Path,
+        endpoint: &str,
+        authority: FixtureAuthority,
+        extra_config: &str,
+        integrations: &[&str],
+        customize: impl FnOnce(&std::path::Path, &mut Command) -> Result<()>,
+    ) -> Result<Self> {
         let root = tempfile::tempdir()?;
         for name in ["home", "private", "project", "tmp", "cache", "config"] {
             std::fs::create_dir(root.path().join(name))?;
         }
         std::fs::write(
             root.path().join("private/config.toml"),
-            "integrations = []\n[improve]\nenabled = false\n[memory]\nenabled = false\n[stats]\nenabled = false\n[sandbox]\nmode = \"off\"\nallow_network = false\n",
+            format!(
+                "approval = \"ask\"\nintegrations = {integrations:?}\n[improve]\nenabled = false\n[memory]\nenabled = false\n[stats]\nenabled = false\n[sandbox]\nmode = \"off\"\nallow_network = false\n{extra_config}"
+            ),
         )?;
-        let (master, slave) = terminal::open(32, 140)?;
-        let original = termios(&slave)?;
-        same_termios(&original, &termios(&master)?)
-            .context("PTY master must mirror the slave's terminal attributes")?;
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dial"));
-        command
-            .env_clear()
-            .env("HOME", root.path().join("home"))
-            .env("DIAL_HOME", root.path().join("private"))
-            .env("TMPDIR", root.path().join("tmp"))
-            .env("XDG_CACHE_HOME", root.path().join("cache"))
-            .env("XDG_CONFIG_HOME", root.path().join("config"))
-            .env("TERM", "xterm-256color")
-            .env("PATH", "/usr/bin:/bin")
-            .current_dir(root.path().join("project"))
-            .args([
-                "--model",
-                "scripted",
-                "--endpoint",
-                &format!("http://{}/v1", backend.local_addr()?),
-            ])
-            .stdin(slave.try_clone()?)
-            .stdout(slave.try_clone()?)
-            .stderr(slave.try_clone()?);
-        terminal::controlling_child(&mut command);
-        let child = process::spawn(&mut command)?;
+        let (child, master, slave, original) =
+            Self::launch_binary(program, root.path(), endpoint, authority, |command| {
+                customize(root.path(), command)
+            })?;
         Ok(Self {
             child,
+            child_reaped: false,
             master,
             slave,
             original,
@@ -186,6 +220,43 @@ impl Session {
             answered: 0,
             _root: root,
         })
+    }
+
+    fn launch_binary(
+        program: &std::path::Path,
+        root: &std::path::Path,
+        endpoint: &str,
+        authority: FixtureAuthority,
+        customize: impl FnOnce(&mut Command) -> Result<()>,
+    ) -> Result<(Child, File, File, libc::termios)> {
+        let (master, slave) = terminal::open(32, 140)?;
+        let original = termios(&slave)?;
+        same_termios(&original, &termios(&master)?)
+            .context("PTY master must mirror the slave's terminal attributes")?;
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("HOME", root.join("home"))
+            .env("DIAL_HOME", root.join("private"))
+            .env("TMPDIR", root.join("tmp"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("TERM", "xterm-256color")
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(root.join("project"))
+            .stdin(slave.try_clone()?)
+            .stdout(slave.try_clone()?)
+            .stderr(slave.try_clone()?);
+        match authority {
+            FixtureAuthority::Saved => {}
+            FixtureAuthority::Private => {
+                command.args(["--model", "scripted", "--endpoint", endpoint]);
+            }
+        }
+        customize(&mut command)?;
+        terminal::controlling_child(&mut command);
+        let child = process::spawn(&mut command)?;
+        Ok((child, master, slave, original))
     }
 
     fn write(&mut self, mut bytes: &[u8], deadline: Instant) -> Result<()> {
@@ -240,6 +311,21 @@ impl Session {
             ensure!(!process::exited(&self.child)?, "Dial exited before {label}");
             poll(&self.master, libc::POLLIN, deadline)
                 .with_context(|| format!("waiting for {label}"))?;
+        }
+    }
+
+    fn reap_with_pty_drain(&mut self, label: &str, timeout: Duration) -> Result<()> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.drain(deadline)?;
+            // An exit notification is not enough: on Darwin the PTY session leader can
+            // still be waiting for pending terminal output before it becomes reapable.
+            if self.child.try_wait()?.is_some() {
+                self.child_reaped = true;
+                return self.drain(deadline);
+            }
+            poll(&self.master, libc::POLLIN, deadline)
+                .with_context(|| format!("waiting for {label} to exit"))?;
         }
     }
 
@@ -325,7 +411,8 @@ fn termination_restores_terminal_and_stops_owned_relay() {
         // A real local socket, but no inference server: any connection is a fixture violation.
         let backend = TcpListener::bind("127.0.0.1:0").unwrap();
         backend.set_nonblocking(true).unwrap();
-        let mut session = Session::start(&backend).unwrap();
+        let endpoint = format!("http://{}/v1", backend.local_addr().unwrap());
+        let mut session = Session::start(&endpoint).unwrap();
         if let Err(error) = session.check(signal) {
             let tail = &session.output[session.output.len().saturating_sub(3_000)..];
             failures.push(format!(
@@ -343,4 +430,170 @@ fn termination_restores_terminal_and_stops_owned_relay() {
         drop(session);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn interactive_turn_renders_approval_and_persists_denial() -> Result<()> {
+    check_binary_approval(std::path::Path::new(env!("CARGO_BIN_EXE_dial")), false)
+}
+
+#[test]
+#[ignore = "requires the absolute DIAL_CANDIDATE_BIN and its verified DIAL_CANDIDATE_SHA256"]
+fn exact_candidate_terminal_approval() -> Result<()> {
+    let supplied = std::path::PathBuf::from(
+        std::env::var_os("DIAL_CANDIDATE_BIN").context("missing DIAL_CANDIDATE_BIN")?,
+    );
+    ensure!(supplied.is_absolute(), "candidate path must be absolute");
+    let path = supplied.canonicalize()?;
+    let expected = std::env::var("DIAL_CANDIDATE_SHA256")?;
+    let identify = || dial::runtime::fingerprint::sha256_file(&path);
+    ensure!(
+        identify()? == expected,
+        "candidate does not match expected SHA-256"
+    );
+    eprintln!(
+        "Unix PTY runner {}-{}, executable SHA-256 {expected}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    check_binary_approval(&path, false)?;
+    ensure!(identify()? == expected, "candidate changed during test");
+    Ok(())
+}
+
+#[test]
+fn interactive_ctrl_c_settles_the_run_during_approval() -> Result<()> {
+    check_binary_approval(std::path::Path::new(env!("CARGO_BIN_EXE_dial")), true)
+}
+
+fn check_binary_approval(program: &std::path::Path, cancel: bool) -> Result<()> {
+    use super::cli_print::{Server, call, text};
+    use dial::config::paths::Layout;
+    use dial::storage::session::Session as Journal;
+    use serde_json::json;
+
+    let prompt = "Try writing the fixture file.";
+    let answer = "Fixture write was declined.";
+    let provider = Server::new(vec![
+        call(
+            "write",
+            json!({"path":"denied.txt","content":"must not exist"}),
+        ),
+        text(answer),
+    ]);
+    let mut terminal = Session::start_with_authority(
+        program,
+        &provider.url,
+        FixtureAuthority::Private,
+        "",
+        &[],
+        |_, _| Ok(()),
+    )?;
+    let project = terminal._root.path().join("project");
+    let deadline = || Instant::now() + Duration::from_secs(10);
+    terminal.until("terminal readiness", |bytes| {
+        occurrences(bytes, PASTE_ON) > 0
+    })?;
+    terminal.write(format!("{prompt}\r").as_bytes(), deadline())?;
+    terminal
+        .until("approval choice", |bytes| {
+            occurrences(bytes, b"Allow once") > 0
+        })
+        .with_context(|| {
+            format!(
+                "provider requests: {}; PTY tail: {:?}",
+                provider.requests.lock().len(),
+                String::from_utf8_lossy(
+                    &terminal.output[terminal.output.len().saturating_sub(2200)..]
+                )
+            )
+        })?;
+    ensure!(
+        !project.join("denied.txt").exists(),
+        "write ran before approval"
+    );
+    ensure!(
+        provider.requests.lock().len() == 1,
+        "turn did not wait for approval"
+    );
+    let layout = Layout::with_user_dir(&project, terminal._root.path().join("private"))?;
+    // Escape denies; Ctrl+C stops the run without releasing it to do another inference.
+    let (key, expected): (&[u8], &str) = if cancel {
+        (b"\x03", "interrupted")
+    } else {
+        (b"\x1b", answer)
+    };
+    terminal.write(key, deadline())?;
+    terminal
+        .until("turn output", |bytes| {
+            occurrences(bytes, expected.as_bytes()) > 0
+        })
+        .with_context(|| {
+            format!(
+                "provider requests: {}; PTY tail: {:?}",
+                provider.requests.lock().len(),
+                String::from_utf8_lossy(
+                    &terminal.output[terminal.output.len().saturating_sub(1700)..]
+                )
+            )
+        })?;
+    terminal.write(b"/exit\r", deadline())?;
+    let exit_deadline = deadline();
+    loop {
+        terminal.drain(exit_deadline)?;
+        if process::exited(&terminal.child)? {
+            break;
+        }
+        poll(&terminal.master, libc::POLLIN, exit_deadline).context("waiting for /exit")?;
+    }
+    same_termios(&terminal.original, &termios(&terminal.master)?)?;
+    ensure!(occurrences(&terminal.output, PASTE_OFF) > 0);
+    ensure!(
+        !project.join("denied.txt").exists(),
+        "denied write took effect"
+    );
+    let requests = provider.requests.lock();
+    ensure!(
+        requests.len() == if cancel { 1 } else { 2 },
+        "expected a follow-on inference only after Escape, not Ctrl+C"
+    );
+    ensure!(requests.iter().all(|request| request["stream"] == true));
+    let journals = Journal::list_by_activity(&layout, 2)?;
+    ensure!(
+        journals.len() == 1,
+        "expected exactly one persisted conversation"
+    );
+    let saved = Journal::read(&journals[0].path)?.messages();
+    ensure!(
+        saved
+            .iter()
+            .filter(|m| m["role"] == "user" && m["content"] == prompt)
+            .count()
+            == 1
+    );
+    ensure!(
+        saved
+            .iter()
+            .filter(|m| m["role"] == "assistant" && m["content"] == answer)
+            .count()
+            == usize::from(!cancel)
+    );
+    if cancel {
+        return Ok(());
+    }
+    for history in [
+        requests[1]["messages"]
+            .as_array()
+            .context("follow-up conversation")?,
+        &saved,
+    ] {
+        ensure!(
+            history.iter().any(|m| m["role"] == "tool"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("denied"))),
+            "tool denial missing from conversation"
+        );
+    }
+    Ok(())
 }

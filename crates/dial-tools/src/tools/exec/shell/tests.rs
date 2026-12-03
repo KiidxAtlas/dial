@@ -155,6 +155,24 @@ fn expected_exit_codes_preserve_raw_status_and_real_errors() {
 }
 
 #[test]
+fn predicate_distinguishes_exit_one_from_a_malformed_script() {
+    let (_dir, base) = workspace();
+    let base = base.without_sandbox();
+    for (name, backend) in unsandboxed_backends() {
+        let ws = base.clone().with_shell_backend(backend);
+        for (script, status) in [("exit 1", Some(1)), ("if 'unterminated", None)] {
+            let output =
+                run_loop_predicate(&ws, script, 10, &|_| {}, &AtomicBool::new(false)).unwrap();
+            let observed = (!output.is_error)
+                .then_some(output.execution.process)
+                .flatten()
+                .and_then(|process| process.exit_code);
+            assert_eq!(observed, status, "{name}: {}", output.text);
+        }
+    }
+}
+
+#[test]
 fn expected_exit_codes_refuse_invalid_or_check_and_background_requests_before_launch() {
     let (_dir, ws) = workspace();
     let ws = ws.without_sandbox();
@@ -611,7 +629,7 @@ fn preview_servers_are_redirected_before_spawn_but_finite_commands_still_run() {
     assert!(
         refused.is_error
             && refused.text.contains("Command not started")
-            && refused.text.contains("bg"),
+            && refused.text.contains("`jobs` action=start"),
         "{}",
         refused.text
     );

@@ -211,6 +211,51 @@ fn clear_resets_shown_facts_and_keeps_the_user_bank() {
 }
 
 #[test]
+fn project_search_is_scoped_bounded_and_authority_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, auth) = semantic_runtime(dir.path(), None);
+    let mut runner = FakeRunner::new("{}");
+    runtime
+        .execute_tool(
+            &auth,
+            &json!({"action":"retain","items":[
+                {"content":"project parser pins a lexer"},
+                {"content":"global parser runtime preference","scope":"global"}
+            ]}),
+            &mut runner,
+        )
+        .unwrap();
+    let root = &runtime.layout.project_root;
+    let project = runtime
+        .search_project(&auth, root, "parser", 8, 4096)
+        .unwrap();
+    assert_eq!(project["mode"], "lexical");
+    assert_eq!(project["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        project["items"][0]["content"],
+        "project parser pins a lexer"
+    );
+    assert_eq!(project["items"][0]["scope"], "project");
+    let bounded = runtime
+        .search_project(&auth, root, "parser", 8, 65)
+        .unwrap();
+    assert_eq!(bounded["truncated"], true);
+    assert_eq!(bounded["items"], json!([]));
+    assert!(
+        runtime
+            .search_project(&auth, dir.path(), "parser", 8, 4096)
+            .is_err()
+    );
+    let mut stale = auth;
+    stale.revision = "stale".into();
+    assert!(
+        runtime
+            .search_project(&stale, root, "parser", 8, 4096)
+            .is_err()
+    );
+}
+
+#[test]
 fn bank_qualified_refs_target_the_right_bank() {
     let dir = tempfile::tempdir().unwrap();
     let (runtime, auth) = semantic_runtime(dir.path(), Some("memory"));

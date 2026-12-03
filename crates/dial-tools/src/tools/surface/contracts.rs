@@ -42,12 +42,21 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
     ),
     ("grep", &["output", "preview", "ast", "lang"]),
     ("glob", &["preview"]),
-    ("edit", &["allow_syntax_errors", "verify"]),
+    (
+        "edit",
+        &[
+            "allow_syntax_errors",
+            "verify",
+            "acceptance",
+            "expected_sha256",
+        ],
+    ),
     (
         "write",
         &[
             "allow_syntax_errors",
             "verify",
+            "acceptance",
             "encoding",
             "source",
             "files",
@@ -86,7 +95,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
         ],
     ),
     ("message", &["output"]),
-    ("find", &["related"]),
+    ("find", &["related", "sources"]),
     ("lsp", &["payload", "direction"]),
     (
         "dap",
@@ -235,6 +244,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
 /// Enum values added after release. History recorded before them stays valid because the old
 /// schema is the current one with exactly these values removed.
 const ADDITIVE_ENUM_VALUES: &[(&str, &str, &[&str])] = &[
+    ("archive", "action", &["failures"]),
     ("git", "action", &["reflog"]),
     ("git", "forge", &["gitea"]),
     (
@@ -1246,6 +1256,7 @@ const TASK_OPTIONAL: &[&[&str]] = &[
     &["work_packet"],
     &["model_profile"],
     &["inputs"],
+    &["scope", "deliverable"],
 ];
 const TASK_RELEASED_ACTIONS: &[&str] = &["run", "start", "resume", "status", "wait", "cancel"];
 const TASK_POOL_ACTIONS: &[&str] = &["create", "push", "peek", "close"];

@@ -38,6 +38,7 @@ pub(crate) struct SideThreadState {
 }
 
 struct Job {
+    instance: u64,
     session: String,
     thread: String,
     question: String,
@@ -138,6 +139,16 @@ impl SideThreadState {
     /// The currently selected side thread, if any.
     pub(crate) fn open_thread(&self) -> Option<&str> {
         self.open.as_deref()
+    }
+
+    pub(crate) fn streaming_instance(&self) -> Option<u64> {
+        self.job.as_ref().map(|job| job.instance)
+    }
+
+    pub(crate) fn matches_stream(&self, session: &str, instance: &str) -> bool {
+        self.job.as_ref().is_some_and(|job| {
+            session == job.session && instance.parse::<u64>() == Ok(job.instance)
+        })
     }
 
     /// The streaming request as `(thread, question, answer so far)`.
@@ -289,6 +300,7 @@ impl SideThreadState {
         let (tx, events) = mpsc::channel();
         let worker_cancel = cancel.clone();
         let job = Job {
+            instance: self.revision.wrapping_add(1),
             session: snapshot.session_id().to_string(),
             thread: thread_id.clone(),
             question: question.to_string(),

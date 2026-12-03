@@ -166,6 +166,17 @@ fn rejected_installations_are_identified_atomic_and_retryable() {
         ),
         (
             Fixture {
+                tools: vec![tool("sdk_valid"), tool("shell")],
+                ..Fixture::default()
+            },
+            vec![
+                "extension \"fixture\"",
+                "tool \"shell\"",
+                "rename the extension",
+            ],
+        ),
+        (
+            Fixture {
                 commands: vec![command("sdk_command"), command("")],
                 ..Fixture::default()
             },

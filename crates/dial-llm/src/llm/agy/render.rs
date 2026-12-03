@@ -1,5 +1,5 @@
 //! Translation between Dial's chat messages and ACP content, and the text Dial shows for
-//! `agy`'s tool activity and permission requests.
+//! `agy`'s tool activity, plans, and permission requests.
 use super::{Chat, PERMISSION_QUESTION};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};

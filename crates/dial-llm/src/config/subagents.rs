@@ -21,7 +21,7 @@ pub const AGENTS: &[AgentSpec] = &[
     AgentSpec {
         name: "scout",
         description: "read-only lookup: find and read code, run read-only commands, report facts",
-        prompt: "Answer the assigned question using supplied evidence first; inspect only what is missing or stale. Prefer `codebase_memory`, `find`, `lsp` (definitions, references, symbols) and `git` read actions (`status`, `diff`, `log`, `blame`) when available; batch independent lookups in one turn and read targeted line ranges (`path:start-end` or `:outline`) rather than whole large files. Stop when the question is answered. Return concise facts with file paths and line numbers, evidence gaps and any implementation handoff. You cannot modify files.",
+        prompt: "Answer the assigned question using supplied evidence first; inspect only what is missing or stale. Prefer memory codebase recall, code search, language-server lookups and git read actions (status, diff, log, blame) when available; batch independent lookups in one turn and read targeted line ranges (`path:start-end` or `:outline`) rather than whole large files. Stop when the question is answered. Return concise facts with file paths and line numbers, evidence gaps and any implementation handoff. You cannot modify files.",
         tools: &["read", "glob", "grep", "bash", "skill"],
         spawns: &[],
         max_steps: 30,
@@ -39,7 +39,7 @@ pub const AGENTS: &[AgentSpec] = &[
     AgentSpec {
         name: "planner",
         description: "read-only: return an implementation plan (files, steps, risks, checks)",
-        prompt: "Plan the assigned outcome using supplied evidence and relevant code. Use `codebase_memory`, `find`, `lsp` and `:outline` or targeted `read` line ranges to locate owners and interfaces quickly; batch independent lookups. Stop research when the implementation path is known. Return owned files, shared interfaces, ordered changes, risks and checks with an owner; cite evidence instead of copying it. Do not implement or modify files.",
+        prompt: "Plan the assigned outcome using supplied evidence and relevant code. Use memory codebase recall, code search, language-server lookups and `:outline` or targeted file reads to locate owners and interfaces quickly when available; batch independent lookups. Stop research when the implementation path is known. Return owned files, shared interfaces, ordered changes, risks and checks with an owner; cite evidence instead of copying it. Do not implement or modify files.",
         tools: &["read", "glob", "grep", "skill"],
         spawns: &[],
         max_steps: 30,

@@ -147,6 +147,19 @@ impl Composer {
         self.take_explicit(SteerKind::Steer)
     }
 
+    /// Transfer a taken steering item to a remote controller. Its final outcome belongs to
+    /// that controller; the local turn-end recovery must not send it again as a follow-up.
+    pub fn transfer_explicit_steering(&mut self, text: &str) {
+        if let Some(index) = self
+            .explicit
+            .iter()
+            .position(|item| item.kind == SteerKind::Steer && !item.untaken && item.text == text)
+        {
+            self.explicit.remove(index);
+            self.refresh();
+        }
+    }
+
     /// Explicit "Independent worker" messages not yet handed to the agent, oldest first.
     pub fn take_explicit_independent(&mut self) -> Vec<String> {
         self.take_explicit(SteerKind::Independent)
@@ -433,7 +446,7 @@ impl Composer {
     /// (else automatic routing); the queue chooser always opens on its safe default, since stopping
     /// the turn is never preselected. The draft is left as it is.
     pub(super) fn open_choice(&mut self, options: &'static [BusyChoice]) {
-        let remembered = (options == DRAFT_CHOICES)
+        let remembered = (options != QUEUE_CHOICES)
             .then_some(self.last_draft_choice)
             .flatten()
             .and_then(|last| options.iter().position(|option| *option == last));
@@ -463,7 +476,7 @@ impl Composer {
                 Some(c as usize - '1' as usize).filter(|index| *index < options.len())
             }
             KeyCode::Enter
-                if key.modifiers == KeyModifiers::CONTROL && options == DRAFT_CHOICES =>
+                if key.modifiers == KeyModifiers::CONTROL && options != QUEUE_CHOICES =>
             {
                 options
                     .iter()
@@ -487,7 +500,7 @@ impl Composer {
         if direct.is_some() || keys.matches(Action::Submit, &key) {
             self.choice = None;
             let picked = options[direct.unwrap_or(selected)];
-            if options == DRAFT_CHOICES {
+            if options != QUEUE_CHOICES {
                 self.last_draft_choice = Some(picked);
             }
             let event = match picked {

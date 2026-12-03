@@ -57,7 +57,7 @@ const HELP_TOPICS: &[(&str, &str, &str)] = &[
     (
         "undo-meanings",
         "docs/terminal-turns.md#turns-steering-and-review",
-        "Undo meanings — reading this page changes nothing.\n\nReview files first: /review files opens the checkpoint review owner. Inspect recorded changes and choose any revert there; existing overlap warnings and confirmations still apply.\n\nFiles only: /undo files [n] (also /rollback [n]) restores recorded file checkpoints from the latest n checkpoint turns, default 1. It keeps conversation history. These commands execute a restore, not a preview.\n\nFiles and conversation: /undo [n] restores the checkpoints linked to the selected conversation turns, then rewinds history. It keeps the conversation when restoration reports incomplete work; files may already be partly restored.\n\nConversation only: /branch (alias /rewind) opens the message picker; confirm the selected rewind there. It changes the active conversation path, retaining the abandoned branch, but does not restore files or reverse completed tool effects.\n\nSettings inheritance: open /settings and inspect the selected scope and source. Removing an override removes that scope's saved value so the lower-precedence value is inherited (or the built-in default is used). This is not file rollback or conversation rewind, and is not necessarily a reset to the built-in value. Higher-precedence overrides may still win. Saving and adopting agent settings can happen at different boundaries.\n\nCheckpoint limits: only captured file writes are recoverable, within checkpoint workspace roots. Arbitrary shell writes and external effects are not guaranteed to be captured. Missing checkpoints, changed files, overlapping writers and partial restore warnings require inspection. None of these actions promises to undo network requests, processes, commits, remote services or other external side effects. Stop conflicting work and review the owner's warnings before restoring.",
+        "Undo meanings — reading this page changes nothing.\n\nReview files first: /review files opens the checkpoint review owner. Inspect recorded changes and choose any revert there; existing overlap warnings and confirmations still apply.\n\nFiles only: /undo files [n] restores recorded file checkpoints from the latest n checkpoint turns, default 1. It keeps conversation history. This private-terminal command executes a restore, not a preview.\n\nFiles and conversation: /undo [n] restores the checkpoints linked to the selected conversation turns, then rewinds history. It keeps the conversation when restoration reports incomplete work; files may already be partly restored.\n\nConversation only: /branch (alias /rewind) opens the message picker; confirm the selected rewind there. It changes the active conversation path, retaining the abandoned branch, but does not restore files or reverse completed tool effects.\n\nSettings inheritance: open /settings and inspect the selected scope and source. Removing an override removes that scope's saved value so the lower-precedence value is inherited (or the built-in default is used). This is not file rollback or conversation rewind, and is not necessarily a reset to the built-in value. Higher-precedence overrides may still win. Saving and adopting agent settings can happen at different boundaries.\n\nCheckpoint limits: only captured file writes are recoverable, within checkpoint workspace roots. Arbitrary shell writes and external effects are not guaranteed to be captured. Missing checkpoints, changed files, overlapping writers and partial restore warnings require inspection. None of these actions promises to undo network requests, processes, commits, remote services or other external side effects. Stop conflicting work and review the owner's warnings before restoring.",
     ),
     (
         "everyday",
@@ -115,6 +115,13 @@ fn command_help(name: &str) -> Option<String> {
         text.push_str(spec.usage);
     }
     text.push_str(&format!("\n\n{}", spec.description));
+    if spec.name == "goal" {
+        text.push_str(
+            "\n\nStart: /goal set <objective>. Type /goal to see the current goal.\n\n\
+             Use /goal guided <idea> to start an interview before setting a goal, or \
+             /goal contract <task> to start a task with constraints and checkable deliverables.",
+        );
+    }
     if let Some(cli) = spec.cli {
         text.push_str(&format!("\n\nalso: dial {cli}"));
     }
@@ -147,9 +154,7 @@ fn topic_index() -> String {
 impl Shell {
     pub(super) const SEARCH_USAGE: &str = "Search past sessions in this project.\nUsage: /search <words>\nExample: /search parser error\nUse /search to reopen results, /search more to load more, or /search back to return after opening a hit.";
 
-    pub(super) const OUTCOME_USAGE: &str = "Rate the last completed turn so improvement runs learn from it.\nUsage: /outcome <0-100> [note]\nExample: /outcome 90 fixed the bug on the first try";
-
-    pub(super) fn help_response(&self, args: &str) -> String {
+    pub(in crate::app) fn help_response(&self, args: &str) -> String {
         match args.trim() {
             "all" => self.help_text(true),
             "" | "text" => self.help_text(false),
@@ -173,6 +178,10 @@ impl Shell {
             row(
                 "Type and press Enter",
                 "ask for anything: explain, fix, build, review",
+            ),
+            row(
+                "/goal set <objective>",
+                "keep working toward a session goal",
             ),
             row("/", "open the command menu; keep typing to filter"),
             row(&palette, "search slash commands"),
@@ -243,6 +252,7 @@ impl Shell {
         lines.push(row("Anything else", "runs when the turn finishes"));
         // Commands, grouped the same way as the action palette. Advanced sections stay folded
         // unless asked for, so the first screen of help is about everyday work.
+        use crate::ui::command_surface::{Category, category, expert_workflow};
         let entries = command_entries(&self.commands, &self.skills);
         let command_row = |entry: &CommandEntry| -> String {
             let name = format!("/{}", entry.name);
@@ -265,24 +275,38 @@ impl Shell {
             }
         };
         let mut folded = Vec::new();
-        for category in crate::ui::command_surface::Category::ALL {
+        for section in Category::ALL {
             let members: Vec<&CommandEntry> = entries
                 .iter()
                 .filter(|entry| {
                     entry.kind == CommandKind::Builtin
-                        && crate::ui::command_surface::category(&entry.name) == category
+                        && !expert_workflow(&entry.name)
+                        && category(&entry.name) == section
                 })
                 .collect();
             if members.is_empty() {
                 continue;
             }
-            if category.advanced() && !all {
-                folded.push(format!("{} ({})", category.title(), members.len()));
+            if section.advanced() && !all {
+                folded.push(format!("{} ({})", section.title(), members.len()));
                 continue;
             }
             lines.push(String::new());
-            lines.push(category.title().to_owned());
+            lines.push(section.title().to_owned());
             lines.extend(members.into_iter().map(command_row));
+        }
+        let expert: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.kind == CommandKind::Builtin && expert_workflow(&entry.name))
+            .collect();
+        if !expert.is_empty() {
+            if all {
+                lines.push(String::new());
+                lines.push("Expert workflows".to_owned());
+                lines.extend(expert.into_iter().map(command_row));
+            } else {
+                folded.push(format!("Expert workflows ({})", expert.len()));
+            }
         }
         let custom: Vec<&CommandEntry> = entries
             .iter()
@@ -330,7 +354,7 @@ impl Shell {
     }
 
     /// Bare `/queue` opens Activity. Text actions resolve one current row or picker handle.
-    pub(super) fn queue_command(&mut self, args: &str) {
+    pub(in crate::app) fn queue_command(&mut self, args: &str) {
         let mut words = args.split_whitespace();
         let (Some(action @ ("edit" | "remove")), Some(target), None) =
             (words.next(), words.next(), words.next())

@@ -213,6 +213,7 @@ release-check:
 # Deliberately no build prerequisite: test exactly the artifact selected by DIAL.
 test-smoke:
 	$(PYTHON) scripts/check-artifact.py --dial "$(DIAL)"
+	$(PYTHON) examples/benchmarks/profile_offer_smoke.py --dial "$(DIAL)"
 	$(PYTHON) examples/benchmarks/smoke.py --dial "$(DIAL)" --suite recovery --machine-repetitions 2
 
 test-mlx:

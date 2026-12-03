@@ -50,13 +50,15 @@ impl Source {
 }
 
 /// A Dial-side compaction: messages before `at` are replaced by `summary`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Compaction {
     pub summary: String,
     pub at: usize,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Transcript {
     pub source_id: Option<String>,
     pub source_cwd: Option<String>,
@@ -556,6 +558,10 @@ pub fn codex_root() -> PathBuf {
 /// Reads a JSONL file, returning parsed records and the number of malformed lines.
 fn read_records(path: &Path) -> Result<(Vec<Value>, usize)> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(parse_records(&bytes))
+}
+
+fn parse_records(bytes: &[u8]) -> (Vec<Value>, usize) {
     let mut records = Vec::new();
     let mut malformed = 0;
     // Per-line decoding: one torn or non-UTF-8 line must not discard the whole transcript.
@@ -568,7 +574,7 @@ fn read_records(path: &Path) -> Result<(Vec<Value>, usize)> {
             Err(_) => malformed += 1,
         }
     }
-    Ok((records, malformed))
+    (records, malformed)
 }
 
 fn walk_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -707,12 +713,19 @@ pub struct Imported {
     pub skipped: String,
 }
 
-/// Reads a foreign transcript file, converts it, and persists it as a new Dial session under `layout`.
-pub fn import_file(layout: &Layout, source: Source, path: &Path) -> Result<Imported> {
+/// Reads and converts a foreign transcript locally without opening a Dial journal.
+pub fn prepare_file(source: Source, path: &Path) -> Result<Transcript> {
+    if !path.is_file() {
+        anyhow::bail!("{} transcript not found: {}", source.label(), path.display());
+    }
     let (records, malformed) = read_records(path)?;
+    Ok(prepare(source, &records, malformed))
+}
+
+fn prepare(source: Source, records: &[Value], malformed: usize) -> Transcript {
     let mut t = match source {
-        Source::Claude => convert_claude(&records),
-        Source::Codex => convert_codex(&records),
+        Source::Claude => convert_claude(records),
+        Source::Codex => convert_codex(records),
     };
     t.skip_n("malformed line", malformed);
     if source == Source::Codex
@@ -721,6 +734,12 @@ pub fn import_file(layout: &Layout, source: Source, path: &Path) -> Result<Impor
     {
         t.title = codex_index(&codex_root()).remove(id);
     }
+    t
+}
+
+/// Reads a foreign transcript file, converts it, and persists it as a new Dial session under `layout`.
+pub fn import_file(layout: &Layout, source: Source, path: &Path) -> Result<Imported> {
+    let t = prepare_file(source, path)?;
     let source_id = t.source_id.clone();
     let skipped = t.skipped_summary();
     let session = persist(layout, t)?;

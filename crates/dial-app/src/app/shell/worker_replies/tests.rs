@@ -1,6 +1,10 @@
 use super::*;
 use serde_json::json;
 
+fn text(value: &Value) -> String {
+    super::text(value, true)
+}
+
 #[test]
 fn cancellation_states_what_was_requested_and_what_continues() {
     let text = text(&json!({"id":"task-3","cancellation_requested":true}));
@@ -48,6 +52,7 @@ fn running_status_shows_identity_progress_and_acceptance_without_the_raw_record(
     assert_eq!(lines[2], "Acceptance: pending");
     assert_eq!(lines[3], "Task: review the parser");
     assert!(lines[4].contains("/workers"), "{text}");
+    assert!(!super::text(&json!({"id":"task-1","status":"running"}), false).contains("/workers"));
     assert!(
         !text.contains("long private prompt") && !text.contains('{'),
         "{text}"

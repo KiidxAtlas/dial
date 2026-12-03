@@ -194,6 +194,13 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         "Optional suites array (name, path, primary), max_regression and min_improvement."
     ),
     structured!(
+        "contract",
+        "Tools",
+        "Configuration",
+        "Repository contract",
+        "Revision regression blocking and path-scoped rules for approval and required checks."
+    ),
+    structured!(
         "training",
         "Improvement",
         "Configuration",

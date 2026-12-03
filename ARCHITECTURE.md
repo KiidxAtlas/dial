@@ -19,16 +19,17 @@ in this table (see Dependency boundaries).
 | Layer | Crate | Modules and contents |
 |---|---|---|
 | 0 | `dial-protocol` | Plain-data wire vocabulary shared by engine and clients; depends on no other workspace crate |
-| 1 | `dial-build-info` | `build_info`: revision, dirty state and build epoch (`build.rs` emits them) |
-| 2 | `dial-core` | `platform`, `runtime` (shared result bodies, execution facts, cancellation, stream journal, schemas, arguments), `output`, `workspace_copy`; root helpers `hex`, `install_tls_provider`, `flush_stdout_on_exit` |
-| 3 | `dial-llm` | `config` (types, defaults, settings declarations, layered views, validation, paths), `llm` (provider clients, acquisition, streaming, tool-call repair), `url`; `build.rs` builds the Apple Foundation Models helper |
-| 4 | `dial-storage` | `storage`: sessions, checkpoints, memory, project understanding, skills, settings outside the workspace |
-| 5 | `dial-tools` | `tools` (model-callable tools, grouped below), `setup`, `security`, `voice`, `embedded_shell`, `browser_relay` |
-| 6 | `dial-computer` | `computer`: desktop capture and input; `build.rs` sets the desktop cfg and builds the macOS capture helper |
-| 7 | `dial-agent` | `agent` (agent loop, grouped below), `learn`, `judgment`, `adaptive`, `steering`, `weights`, `reliability`, `telemetry`, `stats`, `extensions`, `commit`, `pack` |
-| 8 | `dial-ui` | `ui` (terminal interface: composer, transcript, overlays, themes), `git_panel`; bundled palettes live in `crates/dial-ui/themes/` |
-| 9 | `dial-app` | `app` (application wiring, with private slash-command handlers in `app/commands/`), `cli` (subcommands, flags, plain-text tables), `benchmark`, `repl`, `rpc`, `acp`, `schedule`, `changelog`, `collab` |
-| 10 | `dial-client` | Rust client for the `dial rpc` wire protocol (launch, negotiation, correlation, disconnect accounting); depends only on `dial-protocol`, never on engine crates |
+| 1 | `dial-local-ipc` | Native local IPC and trusted-path primitives; `dial-core` uses its Unix and Windows filesystem helpers |
+| 2 | `dial-build-info` | `build_info`: revision, dirty state and build epoch (`build.rs` emits them) |
+| 3 | `dial-core` | `platform`, `runtime` (shared result bodies, execution facts, cancellation, stream journal, schemas, arguments), `output`, `workspace_copy`; root helpers `hex`, `install_tls_provider`, `flush_stdout_on_exit` |
+| 4 | `dial-llm` | `config` (types, defaults, settings declarations, layered views, validation, paths), `llm` (provider clients, acquisition, streaming, tool-call repair), `url`; `build.rs` builds the Apple Foundation Models helper |
+| 5 | `dial-storage` | `storage`: sessions, checkpoints, memory, project understanding, skills, settings outside the workspace |
+| 6 | `dial-tools` | `tools` (model-callable tools, grouped below), `setup`, `security`, `voice`, `embedded_shell`, `browser_relay` |
+| 7 | `dial-computer` | `computer`: desktop capture and input; `build.rs` sets the desktop cfg and builds the macOS capture helper |
+| 8 | `dial-agent` | `agent` (agent loop, grouped below), `learn`, `judgment`, `adaptive`, `steering`, `weights`, `reliability`, `telemetry`, `stats`, `extensions`, `commit`, `pack` |
+| 9 | `dial-ui` | `ui` (terminal interface: composer, transcript, overlays, themes), `git_panel`; bundled palettes live in `crates/dial-ui/themes/` |
+| 10 | `dial-app` | `app` (application wiring, with private slash-command handlers in `app/commands/`), `cli` (subcommands, flags, plain-text tables), `benchmark`, `repl`, `rpc`, `acp`, `schedule`, `changelog`, `collab` |
+| 11 | `dial-client` | Rust stdio client for `dial rpc` (launch, negotiation, correlation, disconnect accounting); its only workspace dependency is `dial-protocol` |
 
 The root `build.rs` only declares rerun inputs; per-crate build scripts own their own outputs.
 
@@ -93,8 +94,8 @@ knowledge::{codebase, provenance}}` paths that the binary and tests use.
 | `ui` | execution-state reducers that feed views (`state_ui.rs`) and UI adapters |
 | `base` | shared helpers, accessors and lifecycle |
 
-`modes/` (goal, plan review, ratchet, loop runner and others) stays at the `agent` root and is
-mounted by `agent/mod.rs`.
+`modes/` (goal, plan review, loop runner and others) stays at the `agent` root and is mounted by
+`agent/mod.rs`.
 
 Start at [the prompt and core-behavior index](crates/dial-agent/src/agent/prompts/README.md)
 when changing instructions. Shared wording lives in `agent/prompts`; assembly, runtime
@@ -106,12 +107,12 @@ tool contracts and self-contained domain prompts are linked there, not duplicate
 Enforced by `tests/integration/architecture.rs`.
 
 - **Crate layers.** `CRATE_LAYERS` lists the workspace crates lowest first (`dial-protocol`,
-  `dial-build-info`, `dial-core`, `dial-llm`, `dial-storage`, `dial-tools`, `dial-computer`,
-  `dial-agent`, `dial-ui`, `dial-app`, `dial-client`). `crates_depend_only_on_lower_layers`
+  `dial-local-ipc`, `dial-build-info`, `dial-core`, `dial-llm`, `dial-storage`, `dial-tools`,
+  `dial-computer`, `dial-agent`, `dial-ui`, `dial-app`, `dial-client`). `crates_depend_only_on_lower_layers`
   requires every workspace-crate dependency of a crate, including dev-dependencies, to appear
   earlier in that list. An unlisted crate is a violation, so a new crate is placed in the order
-  deliberately. `dial-client` sits last so no engine crate can depend on it; its only workspace
-  dependency is the shared `dial-protocol` vocabulary.
+  deliberately. `dial-client` sits last so no engine crate can depend on it; it shares only
+  the `dial-protocol` wire vocabulary with the engine.
   `crate_manifests_are_checked_against_the_layer_order` tests that check against fixture manifests.
   `workspace_crates_and_layer_registry_agree` additionally rejects missing, duplicate or unregistered
   crates and crates not selected by `workspace.members`.
@@ -143,9 +144,11 @@ Changing a rule means editing that test and stating why here.
 
 ## Frontend boundary
 
-The terminal UI is one frontend; `dial rpc`, `dial acp` and print mode are others, and future
-frontends (a separate TUI or a desktop GUI) should need no engine changes to reach existing
-behaviour. Rules for new and changed features:
+The interactive terminal runs the engine in its own process. Desktop and other native RPC clients
+launch a `dial rpc` stdio child; ACP clients launch `dial acp` over stdio. Print mode also uses an
+owned stdio child for its one-shot turn. The processes reuse engine crates, not a live runtime.
+Saved sessions can be reopened explicitly, and their journals permit only one writer at a time.
+Rules for new and changed features:
 
 - Behaviour, validation and policy live in the engine owner (`agent`, `tools`, `storage`, `config`).
   `ui` and `app` handlers only collect input, call that owner and render its result.
@@ -296,7 +299,7 @@ Lib tests report timings with `RUSTC_BOOTSTRAP=1 target/debug/deps/<crate>-<hash
 ## Runtime ownership
 
 - `crates/dial-agent/src/agent/run/engine.rs` drives foreground and worker iterations. Role adapters own preparation, permissions and persistence; shared execution/recovery policy has one owner.
-- `crates/dial-agent/src/agent/modes/lifecycle.rs` defines mode hooks for request preparation, dispatch, settlement and yielding. The parent implements goal/prewalk behavior through these hooks; workers keep their assignment policy in the worker adapter.
+- `crates/dial-agent/src/agent/modes/lifecycle.rs` records dispatched tool evidence for the parent's goal mode; workers keep their assignment policy in the worker adapter.
 - `crates/dial-core/src/runtime/execution.rs` defines terminal status, effect certainty and committed paths. Tool payload and display text never authorize or reconstruct those facts. The shared tool boundary retains uncertainty through nested error handling, including a transaction whose rollback could not settle every path.
 - `crates/dial-core/src/runtime/evidence.rs` owns bounded versioned evidence, source snapshots, coverage and explicit uncertain clock metadata. `dial-storage::storage::artifact` retains authenticated manifests/representations under the existing lifecycle; pack, relocation and GC expand bounded manifest dependencies. `dial-tools::tools::knowledge::evidence` owns authorized capture/freshness and retained inspection/comparison/refinement. Media readers and approved monitor matches retain citations. These payloads never change execution authority, approvals, wake eligibility or verification credit.
 - `crates/dial-core/src/runtime/cancellation.rs` separates session termination, turn interruption, inference/read/background scopes and mutation commitment. Atomic commits settle before interruption is reported; uncertain effects never imply rollback.
@@ -309,7 +312,7 @@ Lib tests report timings with `RUSTC_BOOTSTRAP=1 target/debug/deps/<crate>-<hash
 - `crates/dial-app/src/app/restore.rs` restores the parent conversation before eligible interrupted workers through the ordinary validated resume path. Startup acquires the live control handle before a foreground turn; worker projection correlates job IDs with their current runtime-node incarnation.
 - `crates/dial-llm/src/llm/identity.rs` owns scoped declarative identity selectors. Loop detection, Devin payload selection and Cloud Code Claude labeling retain their distinct prior matching semantics; a family fact for one axis is not authority for another.
 - `crates/dial-llm/src/config/schema.rs` owns shared settings metadata. Defaults come from `Config::default`; model-dependent output bounds use the selected profile. UI and CLI consume the same declaration. Cross-field and provider constraints remain in configuration validation.
-- `dial-storage::storage::snapcompact` owns bounded, versioned layer sources and linked retrieval. `agent::compact::snapcompact` owns native rasterization and colored compositing; its `views` module applies route billing and request-only retirement. Parent and child `session_search` dispatch reuse these owners and the existing artifact/image attachment path. Exact recovery uses retained sources, never inversion of blended pixels; canonical journal messages are not retired.
+- `dial-storage::storage::snapcompact` owns bounded, versioned layer sources and linked retrieval. `agent::compact::snapcompact` owns native rasterization and colored compositing; its `views` module applies route billing and request-only retirement. The public `memory` session action routes to the internal `session_search` owner in parent and child dispatch. Overlay-only workers do not gain raw journal access. Exact recovery uses retained sources, never inversion of blended pixels; canonical journal messages are not retired.
 - `crates/dial-llm/src/config/selection.rs` owns model-selection setting changes shared by setup and interactive controllers. Preparation validates the explicit candidate before selection is published; presentation never reconstructs configuration precedence.
 - Embedding setup uses the same model-selection writer as other role pickers. Switching to a
   local role clears stale remote endpoint/auth fields without clearing explicit embedding overrides.

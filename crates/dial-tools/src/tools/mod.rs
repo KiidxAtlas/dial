@@ -251,7 +251,7 @@ pub struct Workspace {
     /// Session name scoping Cargo build output (see [`exec::cargo_target`]); `None` leaves it unset.
     cargo_session: Option<String>,
     /// Shared ownership prevents maintenance while this workspace or its jobs can use the target.
-    cargo_lease: Option<Arc<std::fs::File>>,
+    cargo_lease: Option<Arc<exec::cargo_target::TargetLease>>,
     operations: Arc<AtomicBool>,
     shell_sessions: Arc<Mutex<BTreeMap<String, crate::embedded_shell::state::State>>>,
     /// Named sessions a background shell job holds, or settled since their last use.
@@ -1163,7 +1163,7 @@ impl Workspace {
                         || text.contains("/site-packages/")
                         || text.contains("/pkg/mod/")
                     {
-                        " For dependency source code, use the `dep_source` tool (discoverable via `tool_search`) instead."
+                        " For dependency source, use `read` action=dependency when offered. Find it with `tools` action=discover."
                     } else if Self::in_system_temp(path) {
                         " For scratch files, use a workspace path such as `.tmp/<name>` instead of a system temp directory."
                     } else {

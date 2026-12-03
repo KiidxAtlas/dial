@@ -168,6 +168,21 @@ pub(crate) enum AuthCommand {
         #[command(subcommand)]
         action: Option<AccountCommand>,
     },
+    /// Sign out all locally stored accounts for one provider after interactive confirmation.
+    Logout { provider: String },
+    /// Choose an API-key endpoint from the saved inventory; never accepts a key as an argument.
+    Key {
+        #[command(subcommand)]
+        action: KeyCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum KeyCommand {
+    /// Enter or replace the saved key without echo or a network request.
+    Set,
+    /// Remove one saved key without changing provider sign-ins.
+    Remove,
 }
 
 #[derive(Subcommand)]
@@ -183,11 +198,19 @@ pub(crate) enum AccountCommand {
         /// Account key shown by `list`.
         key: String,
     },
-    /// Remove one stored account; the grant file is deleted with the last one.
+    /// Remove one stored account.
     Remove {
         /// Account key shown by `list`.
         key: String,
     },
+    /// Choose and confirm a stored account without putting its key on the command line.
+    Choose {
+        /// Remove the selected account instead of making it active.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Choose a saved ChatGPT account and sign in again as that account.
+    Reauthenticate,
 }
 
 #[derive(Parser)]
@@ -738,7 +761,7 @@ pub(crate) enum Command {
         #[arg(long, conflicts_with = "provider")]
         json: bool,
     },
-    /// Manage the stored sign-ins of an OAuth provider: list accounts, select one, or remove one.
+    /// Manage saved provider sign-ins, accounts and API keys.
     Auth {
         #[command(subcommand)]
         action: AuthCommand,
@@ -810,8 +833,15 @@ pub(crate) enum Command {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
-    /// Persistent JSON-lines agent control protocol on stdin/stdout.
-    Rpc,
+    /// JSON-lines agent control on stdio.
+    Rpc {
+        /// Configure provider credentials over stdio without creating a chat.
+        #[arg(long, conflicts_with = "session_id")]
+        provider_admin: bool,
+        /// Start on one exact saved session.
+        #[arg(long, value_name = "ID")]
+        session_id: Option<String>,
+    },
     /// ACP v1 editor integration over stdio JSON-RPC 2.0 (one launched project).
     Acp,
     /// Install the Chrome extension, run the browser relay, or check its connection.
@@ -1073,12 +1103,67 @@ fn help_spelling(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
 
 /// Parse the process arguments through [`help_command`], exiting with clap's message on error.
 /// [`crate::dispatch::real_main`] folds `dev` into [`Command::Developer`].
-pub(crate) fn parse() -> (Cli, clap::ArgMatches) {
+pub(crate) fn parse(argv: Vec<std::ffi::OsString>) -> (Cli, clap::ArgMatches) {
     use clap::FromArgMatches;
-    let matches = help_command().get_matches_from(help_spelling(std::env::args_os().collect()));
+    let matches = help_command().get_matches_from(help_spelling(argv));
     let cli = Cli::from_arg_matches(&matches)
         .unwrap_or_else(|error| error.format(&mut help_command()).exit());
     (cli, matches)
+}
+
+pub(crate) fn parse_print_launch(
+    argv: Vec<std::ffi::OsString>,
+) -> anyhow::Result<(Cli, clap::ArgMatches)> {
+    use clap::FromArgMatches;
+    let matches = help_command().try_get_matches_from(help_spelling(argv))?;
+    let cli = Cli::from_arg_matches(&matches)?;
+    Ok((cli, matches))
+}
+
+/// Prepare private bootstrap arguments without duplicating a root prompt that will be sent via
+/// RPC. Only remove raw arguments when reparsing proves that no launch option or subcommand
+/// changed. In particular, the same spelling can be both a free-text argument and a flag value.
+pub(crate) fn print_launch_argv(
+    argv: &[std::ffi::OsString],
+    matches: &clap::ArgMatches,
+    prompt: &[String],
+) -> Vec<std::ffi::OsString> {
+    let arguments = argv.iter().skip(1);
+    let base = || std::iter::once(std::ffi::OsString::from("dial"));
+    if matches.subcommand().is_none() && !prompt.is_empty() {
+        let words: std::collections::HashSet<&str> = prompt.iter().map(String::as_str).collect();
+        let reduced: Vec<_> = base()
+            .chain(
+                arguments
+                    .clone()
+                    .filter(|arg| !arg.to_str().is_some_and(|s| words.contains(s)))
+                    .cloned(),
+            )
+            .collect();
+        if let Ok(after) = help_command().try_get_matches_from(&reduced)
+            && after.subcommand().is_none()
+            && !after.contains_id("prompt")
+            && same_print_options(matches, &after)
+        {
+            return reduced;
+        }
+    }
+    base().chain(arguments.cloned()).collect()
+}
+
+fn same_print_options(before: &clap::ArgMatches, after: &clap::ArgMatches) -> bool {
+    before
+        .ids()
+        .chain(after.ids())
+        .filter(|id| id.as_str() != "prompt")
+        .all(|id| {
+            let id = id.as_str();
+            before.value_source(id) == after.value_source(id)
+                && before.get_raw(id).zip(after.get_raw(id)).map_or(
+                    !before.contains_id(id) && !after.contains_id(id),
+                    |(before, after)| before.eq(after),
+                )
+        })
 }
 
 #[derive(Subcommand)]
@@ -1189,6 +1274,9 @@ pub(crate) enum ScheduleCommand {
         /// Run the entries that are due now, then exit.
         #[arg(long)]
         once: bool,
+        /// Internal receipt for the exact reviewed read-only definitions.
+        #[arg(long, requires = "once", hide = true)]
+        readonly_review: Option<String>,
     },
 }
 

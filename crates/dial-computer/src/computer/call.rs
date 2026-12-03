@@ -161,6 +161,9 @@ pub fn validate_chain(chain: &[ComputerCallStep]) -> Result<(), String> {
         );
     }
     let root = &chain[0];
+    if root.method == "apps" {
+        return Err(r#"Unknown desktop method "apps": it is a namespace. Use one call step with {"method":"apps.list","args":[]} to list applications, or use "apps.open" to launch a named application."#.into());
+    }
     if lookup(DESKTOP_METHODS, &root.method).is_none() {
         return Err(format!(
             "Unknown desktop method \"{}\". Desktop helpers support: {}.",

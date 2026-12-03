@@ -4,7 +4,6 @@ use dial::app::{self, Options};
 use dial::cli::session_flags::{self, Selection};
 use dial::config::paths::Layout;
 use dial::config::types::Config;
-use dial::repl::PrintExit;
 use dial::storage::session::Session;
 use std::io::{IsTerminal, Read};
 use std::time::Duration;
@@ -17,11 +16,10 @@ pub(crate) fn chat(
     launch: dial::agent::modes::Launch,
     add_dirs: Vec<std::path::PathBuf>,
     mode: dial::cli::mode_flags::ModeFlags,
+    print_worker: bool,
 ) -> Result<()> {
-    let tty = std::io::stdin().is_terminal();
-    let interactive = cli.interactive_chat();
+    let interactive = !print_worker && cli.interactive_chat();
     let config = config.for_coding();
-    let notices: Vec<String> = Vec::new();
 
     // `--restore` picks the same session as `--continue`; the restore itself runs in the app.
     let continue_requested = cli.continue_session || cli.restore;
@@ -40,41 +38,12 @@ pub(crate) fn chat(
         );
     }
 
-    let mut text = cli.prompt.join(" ");
-    let (images, stdin_image) = stdin_image_input(&cli.images, tty)?;
-    if !tty && stdin_image.is_none() {
-        let bytes = read_bounded(
-            std::io::stdin(),
-            "piped stdin",
-            MAX_PIPED_TEXT_BYTES,
-            PIPED_STDIN_DEADLINE,
-        )?;
-        let piped = String::from_utf8(bytes).context("piped stdin is not valid UTF-8")?;
-        if !piped.trim().is_empty() {
-            text = if text.is_empty() {
-                piped
-            } else {
-                let fence = "`".repeat(longest_backtick_run(&piped).max(2) + 1);
-                format!("{text}\n\nStdin context:\n{fence}\n{piped}\n{fence}")
-            };
-        }
-    }
-    if !interactive && text.trim().is_empty() {
-        bail!("a non-interactive run needs a prompt (argument or stdin)");
-    }
-    if cli.restore && !interactive {
-        bail!("--restore needs an interactive session; use it without --print");
-    }
-    if !cli.images.is_empty() && interactive {
+    if interactive && !cli.images.is_empty() {
         bail!(
             "--image is only available in print mode; interactive sessions attach images with @path"
         );
     }
-    let output_schema = match &cli.output_schema {
-        Some(path) => Some(dial::cli::print_output::load_schema(path)?),
-        None => None,
-    };
-    if (output_schema.is_some() || cli.output_last_message.is_some()) && interactive {
+    if (cli.output_schema.is_some() || cli.output_last_message.is_some()) && interactive {
         bail!("--output-schema and -o/--output-last-message need print mode (-p)");
     }
     if interactive && !cli.allow.is_empty() {
@@ -134,31 +103,34 @@ pub(crate) fn chat(
     } else {
         cli.no_session.then(Session::ephemeral)
     };
-    let options = Options {
-        session,
-        prompt: text,
-        interactive,
-        restore: cli.restore,
-        overlay,
-        notices,
-        print_thoughts: cli.print_thoughts,
-        launch,
-        add_dirs,
-        mode_flags: mode,
-        images,
-        stdin_image,
-        output_schema,
-        output_last_message: cli.output_last_message.clone(),
-        review: None,
-    };
     if interactive {
-        app::run_interactive(layout, config, options)
+        app::run_interactive(
+            layout,
+            config,
+            Options {
+                session,
+                prompt: cli.prompt.join(" "),
+                restore: cli.restore,
+                overlay,
+                launch,
+                add_dirs,
+                mode_flags: mode,
+            },
+        )
     } else {
-        let code = app::run_print(layout, config, options, cli.output_format, cli.allow)?;
-        if code != 0 {
-            return Err(PrintExit(code).into());
-        }
-        Ok(())
+        dial::rpc::run_print_engine(
+            layout,
+            config,
+            dial::rpc::PrintOptions {
+                session,
+                overlay,
+                launch,
+                add_dirs,
+                mode_flags: mode,
+                images: cli.images,
+                review: None,
+            },
+        )
     }
 }
 
@@ -223,6 +195,37 @@ pub(crate) fn private(layout: &Layout, config: &Config) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn print_input(cli: &Cli) -> Result<(String, Option<Vec<u8>>)> {
+    if cli.restore {
+        bail!("--restore needs an interactive session; use it without --print");
+    }
+    let tty = std::io::stdin().is_terminal();
+    let mut text = cli.prompt.join(" ");
+    let image = stdin_image_input(&cli.images, tty)?;
+    if !tty && image.is_none() {
+        let bytes = read_bounded(
+            std::io::stdin(),
+            "piped stdin",
+            MAX_PIPED_TEXT_BYTES,
+            PIPED_STDIN_DEADLINE,
+        )?;
+        let piped = String::from_utf8(bytes).context("piped stdin is not valid UTF-8")?;
+        if !piped.trim().is_empty() {
+            text = if text.is_empty() {
+                piped
+            } else {
+                let fence = "`".repeat(longest_backtick_run(&piped).max(2) + 1);
+                format!("{text}\n\nStdin context:\n{fence}\n{piped}\n{fence}")
+            };
+        }
+    }
+    anyhow::ensure!(
+        !text.trim().is_empty(),
+        "a non-interactive run needs a prompt (argument or stdin)"
+    );
+    Ok((text, image))
+}
+
 fn longest_backtick_run(text: &str) -> usize {
     let (mut longest, mut current) = (0, 0);
     for byte in text.bytes() {
@@ -237,13 +240,10 @@ fn longest_backtick_run(text: &str) -> usize {
 }
 
 /// `--image -` takes the image bytes from stdin, so stdin cannot also carry piped prompt text.
-fn stdin_image_input(
-    images: &[std::path::PathBuf],
-    tty: bool,
-) -> Result<(Vec<std::path::PathBuf>, Option<Vec<u8>>)> {
+fn stdin_image_input(images: &[std::path::PathBuf], tty: bool) -> Result<Option<Vec<u8>>> {
     let dashes = images.iter().filter(|path| path.as_os_str() == "-").count();
     if dashes == 0 {
-        return Ok((images.to_vec(), None));
+        return Ok(None);
     }
     if dashes > 1 {
         bail!("--image - may be given once; stdin carries a single image");
@@ -252,13 +252,7 @@ fn stdin_image_input(
         bail!("--image - reads the image bytes from stdin; pipe the image in");
     }
     let limit = dial::llm::images::MAX_IMAGE_SOURCE_BYTES;
-    let bytes = read_bounded(std::io::stdin(), "stdin image", limit, PIPED_STDIN_DEADLINE)?;
-    let files = images
-        .iter()
-        .filter(|path| path.as_os_str() != "-")
-        .cloned()
-        .collect();
-    Ok((files, Some(bytes)))
+    read_bounded(std::io::stdin(), "stdin image", limit, PIPED_STDIN_DEADLINE).map(Some)
 }
 
 /// Largest piped stdin accepted as prompt text (print mode) or private-chat input. Larger input

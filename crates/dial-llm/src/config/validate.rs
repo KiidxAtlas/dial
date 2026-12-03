@@ -54,10 +54,7 @@ impl Config {
                 !name.is_empty() && name.len() <= 64,
                 "contract.rules[{idx}].name must be 1..=64 characters"
             );
-            ensure!(
-                names.insert(name),
-                "duplicate contract rule name {name:?}"
-            );
+            ensure!(names.insert(name), "duplicate contract rule name {name:?}");
             ensure!(
                 !rule.paths.is_empty() && rule.paths.len() <= 32,
                 "contract rule {name:?} must declare 1..=32 path patterns"
@@ -417,8 +414,15 @@ impl Config {
             if let Some(tools) = &profile.tools {
                 let mut names = BTreeSet::new();
                 for tool in tools {
+                    let known =
+                        self.known_tool(tool) || super::tools::selectors::scoped(tool).is_some();
                     ensure!(
-                        names.insert(tool) && self.known_tool(tool),
+                        known || !super::tools::selectors::is_qualified(tool),
+                        "model-profile tool selector {tool:?}: {}",
+                        super::tools::selectors::UNSUPPORTED
+                    );
+                    ensure!(
+                        names.insert(tool) && known,
                         "unknown or duplicate model-profile tool {tool}"
                     );
                 }
@@ -936,6 +940,9 @@ impl Config {
     fn validate_tool_integrations(&self) -> Result<()> {
         for (name, tool) in &self.tools {
             ensure!(valid_name(name), "invalid tool name");
+            if let Some(reason) = crate::config::tools::selectors::public_name_collision(name) {
+                anyhow::bail!("{reason}");
+            }
             ensure!(
                 !BUILTIN.contains(&name.as_str())
                     && !EXTRA_TOOLS.contains(&name.as_str())
@@ -1114,7 +1121,18 @@ impl Config {
         );
         let mut names = BTreeSet::new();
         for name in &h.tools {
-            let known = self.known_tool(name);
+            let known = self.known_tool(name)
+                || (super::tools::selectors::scoped(name).is_some()
+                    && (self.harness.tools.contains(name)
+                        || self
+                            .active_model_profile()
+                            .and_then(|profile| profile.tools.as_ref())
+                            .is_some_and(|tools| tools.contains(name))));
+            ensure!(
+                known || !super::tools::selectors::is_qualified(name),
+                "harness tool selector {name:?}: {}",
+                super::tools::selectors::UNSUPPORTED
+            );
             ensure!(known, "proposal selected an unapproved tool: {name}");
             ensure!(names.insert(name), "duplicate tool selection");
         }

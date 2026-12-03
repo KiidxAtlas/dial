@@ -88,10 +88,11 @@ impl Agent<'_> {
             }
             self.disclose_turn_changes(ui);
             if self.capture_training_requests() {
+                let target = self.training_target(reply);
                 self.training_capture.record(
                     context_before,
                     request_tools,
-                    llm::assistant_message(reply),
+                    target,
                     reply.wire_form,
                 );
             }

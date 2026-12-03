@@ -27,6 +27,7 @@ impl Agent<'_> {
         } = batch;
         let ExecutedCall {
             call,
+            index,
             mut output,
             image,
             contract_failed,
@@ -37,6 +38,12 @@ impl Agent<'_> {
             observed_sources,
             target_sources,
         } = executed;
+        let todo_owner = request
+            .argument_errors
+            .get(&index)
+            .map_or(call.name == "todo", |error| {
+                error.route.is_some_and(|route| route.owner == "todo")
+            });
         let status = if controller_blocked {
             tools::ToolStatus::Blocked
         } else {
@@ -79,17 +86,17 @@ impl Agent<'_> {
         turn.reliability.observe(
             contract_failed,
             output.is_error,
-            !matches!(
-                call.name.as_str(),
-                "todo"
-                    | "finish"
-                    | "tool_search"
-                    | "tool_load"
-                    | "context_notes"
-                    | "new_context"
-                    | "checkpoint"
-                    | "rewind"
-            ),
+            !todo_owner
+                && !matches!(
+                    call.name.as_str(),
+                    "finish"
+                        | "tool_search"
+                        | "tool_load"
+                        | "context_notes"
+                        | "new_context"
+                        | "checkpoint"
+                        | "rewind"
+                ),
             turn.turn_started
                 .elapsed()
                 .as_millis()
@@ -643,11 +650,10 @@ impl Agent<'_> {
                 .contains(crate::tools::exec::shell::BG_LOAD_HINT)
             && self.load_bg_for_background_job()
         {
-            output.text = output.text.replacen(
-                crate::tools::exec::shell::BG_LOAD_HINT,
-                crate::tools::exec::shell::BG_OFFERED_HINT,
-                1,
-            );
+            let hint = crate::tools::exec::shell::BG_OFFERED_HINT;
+            output.text = output
+                .text
+                .replacen(crate::tools::exec::shell::BG_LOAD_HINT, hint, 1);
         }
         if matches!(call.name.as_str(), "bash" | "bg") {
             let capabilities = self.launch_recovery_capabilities(&turn.names);
@@ -756,13 +762,21 @@ impl Agent<'_> {
         if outcome.stop.is_none() {
             outcome.stop = recovery_stop;
         }
-        let todo_advice = turn.todo_recovery.observe(
-            call,
-            output.is_error,
-            todo_before != self.todo.snapshot(),
-            &output.text,
-            &self.todo,
-        );
+        let todo_advice = if todo_owner
+            && let Some(surface) =
+                crate::agent::workflow::todo_recovery::Surface::offered(request.request_tools)
+        {
+            turn.todo_recovery.observe(
+                call,
+                output.is_error,
+                todo_before != self.todo.snapshot(),
+                &output.text,
+                &self.todo,
+                surface,
+            )
+        } else {
+            None
+        };
         if output.is_error {
             self.efficiency_metrics.failed_tool_results += 1;
             // The first failure speaks for itself; coaching starts when the same tool
@@ -784,10 +798,7 @@ impl Agent<'_> {
             && let Some(note) = crate::agent::workflow::todo_recovery::solo_update_note(
                 &reply.tool_calls,
                 !planning_required && !single_call,
-                turn.names
-                    .iter()
-                    .filter(|name| !request.compatibility_loaded.contains(*name))
-                    .map(String::as_str),
+                turn.names.iter().map(String::as_str),
                 turn.solo_todo_noted,
             )
         {
@@ -997,7 +1008,7 @@ pub(in crate::agent) fn unattended_session_job_note(
         None
     }?;
     Some(format!(
-        "\n[Dial] Session job `{job_id}` stops when this unattended run exits. If the task needs it to stay running afterwards (a server, service or VM), stop it with `bg` action=kill name={job_id} and start it with `bg` action=start persist=true name=<name> (without `ready`), then verify it."
+        "\n[Dial] Session job `{job_id}` stops when this unattended run exits. If the task needs it to stay running afterwards, use `jobs` action=kill name={job_id}, then action=start persist=true name=<name> (without `ready`), and verify it."
     ))
 }
 

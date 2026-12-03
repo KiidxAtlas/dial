@@ -97,7 +97,7 @@ pub(super) fn change_path(change: &Change) -> &str {
 
 /// Make `role` follow the main model again. In the project layer an explicit marker is needed so a
 /// global assignment does not show through.
-pub(super) fn clear_role_changes(role: &str, scope: Scope) -> Result<Vec<Change>> {
+pub(crate) fn clear_role_changes(role: &str, scope: Scope) -> Result<Vec<Change>> {
     ensure!(
         ROLES.iter().any(|(name, _)| *name == role) && role != "main",
         "the main model cannot be cleared"
@@ -298,10 +298,7 @@ pub(super) fn reasoning_changes(config: &Config, args: &str) -> Result<(Vec<Chan
             )
         })?;
         profile.reasoning_effort = Some(effort);
-        // A model-variant family selects thinking through its wire ID; a stale switch must not survive.
-        profile.thinking = (profile.capabilities.reasoning
-            != ReasoningApi::AntigravityModelVariant)
-            .then_some(effort != ReasoningEffort::None);
+        profile.thinking = Some(effort != ReasoningEffort::None);
         effort.as_str().to_owned()
     };
     profile.validate()?;

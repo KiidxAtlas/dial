@@ -43,6 +43,8 @@ turn finishes. See [Session coordination](session-coordination.md) for delivery,
   workers through the normal safe resume path. Use `-r <id> --restore` to name the parent; without
   an ID it continues the latest conversation. It does not resubmit the main prompt, replay completed
   calls or restart completed/cancelled workers. Refused workers remain interrupted with a reason.
+  Chat history saved before the `task` tool gained optional `scope` and `deliverable` fields
+  remains usable as-is. Continuing the chat does not rerun those saved calls.
 - `/search <query>` searches past messages using the existing local full-text index. Index
   maintenance and SQLite waits run off the interactive command path, both while idle and during
   a turn. Repeated searches retain only the latest pending query; superseded results and results

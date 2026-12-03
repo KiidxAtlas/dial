@@ -94,12 +94,14 @@ pub(super) fn worktrees(root: &Path) -> Result<Value> {
         .iter()
         .enumerate()
         .map(|(index, tree)| {
+            let canonical = tree.path.canonicalize().ok();
             json!({
                 "path": tree.path.display().to_string(),
+                "handoff_path": canonical.as_ref().and_then(|path| path.to_str()),
                 "branch": tree.branch,
                 "head": tree.head,
                 "primary": index == 0,
-                "current": dunce_canonical(&tree.path) == here,
+                "current": canonical.as_ref() == Some(&here),
                 "bare": tree.bare,
                 "detached": tree.detached,
                 "locked": tree.locked,
@@ -374,7 +376,13 @@ pub(super) fn commit_preview(layout: &Layout, config: &Config, params: &Value) -
 
 /// `share_session`: encrypt and upload a session share link, matching `dial share --json`.
 pub(super) fn share_session(layout: &Layout, config: &Config, params: &Value) -> Result<Value> {
+    use crate::storage::share::{self, Destination};
     object(params, "share_session")?;
+    let confirmed = match params.get("confirm") {
+        None => false, // Preserve legacy native stdio behavior.
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err(invalid("share_session requires confirm: true when supplied")),
+    };
     let session_id = match params.get("session_id") {
         None | Some(Value::Null) => None,
         Some(Value::String(id)) if !id.is_empty() => Some(id.as_str()),
@@ -403,7 +411,10 @@ pub(super) fn share_session(layout: &Layout, config: &Config, params: &Value) ->
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => return Err(invalid("share_session params.endpoint must be a string")),
     };
-    let selected = if let Some(id) = session_id {
+    let selected = if confirmed {
+        let id = session_id.ok_or_else(|| invalid("confirmed share requires an exact session id"))?;
+        super::sessions::find(layout, id)?
+    } else if let Some(id) = session_id {
         let mut matching = crate::storage::session::Session::find_prefix(layout, id)
             .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?
             .into_iter();
@@ -432,34 +443,26 @@ pub(super) fn share_session(layout: &Layout, config: &Config, params: &Value) ->
     } else {
         crate::storage::share::Scope::ActiveBranch
     };
-    let transcript = crate::storage::share::transcript(&selected.path, scope)
+    let fitted = share::prepare(&selected.path, scope)
         .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
-    let fitted =
-        crate::storage::share::fit_to_cap(&transcript, crate::storage::share::SHARE_CAP_BYTES)
-            .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
-    let mut notes = vec![
-        "the key is only in the URL fragment; anyone with the full link can read the session."
-            .to_owned(),
-    ];
-    for trim in &fitted.trims {
-        notes.push(format!("Trimmed to fit the size cap: {trim}."));
-    }
-    let server = endpoint
-        .filter(|s| !s.is_empty())
-        .or_else(|| (!config.share.server_url.is_empty()).then(|| config.share.server_url.clone()))
-        .or_else(|| {
-            std::env::var("DIAL_SHARE_SERVER")
-                .ok()
-                .filter(|s| !s.is_empty())
-        });
-    let link = match server {
-        Some(server) if !gist => crate::storage::share::upload(&fitted.share, &server),
-        _ => crate::storage::share::upload_gist(&fitted.share),
-    }
-    .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
+    let server = share::server_url(endpoint.as_deref(), &config.share.server_url);
+    let destination = match Destination::selected(gist, server.as_deref()) {
+        Some(destination) => destination,
+        None if !confirmed => Destination::Gist,
+        None => return Err(coded(ErrorCode::Refused, "configure a share server or explicitly select gist")),
+    };
+    let link = destination.upload(&fitted.share)
+    .map_err(|error| {
+        if confirmed {
+            // The provider error may contain a credential-bearing URL or an untrusted body.
+            coded(ErrorCode::Failed, "upload could not be confirmed; inspect the destination before retrying")
+        } else {
+            coded(ErrorCode::Failed, format!("{error:#}"))
+        }
+    })?;
     Ok(json!({
         "url": link,
-        "notes": notes,
+        "notes": fitted.link_notes(),
     }))
 }
 

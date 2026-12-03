@@ -4,6 +4,7 @@ mod history_search;
 mod io_metrics;
 mod recovery_search;
 mod relocation_artifacts;
+mod run;
 mod schema;
 mod timing;
 mod tree;
@@ -942,7 +943,12 @@ fn runtime_journal_recovers_typed_results_and_rewind_prunes_only_the_active_view
         if let Some(parent) = &node.parent {
             assert!(tree.iter().any(|n| &n.id == parent), "orphan {}", node.id);
         }
+        // The history itself is paged separately; `state` must not carry it twice.
+        if node.kind == "message" {
+            assert!(node.result.data.is_none(), "message node {} repeats its message", node.id);
+        }
     }
+    assert!(tree.iter().any(|n| n.kind == "message" && !n.result.text.is_empty()));
     let fork = reopened.fork(&e.layout).unwrap();
     assert_eq!(fork.runtime().snapshots().len(), 2);
     reopened.rewind(1).unwrap();
@@ -1254,6 +1260,16 @@ fn share_records_are_the_active_branch_without_abandoned_or_internal_records() {
     assert!(!text.contains("abandoned"), "{text}");
     let journal = fs::read_to_string(s.path().unwrap()).unwrap();
     assert!(journal.contains("abandoned"));
+    let path = s.path().unwrap().to_owned();
+    drop(s);
+    use crate::storage::share::{Scope, decrypt_share, prepare};
+    for (scope, includes_abandoned) in [(Scope::ActiveBranch, false), (Scope::WholeJournal, true)] {
+        let fitted = prepare(&path, scope).unwrap();
+        let plain = decrypt_share(&fitted.share.bytes, &fitted.share.key_fragment).unwrap();
+        let text = String::from_utf8(plain).unwrap();
+        assert!(text.contains("\"kept\""));
+        assert_eq!(text.contains("abandoned"), includes_abandoned);
+    }
 }
 
 #[test]
@@ -2282,6 +2298,63 @@ fn resume_opens_an_unowned_journal_in_place_without_forking() {
     assert_eq!(session_files(&e), before);
 }
 
+#[cfg(unix)]
+#[test]
+fn pinned_fork_journal_refuses_foreign_ambiguous_and_redirected_sources() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let e = env();
+    let owner = new_session(&e);
+    let path = owner.path().context("missing source journal")?.to_owned();
+    let id = owner.id().to_owned();
+    let (pin, _source_handle) = ForkJournal::capture(&e.layout, &path)?;
+    drop(owner);
+
+    let other = env();
+    let foreign = new_session(&other);
+    let outside = foreign.path().context("missing foreign journal")?;
+    assert!(ForkJournal::capture(&e.layout, outside).is_err());
+
+    let duplicate = e
+        .layout
+        .sessions_dir()
+        .join(format!("duplicate_{id}.jsonl"));
+    let foreign_bytes = fs::read(outside)?;
+    let source_bytes = fs::read(&path)?;
+    fs::copy(&path, &duplicate)?;
+    assert!(ForkJournal::capture(&e.layout, &path).is_err());
+    assert!(pin.fork(&e.layout, &id, &Session::ephemeral()).is_err());
+    fs::remove_file(&duplicate)?;
+
+    let saved = path.with_extension("saved");
+    fs::rename(&path, &saved)?;
+    symlink(outside, &path)?;
+    assert!(ForkJournal::capture(&e.layout, &path).is_err());
+    assert!(pin.fork(&e.layout, &id, &Session::ephemeral()).is_err());
+    fs::remove_file(&path)?;
+    fs::hard_link(&saved, &path)?;
+    assert!(ForkJournal::capture(&e.layout, &path).is_err());
+    assert!(pin.fork(&e.layout, &id, &Session::ephemeral()).is_err());
+    fs::remove_file(&path)?;
+    fs::copy(&saved, &path)?;
+    // Same name, valid header and byte-for-byte history, but a different file object.
+    assert!(pin.fork(&e.layout, &id, &Session::ephemeral()).is_err());
+    fs::rename(&saved, &path)?;
+
+    let sessions = e.layout.sessions_dir();
+    let moved = sessions.with_extension("moved");
+    fs::rename(&sessions, &moved)?;
+    symlink(&moved, &sessions)?;
+    assert!(ForkJournal::capture(&e.layout, &path).is_err());
+    assert!(pin.fork(&e.layout, &id, &Session::ephemeral()).is_err());
+    fs::remove_file(&sessions)?;
+    fs::rename(&moved, &sessions)?;
+    assert_eq!(session_files(&e), [path.clone()]);
+    assert_eq!(fs::read(&path)?, source_bytes);
+    assert_eq!(fs::read(outside)?, foreign_bytes);
+    Ok(())
+}
+
 #[test]
 fn exact_resume_preserves_identity_and_refuses_busy_or_moved_sources_without_writing() {
     let e = env();
@@ -2470,6 +2543,31 @@ fn fork_at_no_target_creates_an_empty_ancestry_and_leaves_the_source_untouched()
     assert_ne!(root.id(), owner_id);
     assert_eq!(fs::read(&path).unwrap(), owner_bytes);
     assert_eq!(current_leaf(&owner), leaf_before);
+}
+
+#[test]
+fn fork_before_prompt_resolves_duplicates_before_creating_a_journal() {
+    let e = env();
+    let mut owner = new_session(&e);
+    owner.append(user("continue")).unwrap();
+    owner.append(assistant("continue")).unwrap();
+    owner.append(user("continue")).unwrap();
+    owner.append(assistant("later")).unwrap();
+    let path = owner.path().unwrap();
+    let bytes = fs::read(path).unwrap();
+    let before = session_files(&e);
+    for (occurrence, count) in [(0, 2), (3, 2), (1, 1), (2, 3)] {
+        assert!(owner.fork_before_prompt(&e.layout, occurrence, count, |message| {
+            message["content"] == "continue"
+        }).unwrap().is_none());
+        assert_eq!(session_files(&e), before);
+    }
+    let copy = owner.fork_before_prompt(&e.layout, 2, 2, |message| {
+        message["content"] == "continue"
+    }).unwrap().unwrap();
+    assert_eq!(contents(&copy.messages()), ["continue", "continue"]);
+    assert_eq!(session_files(&e).len(), before.len() + 1);
+    assert_eq!(fs::read(path).unwrap(), bytes);
 }
 
 #[test]

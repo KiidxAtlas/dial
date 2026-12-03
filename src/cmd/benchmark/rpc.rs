@@ -4,12 +4,13 @@ use dial::benchmark::{
     AgentFailure, BenchmarkCase, ChildEvent, InflightProgress, PostCheckEnd, PostCheckTiming,
     RunMetrics, ToolTrace, WorkerExecution, failure_detail, response_sha256,
 };
+use dial_client::{Client, Message, RequestId};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::Read,
     path::Path,
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -87,57 +88,59 @@ impl Guard {
     }
 }
 
-fn receive(
-    rx: &mpsc::Receiver<Result<Value>>,
-    guard: Guard,
-    metrics: &RunMetrics,
-) -> Result<Value> {
-    guard.check(metrics)?;
-    let (deadline, inactivity) = guard.active(metrics);
-    let event = match deadline {
-        Some(deadline) => match rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
-            Ok(event) => event,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(guard.bound_error(inactivity)),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err(anyhow::anyhow!("benchmark RPC closed"))
-            }
-        },
-        None => rx.recv().context("benchmark RPC closed")?,
-    }?;
-    guard.check(metrics)?;
-    Ok(event)
+fn wait_budget(guard: Guard, metrics: &RunMetrics) -> Duration {
+    guard.active(metrics).0.map_or(Duration::MAX, |deadline| {
+        deadline.saturating_duration_since(Instant::now())
+    })
 }
+
+fn receive(client: &mut Client, guard: Guard, metrics: &RunMetrics) -> Result<Message> {
+    guard.check(metrics)?;
+    let message = client.poll(wait_budget(guard, metrics));
+    guard.check(metrics)?;
+    match message {
+        Some(Message::ProtocolError(error)) => Err(error).context("invalid benchmark RPC frame"),
+        Some(Message::Disconnected { .. }) | None if client.is_closed() => {
+            anyhow::bail!("benchmark RPC closed")
+        }
+        Some(message) => Ok(message),
+        None => Err(guard.bound_error(guard.active(metrics).1)),
+    }
+}
+
 fn request(
-    input: &mut impl Write,
-    rx: &mpsc::Receiver<Result<Value>>,
-    id: u64,
+    client: &mut Client,
     method: &str,
     params: Value,
     guard: Guard,
     metrics: &mut RunMetrics,
-) -> Result<Value> {
+) -> Result<(RequestId, Value)> {
     guard
         .check(metrics)
-        .with_context(|| format!("waiting for benchmark RPC {method} (request {id})"))?;
-    serde_json::to_writer(
-        &mut *input,
-        &json!({"id":id,"method":method,"params":params}),
-    )?;
-    input.write_all(b"\n")?;
-    input.flush()?;
+        .with_context(|| format!("dispatching benchmark RPC {method}"))?;
+    let id = client
+        .request(method, params)
+        .with_context(|| format!("dispatching benchmark RPC {method}"))?;
+    let context = || format!("waiting for benchmark RPC {method} (request {})", id.get());
     // The silence window starts at dispatch, so a silent first response is bounded too.
     metrics.last_progress_at = Some(Instant::now());
     let mut last_pass = None;
     let mut inference_nodes = std::collections::HashSet::new();
     let result = loop {
-        let event = match receive(rx, guard, metrics)
-            .with_context(|| format!("waiting for benchmark RPC {method} (request {id})"))
-        {
-            Ok(event) => event,
+        let frame = match receive(client, guard, metrics).with_context(context) {
+            Ok(Message::Event(event)) => event,
+            Ok(Message::Response {
+                id: received,
+                result,
+                ..
+            }) if received == id => {
+                break result.map_err(anyhow::Error::from).with_context(context);
+            }
+            Ok(_) => continue,
             Err(error) => break Err(error),
         };
-        if method == "send" && event["request_id"] == id {
+        let event = &frame.body;
+        if method == "send" && frame.request_id() == Some(id) {
             if event["event"] == "check_passed" {
                 last_pass = Some((
                     Instant::now(),
@@ -155,17 +158,11 @@ fn request(
                 }
             }
         }
-        observe(metrics, &event);
-        if event["id"] == id {
-            if event.get("error").is_some() {
-                break Err(anyhow::anyhow!("benchmark RPC failed: {}", event["error"]));
-            }
-            break Ok(event["result"].clone());
-        }
+        observe(metrics, event);
     };
     if let Some((mark, open_declared_deliverables, starts_at_pass)) = last_pass {
         metrics.post_check_timings.push(PostCheckTiming {
-            send_id: id,
+            send_id: id.get(),
             elapsed_ms: mark.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
             open_declared_deliverables,
             observed_model_starts_after_pass: Some((inference_nodes.len() - starts_at_pass) as u64),
@@ -176,7 +173,7 @@ fn request(
             },
         });
     }
-    result
+    result.map(|value| (id, value))
 }
 /// The child's snapshots are cumulative, so the last one covers the case. It is complete only when
 /// the run succeeded and every send reported a snapshot; with no snapshot the trace stays unknown.
@@ -595,7 +592,7 @@ pub fn run_configured(
         dial::platform::process::spawn_group(&mut command)
             .context("starting persistent benchmark child")?,
     );
-    let mut input = child
+    let input = child
         .0
         .stdin
         .take()
@@ -613,33 +610,8 @@ pub fn run_configured(
     let diagnostics = Arc::new(Mutex::new(Vec::new()));
     let captured = diagnostics.clone();
     let diagnostic_reader = thread::spawn(move || capture_diagnostics(stderr, &captured));
-    let (tx, rx) = mpsc::sync_channel(16);
-    let reader = thread::spawn(move || {
-        let mut captured = 0usize;
-        let mut reader = BufReader::new(stdout);
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    captured += line.len();
-                    let result = if captured > 32 * 1024 * 1024 {
-                        Err(anyhow::anyhow!("benchmark RPC capture exceeds 32 MiB"))
-                    } else {
-                        serde_json::from_str(&line).context("invalid benchmark RPC event")
-                    };
-                    let stop = result.is_err();
-                    if tx.send(result).is_err() || stop {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(e.into()));
-                    break;
-                }
-            }
-        }
-    });
+    // Keep the cumulative per-case wire budget in addition to the client's frame and queue limits.
+    let stdout = stdout.take(32 * 1024 * 1024);
     let mut metrics = RunMetrics {
         last_progress_at: Some(started),
         ..RunMetrics::default()
@@ -649,32 +621,22 @@ pub fn run_configured(
     let (mut trace_sends, mut trace_snapshots) = (0u64, 0u64);
     let mut phases = Phases::default();
     phases.start(started);
+    let mut connection = None;
     let result = (|| -> Result<()> {
-        loop {
-            let event = receive(&rx, guard, &metrics)?;
-            ensure!(
-                event["event"] != "fatal",
-                "benchmark initialization failed: {}",
-                event["message"]
-            );
-            if event["event"] == "ready" {
-                phases.done("ready", Instant::now());
-                break;
-            }
-        }
-        let mut id = 1;
+        guard.check(&metrics)?;
+        let connected = Client::connect_stdio(input, stdout, wait_budget(guard, &metrics));
+        guard.check(&metrics)?;
+        let client = connection.insert(connected.context("benchmark RPC initialization failed")?);
+        phases.done("ready", Instant::now());
         if !case.context_messages.is_empty() {
-            request(
-                &mut input,
-                &rx,
-                id,
+            let (id, _) = request(
+                client,
                 "seed_context",
                 json!({"messages":case.context_messages}),
                 guard,
                 &mut metrics,
             )?;
-            phases.done(format!("seed_context#{id}"), Instant::now());
-            id += 1;
+            phases.done(format!("seed_context#{}", id.get()), Instant::now());
         }
         for (prompt, compact) in std::iter::once((case.prompt.as_str(), false)).chain(
             case.turns
@@ -682,32 +644,21 @@ pub fn run_configured(
                 .map(|t| (t.prompt.as_str(), t.compact_before)),
         ) {
             if compact {
-                let compacted = request(
-                    &mut input,
-                    &rx,
-                    id,
+                let (id, compacted) = request(
+                    client,
                     "compact",
                     json!({"keep_recent_tokens":0}),
                     guard,
                     &mut metrics,
                 )?;
                 require_compaction(&compacted)?;
-                phases.done(format!("compact#{id}"), Instant::now());
-                id += 1;
+                phases.done(format!("compact#{}", id.get()), Instant::now());
             }
             trace_sends += 1;
-            let report = request(
-                &mut input,
-                &rx,
-                id,
-                "send",
-                json!({"text":prompt}),
-                guard,
-                &mut metrics,
-            )?;
-            phases.done(format!("send#{id}"), Instant::now());
+            let (id, report) =
+                request(client, "send", json!({"text":prompt}), guard, &mut metrics)?;
+            phases.done(format!("send#{}", id.get()), Instant::now());
             retain_efficiency(&mut metrics, &report, Some(trace_sends));
-            id += 1;
             ensure!(
                 report["interrupted"] != true
                     && report["text"]
@@ -760,21 +711,12 @@ pub fn run_configured(
         }
         // Runtime-wide ledger (every purpose and worker), read once after the last turn. It
         // replaces the main-agent usage events above, so the two are never summed.
-        let state = request(&mut input, &rx, id, "state", json!({}), guard, &mut metrics)
+        let (_, state) = request(client, "state", json!({}), guard, &mut metrics)
             .context("benchmark runtime usage snapshot unavailable")?;
         ledger_read = true;
         apply_ledger(&mut metrics, read_ledger(&state));
         metrics.worker_execution = read_worker_execution(&state);
-        id += 1;
-        request(
-            &mut input,
-            &rx,
-            id,
-            "shutdown",
-            json!({}),
-            guard,
-            &mut metrics,
-        )?;
+        request(client, "shutdown", json!({}), guard, &mut metrics)?;
         Ok(())
     })();
     // Attribute a whole-case failure (notably the deadline) to the phase that consumed the time.
@@ -797,10 +739,9 @@ pub fn run_configured(
     if result.is_err()
         && !ledger_read
         && active_before_snapshot
-        && let Ok(state) = request(
-            &mut input,
-            &rx,
-            u64::MAX,
+        && let Some(client) = connection.as_mut()
+        && let Ok((_, state)) = request(
+            client,
             "state",
             json!({}),
             Guard::wall(Some(Instant::now() + Duration::from_secs(2))),
@@ -833,13 +774,10 @@ pub fn run_configured(
         metrics.token_usage_incomplete = true;
     }
     metrics.whole_execution = Some(metrics.derive_whole_execution());
-    drop(input);
+    drop(connection);
     drop(child);
-    drop(rx);
-    // Not joined: a grandchild that escaped the process group can keep stdout open after the
-    // child is killed, leaving the reader blocked in read_line. The thread exits on its own once
-    // the pipe closes or its send fails (rx is dropped above), and it owns nothing else.
-    drop(reader);
+    // Not joined: a grandchild that escaped the process group can keep stderr open after the
+    // child is killed. The reader exits on its own once the pipe closes.
     drop(diagnostic_reader);
     if let Err(e) = result {
         let bytes = diagnostics.lock().expect("diagnostic lock poisoned");

@@ -777,6 +777,16 @@ fn objectify(message: &Value) -> Option<Value> {
     if message["role"] == "tool" && message["is_error"].is_boolean() {
         message.as_object_mut()?.remove("is_error");
     }
+    // Chat Completions can retain an explicit null on a prose reply. This is the
+    // same as no calls for a training template; leave every non-null shape to validation.
+    if message["role"] == "assistant"
+        && message.get("tool_calls").is_some_and(Value::is_null)
+        && message["content"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty())
+    {
+        message.as_object_mut()?.remove("tool_calls");
+    }
     if let Some(calls) = message.get_mut("tool_calls") {
         for call in calls.as_array_mut()? {
             let arguments = call.pointer_mut("/function/arguments")?;

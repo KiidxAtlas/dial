@@ -32,6 +32,64 @@ pub enum Scope {
     WholeJournal,
 }
 
+/// Prepare one selected journal without contacting a destination. Selection and consent
+/// belong to the caller; all frontends apply the same scope, redaction and size ceiling.
+pub fn prepare(path: &Path, scope: Scope) -> Result<Fitted> {
+    fit_to_cap(&transcript(path, scope)?, SHARE_CAP_BYTES)
+}
+
+impl Fitted {
+    pub fn link_notes(&self) -> Vec<String> {
+        let mut notes = vec![
+            "the key is only in the URL fragment; anyone with the full link can read the session."
+                .to_owned(),
+        ];
+        notes.extend(
+            self.trims
+                .iter()
+                .map(|trim| format!("Trimmed to fit the size cap: {trim}.")),
+        );
+        notes
+    }
+}
+
+/// Resolve the CLI/RPC server preference. The private slash command uses only its saved URL.
+pub fn server_url(explicit: Option<&str>, saved: &str) -> Option<String> {
+    explicit
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!saved.is_empty()).then_some(saved))
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var("DIAL_SHARE_SERVER")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Destination<'a> {
+    Server(&'a str),
+    Gist,
+}
+
+impl<'a> Destination<'a> {
+    /// Without an explicit gist or server, only legacy callers may choose a default host.
+    pub fn selected(gist: bool, server: Option<&'a str>) -> Option<Self> {
+        if gist {
+            Some(Self::Gist)
+        } else {
+            server.filter(|s| !s.is_empty()).map(Self::Server)
+        }
+    }
+
+    pub fn upload(self, share: &EncryptedShare) -> Result<String> {
+        match self {
+            Self::Server(url) => upload(share, url),
+            Self::Gist => upload_gist(share),
+        }
+    }
+}
+
 /// The plaintext transcript (a JSON array of records) for the session file at `path` under `scope`.
 /// `dial share` and `/share` both build their payload here, then seal it with `encrypt_transcript`.
 pub fn transcript(path: &Path, scope: Scope) -> Result<Vec<u8>> {

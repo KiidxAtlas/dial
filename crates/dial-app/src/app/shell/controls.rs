@@ -5,7 +5,7 @@ use crate::ui::overlay::palette::{ChoiceItem, ChoiceSpec};
 use crate::ui::status::{Phase, approval_label};
 
 impl Shell {
-    pub(super) fn controls_picker(&self, saved: &Config) -> ChoiceSpec {
+    pub(in crate::app) fn controls_picker(&self, saved: &Config) -> ChoiceSpec {
         let status = &self.status;
         let on = |value| match value {
             Some(true) => "on",
@@ -60,6 +60,11 @@ impl Shell {
             ));
         }
         items.extend([
+            item(
+                "mode read-only-tools",
+                "Read-only tools · session",
+                "Inspect or restrict tool offers for this session; separate from approval policy".into(),
+            ),
             item(
                 "effort",
                 "Reasoning · main model",

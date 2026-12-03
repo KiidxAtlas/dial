@@ -1,4 +1,5 @@
 use super::super::{Background, MAX_COMMAND, Table, lock};
+use super::valid_name;
 use crate::platform::{fs as private_fs, procinfo::ProcId};
 use crate::tools::exec::sandbox::Policy;
 use crate::tools::{ToolOutput, Workspace, opt_bool, opt_str, opt_u64, present, req_str};
@@ -10,7 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::{
-    fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt},
     net::{UnixListener, UnixStream},
     process::CommandExt,
 };
@@ -47,7 +48,13 @@ struct Endpoint {
 
 #[cfg(unix)]
 fn connect(directory: &Path) -> Result<Stream> {
-    Ok(UnixStream::connect(directory.join(CONTROL))?)
+    let path = directory.join(CONTROL);
+    let metadata = fs::symlink_metadata(&path)?;
+    ensure!(
+        metadata.file_type().is_socket(),
+        "unsafe durable control endpoint"
+    );
+    Ok(UnixStream::connect(path)?)
 }
 
 #[cfg(windows)]
@@ -155,12 +162,30 @@ struct Record {
     lifetime_secs: Option<u64>,
 }
 
+// Older owners published a boolean here. It still marks readiness for the original tool
+// protocol, but only a matching typed record supports guarded controller administration.
+#[derive(Serialize, Deserialize)]
+struct Ready {
+    owner: ProcId,
+    token: String,
+}
+
+impl Ready {
+    fn pin(&self) -> String {
+        format!("{:x}", Sha256::digest(self.token.as_bytes()))[..32].to_owned()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Reply {
     text: String,
     is_error: bool,
     data: Option<Value>,
     execution: crate::runtime::execution::Execution,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stop_requested: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    admin_reply: bool,
 }
 impl From<ToolOutput> for Reply {
     fn from(output: ToolOutput) -> Self {
@@ -169,6 +194,8 @@ impl From<ToolOutput> for Reply {
             is_error: output.is_error,
             data: output.data,
             execution: output.execution,
+            stop_requested: None,
+            admin_reply: false,
         }
     }
 }
@@ -213,6 +240,10 @@ fn create_dir(path: &Path) -> Result<()> {
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    Ok(serde_json::from_reader(open_record(path)?.take(MAX_WIRE))?)
+}
+
+fn open_record(path: &Path) -> Result<fs::File> {
     let file = private_fs::open_nofollow_nonblocking(OpenOptions::new().read(true), path)?;
     ensure!(
         file.metadata()?.is_file()
@@ -220,7 +251,7 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
             && private_fs::is_owner_only(&file)?,
         "unsafe control record"
     );
-    Ok(serde_json::from_reader(file.take(MAX_WIRE))?)
+    Ok(file)
 }
 
 fn publish(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -256,57 +287,169 @@ fn project_registry(jobs: &Path, root: &Path) -> PathBuf {
     jobs.join(&hash[..24])
 }
 
-pub(super) fn discover(home: &Path, root: &Path) -> Result<Vec<super::Discovery>> {
+fn existing_registry(home: &Path, root: &Path) -> Result<Option<PathBuf>> {
     let jobs = crate::config::paths::background_jobs_dir(home);
     let project = project_registry(&jobs, root);
     for dir in [home, jobs.as_path(), project.as_path()] {
         match fs::symlink_metadata(dir) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             other => {
                 other?;
                 private_dir(dir)?;
             }
         }
     }
-    job_dirs(&project)?
-        .into_iter()
-        .map(|dir| {
-            let name = dir
-                .file_name()
-                .context("job name")?
-                .to_string_lossy()
-                .into_owned();
-            let record = read_json::<Record>(&dir.join("owner.json"))
-                .ok()
-                .filter(|r| r.root == root);
-            let status = match &record {
-                None => "Owner unknown",
-                Some(_) if dir.join("finished.json").is_file() => "Final record available",
-                Some(r) if r.owner.alive() => "Owner active",
-                Some(_) => "Owner unavailable",
-            };
-            Ok(super::Discovery {
-                name,
-                status,
-                lifetime_secs: record.and_then(|r| r.lifetime_secs),
-            })
-        })
-        .collect()
+    Ok(Some(project))
+}
+
+pub(super) fn discover(home: &Path, root: &Path) -> Result<Vec<super::Discovery>> {
+    let Some(project) = existing_registry(home, root)? else {
+        return Ok(Vec::new());
+    };
+    let mut rows = Vec::new();
+    for dir in job_dirs(&project)? {
+        let Some(name) = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| valid_name(n))
+        else {
+            continue;
+        };
+        let record = read_json::<Record>(&dir.join("owner.json")).ok();
+        if record.as_ref().is_some_and(|r| r.root != root) {
+            continue;
+        }
+        let mut pin = None;
+        let status = match &record {
+            None => "Owner unknown",
+            Some(_) if optional_record(&dir.join("finished.json"))?.is_some() => {
+                "Final record available"
+            }
+            Some(r) if r.owner.alive() => {
+                pin = ready(&dir, r.owner).ok().map(|ready| ready.pin());
+                "Owner active"
+            }
+            Some(_) => "Owner unavailable",
+        };
+        rows.push(super::Discovery {
+            name: name.to_owned(),
+            status,
+            lifetime_secs: record.and_then(|r| r.lifetime_secs),
+            pin,
+        });
+    }
+    Ok(rows)
 }
 
 fn name(args: &Value) -> Result<&str> {
     let name = req_str(args, "name").map_err(anyhow::Error::msg)?;
     ensure!(
-        !name.is_empty()
-            && name.len() <= 32
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-            && name != "."
-            && name != "..",
+        valid_name(name),
         "name must be 1..32 letters, digits, - _ or . (not . or ..)"
     );
     Ok(name)
+}
+
+fn ready(directory: &Path, owner: ProcId) -> Result<Ready> {
+    let ready: Ready = read_json(&directory.join("ready.json"))
+        .context("owner does not support guarded administration or is not ready")?;
+    ensure!(
+        ready.owner == owner
+            && ready.token.len() == 64
+            && ready.token.bytes().all(|b| b.is_ascii_hexdigit()),
+        "owner readiness identity does not match"
+    );
+    Ok(ready)
+}
+
+fn optional_record(path: &Path) -> Result<Option<fs::File>> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        other => {
+            ensure!(other?.file_type().is_file(), "unsafe durable final record");
+            Ok(Some(open_record(path)?))
+        }
+    }
+}
+
+fn final_reply(directory: &Path) -> Result<Option<Reply>> {
+    optional_record(&directory.join("finished.json"))?
+        .map(|file| serde_json::from_reader(file.take(MAX_WIRE)).map_err(Into::into))
+        .transpose()
+}
+
+fn admin_target(home: &Path, root: &Path, name: &str) -> Result<(PathBuf, Record)> {
+    ensure!(valid_name(name), "expected an exact durable job name");
+    let dir = existing_registry(home, root)?
+        .context("no durable jobs in this project")?
+        .join(name);
+    private_dir(&dir)?;
+    let record: Record = read_json(&dir.join("owner.json"))?;
+    ensure!(record.root == root, "job belongs to another workspace");
+    Ok((dir, record))
+}
+
+pub(super) fn admin_log(home: &Path, root: &Path, name: &str) -> Result<super::JobLog> {
+    let (dir, record) = admin_target(home, root, name)?;
+    let (reply, final_observation) = match final_reply(&dir)? {
+        Some(reply) => (reply, true),
+        None => {
+            let live = (|| {
+                let ready = ready(&dir, record.owner)?;
+                admin_exchange(&dir, &record, &ready, "admin_log")
+            })();
+            match live {
+                Ok(reply) => (reply, false),
+                Err(error) => (final_reply(&dir)?.ok_or(error)?, true),
+            }
+        }
+    };
+    Ok(super::JobLog {
+        text: reply.text,
+        final_observation,
+        is_error: reply.is_error,
+    })
+}
+
+pub(super) fn admin_stop(home: &Path, root: &Path, name: &str, pin: &str) -> Result<bool> {
+    let (dir, record) = admin_target(home, root, name)?;
+    ensure!(
+        final_reply(&dir)?.is_none(),
+        "job already has a final observation; nothing was stopped"
+    );
+    let ready = ready(&dir, record.owner)?;
+    ensure!(
+        ready.pin() == pin,
+        "durable job identity changed; list the jobs again before stopping"
+    );
+    let reply = admin_exchange(&dir, &record, &ready, "admin_stop")?;
+    reply.stop_requested.context(
+        "owner did not confirm the stop request; inspect the job log, do not retry automatically",
+    )
+}
+
+fn admin_exchange(directory: &Path, record: &Record, ready: &Ready, action: &str) -> Result<Reply> {
+    ensure!(
+        record.owner.alive(),
+        "owner interrupted or identity unverifiable; no command was restarted"
+    );
+    let mut stream = connect(directory)?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    ensure!(
+        record.owner.alive(),
+        "owner identity changed while connecting"
+    );
+    let reply = (|| -> Result<Reply> {
+        serde_json::to_writer(&mut stream, &json!({"action":action,"token":ready.token}))?;
+        stream.shutdown(std::net::Shutdown::Write)?;
+        Ok(serde_json::from_reader(stream.take(MAX_WIRE))?)
+    })()
+    .context(
+        "owner acknowledgement unavailable; inspect the job log, do not retry automatically",
+    )?;
+    ensure!(reply.admin_reply, "owner refused the guarded request");
+    Ok(reply)
 }
 
 /// Retained job names with their state, so a full registry can say which record to forget.
@@ -560,7 +703,7 @@ fn start(ws: &Workspace, args: &Value, registry: &Path, cancel: &AtomicBool) -> 
 fn durable_start_refusal(field: &str) -> String {
     match field {
         "ready" | "until" => format!(
-            "durable start does not accept {field}; nothing was started. Retry without {field}, then confirm readiness with `bg` action=wait name=<same name> until=<log regex> timeout=<seconds> (or probe the port with a short `bash` check)"
+            "durable start does not accept {field}; nothing was started. Retry without {field}, then confirm readiness with `jobs` action=wait persist=true name=<same name> until=<log regex> timeout=<seconds>, or probe the port with a short shell.run check"
         ),
         _ => format!(
             "durable start does not accept {field}; nothing was started. Use a pipe command with closed stdin"
@@ -613,7 +756,7 @@ fn start_with_owner(
     let dirs = job_dirs(registry)?;
     ensure!(
         dirs.len() < MAX_JOBS,
-        "at most 8 retained durable jobs: {}. `bg kill` a finished job by name to forget its record",
+        "at most 8 retained durable jobs: {}. Use `jobs` action=kill persist=true and the name of a finished job to forget its record",
         retained_summary(&dirs)
     );
     let directory = registry.join(name);
@@ -907,7 +1050,11 @@ fn run_owner(launch: Launch) -> Result<()> {
         .execution
         .shell_launch
         .context("native shell launch receipt missing")?;
-    publish(&launch.directory.join("ready.json"), &true)?;
+    let ready = Ready {
+        owner: ProcId::current().context("cannot verify the ready owner identity")?,
+        token: crate::hex(&rand::random::<[u8; 32]>()),
+    };
+    publish(&launch.directory.join("ready.json"), &ready)?;
     let end = Instant::now() + Duration::from_secs(launch.lifetime);
     let mut killed_output = None;
     loop {
@@ -920,7 +1067,7 @@ fn run_owner(launch: Launch) -> Result<()> {
             let output = if let Some(output) = killed_output.take() {
                 output
             } else if running {
-                stop(&bg, &ws, "durable lifetime expired")?
+                stop(&bg, &ws, "durable lifetime expired")?.0
             } else {
                 snapshot(&bg, &ws)?
             };
@@ -932,22 +1079,40 @@ fn run_owner(launch: Launch) -> Result<()> {
         }
         match control.accept()? {
             Some(mut stream) => {
-                let result = (|| -> Result<ToolOutput> {
+                let result = (|| -> Result<Reply> {
                     let args: Value = serde_json::from_reader((&mut stream).take(4096))?;
-                    match args["action"].as_str() {
-                        Some("list") => Ok(bg.list().with_shell_launch(launch_context.clone())),
-                        Some("output") => snapshot(&bg, &ws),
-                        Some("kill") => {
-                            let output = stop(&bg, &ws, "durable job killed")?;
-                            killed_output = Some(output.clone());
-                            Ok(output)
+                    let action = args["action"].as_str();
+                    let mut stop_requested = None;
+                    let admin = matches!(action, Some("admin_log" | "admin_stop"));
+                    if admin {
+                        ensure!(
+                            args["token"].as_str() == Some(&ready.token),
+                            "owner identity does not match"
+                        );
+                    }
+                    let output = match action {
+                        Some("list") => bg.list().with_shell_launch(launch_context.clone()),
+                        Some("output" | "admin_log") => snapshot(&bg, &ws)?,
+                        Some("kill" | "admin_stop") => {
+                            let (output, stopped) = stop(&bg, &ws, "durable job killed")?;
+                            if stopped {
+                                killed_output = Some(output.clone());
+                            }
+                            if admin {
+                                stop_requested = Some(stopped);
+                            }
+                            output
                         }
                         _ => bail!("control action is not allowed"),
-                    }
+                    };
+                    Ok(Reply {
+                        stop_requested,
+                        admin_reply: admin,
+                        ..Reply::from(output)
+                    })
                 })();
-                let reply = Reply::from(
-                    result.unwrap_or_else(|error| ToolOutput::err(format!("{error:#}"))),
-                );
+                let reply = result
+                    .unwrap_or_else(|error| Reply::from(ToolOutput::err(format!("{error:#}"))));
                 let _ = serde_json::to_writer(&mut stream, &reply);
             }
             None => std::thread::sleep(Duration::from_millis(25)),
@@ -957,16 +1122,22 @@ fn run_owner(launch: Launch) -> Result<()> {
     Ok(())
 }
 
-fn stop(bg: &Background, ws: &Workspace, reason: &str) -> Result<ToolOutput> {
+fn stop(bg: &Background, ws: &Workspace, reason: &str) -> Result<(ToolOutput, bool)> {
     let mut output = snapshot(bg, ws)?;
-    bg.kill(&json!({"name":"job"}))
-        .map_err(anyhow::Error::msg)?;
+    // This table owns the unreaped child/group. There is no PID-based fallback from a record.
+    let state = super::super::table::kill_entry(&bg.table, "job").map_err(anyhow::Error::msg)?;
+    if !matches!(state, super::super::table::State::Running) {
+        return Ok((output, false));
+    }
     output.execution.process = None;
     if let Some(data) = output.data.as_mut().and_then(Value::as_object_mut) {
         data.remove("process");
     }
     output.text = format!("{reason}; effects may be partial\n{}", output.text);
-    Ok(output.with_effects(crate::runtime::execution::Effects::Unknown))
+    Ok((
+        output.with_effects(crate::runtime::execution::Effects::Unknown),
+        true,
+    ))
 }
 
 fn snapshot(bg: &Background, ws: &Workspace) -> Result<ToolOutput> {

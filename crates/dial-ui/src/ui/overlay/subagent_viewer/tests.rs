@@ -350,6 +350,29 @@ fn send_emits_steer_or_resume_and_keeps_the_draft_when_unavailable() {
 }
 
 #[test]
+fn shared_archived_worker_viewer_does_not_dispatch_controls() {
+    let keys = Keymap::defaults();
+    let now = Instant::now();
+    let mut view = viewer(None, true);
+    view.set_shared_status(AgentEntry::from_task_status(&serde_json::json!({
+        "id":"w1", "archived":true, "status":"running"
+    })));
+    for text in ["continue", "/model another", "/thinking low"] {
+        view.draft.set(text);
+        assert_eq!(tag(view.key(&key(KeyCode::Enter), &keys, now)), "none");
+        assert!(!view.pending_submit);
+    }
+    let cancel = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    for _ in 0..2 {
+        assert_eq!(tag(view.key(&cancel, &keys, now)), "none");
+    }
+    assert_eq!(
+        tag(view.key(&key(KeyCode::Esc), &keys, now)),
+        "action:subagent-hub"
+    );
+}
+
+#[test]
 fn leaving_a_worker_keeps_its_editor_and_cursor_separate_from_other_workers() {
     let keys = Keymap::defaults();
     let now = Instant::now();

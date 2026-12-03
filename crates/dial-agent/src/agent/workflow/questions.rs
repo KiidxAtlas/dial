@@ -48,7 +48,7 @@ fn null_as_false<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bo
 struct Arguments {
     questions: Vec<Question>,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QuestionRequest {
     pub question_id: String,
     pub generation: u64,
@@ -225,22 +225,67 @@ pub fn prepare(
             }
         }
     }
-    let generation = NEXT
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-        .map_err(|_| "question identity counter exhausted")?;
-    Ok(QuestionRequest {
-        question_id: format!("question-{:032x}-{generation}", rand::random::<u128>()),
-        generation,
-        session_id: session_id.to_owned(),
-        owner_task_id: None,
-        questions: args.questions,
-        timeout_seconds: if plan_mode {
+    QuestionRequest::new(
+        session_id,
+        args.questions,
+        if plan_mode {
             0
         } else {
             config.ask.timeout_seconds
         },
-        notify: config.ask.notify,
-    })
+        config.ask.notify,
+    )
+}
+
+const DRAFT_REVIEW_ID: &str = "accept_draft";
+const DRAFT_ACCEPT_LABEL: &str = "Accept and send";
+
+impl QuestionRequest {
+    fn new(
+        session_id: &str,
+        questions: Vec<Question>,
+        timeout_seconds: u64,
+        notify: bool,
+    ) -> Result<Self, String> {
+        let generation = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| "question identity counter exhausted")?;
+        Ok(Self {
+            question_id: format!("question-{:032x}-{generation}", rand::random::<u128>()),
+            generation,
+            session_id: session_id.to_owned(),
+            owner_task_id: None,
+            questions,
+            timeout_seconds,
+            notify,
+        })
+    }
+
+    /// Engine-owned consent about this exact draft, independent of model `ask` settings.
+    pub fn draft_review(session_id: &str, draft: &str) -> Result<Self, String> {
+        let mut display = draft.to_owned();
+        bounded(&mut display, MAX_TEXT, true)?;
+        if display != draft {
+            return Err("draft contains control characters and cannot be reviewed verbatim".into());
+        }
+        Self::new(
+            session_id,
+            vec![Question {
+                id: DRAFT_REVIEW_ID.into(),
+                question: display,
+                header: Some("Turn drafter · review before sending".into()),
+                options: vec![QuestionOption {
+                    label: DRAFT_ACCEPT_LABEL.into(),
+                    description: None,
+                    preview: None,
+                }],
+                multi: false,
+                recommended: None,
+            }],
+            0,
+            false,
+        )
+    }
 }
 
 pub fn empty_answers(request: &QuestionRequest) -> Vec<QuestionAnswer> {
@@ -500,6 +545,28 @@ pub struct SubmittedAnswer {
     pub note_images: Vec<String>,
 }
 impl Submission {
+    /// Draft consent has no freeform answers, notes, grants or filesystem inputs.
+    pub fn draft_review_outcome(self) -> Result<QuestionOutcome, String> {
+        match (self.kind.as_str(), self.results.as_slice()) {
+            ("cancel", []) => Ok(QuestionOutcome::Cancelled),
+            ("answers", [answer])
+                if answer.id == DRAFT_REVIEW_ID
+                    && answer.selected_options == [DRAFT_ACCEPT_LABEL]
+                    && answer.custom_input.is_none()
+                    && answer.note.is_none()
+                    && answer.custom_input_images.is_empty()
+                    && answer.note_images.is_empty() =>
+            {
+                Ok(QuestionOutcome::Answered(vec![QuestionAnswer {
+                    id: DRAFT_REVIEW_ID.into(),
+                    selected_options: vec![DRAFT_ACCEPT_LABEL.into()],
+                    ..QuestionAnswer::default()
+                }]))
+            }
+            _ => Err("draft review requires the exact acceptance choice or cancellation".into()),
+        }
+    }
+
     pub fn correlation(&self) -> Correlation {
         Correlation {
             question_id: self.question_id.clone(),

@@ -83,6 +83,30 @@ impl<'a> Agent<'a> {
         );
         self.turn_with_state(user_text, ui, false, Some(message), TurnOrigin::User)
     }
+    /// A native keyed send passes a validated submission through ordinary turn admission.
+    pub fn turn_submitted_preserving_interrupt(
+        &mut self,
+        user_text: &str,
+        prepared: Option<Value>,
+        submission: &crate::storage::session::RunSubmission,
+        ui: &mut dyn Ui,
+    ) -> Result<TurnReport> {
+        ensure!(
+            prepared.as_ref().is_none_or(|message| {
+                message["role"] == "user" && message["content"].as_str() == Some(user_text)
+            }),
+            "invalid prepared user message"
+        );
+        self.turn_with_submission(
+            user_text,
+            ui,
+            false,
+            prepared,
+            TurnOrigin::User,
+            Some(submission),
+        )
+    }
+
     pub(in crate::agent) fn turn_with_state(
         &mut self,
         user_text: &str,
@@ -91,6 +115,19 @@ impl<'a> Agent<'a> {
         prepared: Option<Value>,
         origin: TurnOrigin,
     ) -> Result<TurnReport> {
+        self.turn_with_submission(user_text, ui, reset_interrupt, prepared, origin, None)
+    }
+
+    fn turn_with_submission(
+        &mut self,
+        user_text: &str,
+        ui: &mut dyn Ui,
+        reset_interrupt: bool,
+        prepared: Option<Value>,
+        origin: TurnOrigin,
+        submission: Option<&crate::storage::session::RunSubmission>,
+    ) -> Result<TurnReport> {
+        self.session.check_run_admission()?;
         // A previous turn may have stopped on a full disk. Retry only its journal writer,
         // before admitting new work; never replay the failed model request or tool effects.
         if let Some(journal) = self.session.runtime().stream_writer() {
@@ -168,6 +205,10 @@ impl<'a> Agent<'a> {
         }
         for backend in self.role_backends.values_mut() {
             backend.set_usage_scope(Some(self.usage_scope.clone()));
+        }
+        let run_id = self.session.begin_run_with_submission(submission)?;
+        if let Some(run_id) = &run_id {
+            ui.run_started(run_id);
         }
         let mut observed = crate::agent::ui::state_ui::StateUi::with_registry(
             ui,
@@ -251,6 +292,14 @@ impl<'a> Agent<'a> {
                 observed.diagnostic(&format!("Code history not recorded: {error:#}"));
             }
         }
+        observed.finish(!result.as_ref().is_ok_and(|turn| !turn.interrupted));
+        let result = match (result, self.session.flush_runtime()) {
+            (Err(error), Err(journal)) => {
+                Err(error.context(format!("execution journal also failed: {journal:#}")))
+            }
+            (result, Ok(())) => result,
+            (Ok(_), Err(journal)) => Err(journal),
+        };
         let (outcome, steps) = match &result {
             Ok(report) => (
                 serde_json::to_value(report.outcome)
@@ -350,7 +399,7 @@ impl<'a> Agent<'a> {
                     .unwrap_or(0),
             },
         );
-        let summary = json!({"outcome":outcome,"steps":steps,"error":error,"error_class":error_class,"checkpoint_turn":self.step_checks.turn,"changed_files":changed_files,"open_tasks":self.todo.tasks().iter().filter(|task| task.status.is_open()).count(),"recorded_checks":recorded_checks,"checks_current":checks_current,"effects_unknown":self.step_checks.effects_unknown,"evidence":state["completion_evidence"],"uncheckpointed_shell_commands":edit["uncheckpointed_shell_commands"],"uncheckpointed_extension_calls":edit["uncheckpointed_extension_calls"],"review":"/review-file","undo":"/undo"});
+        let summary = json!({"outcome":outcome,"steps":steps,"error":error,"error_class":error_class,"checkpoint_turn":self.step_checks.turn,"changed_files":changed_files,"open_tasks":self.todo.tasks().iter().filter(|task| task.status.is_open()).count(),"recorded_checks":recorded_checks,"checks_current":checks_current,"effects_unknown":self.step_checks.effects_unknown,"evidence":state["completion_evidence"],"uncheckpointed_shell_commands":edit["uncheckpointed_shell_commands"],"uncheckpointed_extension_calls":edit["uncheckpointed_extension_calls"],"review":"/review files","undo":"/undo"});
         let mut summary = summary;
         summary["file_changes"] = json!(file_changes);
         summary["changeset"] = json!(changeset);
@@ -360,17 +409,37 @@ impl<'a> Agent<'a> {
                 .as_ref()
                 .is_ok_and(|r| r.reached_step_limit(self.config.harness.max_steps))
         );
-        if let Err(error) = self.session.settle_turn(summary.clone()) {
-            observed.diagnostic(&format!("Turn summary not saved: {error:#}"));
-        }
-        observed.completion(&summary);
-        observed.finish(!result.as_ref().is_ok_and(|turn| !turn.interrupted));
-        let result = match (result, self.session.flush_runtime()) {
-            (Err(error), Err(journal)) => {
-                Err(error.context(format!("execution journal also failed: {journal:#}")))
+        let saved = if let Some(run_id) = run_id.as_deref() {
+            summary["run_id"] = json!(run_id);
+            // An interrupted or failed turn may lack a result for effects it already started.
+            // The between-call boundary explicitly reconciles every admitted call before returning.
+            if !result.as_ref().is_ok_and(|report| {
+                !report.interrupted || self.step_checks.interrupted_batch_settled
+            }) {
+                summary["effects_unknown"] = json!(true);
             }
-            (result, Ok(())) => result,
-            (Ok(_), Err(journal)) => Err(journal),
+            self.session.settle_run(summary.clone())
+        } else {
+            self.session.settle_turn(summary.clone())
+        };
+        let result = match saved {
+            Ok(()) => {
+                observed.completion(&summary);
+                // The run receipt, not this optional presentation node, is terminal authority.
+                if let Err(error) = self.session.flush_runtime() {
+                    observed.diagnostic(&format!("Turn outcome presentation not saved: {error:#}"));
+                }
+                result
+            }
+            Err(error) => {
+                observed.diagnostic(&format!("Turn summary not saved: {error:#}"));
+                Err(match result {
+                    Err(turn_error) => {
+                        turn_error.context(format!("terminal evidence not confirmed: {error:#}"))
+                    }
+                    Ok(_) => error.context("terminal evidence not confirmed"),
+                })
+            }
         };
         if let Ok(report) = &result {
             self.retain_training_turn(report, user_text, &mut observed);

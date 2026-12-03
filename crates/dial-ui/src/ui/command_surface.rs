@@ -13,6 +13,7 @@ pub const EVERYDAY: &[&str] = &[
     "fork",
     "new",
     "plan",
+    "goal",
     "review",
     "changes",
     "undo",
@@ -38,6 +39,7 @@ pub const START_HERE: &[&str] = &[
     "extensions",
     "setup",
     "sessions",
+    "goal",
     "compact",
     "review",
     "changes",
@@ -53,6 +55,7 @@ pub const STARTERS: &[&str] = &[
     "providers",
     "settings",
     "help",
+    "goal",
     "setup",
     "compact",
     "theme",
@@ -60,6 +63,11 @@ pub const STARTERS: &[&str] = &[
 
 pub fn everyday(name: &str) -> bool {
     EVERYDAY.contains(&name)
+}
+
+/// Expert workflows stay callable; clients decide where to offer explicit discovery.
+pub fn expert_workflow(name: &str) -> bool {
+    command_spec(name).is_some_and(|spec| spec.expert_workflow)
 }
 
 /// Where a command lives in `/help` and the action palette. The order of [`Category::ALL`] is the

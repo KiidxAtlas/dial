@@ -24,6 +24,7 @@ license = "MIT"
 [workspace.dependencies]
 dial-build-info = { path = "crates/dial-build-info" }
 dial-core = { path = "crates/dial-core" }
+dial-local-ipc = { path = "crates/dial-local-ipc" }
 dial-llm = { path = "crates/dial-llm", default-features = false }
 dial-storage = { path = "crates/dial-storage" }
 dial-tools = { path = "crates/dial-tools", default-features = false }
@@ -189,7 +190,6 @@ dial-ui = { workspace = true, features = ["test-support"] }
 libc.workspace = true
 rusqlite.workspace = true
 parking_lot.workspace = true
-dial-client.workspace = true
 vt100.workspace = true
 
 [dependencies]
@@ -202,6 +202,7 @@ dial-computer.workspace = true
 dial-agent.workspace = true
 dial-ui.workspace = true
 dial-app.workspace = true
+dial-client.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true

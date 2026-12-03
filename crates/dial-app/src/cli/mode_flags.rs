@@ -3,12 +3,9 @@
 //! Flags that Dial honors are applied through real subsystems:
 //! - `--plan [model]` → plan mode on; a named model becomes a launch-only override (`ModeFlags::apply_plan_model`).
 //! - `--goal <OBJECTIVE>` → fresh interactive session; the goal engine starts with the objective before the first turn.
-//! - `--plan-yolo` / `--plan-yolo-into <MODEL>` → plan mode on; the first plan is approved automatically and execution hands off to the target model.
 //! - `--advisor` → the `coach` role reviews tool evidence and can request one in-loop repair (launch-scoped).
 //! - `--external-thinking` → private `<scratchpad>` reasoning with provider reasoning forced off (launch-scoped).
 //! - `--hide-thinking` → config overlay `[ui] show_thinking = false`.
-//! - `--prewalk` / `--prewalk-into` → arm the todo-gated handoff to `@small` (or the named target) once per session.
-//! - `--no-prewalk` → no startup arm (the default).
 //!
 //! Every other flag has no Dial subsystem. `resolve` rejects them with an explicit
 //! reason instead of accepting and ignoring them.
@@ -27,29 +24,9 @@ pub struct ModeArgs {
     #[arg(long, value_name = "OBJECTIVE")]
     pub goal: Option<String>,
 
-    /// Enable plan mode. Takes an optional model-role name; a bare `--plan` enables plan mode.
+    /// Enable plan mode, optionally with a launch-only model selector.
     #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
     pub plan: Option<String>,
-
-    /// Auto-approve the plan and hand execution to a target model.
-    #[arg(long)]
-    pub plan_yolo: bool,
-
-    /// Model used for the plan-yolo handoff (requires `--plan-yolo`).
-    #[arg(long, value_name = "MODEL", requires = "plan_yolo")]
-    pub plan_yolo_into: Option<String>,
-
-    /// Run a pre-walk pass before the main turn.
-    #[arg(long, conflicts_with = "no_prewalk")]
-    pub prewalk: bool,
-
-    /// Disable the pre-walk pass.
-    #[arg(long, conflicts_with = "prewalk_into")]
-    pub no_prewalk: bool,
-
-    /// Model used for the pre-walk pass (requires `--prewalk`).
-    #[arg(long, value_name = "MODEL", requires = "prewalk")]
-    pub prewalk_into: Option<String>,
 
     /// Pair a second model that reviews each turn.
     #[arg(long)]
@@ -88,7 +65,6 @@ pub struct LaunchContext {
 pub struct GoalStartup {
     pub has_positional_prompt: bool,
     pub has_piped_input: bool,
-    pub plan_yolo: bool,
     pub plan_starts_on_startup: bool,
     pub no_tools: bool,
 }
@@ -102,12 +78,8 @@ pub struct ModeFlags {
     pub plan_model: Option<String>,
     /// Config-level overrides; merge into `app::Options.overlay`.
     pub overlay: toml::Table,
-    /// Startup prewalk target spec (`@small` by default). Armed once per session by `apply_to_agent`.
-    pub prewalk: Option<String>,
     /// `--goal <OBJECTIVE>`: starts the goal engine with this objective before the first turn.
     pub goal: Option<String>,
-    /// `--plan-yolo` target spec (`@small` by default). Armed once per session by `apply_to_agent`.
-    pub plan_yolo: Option<String>,
     /// `--advisor`: evidence-based review and one repair pass with the `coach` role. Launch-scoped.
     pub advisor: bool,
     /// `--external-thinking`: private scratchpad reasoning. Launch-scoped.
@@ -144,9 +116,6 @@ pub fn validate_goal_startup(goal: Option<&str>, startup: GoalStartup) -> Result
     }
     if startup.has_positional_prompt || startup.has_piped_input {
         bail!("--goal cannot be combined with a positional message, @file, or stdin prompt.");
-    }
-    if startup.plan_yolo {
-        bail!("--goal cannot be combined with --plan-yolo.");
     }
     if startup.no_tools {
         bail!("--goal cannot be combined with --no-tools.");
@@ -214,6 +183,12 @@ fn launch_overlay(args: &ModeArgs) -> Result<toml::Table> {
     Ok(overlay)
 }
 
+/// The named form is a launch override; the bare form only enables plan mode.
+pub fn normalize_plan_model(spec: &str) -> Option<&str> {
+    let spec = spec.trim();
+    (!spec.is_empty()).then_some(spec)
+}
+
 /// Validate and normalize the mode flags. Rejects any flag Dial cannot honor.
 pub fn resolve(args: &ModeArgs, ctx: LaunchContext) -> Result<ModeFlags> {
     let goal = match args.goal.as_deref() {
@@ -227,37 +202,18 @@ pub fn resolve(args: &ModeArgs, ctx: LaunchContext) -> Result<ModeFlags> {
             has_positional_prompt: ctx.has_positional_prompt,
             has_piped_input: ctx.has_piped_input,
             no_tools: ctx.no_tools,
-            plan_yolo: args.plan_yolo,
             plan_starts_on_startup: args.plan.is_some(),
         },
     )?;
 
-    if args.prewalk && args.no_prewalk {
-        bail!("--prewalk and --no-prewalk cannot be used together.");
-    }
-
-    let plan_mode = args.plan.is_some() || args.plan_yolo;
-    let plan_model = args
-        .plan
-        .as_deref()
-        .map(str::trim)
-        .filter(|spec| !spec.is_empty())
-        .map(str::to_owned);
-    let prewalk = (args.prewalk || args.prewalk_into.is_some()).then(|| {
-        args.prewalk_into
-            .clone()
-            .unwrap_or_else(|| "@small".to_owned())
-    });
-    let plan_yolo = args.plan_yolo.then(|| {
-        args.plan_yolo_into
-            .clone()
-            .unwrap_or_else(|| "@small".to_owned())
-    });
+    let plan_mode = args.plan.is_some();
     Ok(ModeFlags {
         plan_mode,
-        plan_model,
-        prewalk,
-        plan_yolo,
+        plan_model: args
+            .plan
+            .as_deref()
+            .and_then(normalize_plan_model)
+            .map(str::to_owned),
         goal,
         advisor: args.advisor,
         external_thinking: args.external_thinking,
@@ -270,11 +226,8 @@ impl ModeFlags {
     /// silently losing it when dispatch hands off only the process-scoped `Launch` restrictions.
     pub fn validate_protocol(&self, protocol: &str) -> Result<()> {
         let mut unsupported = Vec::new();
-        if self.plan_mode || self.plan_model.is_some() || self.plan_yolo.is_some() {
-            unsupported.push("--plan/--plan-yolo");
-        }
-        if self.prewalk.is_some() {
-            unsupported.push("--prewalk");
+        if self.plan_mode || self.plan_model.is_some() {
+            unsupported.push("--plan");
         }
         if self.goal.is_some() {
             unsupported.push("--goal");
@@ -299,23 +252,23 @@ impl ModeFlags {
         crate::config::merge_overlay(overlay, self.overlay.clone());
     }
 
-    /// Apply the launch modes to a live agent: plan mode, the plan-yolo and goal startups, the
-    /// launch-scoped advisor and external-thinking flags, then the prewalk arm. Returns notices to show.
-    pub fn apply_to_agent(&self, agent: &mut Agent<'_>) -> Result<Vec<String>> {
+    /// Apply the launch modes to a live agent: plan mode, goal startup, the
+    /// launch-scoped advisor and external-thinking flags.
+    pub fn apply_to_agent(&self, agent: &mut Agent<'_>) -> Result<()> {
         if self.plan_mode {
             agent.set_plan_mode(true);
         }
         agent.set_launch_modes(self.advisor, self.external_thinking);
-        if let Some(spec) = &self.plan_yolo {
-            agent.plan_yolo_startup(spec)?;
-        }
         if let Some(objective) = &self.goal {
-            agent.goal_mutate(|goal| goal.start(objective, None))?;
+            let edit = crate::agent::modes::goal::Edit::Set {
+                objective,
+                token_budget: None,
+            }
+            .prepare(&agent.modes().goal)?;
+            // Startup sends the initial objective through its own normal turn path.
+            agent.commit_goal_edit(edit)?;
         }
-        match &self.prewalk {
-            Some(spec) => agent.prewalk_startup(spec),
-            None => Ok(Vec::new()),
-        }
+        Ok(())
     }
 
     /// Apply `--plan <model>` as a launch-only plan model override, leaving coach unchanged.

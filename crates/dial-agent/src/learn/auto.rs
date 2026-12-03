@@ -133,21 +133,34 @@ pub fn request_stop(layout: &Layout, id: &str) -> Result<Value> {
         !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()),
         "use a model state ID from improve jobs"
     );
-    let root = fs::canonicalize(layout.state_dir.join("models"))?;
+    let expected_root = fs::canonicalize(&layout.state_dir)?.join("models");
+    let root = fs::canonicalize(&expected_root)?;
     let state = fs::canonicalize(root.join(id))?;
     ensure!(
-        state.parent() == Some(root.as_path()),
-        "model state is outside this project"
+        root == expected_root && state == root.join(id),
+        "model state is outside this project or not the named state"
     );
     let store = Store::open_read_only(&state)?;
     let status: Value = store
         .get_meta("auto_status")?
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or(Value::Null);
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    let stop = crate::platform::fs::open_owner_only(&options, &state.join("improvement.stop"))?;
-    crate::platform::fs::sync_file(&stop)?;
+    // Never truncate an existing marker: an unexpected link must not turn stop into a write
+    // outside the pinned model directory. An existing regular marker already requests stop.
+    let marker = state.join("improvement.stop");
+    match crate::platform::fs::open_owner_only(
+        OpenOptions::new().write(true).create_new(true),
+        &marker,
+    ) {
+        Ok(stop) => crate::platform::fs::sync_file(&stop)?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            ensure!(
+                fs::symlink_metadata(&marker)?.file_type().is_file(),
+                "improvement stop marker is not a regular file"
+            );
+        }
+        Err(error) => return Err(error.into()),
+    }
     Ok(
         json!({"state_id":id,"stop_requested":true,"automatic_paused":true,
         "running_worker_supports_stop":status["stop_supported"] == true,

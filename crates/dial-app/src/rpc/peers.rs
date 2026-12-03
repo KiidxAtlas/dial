@@ -28,6 +28,45 @@ struct Send<'a> {
     text: &'a str,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Claim<'a> {
+    session_id: &'a str,
+    scopes: Vec<&'a str>,
+}
+
+/// Unlike read/send, claim changes affect the agent's turn-local scopes as well as its
+/// published presence. They must run on the idle actor, not on a cloned sender.
+pub(super) fn update_claims(agent: &mut Agent<'_>, method: &str, params: &Value) -> Result<Value> {
+    let (session_id, args) = match method {
+        "claim_peer_paths" => {
+            let claim = Claim::deserialize(params).map_err(|e| coded(ErrorCode::InvalidParams, e))?;
+            if claim.scopes.is_empty() || claim.scopes.iter().any(|scope| scope.trim().is_empty()) {
+                return Err(coded(ErrorCode::InvalidParams, "claim requires nonblank paths"));
+            }
+            (claim.session_id, json!({"action":"claim","scopes":claim.scopes}))
+        }
+        "clear_peer_claims" => {
+            let clear = List::deserialize(params).map_err(|e| coded(ErrorCode::InvalidParams, e))?;
+            (clear.session_id, json!({"action":"clear"}))
+        }
+        _ => return Err(super::unknown_method()),
+    };
+    if session_id.is_empty() {
+        return Err(coded(ErrorCode::InvalidParams, "session_id is required"));
+    }
+    if session_id != agent.session().id() {
+        return Err(coded(ErrorCode::Conflict, "session_id is not the active session"));
+    }
+    let output = agent.peer_coordination(&args);
+    if output.is_error {
+        return Err(coded(ErrorCode::Refused, output.text));
+    }
+    let mut result = output.data.ok_or_else(|| coded(ErrorCode::Failed, "missing peer claim receipt"))?;
+    result["session_id"] = json!(session_id);
+    Ok(result)
+}
+
 impl PeerControl {
     pub(super) fn bind(&self, agent: &mut Agent<'_>) {
         let binding = (agent.session().id().to_owned(), agent.peer_sender());

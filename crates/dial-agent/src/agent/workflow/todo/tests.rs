@@ -230,8 +230,9 @@ fn focus_names_the_current_and_next_step_only_for_multi_step_plans() {
     list.call(&json!({"op": "done"}));
     // A final reply never closes steps on any route, so the last step always names an explicit close.
     let closing = list.focus().unwrap();
-    assert!(closing.contains("last open step") && closing.contains("close it with todo done"));
-    assert!(!closing.contains("no todo call is needed"), "{closing}");
+    assert!(
+        closing.contains("last open step") && closing.contains("plan action=update and op=done")
+    );
     list.call(&json!({"op": "block", "reason": "flaky CI"}));
     assert_eq!(
         list.focus(),

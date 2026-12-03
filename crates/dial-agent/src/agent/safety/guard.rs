@@ -631,18 +631,33 @@ const CONTEXT_MARGIN: u64 = 1024;
 /// Keep the beginning and the end of an oversized tool result and say how much was dropped. The end
 /// matters: build and test verdicts, exit codes and "continue with ..." footers are printed last.
 pub fn clip_middle(text: &str, max: usize) -> String {
+    clip_middle_with_source_len(text, max, text.len())
+}
+
+/// Clip to a smaller budget after an upstream middle clip. The upstream budget must be at
+/// least `max` so the head and tail are still present. Omission counts describe the source.
+pub fn clip_middle_with_source_len(text: &str, max: usize, source_len: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }
-    let head_end = text.floor_char_boundary(max / 3);
+    let head_end = middle_clip_prefix_len(text, max);
     let tail_start = text.ceil_char_boundary(text.len() - (max - max / 3));
     format!(
         "{}\n[... {} of {} bytes omitted from the middle; fetch what you need with a narrower call (read a line range, grep, or pipe through head/tail) ...]\n{}",
         &text[..head_end],
-        tail_start - head_end,
-        text.len(),
+        source_len.saturating_sub(head_end + (text.len() - tail_start)),
+        source_len,
         &text[tail_start..]
     )
+}
+
+/// Length of the unchanged text prefix when the middle is clipped to a byte budget.
+pub fn middle_clip_prefix_len(text: &str, max: usize) -> usize {
+    if text.len() <= max {
+        text.len()
+    } else {
+        text.floor_char_boundary(max / 3)
+    }
 }
 
 /// Clip a tool result for the model. Like [`clip_middle`], but diagnostic lines (errors, panics,
@@ -941,6 +956,10 @@ impl StallGuard {
 /// Single lookups in a row, each its own model round, before the model is told to batch them.
 /// Read/search alternation is the common waste, so the advice comes early and repeats per streak.
 const SERIAL_WARN: u32 = 3;
+/// Lone edits that were each followed by a lone edit or check in the next round before the model
+/// is told to send them together. After an edit lands, its receipt is the only new evidence, so
+/// the follow-on was usually decided already; two occurrences separate a habit from one fix.
+const SPLIT_WARN: u32 = 2;
 /// Session-state calls that ride along with real work; they do not make a lone lookup a batch.
 const BOOKKEEPING_TOOLS: &[&str] = &["todo"];
 /// Tools that only observe the project: they neither change what a command would print nor
@@ -1000,6 +1019,12 @@ pub struct PaceGuard {
     /// Complete shell call identities that finished since the project last (possibly) changed.
     current: std::collections::HashSet<String>,
     serial: u32,
+    /// The previous round's only work call was an edit that landed.
+    after_edit: bool,
+    /// Rounds since the last batch whose only work call was an edit or check sent right after
+    /// such an edit, and whether the latest round reached the advice interval.
+    split: u32,
+    split_due: bool,
 }
 
 impl PaceGuard {
@@ -1059,31 +1084,57 @@ impl PaceGuard {
 
     /// Observe one round and return the default batch-capable caller's advisory, if due.
     pub fn round(&mut self, calls: &[ToolCall]) -> Option<String> {
-        self.observe_round(calls);
+        self.observe_round(calls, true);
         self.lookup_advice(false, true)
     }
 
     /// Track the evidence requested, not just the number of tool envelopes. Selector identity
     /// is literal: two ranges of one file are useful independent requests, as are two files.
-    pub(in crate::agent) fn observe_round(&mut self, calls: &[ToolCall]) {
+    /// `edits_landed` is false when an `edit`/`write` in the round failed: its follow-on is a
+    /// recovery that needed the failure, not a call that could have shared the response.
+    pub(in crate::agent) fn observe_round(&mut self, calls: &[ToolCall], edits_landed: bool) {
         let mut work = calls
             .iter()
             .filter(|call| !BOOKKEEPING_TOOLS.contains(&call.name.as_str()));
-        let lookup = match (work.next(), work.next()) {
-            (Some(only), None) => {
-                (!batched_or_paged_lookup(only) && observing(only))
-                    || (only.name == "bash"
-                        && only.arguments["command"]
-                            .as_str()
-                            .is_some_and(crate::agent::safety::approval::safe_bash))
-            }
-            _ => false,
+        let (only, batch) = match (work.next(), work.next()) {
+            (Some(only), None) => (Some(only), false),
+            (first, _) => (None, first.is_some()),
         };
+        let lookup = only.is_some_and(|only| {
+            (!batched_or_paged_lookup(only) && observing(only))
+                || (only.name == "bash"
+                    && only.arguments["command"]
+                        .as_str()
+                        .is_some_and(crate::agent::safety::approval::safe_bash))
+        });
         self.serial = if lookup {
             self.serial.saturating_add(1)
         } else {
             0
         };
+        let edit = only.is_some_and(|only| matches!(only.name.as_str(), "edit" | "write"));
+        let check = only.is_some_and(|only| matches!(only.name.as_str(), "bash" | "verify"));
+        let follows = self.after_edit && (edit || check);
+        if follows {
+            self.split = self.split.saturating_add(1);
+        } else if batch || calls.is_empty() {
+            // A batch shows the habit is not fixed; an empty round starts a new task.
+            self.split = 0;
+        }
+        self.split_due = follows && self.split.is_multiple_of(SPLIT_WARN);
+        self.after_edit = edit && edits_landed;
+    }
+
+    /// Advice for the request after a lone edit was again followed by a lone edit or check.
+    /// Advisory only: the follow-on may have needed the edit's receipt.
+    pub(in crate::agent) fn split_advice(&self, single_call: bool) -> Option<String> {
+        (self.split_due && !single_call).then(|| {
+            format!(
+                "[{} single edits were each followed by a lone edit or check in the next response.{}]",
+                self.split,
+                crate::agent::prompts::recovery::SPLIT_EDITS
+            )
+        })
     }
 
     /// Render for the request that will receive the advice, not the one that produced the

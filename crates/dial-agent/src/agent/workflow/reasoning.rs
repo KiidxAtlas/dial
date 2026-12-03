@@ -624,7 +624,9 @@ pub(in crate::agent) fn chat_with_wrap_up(
                         gate.check(config)
                     }
                     // Activity keeps the silence watchdog alive, not the pre-action deadline.
-                    StreamEvent::WaitingForResponse | StreamEvent::Activity => gate.check(config),
+                    StreamEvent::WaitingForResponse
+                    | StreamEvent::Activity
+                    | StreamEvent::ProviderStatus(_) => gate.check(config),
                     StreamEvent::HiddenText(_) => {
                         gate.begin_generation();
                         gate.check(config)

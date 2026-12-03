@@ -6,6 +6,7 @@ use crate::storage::skills;
 use crate::ui::composer::{CommandEntry, CommandKind};
 use crate::ui::overlay::palette::PaletteEntry;
 
+pub(in crate::app) mod goal;
 pub(in crate::app) mod hubs;
 
 pub(super) use crate::ui::command_surface::{
@@ -32,10 +33,6 @@ pub(in crate::app) fn resolve_invocation<'a>(name: &'a str, args: &'a str) -> (&
         // `/accounts pin` is the clearer spelling of `/session pin`, which pins a ChatGPT account.
         ("accounts", args) if args == "pin" || args.starts_with("pin ") => ("session", args),
         ("help", "commands") => ("commands", ""),
-        ("review", args) if args == "files" || args.starts_with("files ") => (
-            "review-file",
-            args.strip_prefix("files").unwrap_or("").trim(),
-        ),
         ("sessions", "fork") => ("fork", ""),
         _ => (name, args),
     }
@@ -84,9 +81,9 @@ pub(super) fn turn_help(stopping: bool) -> Vec<String> {
     result
 }
 
-/// The turn count for `/undo [n]` and `/rollback [n]`: 1 when omitted, otherwise a whole number
+/// The turn count for `/undo [n]` and `/undo files [n]`: 1 when omitted, otherwise a whole number
 /// of at least 1. `None` for anything else.
-pub(super) fn turn_count(args: &str) -> Option<usize> {
+pub(in crate::app) fn turn_count(args: &str) -> Option<usize> {
     let args = args.trim();
     if args.is_empty() {
         return Some(1);

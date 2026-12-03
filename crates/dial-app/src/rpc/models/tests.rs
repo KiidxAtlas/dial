@@ -519,7 +519,10 @@ fn assigning_an_embedding_after_a_project_clear_keeps_the_global_role() {
     assert_eq!(reply["scope"], "project");
     for (scope, model) in [(Scope::Global, "other"), (Scope::Project, "vectors")] {
         let layer = settings_store::load_layer(&layout, scope).unwrap();
-        assert_eq!(layer["model_roles"]["embedding"]["model"].as_str(), Some(model));
+        assert_eq!(
+            layer["model_roles"]["embedding"]["model"].as_str(),
+            Some(model)
+        );
     }
 }
 
@@ -736,10 +739,10 @@ fn list_skips_disabled_providers_stale_catalogs_and_account_scoped_bundled_ids()
     );
     // Account-scoped provider with no live listing must not dump static bundled IDs.
     config.providers.insert(
-        "google-antigravity".into(),
+        crate::llm::chatgpt::PROVIDER.into(),
         ProviderSpec {
             enabled: true,
-            base_url: "https://daily-cloudcode-pa.googleapis.com".into(),
+            base_url: crate::llm::chatgpt::BASE_URL.into(),
             ..ProviderSpec::default()
         },
     );
@@ -770,7 +773,7 @@ fn list_skips_disabled_providers_stale_catalogs_and_account_scoped_bundled_ids()
     );
     assert!(
         rows.iter()
-            .all(|row| row["provider"] != "google-antigravity"),
+            .all(|row| row["provider"] != crate::llm::chatgpt::PROVIDER),
         "account-scoped provider without live listing must not dump bundled IDs"
     );
     let anthropic_ids: Vec<&str> = rows
@@ -853,56 +856,6 @@ fn set_model_accepts_only_known_models() {
     let pick = |id| select_chat(&config, &config.selection(), dir.path(), "lab", id, None);
     assert_eq!(pick("pinned-1").unwrap(), config.model_favorites[0]);
     assert!(pick("zz-unlisted-9000").is_err());
-}
-
-#[test]
-fn antigravity_picker_model_is_known_only_to_the_grant_that_listed_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let provider = "google-antigravity";
-    let model = "gemini-4-hydrogen-tiered-high";
-    let config = Config::default();
-    let grant = crate::llm::credential_store::oauth_path(dir.path(), provider);
-    let install =
-        |access: &str, refresh: &str, project: &str| {
-            crate::config::settings_store::write_private(&grant, &serde_json::to_vec(&json!({
-            "access":access, "refresh":refresh, "project_id":project, "expires_at_ms":u64::MAX
-        })).unwrap()).unwrap();
-        };
-    install("opaque-a", "grant-a", "project");
-    let rows =
-        crate::llm::catalog::test_antigravity_listing(dir.path(), &json!({"models":{(model):{}}}))
-            .unwrap();
-    assert_eq!(rows[0].selection.model, model);
-    let known = || {
-        let pick = |scan| {
-            select_chat(
-                &config,
-                &config.selection(),
-                dir.path(),
-                provider,
-                model,
-                scan,
-            )
-            .is_ok()
-        };
-        let cached = pick(None);
-        assert_eq!(
-            cached,
-            pick(Some(rows.as_slice())),
-            "an old scan cannot bypass the account cache"
-        );
-        cached
-    };
-    assert!(
-        known(),
-        "the picker must be able to switch to the ID it just offered"
-    );
-    install("renewed-a", "grant-a", "project");
-    assert!(known());
-    install("opaque-b", "grant-b", "project");
-    assert!(!known());
-    install("renewed-a", "grant-a", "different-project");
-    assert!(!known());
 }
 
 #[test]

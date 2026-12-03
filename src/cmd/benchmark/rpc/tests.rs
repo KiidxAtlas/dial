@@ -1,5 +1,19 @@
 use super::*;
 
+fn scripted_client(events: impl IntoIterator<Item = Value>) -> Client {
+    let ready = json!({"event":"ready","protocol_version":1,"methods":["send","state","compact"]});
+    let output = std::iter::once(ready)
+        .chain(events)
+        .map(|event| format!("{event}\n"))
+        .collect::<String>();
+    Client::connect_stdio(
+        Vec::new(),
+        std::io::Cursor::new(output),
+        Duration::from_secs(1),
+    )
+    .expect("scripted client handshake")
+}
+
 #[test]
 fn only_actual_usage_is_counted_and_partial_usage_stays_incomplete() {
     let mut metrics = RunMetrics::default();
@@ -80,7 +94,7 @@ fn rpc_child_inherits_only_a_bounded_case_deadline() {
         )
         .unwrap_err();
         assert!(
-            format!("{error:#}").contains("benchmark RPC closed"),
+            format!("{error:#}").contains("engine exited before `ready`"),
             "{error:#}"
         );
         let args = std::fs::read_to_string(home.path().join("args")).unwrap();
@@ -138,7 +152,7 @@ fn timeout_during_generation_keeps_live_counts_without_claiming_zero_usage() {
     std::fs::write(
         &child,
         r#"#!/bin/sh
-printf '%s\n' '{"event":"ready"}'
+printf '%s\n' '{"event":"ready","protocol_version":1,"methods":["send","state"]}'
 read -r _request
 printf '%s\n' '{"event":"model_progress","progress":{"phase":"generating","output_tokens":17}}'
 sleep 30
@@ -186,32 +200,26 @@ sleep 30
 
 #[test]
 fn closed_rpc_is_not_misreported_as_timeout() {
-    let (tx, rx) = mpsc::channel();
-    drop(tx);
+    let mut client = scripted_client([]);
     let error = receive(
-        &rx,
+        &mut client,
         Guard::wall(Some(Instant::now() + Duration::from_secs(1))),
         &RunMetrics::default(),
     )
     .unwrap_err();
     assert_eq!(error.to_string(), "benchmark RPC closed");
-    let (_tx, rx) = mpsc::channel();
-    let error = receive(
-        &rx,
-        Guard::wall(Some(Instant::now())),
-        &RunMetrics::default(),
-    )
-    .unwrap_err();
-    assert_eq!(error.to_string(), "benchmark RPC timed out");
 }
 
 #[test]
 fn expired_receive_rejects_buffered_events_and_replies() {
-    for event in [json!({"event":"ready"}), json!({"id":4,"result":{}})] {
-        let (tx, rx) = mpsc::channel();
-        tx.send(Ok(event)).unwrap();
+    for event in [
+        json!({"event":"model_progress"}),
+        json!({"id":1,"result":{}}),
+    ] {
+        let mut client = scripted_client([event]);
+        client.request("send", json!({})).unwrap();
         let error = receive(
-            &rx,
+            &mut client,
             Guard::wall(Some(Instant::now())),
             &RunMetrics::default(),
         )
@@ -222,12 +230,9 @@ fn expired_receive_rejects_buffered_events_and_replies() {
 
 #[test]
 fn request_failures_identify_the_pending_operation_without_logging_params() {
-    let (_tx, rx) = mpsc::channel();
-    let mut input = Vec::new();
+    let mut client = scripted_client([]);
     let error = request(
-        &mut input,
-        &rx,
-        4,
+        &mut client,
         "compact",
         json!({"private_context":"not-for-diagnostics"}),
         Guard::wall(Some(Instant::now())),
@@ -236,10 +241,12 @@ fn request_failures_identify_the_pending_operation_without_logging_params() {
     .unwrap_err();
     let detail = format!("{error:#}");
     assert!(detail.contains("compact"));
-    assert!(detail.contains("request 4"));
     assert!(detail.contains("timed out"));
     assert!(!detail.contains("not-for-diagnostics"));
-    assert!(input.is_empty(), "expired request must not emit bytes");
+    assert!(
+        client.outstanding().is_empty(),
+        "expired request must not be admitted"
+    );
 }
 
 #[test]
@@ -270,64 +277,44 @@ fn timing_survives_a_lost_reply_and_only_counts_passes_from_this_send() {
             "node":{"id":id,"kind":"inference","parent":parent,"result":{"phase":"running"}}
         })
     };
-    for (id, method, events) in [
-        (
-            1,
-            "send",
-            vec![
-                json!({"event":"tool_result","is_error":false}),
-                json!({"event":"check_passed","request_id":2}),
-                json!({"id":1,"result":{}}),
-            ],
-        ),
-        (
-            2,
-            "send",
-            vec![
-                json!({"event":"check_passed","request_id":2,"open_declared_deliverables":3}),
-                inference(2, "before", None),
-                json!({"event":"check_passed","request_id":2,"open_declared_deliverables":1}),
-                inference(2, "before", None),
-                inference(2, "after", None),
-                inference(2, "after", None),
-                inference(2, "worker", Some("child")),
-                inference(9, "foreign", None),
-                json!({"id":2,"result":{}}),
-            ],
-        ),
-        (
-            3,
-            "send",
-            vec![
-                json!({"event":"check_passed","request_id":3}),
-                inference(3, "unfinished", None),
-            ],
-        ),
-        (
-            4,
-            "state",
-            vec![
-                json!({"event":"check_passed","request_id":4}),
-                json!({"id":4,"result":{}}),
-            ],
-        ),
-    ] {
-        let (tx, rx) = mpsc::channel();
-        for event in events {
-            tx.send(Ok(event)).unwrap();
-        }
-        drop(tx);
+    let mut client = scripted_client([
+        json!({"event":"tool_result","is_error":false}),
+        json!({"event":"check_passed","request_id":2}),
+        json!({"id":1,"result":{}}),
+        json!({"event":"check_passed","request_id":2,"open_declared_deliverables":3}),
+        inference(2, "before", None),
+        json!({"event":"check_passed","request_id":2,"open_declared_deliverables":1}),
+        inference(2, "before", None),
+        inference(2, "after", None),
+        inference(2, "after", None),
+        inference(2, "worker", Some("child")),
+        inference(9, "foreign", None),
+        json!({"id":2,"result":{}}),
+        json!({"event":"check_passed","request_id":3}),
+        inference(3, "unfinished", None),
+    ]);
+    for id in 1..=3 {
         let result = request(
-            &mut Vec::new(),
-            &rx,
-            id,
-            method,
+            &mut client,
+            "send",
             json!({}),
             Guard::wall(None),
             &mut metrics,
         );
         assert_eq!(result.is_err(), id == 3);
     }
+    let mut observer = scripted_client([
+        json!({"event":"check_passed","request_id":1}),
+        json!({"id":1,"result":{}}),
+    ]);
+    request(
+        &mut observer,
+        "state",
+        json!({}),
+        Guard::wall(None),
+        &mut metrics,
+    )
+    .unwrap();
     let observed: Vec<_> = metrics
         .post_check_timings
         .iter()
@@ -674,13 +661,13 @@ fn worker_counters_sum_only_when_every_worker_reports_them() {
 // shutdown; the first send's reply is the only one that differs between them.
 #[cfg(unix)]
 const SILENT_CHILD: &str = r#"#!/bin/sh
-printf '%s\n' '{"event":"ready"}'
+printf '%s\n' '{"event":"ready","protocol_version":1,"methods":["send","state"]}'
 read -r _request
 sleep 30
 "#;
 #[cfg(unix)]
 const HEARTBEAT_CHILD: &str = r#"#!/bin/sh
-printf '%s\n' '{"event":"ready"}'
+printf '%s\n' '{"event":"ready","protocol_version":1,"methods":["send","state"]}'
 read -r _request
 i=0
 while [ $i -lt 150 ]; do
@@ -691,19 +678,25 @@ done
 "#;
 #[cfg(unix)]
 const PROGRESSING_CHILD: &str = r#"#!/bin/sh
-printf '%s\n' '{"event":"ready"}'
-read -r _request
+printf '%s\n' '{"event":"ready","supported_protocol_versions":[1,2],"methods":["hello","send","state","shutdown"]}'
+read -r request
+case "$request" in *'"method":"hello"'*'"protocol_version":2'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"id":1,"result":{"protocol_version":2}}'
+read -r request
+case "$request" in *'"method":"send"'*) ;; *) exit 1 ;; esac
 i=0
 while [ $i -lt 10 ]; do
   sleep 0.2
   printf '%s\n' "{\"event\":\"model_progress\",\"progress\":{\"phase\":\"generating\",\"output_tokens\":$i}}"
   i=$((i+1))
 done
-printf '%s\n' '{"id":1,"result":{"text":"done","interrupted":false,"metrics":{"turns_completed":1}}}'
-read -r _request
-printf '%s\n' '{"id":2,"result":{}}'
-read -r _request
+printf '%s\n' '{"id":2,"result":{"text":"done","interrupted":false,"metrics":{"turns_completed":1}}}'
+read -r request
+case "$request" in *'"method":"state"'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"id":3,"result":{}}'
+read -r request
+case "$request" in *'"method":"shutdown"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"id":4,"result":{}}'
 "#;
 
 /// The inactivity bound is opt-in, separate from the wall deadline, and restarts only on meaningful

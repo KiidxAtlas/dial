@@ -41,20 +41,55 @@ pub(super) fn list(layout: &Layout, current: Option<&str>, params: &Value) -> Re
             .ok_or_else(|| invalid("include_empty must be a boolean"))?,
         None => false,
     };
+    let query = match params.get("query") {
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| invalid("query must be a string"))?,
+        None => "",
+    };
+    let tree = match params.get("tree") {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid("tree must be a boolean"))?,
+        None => false,
+    };
+    if query.len() > 4096 || (tree && !query.trim().is_empty()) {
+        return Err(invalid(
+            "query must be at most 4096 bytes and is not supported in tree order",
+        ));
+    }
+    use crate::ui::session_picker::{search_rank, search_text, tree_order};
     let pinned = session_pins::load_for_listing(&layout.user_dir);
     let mut sessions = Session::list_by_activity(layout, usize::MAX)?;
     sessions.retain(|session| {
-        include_empty || session.is_conversation() || Some(session.id.as_str()) == current
+        tree || include_empty || session.is_conversation() || Some(session.id.as_str()) == current
     });
-    let sessions = session_pins::sort_pinned_first(sessions, &pinned, |s| &s.id);
+    let mut sessions = session_pins::sort_pinned_first(sessions, &pinned, |s| &s.id);
+    let order = if tree {
+        tree_order(&sessions)
+    } else {
+        if !query.trim().is_empty() {
+            let mut matched: Vec<_> = sessions
+                .into_iter()
+                .filter_map(|session| {
+                    let rank = search_rank(query, &session.title, &search_text(&session))?;
+                    Some((rank, session))
+                })
+                .collect();
+            matched.sort_by_key(|(rank, _)| *rank);
+            sessions = matched.into_iter().map(|(_, session)| session).collect();
+        }
+        (0..sessions.len()).map(|index| (index, 0)).collect()
+    };
     if offset > sessions.len() {
         return Err(invalid("session offset is past the end"));
     }
     let end = offset + limit.min(sessions.len() - offset);
-    let page: Vec<Value> = sessions[offset..end]
+    let page: Vec<Value> = order[offset..end]
         .iter()
-        .map(|s| {
-            json!({
+        .map(|&(index, depth)| {
+            let s = &sessions[index];
+            let mut row = json!({
                 "session_id": s.id,
                 "title": s.title,
                 "started": s.started,
@@ -71,7 +106,11 @@ pub(super) fn list(layout: &Layout, current: Option<&str>, params: &Value) -> Re
                 "pinned": pinned.contains(&s.id),
                 "current": Some(s.id.as_str()) == current,
                 "open_elsewhere": Some(s.id.as_str()) != current && Session::open_elsewhere(&s.path),
-            })
+            });
+            if tree {
+                row["depth"] = json!(depth);
+            }
+            row
         })
         .collect();
     Ok(json!({
@@ -183,6 +222,12 @@ pub(super) fn diagnostic(layout: &Layout, params: &Value) -> Result<Value> {
             let url = crate::stats::trace_url(&layout.user_dir, &info.path)?;
             return Ok(json!({"session_id":session_id,"url":url}));
         }
+        "anonymize" => {
+            let dir = tempfile::Builder::new().prefix("dial-anon-").tempdir()?;
+            let message = crate::cli::anonymize::write_copy(&info.path, dir.path())?;
+            let path = dir.keep();
+            return Ok(json!({"session_id":session_id,"path":path,"message":message}));
+        }
         "dump" => None,
         "dump_all" => Some(DumpKind::All),
         "dump_anon" => Some(DumpKind::Anon),
@@ -201,6 +246,9 @@ pub(super) fn messages(layout: &Layout, params: &Value) -> Result<Value> {
     let info = find(layout, wanted)?;
     let session = Session::read(&info.path)
         .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
+    if params["recent"] == true {
+        return Ok(recent_preview(wanted, session.recent_client_messages(80)));
+    }
     bounded_preview(
         wanted,
         session.client_messages(),
@@ -213,6 +261,32 @@ pub(super) fn messages(layout: &Layout, params: &Value) -> Result<Value> {
 fn bounded_preview(id: &str, messages: Vec<Value>, limit: usize) -> Result<Value> {
     super::live_snapshot::bounded(json!({"session_id": id, "messages": messages}), limit)
         .map_err(|_| coded(ErrorCode::Refused, "Session preview exceeds the response budget; resume the session to load paged history"))
+}
+
+/// A bounded read-only preview. Oversized records don't crowd out nearby readable rows.
+fn recent_preview<'a>(id: &str, newest_first: impl Iterator<Item = std::borrow::Cow<'a, Value>>) -> Value {
+    use std::io::{self, Write};
+    struct Budget(usize);
+    impl Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.checked_sub(bytes.len()).ok_or_else(|| io::Error::other("preview budget"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    let mut rows = Vec::new();
+    let mut remaining = 120 * 1024usize;
+    for row in newest_first {
+        let Some(limit) = remaining.checked_sub(1) else { break };
+        let mut budget = Budget(limit);
+        if serde_json::to_writer(&mut budget, row.as_ref()).is_ok() {
+            remaining = budget.0;
+            rows.push(row.into_owned());
+        }
+    }
+    rows.reverse();
+    json!({"session_id": id, "messages": rows})
 }
 
 /// Deletes another session of this project: its journal, stream supplement, side thread, pin and

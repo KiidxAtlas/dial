@@ -49,23 +49,6 @@ fn devin_payload_accepts_name_containment_or_authoritative_uid() {
 }
 
 #[test]
-fn cloud_code_claude_label_uses_the_exact_leading_prefix() {
-    let claude = |name| Identity::new(name).family(Axis::CloudCodeClaude);
-    assert_eq!(claude("claude-sonnet-4-5"), Some(Family::Claude));
-    assert_eq!(
-        claude("claude-gemini-proxy"),
-        Some(Family::Claude),
-        "a custom name is not rejected"
-    );
-    assert_eq!(
-        claude("anthropic/claude-sonnet"),
-        None,
-        "leading prefix, as written"
-    );
-    assert_eq!(claude("Claude-Sonnet"), None, "case-sensitive, as before");
-}
-
-#[test]
 fn a_name_matching_two_families_resolves_by_declared_precedence_not_an_error() {
     // Devin: an authoritative uid outranks a conflicting name substring.
     let resolved = Identity::new("claude-gemini-proxy")

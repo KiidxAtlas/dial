@@ -546,19 +546,12 @@ impl Session {
             parent = Some(entry.id.clone());
             entries.push(entry);
         }
-        let file = self
-            .file
-            .as_mut()
-            .context("context transition lost session writer ownership")?;
-        if let Err(error) = file.write_all(body.as_bytes()) {
-            self.pending_newline = true;
-            self.file = None; // Parseable staged records may exist; only reopening can recover authority.
-            return Err(error).context("appending context transition; a partial journal append may exist, no rollback or retry is implied");
-        }
-        self.pending_newline = false;
+        self.write_journal_records(body.as_bytes())?;
         let entry_id = parent.context("context transition wrote no records")?;
-        let durability_error = crate::platform::fs::sync_file_data(file).err().map(|error|
-            format!("context transition {entry_id} was appended but durable acknowledgement failed: {error}"));
+        let durability_error = self
+            .sync_journal_boundary(platform_fs::sync_file_data)
+            .err()
+            .map(|error| format!("context transition {entry_id}: {error:#}"));
         for entry in entries {
             self.by_id.insert(entry.id.clone(), self.entries.len());
             self.leaf = Some(entry.id.clone());

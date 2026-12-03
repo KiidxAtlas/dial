@@ -438,6 +438,30 @@ fn code_cell_batches_run_read_only_entries_together_and_fall_back_to_serial_call
             regenerations: &mut regenerations,
             max_regenerations: 3,
         });
+        let schemas = agent
+            .code_callback(
+                &mut backend,
+                ToolCallback::Schemas,
+                "cell",
+                &mut NullUi,
+                &mut gate,
+                crate::agent::safety::approval::CallProvenance::Structured,
+            )
+            .data
+            .unwrap();
+        let read = schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|schema| schema["function"]["name"] == "read")
+            .unwrap();
+        assert!(
+            read["function"]["parameters"]["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("file"))
+        );
+        assert!(read.get(crate::llm::tool_offer::PUBLIC_ROUTES).is_none());
         let mut callback = |agent: &mut Agent<'_>, name: &str, arguments: Value| {
             agent.code_callback(
                 &mut backend,
@@ -455,6 +479,28 @@ fn code_cell_batches_run_read_only_entries_together_and_fall_back_to_serial_call
         assert!(
             !single.is_error && single.text.contains("alpha"),
             "read alias must return the fixture content"
+        );
+        let grouped = callback(agent, "read", json!({"action":"file","path":"a.txt"}));
+        assert!(
+            !grouped.is_error && grouped.text.contains("alpha"),
+            "{}",
+            grouped.text
+        );
+        let unavailable = callback(agent, "plan.finish", json!({}));
+        assert!(
+            unavailable.is_error && unavailable.text.contains("not offered"),
+            "{}",
+            unavailable.text
+        );
+        let conflict = callback(
+            agent,
+            "read.inspect",
+            json!({"action":"file","path":"a.txt"}),
+        );
+        assert!(
+            conflict.is_error && conflict.text.contains("conflicting"),
+            "{}",
+            conflict.text
         );
         let mut batch = |agent: &mut Agent<'_>, calls: Value| {
             callback(agent, BATCH_CALLBACK, json!({"calls":calls}))
@@ -517,7 +563,8 @@ fn code_cell_batches_run_read_only_entries_together_and_fall_back_to_serial_call
                 command_prefix: vec![],
             });
         let alias = json!({"name":"read_file","arguments":{"filePath":"a.txt"}});
-        let denied = batch(agent, json!([alias, alias]));
+        let grouped = json!({"name":"read","arguments":{"action":"file","path":"a.txt"}});
+        let denied = batch(agent, json!([alias, grouped]));
         for row in denied.data.unwrap().as_array().unwrap() {
             assert_eq!(row["is_error"], true);
             assert!(!row["text"].as_str().unwrap().contains("alpha"));
@@ -536,5 +583,22 @@ fn code_cell_batches_run_read_only_entries_together_and_fall_back_to_serial_call
         assert_eq!(rows[0]["is_error"], false);
         assert_eq!(rows[1]["is_error"], true);
         assert_eq!(rows[2]["is_error"], true);
+
+        agent.hermetic = false;
+        agent.set_approval(Approval::Auto);
+        let path = agent.session.path().unwrap().to_owned();
+        agent.session = crate::storage::session::Session::read(&path).unwrap();
+        let blocked = callback(agent, "write", json!({"path":"c.txt","content":"x"}));
+        assert_eq!(
+            blocked.execution.status,
+            Some(crate::tools::ToolStatus::Blocked),
+            "{}",
+            blocked.text
+        );
+        assert_eq!(
+            blocked.execution.effects,
+            crate::runtime::execution::Effects::None
+        );
+        assert!(!agent.workspace.root().join("c.txt").exists());
     });
 }

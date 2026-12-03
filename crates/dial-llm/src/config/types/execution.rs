@@ -156,6 +156,22 @@ impl LiveApproval {
         *self.0.read()
     }
 
+    /// Keep the current policy stable through a checked publication. The callback must not
+    /// acquire the same approval lock again.
+    pub fn with_current<T>(&self, check: impl FnOnce(Approval) -> T) -> T {
+        let current = self.0.read();
+        check(*current)
+    }
+
+    pub fn replace_if_current(&self, expected: Approval, next: Approval) -> bool {
+        let mut current = self.0.write();
+        if *current != expected {
+            return false;
+        }
+        *current = next;
+        true
+    }
+
     pub fn set(&self, mode: Approval) {
         *self.0.write() = mode;
     }

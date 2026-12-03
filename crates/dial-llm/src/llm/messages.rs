@@ -128,6 +128,12 @@ impl WireForm {
         tools: &[Value],
         target: Value,
     ) -> anyhow::Result<Value> {
+        // The provider serializers omit engine-only offer and action routing metadata. A
+        // retained tool set must not expose it or deduplicate on bytes the model never saw.
+        let mut tools = tools.to_vec();
+        tools
+            .iter_mut()
+            .for_each(super::tool_offer::strip_bookkeeping);
         let dialect = match self {
             Self::Dialect(dialect) => dialect,
             Self::UncapturedDialect => anyhow::bail!(
@@ -142,9 +148,9 @@ impl WireForm {
         };
         let sent = self.apply(context)?;
         let mut messages: Vec<Value> = sent.iter().map(canonical).collect();
-        let inference = dialect_body(dialect, messages.clone(), tools)?;
+        let inference = dialect_body(dialect, messages.clone(), &tools)?;
         messages.push(canonical(&target));
-        let example = dialect_body(dialect, messages, tools)?;
+        let example = dialect_body(dialect, messages, &tools)?;
         let sent_messages = inference["messages"]
             .as_array()
             .map_or(&[][..], Vec::as_slice);

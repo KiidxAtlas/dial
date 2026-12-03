@@ -151,15 +151,19 @@ pub(crate) fn run(layout: &Layout, provider: Option<&str>, json: bool) -> Result
             let login = oauth::Login { ui: &ui, cancel };
             anthropic_oauth::login(&dir, &login)?
         }
-        Target::OpenAi => {
-            let dir = subscription_auth_dir(user_dir)?;
-            let login = oauth::Login { ui: &ui, cancel };
-            chatgpt::login(&dir, None, &login)?
-        }
+        Target::OpenAi => login_chatgpt(&subscription_auth_dir(user_dir)?, None)?,
         Target::OAuth(id) => oauth::login(user_dir, id, &ui, cancel)?,
     };
     println!("{message}");
     Ok(())
+}
+
+pub(crate) fn login_chatgpt(dir: &Path, account: Option<&str>) -> Result<String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let ui = TerminalInteraction {
+        cancel: Arc::clone(&cancel),
+    };
+    chatgpt::login(dir, account, &oauth::Login { ui: &ui, cancel })
 }
 
 struct TerminalInteraction {
@@ -217,7 +221,7 @@ fn read_line_from<R: BufRead, W: Write>(
     Ok(trimmed)
 }
 
-fn read_secret_tty(
+pub(super) fn read_secret_tty(
     message: &str,
     placeholder: Option<&str>,
     allow_empty: bool,

@@ -73,16 +73,16 @@ impl Agent<'_> {
     /// plan-mode and mutation authority a model call gets. `output` must be a new
     /// workspace-relative file; `source`, when given, is the workspace image to edit.
     ///
-    /// # Errors
-    /// Returns an unavailable image route or a refused approval; generation failures are the
-    /// returned error output.
+    /// Returns the saved intent ID (if journaled) and settled tool output. Failures before
+    /// admission do not leave an intent; a failed journal flush is not a successful receipt.
+    /// Generation failures are reported by the tool output.
     pub fn generate_image(
         &mut self,
         prompt: &str,
         output: &str,
         source: Option<&str>,
         ui: &mut dyn Ui,
-    ) -> Result<ToolOutput> {
+    ) -> Result<(Option<String>, ToolOutput)> {
         let name = crate::tools::net::image_gen::TOOL;
         ensure!(
             !self.hermetic,
@@ -103,14 +103,37 @@ impl Agent<'_> {
             arguments,
             malformed_arguments: false,
         };
-        if let Err(denial) = self.authorize_call(&call, ui) {
-            bail!("{}", denial.message());
+        self.authorize_call(&call, ui)?;
+        ensure!(
+            !self.interrupt.load(Ordering::Acquire),
+            "image generation cancelled before starting"
+        );
+        let intent = self.session.begin_nested_tool("user_image", name)
+            .context("Image generation not started: recording durable intent")?;
+        let call_id = intent.as_deref().unwrap_or("user-image");
+        ui.tool_call_with_id(call_id, name, output);
+        let mut result = self.run_background_tool(name, &call.arguments, ui, None)
+            .unwrap_or_else(|| ToolOutput::err("Image execution did not return an outcome")
+                .with_effects(crate::runtime::execution::Effects::Unknown));
+        let settlement = (|| -> Result<()> {
+            // Include the result like a direct shell command, without making a model turn or
+            // adding an unmatched provider tool message. The settlement flushes this append.
+            let ran = match source {
+                Some(source) => format!("`/image edit` on {source:?}"),
+                None if output.ends_with(".gif") => "`/image gif`".to_owned(),
+                None => "`/image generate`".to_owned(),
+            };
+            self.session_mut().append(json!({"role":"user", "content":format!(
+                "I ran {ran} myself with the prompt {prompt:?}:\n{}",
+                crate::agent::safety::guard::clip_middle(&result.text, 8000),
+            )}))?;
+            self.session.settle_nested_tool(intent.clone(), tools::ToolStatus::from_output(&result), result.execution.effects)
+        })().context("Image result not durably recorded; inspect state before retrying");
+        if settlement.is_err() {
+            result = result.with_effects(crate::runtime::execution::Effects::Unknown);
         }
-        ui.tool_call(name, output);
-        let result = self
-            .run_background_tool(name, &call.arguments, ui, None)
-            .context("image_gen is not registered")?;
-        ui.tool_result(name, &result);
+        ui.tool_result_with_id(call_id, name, &result);
+        settlement?;
         // The same preview a model-called `image_gen` gets: every written image, in order.
         if !result.is_error {
             for path in self.written_images(&result, Some(output)) {
@@ -129,7 +152,7 @@ impl Agent<'_> {
                 }
             }
         }
-        Ok(result)
+        Ok((intent, result))
     }
 
     /// Workspace-relative files `image_gen` reported writing, in order; `requested` when the

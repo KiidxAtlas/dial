@@ -233,25 +233,3 @@ fn policy_denials_use_user_wording_and_quiet_bookkeeping() {
         assert!(policy_notice("bash", &explain(reason)).is_none());
     }
 }
-
-#[test]
-fn policy_log_rows_name_the_deciding_rule_and_the_control_that_changes_it() {
-    let row = |reason, scope: Option<&str>| {
-        policy_log_row(
-            "bash",
-            &PolicyExplanation {
-                reason,
-                rule_scope: scope.map(str::to_owned),
-            },
-        )
-    };
-    assert_eq!(
-        row(PolicyReason::AllowRule, Some("bash cargo test")),
-        "bash: Policy: allowed by a saved permission rule (bash cargo test). To change: remove the rule with /permissions remove <number>."
-    );
-    assert_eq!(
-        row(PolicyReason::AutomaticMode, None),
-        "bash: Policy: allowed by automatic approval mode. To change: choose /approval ask or /approval write to be prompted."
-    );
-    assert!(row(PolicyReason::ReadOnly, None).ends_with("leave read-only mode with /approval."));
-}

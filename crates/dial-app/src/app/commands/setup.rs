@@ -35,65 +35,10 @@ pub(super) fn run_command(
     args: &str,
 ) -> Option<Result<Step>> {
     if name == "inbox" {
-        // The picker sends `/inbox open <value>`; typed commands may omit the verb.
-        let args = args.trim();
-        let args = args.strip_prefix("open ").unwrap_or(args).trim();
-        if args == "read-all" {
-            let count = shell.inbox.read_all();
-            shell.status.inbox_unread = shell.inbox.unread();
-            shell.note(
-                "Inbox",
-                if count == 0 {
-                    "No unread notices.".to_owned()
-                } else {
-                    format!(
-                        "Marked {count} notice{} read.",
-                        if count == 1 { "" } else { "s" }
-                    )
-                },
-            );
-            return Some(Ok(Step::Done));
-        }
-        if args == "notifications" {
-            return Some(shell.open(app, agent, Which::SettingsAt("ui.notify".into())));
-        }
-        if let Some(id) = args
-            .trim()
-            .strip_prefix("notifications ")
-            .and_then(|id| id.parse().ok())
-        {
-            let path = shell.inbox.settings_path(id).unwrap_or("ui.notify");
-            return Some(shell.open(app, agent, Which::SettingsAt(path.into())));
-        }
-        if let Some(choices) = args
-            .trim()
-            .strip_prefix("notice ")
-            .and_then(|id| id.parse().ok())
-            .and_then(|id| shell.inbox.notice_choices(id))
-        {
-            return Some(shell.open(app, agent, Which::Choice(Box::new(choices))));
-        }
-        if matches!(args, "" | "all" | "unread") {
-            let choices = shell.inbox.choices_filtered(args == "unread");
-            return Some(shell.open(app, agent, Which::Choice(Box::new(choices))));
-        }
-        let message = args
-            .trim()
-            .parse()
-            .ok()
-            .and_then(|id| shell.inbox.read(id))
-            .map(|(title, text)| (title.to_owned(), text.to_owned()));
-        shell.status.inbox_unread = shell.inbox.unread();
-        if let Some((title, text)) = message {
-            // Reading a notice must not feed it back into the inbox.
-            shell.transcript.notice(&title, &text);
-        } else {
-            shell.note(
-                "Inbox",
-                "Notice not found. Open /inbox to choose a session notification.",
-            );
-        }
-        return Some(Ok(Step::Done));
+        return Some(match shell.inbox_command(args) {
+            Some(which) => shell.open(app, agent, which),
+            None => Ok(Step::Done),
+        });
     }
     if name != "setup" && name != "doctor" {
         return None;

@@ -64,6 +64,8 @@ Nonstreaming and cache-warm requests keep the same definitions; proxies keep the
 format. Dial still accumulates and validates complete arguments before admitting a tool call;
 partial or truncated JSON never executes. Client-observed silent gaps do not establish provider
 inactivity, and fine-grained delivery alone does not reduce generated tokens or prove faster work.
+Anthropic Messages tool schemas omit top-level `oneOf`, `allOf`, and `anyOf`, which the endpoint
+rejects. Property schemas and runtime validation of tool actions are unchanged.
 
 Text/reasoning recovery of tool calls is limited to local/private endpoints and names offered
 in that request. A fenced JSON example embedded in prose is not executable. Recovered calls
@@ -374,7 +376,10 @@ absolute path or home path, such as `@"/Users/me/Desktop/Screenshot 1.png"` or `
 Pasted standalone or quoted image paths also attach automatically without `@`. The model can reread
 exactly those supplied images; other external tool reads stay confined. Sessions store file references and content hashes, not base64;
 changed or missing attachments are skipped with a notice rather than silently replaced on replay.
-Browser screenshots attach rendered pixels automatically, and Dial's visual-work guidance calls for
+Browser screenshots and non-silent desktop screenshots attach rendered pixels automatically.
+On the native Anthropic Messages route, a vision-capable Claude model receives these pixels as
+`image` blocks after the tool results; it does not need a separate grounding model. A silent desktop
+capture returns screenshot metadata without attaching pixels. Dial's visual-work guidance calls for
 proactive inspection when looking would help. Visual tasks receive an initial inspection reminder;
 edits to styles/templates/components trigger a bounded completion checkpoint when no fresh rendered
 pixels have reached the model. Earlier screenshots become stale after subsequent edits. If visual
@@ -523,7 +528,7 @@ history breakpoints always use the five-minute default, which keeps every longer
 of the shorter ones and avoids paying the one-hour write price on every turn's new history. Long-lived cache writes can cost more for API keys; retention does not reduce
 generated reasoning/output tokens, and Claude subscription quota savings must be measured separately.
 
-Endpoint/model selections can declare `protocol = "chat-completions"`, `"responses"`, `"anthropic"`, `"gemini"` or `"ollama"`, or another of the recognized wire protocols (`bedrock`, `vertex`, `vertex-anthropic`, `azure-responses`, `copilot`, `cloud-code-assist`, `antigravity`, `gitlab-duo`, `gitlab-duo-agent`, `factory-droid`, `devin-agent`). No provider-name guess converts a custom endpoint into a different wire
+Endpoint/model selections can declare `protocol = "chat-completions"`, `"responses"`, `"anthropic"`, `"gemini"` or `"ollama"`, or another of the recognized wire protocols (`bedrock`, `vertex`, `vertex-anthropic`, `azure-responses`, `copilot`, `gitlab-duo`, `gitlab-duo-agent`, `factory-droid`, `devin-agent`). No provider-name guess converts a custom endpoint into a different wire
 format. Native encrypted/signed history stays scoped to its real provider/model/endpoint/account;
 changing that identity requires a clean or safely reconstructed portable view.
 

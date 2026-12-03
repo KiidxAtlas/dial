@@ -1055,6 +1055,7 @@ fn status_polling_does_not_revalidate_or_mutate_acceptance() {
     let mut acceptance = Acceptance::unverified("snapshot at explicit verification boundary");
     acceptance.state = State::Accepted;
     let job = ControlJob {
+        transcript: None,
         interrupt: Arc::new(AtomicBool::new(false)),
         active_tool: Default::default(),
         body,

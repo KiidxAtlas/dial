@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use dial::agent::Runtime;
 use dial::config::paths::Layout;
-use dial::config::types::{Config, Outcome, Proposal};
+use dial::config::types::{Config, Proposal};
 use dial::learn::{auto, harvest, improve, probe};
 use dial::storage::store::Store;
 use serde_json::{Value, json};
@@ -13,16 +13,6 @@ use std::{fs, io::Write, path::PathBuf, thread, time::Duration};
 pub enum Cmd {
     /// Resolve model capabilities and pin the local checkpoint.
     Doctor,
-    /// Explicit external verdict; an unscored answer is not a success or a failure.
-    Outcome {
-        trajectory: i64,
-        #[arg(long)]
-        score: f64,
-        #[arg(long)]
-        source: String,
-        #[arg(long)]
-        reference: Option<String>,
-    },
     Diagnose,
     /// Register an immutable repository exercise from an explicit manifest.
     RegisterTask {
@@ -246,17 +236,10 @@ pub fn run(cmd: Cmd, layout: &Layout, mut config: Config) -> Result<()> {
             let _lease = dial::learn::compute::Background::acquire(&config)?;
             print_json(&improve::evaluate_queued(&mut Runtime::new(), &config, &store, candidate, &mut progress)?)?;
         }
-        Cmd::Outcome { trajectory, score, source, reference } => {
-            store.outcome(&Outcome { trajectory, score, source, reference })?;
-            print_json(&json!({"trajectory":trajectory,"recorded":true}))?;
-            auto::maybe_spawn(layout, &config, &store)?;
-        }
         Cmd::Rollback => {
             let control = auto::lock_file(&config.state_dir.join("control.lock"))?;
             control.lock()?;
-            let parent = store.active()?.parent.context("initial version has no predecessor")?;
-            improve::verify_adapter(&store, &store.version(parent)?)?;
-            print_json(&store.rollback()?)?;
+            print_json(&improve::rollback_to_parent(&store, &store.active()?)?)?;
         }
         Cmd::Harvest => {
             let control = auto::lock_file(&config.state_dir.join("control.lock"))?;

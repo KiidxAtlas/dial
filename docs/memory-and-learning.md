@@ -117,6 +117,9 @@ sample and gives the model a generated warning that resumed history may be incom
 record bytes and identifiers are not inserted into model context as instructions. A later append
 separates a torn tail from new records rather than overwriting the original. Recovery is a warning
 about available evidence, not a claim that missing history was reconstructed.
+Ordinary unkeyed turns may continue after this warning, but a damaged or incompatible run history
+cannot provide a durable run ID or receipt. Read-only inspection remains available for recovering
+the readable transcript.
 
 Duplicate content is detected by a content hash and returns the existing fact.
 
@@ -384,8 +387,8 @@ error count of a Rust, Python, TypeScript, TSX, JavaScript or Go file is refused
 written: the error names the first new error with a short window of the would-be result, earlier reads
 and tags stay valid for a corrected retry, and `allow_syntax_errors: true` applies the edit anyway (with
 the advisory). Files that already had errors are refused only when the count rises; `write` and
-`ast_edit` stay advisory. Unsupported languages (including zsh, which has no grammar here) still need their native checks. `edit_preview` parses
-proposed source without changing files; its
+`ast_edit` stay advisory. Unsupported languages (including zsh, which has no grammar here) still
+need their native checks. `edit.preview` parses proposed source without changing files; its
 optional `check="type"` uses an offline Cargo check in a disposable project copy. That copy is limited
 to 2,048 files, 32 MiB, a three-second preparation budget and a 30-second compiler timeout. Compiler
 previews may execute build scripts and require normal approval. Rust/Cargo is currently the supported

@@ -24,10 +24,10 @@ use std::path::PathBuf;
 use anyhow::{Result, anyhow};
 use serde_json::Value;
 
-use crate::agent::LiveTaskControl;
 use crate::agent::workers::child_transcript::{
     self, Change, Follow, MessageFollower, TranscriptSummary,
 };
+use crate::agent::{LiveTaskControl, WorkerActivity, WorkerActivityKind};
 use crate::config::paths::Layout;
 use crate::runtime::{Phase, Tree};
 use crate::ui::chrome::StateMark;
@@ -300,6 +300,30 @@ pub struct AgentEntry {
 }
 
 impl AgentEntry {
+    /// Project the session owner's live or archived task status without opening a local transcript.
+    pub fn from_task_status(data: &Value) -> Option<Self> {
+        let id = data["id"].as_str()?.to_owned();
+        let phase = Phase::parse(data["status"].as_str()?)?;
+        let archived = data["archived"] == true;
+        let phase = if archived && phase.is_running() {
+            Phase::Interrupted
+        } else {
+            phase
+        };
+        let mut entry = Self {
+            id,
+            collaboration: WorkerCollaboration::from_data(&data["collaboration"]),
+            ..Self::default()
+        };
+        apply_body(&mut entry, data, "", phase, epoch_ms());
+        if entry.status == AgentStatus::Running && entry.collaboration.queued {
+            entry.status = AgentStatus::Queued;
+        }
+        entry.cancellable = !archived && !entry.status.is_finished();
+        entry.steerable = entry.cancellable && !entry.collaboration.queued;
+        Some(entry)
+    }
+
     /// Only observed input requests, failed/interrupted work or rejected settings need attention.
     pub fn needs_attention(&self) -> bool {
         self.status.attention() < 2
@@ -354,6 +378,79 @@ pub struct HubSnapshot {
     /// Oldest first, bounded to the newest events.
     pub activity: Vec<ActivityEvent>,
     pub totals: Totals,
+}
+
+impl HubSnapshot {
+    /// Build the roster and merge service-owned conversation previews with lifecycle activity.
+    pub fn from_task_status(value: &Value, feeds: Vec<WorkerActivity>) -> Option<Self> {
+        let agents = value
+            .as_array()?
+            .iter()
+            .map(AgentEntry::from_task_status)
+            .collect::<Option<Vec<_>>>()?;
+        let now = epoch_ms();
+        let mut activity = Vec::new();
+        for feed in feeds {
+            let Some(agent) = agents.iter().find(|agent| agent.id == feed.id) else {
+                continue;
+            };
+            let at_ms = agent.last_activity_ms.or(agent.started_ms).unwrap_or(now);
+            activity.extend(feed.events.into_iter().map(|event| ActivityEvent {
+                agent_id: agent.id.clone(),
+                at_ms,
+                timed: false,
+                kind: match event.kind {
+                    WorkerActivityKind::Response => ActivityKind::Response,
+                    WorkerActivityKind::Tool => ActivityKind::Tool,
+                    WorkerActivityKind::Error => ActivityKind::Error,
+                    WorkerActivityKind::Message => ActivityKind::Message,
+                },
+                title: event.title,
+                summary: event.summary,
+                entry: event.entry,
+            }));
+        }
+        Some(Self::with_activity(agents, activity, now))
+    }
+
+    fn with_activity(agents: Vec<AgentEntry>, mut activity: Vec<ActivityEvent>, now: u64) -> Self {
+        for agent in &agents {
+            if let Some(started) = agent.started_ms {
+                activity.push(ActivityEvent {
+                    agent_id: agent.id.clone(),
+                    at_ms: started,
+                    timed: true,
+                    kind: ActivityKind::Lifecycle,
+                    title: "started".into(),
+                    summary: agent.task.clone(),
+                    entry: None,
+                });
+            }
+            if agent.status.is_finished() {
+                let at = agent.last_activity_ms.or(agent.started_ms);
+                activity.push(ActivityEvent {
+                    agent_id: agent.id.clone(),
+                    at_ms: at.unwrap_or(now),
+                    timed: at.is_some(),
+                    kind: if matches!(agent.status, AgentStatus::Failed | AgentStatus::Blocked) {
+                        ActivityKind::Error
+                    } else {
+                        ActivityKind::Lifecycle
+                    },
+                    title: agent.status.label().into(),
+                    summary: agent.result.clone().unwrap_or_default(),
+                    entry: None,
+                });
+            }
+        }
+        activity.sort_by_key(|event| event.at_ms);
+        activity.drain(..activity.len().saturating_sub(ACTIVITY_LIMIT));
+        Self {
+            totals: totals(&agents),
+            agents,
+            activity,
+        }
+    }
 }
 
 /// Build the hub projection without keeping state between calls. A refresh that repeats should
@@ -559,47 +656,8 @@ impl HubCache {
                 })
                 .map(|event| event.summary.clone());
         }
-        for agent in &agents {
-            if let Some(started) = agent.started_ms {
-                activity.push(ActivityEvent {
-                    agent_id: agent.id.clone(),
-                    at_ms: started,
-                    timed: true,
-                    kind: ActivityKind::Lifecycle,
-                    title: "started".into(),
-                    summary: agent.task.clone(),
-                    entry: None,
-                });
-            }
-            if agent.status.is_finished() {
-                activity.push(ActivityEvent {
-                    agent_id: agent.id.clone(),
-                    at_ms: agent.last_activity_ms.or(agent.started_ms).unwrap_or(now),
-                    timed: agent.last_activity_ms.is_some() || agent.started_ms.is_some(),
-                    kind: if matches!(agent.status, AgentStatus::Failed | AgentStatus::Blocked) {
-                        ActivityKind::Error
-                    } else {
-                        ActivityKind::Lifecycle
-                    },
-                    title: agent.status.label().into(),
-                    summary: agent.result.clone().unwrap_or_default(),
-                    entry: None,
-                });
-            }
-        }
         activity.extend(traffic_events);
-        activity.sort_by_key(|event| event.at_ms);
-        if activity.len() > ACTIVITY_LIMIT {
-            let excess = activity.len() - ACTIVITY_LIMIT;
-            activity.drain(..excess);
-        }
-
-        let totals = totals(&agents);
-        HubSnapshot {
-            agents,
-            activity,
-            totals,
-        }
+        HubSnapshot::with_activity(agents, activity, now)
     }
 }
 

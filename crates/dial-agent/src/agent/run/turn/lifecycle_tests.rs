@@ -3,6 +3,16 @@ use super::completion_tests::{completion_requests, connect, response};
 use super::*;
 use crate::agent::run::tool_exposure::default_offer_tests::with_default_agent as with_agent;
 
+pub(super) fn offers_action(request: &Value, family: &str, action: &str) -> bool {
+    request["tools"].as_array().is_some_and(|tools| {
+        tools.iter().any(|tool| {
+            tool["function"]["name"] == family
+                && tool["function"]["parameters"]["properties"]["action"]["enum"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|value| value == action))
+        })
+    })
+}
 #[test]
 fn clarification_is_delivered_in_one_request_even_when_finish_is_offered() {
     for (reply, outcome) in [
@@ -27,13 +37,7 @@ fn clarification_is_delivered_in_one_request_even_when_finish_is_offered() {
             },
         );
         let requests = completion_requests(&server);
-        assert!(
-            requests[0]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|tool| tool["function"]["name"] == "finish")
-        );
+        assert!(offers_action(&requests[0], "plan", "finish"));
         assert_eq!(requests.len(), 1);
     }
 }
@@ -332,10 +336,19 @@ lean_local=false
 }
 
 #[test]
-fn unoffered_calls_do_not_implicitly_load_specialists_or_fail_the_session() {
-    let server = serve(vec![
-        response("", Some(("git", json!({"action":"status"})))),
-        response("", Some(("tool_search", json!({"names":["git"]})))),
+fn a_grouped_deferred_tool_dispatches_without_widening_the_offer() {
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
+        response(
+            "",
+            Some((
+                "git.native",
+                json!({"operation":"status","cwd":"missing-fixture-repo"}),
+            )),
+        ),
+        response(
+            "",
+            Some(("tools", json!({"action":"load","names":["git"]}))),
+        ),
         response("No repository was inspected.", None),
     ]);
     with_agent("[compaction]\nenabled=false", |agent| {
@@ -345,13 +358,66 @@ fn unoffered_calls_do_not_implicitly_load_specialists_or_fail_the_session() {
     });
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 3);
+    assert!(offers_action(&requests[1], "tools", "load"));
     assert_eq!(requests[0]["tools"], requests[1]["tools"]);
+    assert!(!offers_action(&requests[0], "git", "native"));
     assert!(
-        requests[2]["tools"]
+        requests[1]["messages"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|tool| tool["function"]["name"] == "git")
+            .any(|message| {
+                message["role"] == "tool"
+                    && message["content"].as_str().is_some_and(|text| {
+                        text.contains("not an existing directory")
+                            && text.contains("missing-fixture-repo")
+                    })
+            })
+    );
+    assert!(offers_action(&requests[2], "git", "native"));
+}
+
+#[test]
+fn a_deferred_action_can_run_beside_an_offered_action_in_the_same_family() {
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
+        response(
+            "",
+            Some((
+                "read",
+                json!({"action":"dependency","ecosystem":"npm","name":"fixture-dep","path":"index.js"}),
+            )),
+        ),
+        response("Done.", None),
+    ]);
+    with_agent("[compaction]\nenabled=false", |agent| {
+        let package = agent.workspace.root().join("node_modules/fixture-dep");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"fixture-dep","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(package.join("index.js"), "// deferred fixture source\n").unwrap();
+        connect(agent, &server.url);
+        let report = agent.turn("Show the fixture source", &mut NullUi).unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+    });
+    let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 2);
+    assert!(offers_action(&requests[0], "read", "file"));
+    assert!(!offers_action(&requests[0], "read", "dependency"));
+    assert_eq!(requests[0]["tools"], requests[1]["tools"]);
+    assert!(
+        requests[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message["role"] == "tool"
+                    && message["content"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("// deferred fixture source"))
+            })
     );
 }
 

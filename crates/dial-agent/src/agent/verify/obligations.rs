@@ -70,6 +70,18 @@ impl<'a> Obligations<'a> {
         !self.open_deliverables.is_empty()
     }
 
+    pub(in crate::agent) fn remaining_work(&self) -> usize {
+        self.open_steps.len() + self.open_deliverables.len()
+    }
+
+    pub(in crate::agent) fn has_actionable_work(&self) -> bool {
+        self.open_steps.len() > self.blocked_steps.len()
+            || self
+                .open_deliverables
+                .iter()
+                .any(|item| matches!(item["status"].as_str(), Some("open" | "in_progress")))
+    }
+
     #[allow(dead_code)]
     pub(in crate::agent) fn open_deliverables(&self) -> &[Value] {
         &self.open_deliverables

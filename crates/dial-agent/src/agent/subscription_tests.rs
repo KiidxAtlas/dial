@@ -148,6 +148,164 @@ fn codex_server_without_websocket_costs_one_handshake_per_session() {
 }
 
 #[test]
+fn fresh_closes_the_codex_chain_and_sends_full_input_next() {
+    use std::io::ErrorKind;
+    use std::net::TcpListener;
+    use std::thread;
+    use tungstenite::Message;
+
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let layout =
+        crate::config::paths::Layout::with_user_dir(&project, temp.path().join("home")).unwrap();
+    llm::chatgpt::test_account(&layout.user_dir, false);
+    let overlay = toml::from_str("model='account-model'\nprovider='chatgpt'\nintegrations=[]\ncodex_websocket=true\n[improve]\nenabled=false\n[assistance]\ncompact_tools=false").unwrap();
+    let config = crate::config::types::Config::load(&layout, Some(overlay)).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let accept = || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("waiting for scripted Codex connection: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            tungstenite::accept(stream).unwrap()
+        };
+        let exchange = |socket: &mut tungstenite::WebSocket<std::net::TcpStream>,
+                        id: &str,
+                        reply: &str| {
+            let request: serde_json::Value = match socket.read().unwrap() {
+                Message::Text(text) => serde_json::from_str(text.as_ref()).unwrap(),
+                frame => panic!("expected a Codex request, got {frame:?}"),
+            };
+            assert_eq!(request["type"], "response.create");
+            for event in [
+                json!({"type":"response.created","response":{"id":id}}),
+                json!({"type":"response.completed","response":{"id":id,"status":"completed",
+                    "output":[{"type":"message","id":format!("msg_{id}"),"status":"completed",
+                        "role":"assistant","content":[{"type":"output_text","text":reply,"annotations":[]}]}]}}),
+            ] {
+                socket
+                    .send(Message::Text(event.to_string().into()))
+                    .unwrap();
+            }
+            request
+        };
+        let mut cached = accept();
+        let first = exchange(&mut cached, "r1", "First chain answer.");
+        let second = exchange(&mut cached, "r2", "Second chain answer.");
+        assert!(
+            matches!(cached.read().unwrap(), Message::Close(_)),
+            "fresh should close the cached socket without another inference"
+        );
+        let mut fresh = accept();
+        let third = exchange(&mut fresh, "r3", "Unchained answer.");
+        [first, second, third]
+    });
+
+    let session = crate::storage::session::Session::create(
+        &layout,
+        crate::storage::session::SessionMeta {
+            model: config.model.clone(),
+        },
+    )
+    .unwrap();
+    struct ConnCleanup(String);
+    impl Drop for ConnCleanup {
+        fn drop(&mut self) {
+            llm::codex_ws::forget(&self.0);
+        }
+    }
+    let cleanup = ConnCleanup(session.id().to_owned());
+    let mut backend = crate::agent::make_backend(&config)
+        .unwrap()
+        .with_session_id(cleanup.0.clone());
+    backend.chatgpt_url = Some(format!("http://{address}/codex/responses"));
+    let mut agent = crate::agent::Agent::interactive(
+        &config,
+        backend,
+        layout,
+        session,
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    // Keep the request policy stable across turns so this fixture establishes a real
+    // chain. Agent turns may legitimately change the instructions between requests.
+    let mut chat = llm::Chat {
+        messages: vec![],
+        tools: vec![],
+        temperature: 0.0,
+        max_tokens: 64,
+        seed: None,
+    };
+    let send = |agent: &mut crate::agent::Agent<'_>, chat: &mut llm::Chat, prompt, expected| {
+        chat.messages.push(json!({"role":"user","content":prompt}));
+        let reply = agent
+            .backend
+            .as_mut()
+            .unwrap()
+            .chat(None, chat, 5, None)
+            .unwrap();
+        assert_eq!(reply.text, expected);
+        chat.messages.push(llm::assistant_message(&reply));
+    };
+    let turns = [
+        ("First chain prompt.", "First chain answer."),
+        ("Second chain prompt.", "Second chain answer."),
+        ("Keep the earlier conversation.", "Unchained answer."),
+    ];
+    for (prompt, answer) in &turns[..2] {
+        send(&mut agent, &mut chat, *prompt, *answer);
+    }
+    assert!(agent.reset_provider_stream());
+    send(&mut agent, &mut chat, turns[2].0, turns[2].1);
+
+    let [first, second, third] = server.join().unwrap();
+    assert!(first["previous_response_id"].is_null(), "{first}");
+    assert_eq!(
+        second["previous_response_id"], "r1",
+        "fixture did not establish a chain"
+    );
+    assert!(third["previous_response_id"].is_null(), "{third}");
+    let history = [
+        ("user", turns[0].0),
+        ("assistant", turns[0].1),
+        ("user", turns[1].0),
+        ("assistant", turns[1].1),
+        ("user", turns[2].0),
+    ];
+    let input = third["input"].as_array().unwrap();
+    let dialogue = input.iter().filter_map(|item| {
+        let role = item["role"].as_str()?;
+        let text = item["content"]
+            .as_str()
+            .or_else(|| item["content"][0]["text"].as_str())?;
+        history
+            .iter()
+            .any(|(_, expected)| *expected == text)
+            .then_some((role, text))
+    });
+    assert!(dialogue.eq(history), "{input:?}");
+}
+
+#[test]
 fn subscription_provider_recovers_disconnection_runs_real_tools_and_replays_results() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
@@ -265,11 +423,10 @@ fn subscription_provider_recovers_disconnection_runs_real_tools_and_replays_resu
             .iter()
             .any(|item| item["type"] == "function_call_output" && item["call_id"] == "call1")
     );
-    assert!(
-        second["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == "finish")
-    );
+    assert!(second["tools"].as_array().unwrap().iter().any(|tool| {
+        tool["name"] == "plan"
+            && tool["parameters"]["properties"]["action"]["enum"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(|action| action == "finish"))
+    }));
 }

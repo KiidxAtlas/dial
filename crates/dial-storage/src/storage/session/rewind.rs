@@ -172,6 +172,39 @@ impl Session {
         self.fork_chain(layout, &chain, false)
     }
 
+    /// Copy the journal prefix before a selected occurrence in the active client transcript.
+    /// Resolve the complete match count before creating a destination. The caller supplies the
+    /// text projection used by its transcript protocol; matching never reads the model view.
+    pub fn fork_before_prompt(
+        &self,
+        layout: &Layout,
+        occurrence: usize,
+        expected_matches: usize,
+        mut matches_prompt: impl FnMut(&Value) -> bool,
+    ) -> Result<Option<Session>> {
+        if occurrence == 0 || occurrence > expected_matches {
+            return Ok(None);
+        }
+        let mut matches = 0;
+        let mut target = None;
+        for &index in &self.active.client_messages {
+            if let Kind::Message(message) = &self.entries[index].kind
+                && role_of(message) == "user"
+                && matches_prompt(message)
+            {
+                matches += 1;
+                if matches == occurrence {
+                    target = Some(index);
+                }
+            }
+        }
+        if matches != expected_matches {
+            return Ok(None);
+        }
+        let Some(target) = target else { return Ok(None) };
+        self.fork_at(layout, self.entries[target].parent.as_deref()).map(Some)
+    }
+
     /// A new session file holding the active branch (rewind markers dropped, ids preserved).
     pub fn fork(&self, layout: &Layout) -> Result<Session> {
         self.fork_chain(layout, self.branch(), true)

@@ -192,6 +192,111 @@ fn denied_authorization_leaves_the_edited_file_and_observers_untouched() {
     assert!(observed.0.lock().unwrap().is_empty());
 }
 
+fn observed_revision(ws: &Workspace, selector: &str) -> Value {
+    let read = execute(ws, "read", &json!({"path":selector}), 20);
+    assert!(!read.is_error, "{}", read.text);
+    let sha = read.data.unwrap()["read_coverage"]["source_sha256"].clone();
+    assert_eq!(sha.as_str().unwrap().len(), 64);
+    sha
+}
+
+fn exact_all_args(sha: Value, old: &str, new: &str) -> Value {
+    json!({"path":"a.txt", "old_string":old, "new_string":new,
+           "replace_all":true, "expected_sha256":sha})
+}
+
+#[test]
+fn exact_find_all_requires_each_witness_and_preserves_unmatched_bytes() {
+    let before = "\u{feff}start old\r\nuntouched\r\nold old\r\n";
+    let (_dir, ws, path, observed) = workspace(before);
+    // Alternate Replace arguments are admitted even when the offered editor is Hashline.
+    let ws = ws.with_edit_mode(EditMode::Hashline);
+    let args = exact_all_args(observed_revision(&ws, "a.txt:1-1"), "old", "new");
+    crate::tools::surface::catalog::validate_tool_arguments(
+        "edit",
+        &schema(EditMode::Hashline),
+        &args,
+    )
+    .unwrap();
+    let out = execute(&ws, "edit", &args, 20);
+    assert!(out.is_error, "{}", out.text);
+    assert!(
+        out.text.contains("lines 3-3 were not displayed"),
+        "{}",
+        out.text
+    );
+    assert!(out.execution.changed_paths.is_empty());
+    assert!(observed.0.lock().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+    observed_revision(&ws, "a.txt:3-3");
+    let out = execute(&ws, "edit", &args, 20);
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(out.data.unwrap()["edit"]["outcome"], "applied");
+    assert_eq!(out.execution.changed_paths, [path.clone()]);
+    assert_eq!(*observed.0.lock().unwrap(), [path.clone()]);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "\u{feff}start new\r\nuntouched\r\nnew new\r\n"
+    );
+}
+
+#[test]
+fn exact_find_all_rejects_stale_or_fuzzy_only_baselines() {
+    for (before, current, old, outcome) in [
+        (
+            "start old\noriginal\nend old\n",
+            "start old\nchanged\nend old\n",
+            "old",
+            "source_changed",
+        ),
+        (
+            "start old\r\nend old\r\n",
+            "start old\nend old\n",
+            "old",
+            "source_changed",
+        ),
+        (
+            "    first\n    second\n",
+            "    first\n    second\n",
+            "  first\n  second",
+            "target_not_found",
+        ),
+    ] {
+        let (_dir, ws, path, observed) = workspace(before);
+        let mut settings = ws.edit_settings.clone();
+        settings.fuzzy_match = true;
+        let ws = ws.with_edit_settings(settings);
+        let args = exact_all_args(observed_revision(&ws, "a.txt"), old, "updated");
+        if current != before {
+            fs::write(&path, current).unwrap();
+            // Refreshing the row witnesses cannot make the caller's old revision current.
+            observed_revision(&ws, "a.txt");
+        }
+        let out = execute(&ws, "edit", &args, 20);
+        assert!(out.is_error, "{}", out.text);
+        assert_observational(&out, outcome);
+        assert!(observed.0.lock().unwrap().is_empty());
+        assert_eq!(fs::read_to_string(path).unwrap(), current);
+    }
+}
+
+#[test]
+fn exact_find_all_never_rebases_after_preparation() {
+    let (_dir, ws, path, observed) = workspace("start old\nkept\nend old\n");
+    let args = exact_all_args(observed_revision(&ws, "a.txt"), "old", "new");
+    let prepared = prepare(&ws, &args).unwrap();
+    let external = "start old\nexternally changed\nend old\n";
+    fs::write(&path, external).unwrap();
+    let error = finish_prepared(&ws, prepared, true, &Execution::default()).unwrap_err();
+    assert!(
+        error.to_string().contains("changed before commit"),
+        "{error}"
+    );
+    assert!(observed.0.lock().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(path).unwrap(), external);
+}
+
 #[test]
 fn missing_target_has_a_machine_readable_failure_without_crediting_new_text() {
     let (_dir, ws, path, _) = workspace("desired\n");
@@ -252,7 +357,7 @@ fn notebook_edits_keep_lone_carriage_returns_in_the_edited_cell() {
 fn replace_all_unchanged_fuzzy_matches_still_require_witnesses() {
     use super::super::edit_native::{
         error::EditError,
-        fuzzy::{ReplaceOutcome, replace_text},
+        fuzzy::{ReplaceOutcome, ReplaceScope, replace_text},
     };
     for (current, old, new) in [
         ("same\n", "same", "same"),
@@ -267,9 +372,12 @@ fn replace_all_unchanged_fuzzy_matches_still_require_witnesses() {
             calls.set(calls.get() + 1);
             Err(EditError::apply("no source witness"))
         };
-        assert!(replace_text(current, old, new, true, true, None, &refuse).is_err());
+        assert!(replace_text(current, old, new, true, ReplaceScope::All, None, &refuse).is_err());
         assert!(calls.get() > 0);
-        let result = replace_text(current, old, new, true, true, None, &|_, _| Ok(())).unwrap();
+        let result = replace_text(current, old, new, true, ReplaceScope::All, None, &|_, _| {
+            Ok(())
+        })
+        .unwrap();
         assert!(matches!(result, ReplaceOutcome::NoChange), "{result:?}");
     }
 }
@@ -560,8 +668,10 @@ fn accepted_argument_names_are_exactly_the_fields_each_method_admits() {
     assert_eq!(
         accepted,
         [
+            "acceptance",
             "allow_syntax_errors",
             "edits",
+            "expected_sha256",
             "input",
             "new_string",
             "old_string",

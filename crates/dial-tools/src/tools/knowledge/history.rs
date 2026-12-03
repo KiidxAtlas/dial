@@ -162,6 +162,18 @@ pub fn current_branch(root: &Path) -> Option<String> {
 }
 
 impl ChangeHistory {
+    pub fn open_read_only(layout: &Layout) -> Result<Self> {
+        let conn = crate::storage::sqlite::open_private_read_only(
+            &layout.state_dir.join("history.sqlite3"),
+            Duration::from_millis(200),
+        )?;
+        Ok(Self {
+            root: layout.project_root.clone(),
+            conn: Mutex::new(conn),
+            max_versions: MAX_VERSIONS,
+        })
+    }
+
     pub fn open(layout: &Layout) -> Result<Self> {
         let conn = crate::storage::sqlite::open_private_writable(
             layout,

@@ -1990,7 +1990,7 @@ fn record_monitor(store: &Store, version: i64, parent: i64, status: Value) -> Re
     )
 }
 
-/// Live monitor for a verdict recorded mid-session (`/outcome`, `/undo`). Skips quietly when a
+/// Live monitor for a turn rating or `/undo`. Skips quietly when a
 /// cycle holds the control lock (that cycle runs the monitor itself) or self-improvement is paused.
 pub fn monitor_now(store: &Store, config: &Config) -> Result<Option<String>> {
     let control = super::auto::lock_file(&config.state_dir.join("control.lock"))?;
@@ -2612,6 +2612,13 @@ pub fn evaluate_queued(
 }
 
 // ---------------------------------------------------------------------------------------------
+
+/// Restore the verified predecessor while the caller holds the model control lock.
+pub fn rollback_to_parent(store: &Store, active: &Version) -> Result<Version> {
+    let parent = active.parent.context("the live version has no previous version to restore")?;
+    verify_adapter(store, &store.version(parent)?)?;
+    store.rollback()
+}
 
 pub fn verify_adapter(store: &Store, version: &Version) -> Result<()> {
     if let Some(path) = &version.adapter {

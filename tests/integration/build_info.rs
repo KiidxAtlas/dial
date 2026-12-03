@@ -37,7 +37,16 @@ fn build_identity_is_available_without_project_config_and_does_not_change_at_run
         !dir.path().join("unused-home").exists(),
         "build inspection must not load or create runtime configuration"
     );
-    let version = Command::new(binary).arg("--version").output().unwrap();
+    // An unusable home catches incidental engine startup or descriptor discovery: version
+    // needs neither configuration nor a private/shared session.
+    let not_a_directory = dir.path().join("not-a-home");
+    std::fs::write(&not_a_directory, b"not a directory").unwrap();
+    let version = Command::new(binary)
+        .arg("--version")
+        .current_dir(dir.path())
+        .env("DIAL_HOME", not_a_directory)
+        .output()
+        .unwrap();
     assert!(version.status.success());
     assert!(
         String::from_utf8(version.stdout)

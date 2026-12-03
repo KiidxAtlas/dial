@@ -93,7 +93,7 @@ enum FeedItem {
 
 enum Mode {
     Browse,
-    Confirm { request: Request, prompt: String },
+    Confirm { request: KeyOutcome, prompt: String },
 }
 
 /// Whose conversation the Chats tab has open.
@@ -121,6 +121,8 @@ pub(super) enum KeyOutcome {
 
 pub(super) struct Pane {
     attachment: bool,
+    feed_only: bool,
+    read_only: bool,
     tab: Tab,
     selected: [usize; 6],
     /// Detail lines scrolled past, per tab.
@@ -148,6 +150,8 @@ impl Pane {
     pub(super) fn new() -> Self {
         Self {
             attachment: false,
+            feed_only: false,
+            read_only: false,
             tab: Tab::Feed,
             selected: [0; 6],
             scroll: [0; 6],
@@ -204,7 +208,7 @@ impl Pane {
     }
 
     pub(super) fn paste(&mut self, pasted: &str) {
-        if self.chat.is_none() {
+        if self.read_only || self.chat.is_none() {
             return;
         }
         for c in pasted.chars().filter(|c| *c == '\n' || !c.is_control()) {
@@ -246,7 +250,7 @@ impl Pane {
             return match key.code {
                 KeyCode::Char('y') | KeyCode::Enter => {
                     self.status = Some(format!("Requested: {prompt}"));
-                    KeyOutcome::Send(request)
+                    request
                 }
                 KeyCode::Char('n') | KeyCode::Esc => {
                     self.status = Some("Nothing was stopped.".into());
@@ -266,9 +270,11 @@ impl Pane {
         self.status = None;
         match key.code {
             KeyCode::Char('q') => return KeyOutcome::Quit,
-            KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => self.switch(1),
-            KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => self.switch(TABS.len() - 1),
-            KeyCode::Char(c @ '1'..='6') => {
+            KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') if !self.feed_only => self.switch(1),
+            KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') if !self.feed_only => {
+                self.switch(TABS.len() - 1)
+            }
+            KeyCode::Char(c @ '1'..='6') if !self.feed_only => {
                 self.chat = None;
                 self.tab = TABS[c as usize - '1' as usize];
             }
@@ -278,7 +284,7 @@ impl Pane {
             KeyCode::PageDown => self.page_scroll(true),
             KeyCode::Home | KeyCode::Char('g') => self.ends(false),
             KeyCode::End | KeyCode::Char('G') => self.ends(true),
-            KeyCode::Char('x') => self.confirm_stop(),
+            KeyCode::Char('x') if !self.read_only => self.confirm_stop(),
             KeyCode::Enter | KeyCode::Char('m') if self.tab == Tab::Peers => self.open_chat(),
             _ => {}
         }
@@ -300,8 +306,8 @@ impl Pane {
                 self.draft.clear();
                 self.status = Some("Draft cleared.".into());
             }
-            KeyCode::Enter => return Some(self.send_draft()),
-            KeyCode::Backspace => {
+            KeyCode::Enter if !self.read_only => return Some(self.send_draft()),
+            KeyCode::Backspace if !self.read_only => {
                 crate::ui::text::pop_grapheme(&mut self.draft);
             }
             KeyCode::Up => self.chat_back += 1,
@@ -310,7 +316,9 @@ impl Pane {
             KeyCode::PageDown => self.chat_back = self.chat_back.saturating_sub(page),
             KeyCode::Home => self.chat_back = usize::MAX / 2,
             KeyCode::End => self.chat_back = 0,
-            KeyCode::Char(c) if !ctrl && self.draft.len() + c.len_utf8() <= MESSAGE_LIMIT => {
+            KeyCode::Char(c)
+                if !self.read_only && !ctrl && self.draft.len() + c.len_utf8() <= MESSAGE_LIMIT =>
+            {
                 self.draft.push(c);
             }
             _ => {}
@@ -444,7 +452,7 @@ impl Pane {
                             label: job.name.clone(),
                         },
                     };
-                    (request, format!("stop {}", job.name))
+                    (KeyOutcome::Send(request), format!("stop {}", job.name))
                 }),
             Tab::Workers => state
                 .workers
@@ -452,9 +460,9 @@ impl Pane {
                 .filter(|worker| worker.cancellable)
                 .map(|worker| {
                     (
-                        Request::CancelWorker {
+                        KeyOutcome::Send(Request::CancelWorker {
                             id: worker.id.clone(),
-                        },
+                        }),
                         format!("cancel worker {}", worker_name(worker)),
                     )
                 }),
@@ -462,9 +470,10 @@ impl Pane {
                 .threads
                 .iter()
                 .any(|thread| thread.streaming.is_some())
-                .then(|| {
+                .then_some(())
+                .map(|()| {
                     (
-                        Request::CancelSideAnswer,
+                        KeyOutcome::Send(Request::CancelSideAnswer),
                         "stop the streaming side answer".to_owned(),
                     )
                 }),
@@ -566,6 +575,12 @@ impl Pane {
                 Span::styled("Ctrl+C detaches ", theme.fg(Tok::Muted)),
             );
         }
+        if self.feed_only {
+            return (
+                Line::styled(" Private live feed", theme.fg(Tok::Accent)),
+                Span::styled("Read-only ", theme.fg(Tok::Muted)),
+            );
+        }
         let mut spans = Vec::new();
         for (n, tab) in TABS.iter().enumerate() {
             let label = format!(" {} {}{} ", n + 1, tab.title(), self.badge(*tab));
@@ -665,7 +680,21 @@ impl Pane {
                 width,
             ),
             Mode::Browse => {
+                let read_only = || {
+                    Span::styled(
+                        "Read-only · use main terminal for actions",
+                        theme.fg(Tok::Muted),
+                    )
+                };
                 if self.tab == Tab::Peers && self.chat.is_some() {
+                    if self.read_only {
+                        return footer_line(
+                            theme,
+                            Some(read_only()),
+                            &[("↑↓ PgUp/PgDn", "scroll"), ("Esc", "back")],
+                            width,
+                        );
+                    }
                     if self.attachment {
                         return footer_line(
                             theme,
@@ -696,17 +725,24 @@ impl Pane {
                         width,
                     );
                 }
-                let mut hints = vec![("←→", "tabs"), ("↑↓", "select"), ("PgUp/PgDn", "scroll")];
+                let mut hints = if self.feed_only {
+                    vec![("↑↓ PgUp/PgDn", "scroll")]
+                } else {
+                    vec![("←→", "tabs"), ("↑↓", "select"), ("PgUp/PgDn", "scroll")]
+                };
                 match self.tab {
-                    Tab::Jobs | Tab::Workers | Tab::Threads => hints.push(("x", "stop")),
+                    Tab::Jobs | Tab::Workers | Tab::Threads if !self.read_only => {
+                        hints.push(("x", "stop"))
+                    }
                     Tab::Peers => hints.push(("Enter", "open chat")),
-                    Tab::Feed | Tab::Plan => {}
+                    _ => {}
                 }
                 hints.push(("q", "close"));
                 // The newest action outcome (a status just set, else the session's last
                 // recorded one) leads the row; the keys follow and the way out always stays.
                 let note = match &self.status {
                     Some(status) => Some(Span::styled(status.clone(), theme.fg(Tok::Accent))),
+                    None if self.read_only => Some(read_only()),
                     None => self
                         .state
                         .as_ref()
@@ -850,12 +886,16 @@ impl Pane {
         };
         let mut lines = if bubbles.is_empty() {
             vec![Line::styled(
-                match target {
-                    Target::Session => {
-                        "No messages yet. What you type here goes to this session's model, like a prompt in its main window."
-                    }
-                    Target::Peer(_) => {
-                        "No messages yet. What you type here goes to this peer's model; a message wakes an idle or finished session."
+                if self.read_only {
+                    "No messages yet."
+                } else {
+                    match target {
+                        Target::Session => {
+                            "No messages yet. What you type here goes to this session's model, like a prompt in its main window."
+                        }
+                        Target::Peer(_) => {
+                            "No messages yet. What you type here goes to this peer's model; a message wakes an idle or finished session."
+                        }
                     }
                 },
                 theme.fg(Tok::Muted),
@@ -869,7 +909,11 @@ impl Pane {
                 theme.fg(Tok::Accent).add_modifier(Modifier::ITALIC),
             ));
         }
-        let composer = self.composer(&name, width, theme);
+        let composer = if self.read_only {
+            Vec::new()
+        } else {
+            self.composer(&name, width, theme)
+        };
         let lines = text::wrap(lines, width.max(1));
         let room = height.saturating_sub(2 + composer.len());
         let end = lines
@@ -949,6 +993,7 @@ impl Pane {
         match self.tab {
             Tab::Feed => String::new(),
             Tab::Plan => "No plan yet. The agent's task list appears here.".into(),
+            Tab::Jobs if self.read_only => "No session processes to show.".into(),
             Tab::Jobs => {
                 "No jobs. Background processes and commands such as /update appear here.".into()
             }
@@ -1472,6 +1517,11 @@ fn footer_line(
     line
 }
 
+pub(super) enum View {
+    Legacy,
+    Feed,
+}
+
 /// Runs the pane until the user closes it. The terminal is restored on every exit path.
 pub(super) fn run(
     layout: &Layout,
@@ -1482,6 +1532,7 @@ pub(super) fn run(
         &crate::storage::session::SessionInfo,
         super::attachment::Endpoint,
     )>,
+    view: View,
 ) -> Result<i32> {
     use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, Event as Input};
     use crossterm::{cursor, execute, terminal};
@@ -1511,6 +1562,8 @@ pub(super) fn run(
         ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))?;
     let theme = Theme::dark();
     let mut pane = Pane::new();
+    pane.feed_only = matches!(view, View::Feed);
+    pane.read_only = !matches!(view, View::Legacy);
     let mut journal_len = None;
     if attachment.is_some() {
         pane.attachment = true;
@@ -1521,10 +1574,7 @@ pub(super) fn run(
     let mut pending = Vec::new();
     let mut read_at: Option<Instant> = None;
     loop {
-        while let Some(event) = next_event(reader, &mut pending)? {
-            pane.push_feed(dir, event);
-        }
-        if read_at.is_none_or(|at| at.elapsed() >= STATE_EVERY) {
+        if !pane.feed_only && read_at.is_none_or(|at| at.elapsed() >= STATE_EVERY) {
             read_at = Some(Instant::now());
             if let Some((info, endpoint)) = &attachment {
                 anyhow::ensure!(
@@ -1560,6 +1610,9 @@ pub(super) fn run(
                 pane.set_state(state::read(layout, session));
             }
         }
+        while let Some(event) = next_event(reader, &mut pending)? {
+            pane.push_feed(dir, event);
+        }
         screen.draw(|frame| pane.render(frame, &theme, crate::ui::subagent_model::epoch_ms()))?;
         if !crossterm::event::poll(Duration::from_millis(150))? {
             continue;
@@ -1567,6 +1620,7 @@ pub(super) fn run(
         match crossterm::event::read()? {
             Input::Key(key) if key.kind != KeyEventKind::Release => match pane.key(key) {
                 KeyOutcome::Quit => return Ok(0),
+                KeyOutcome::Send(_) if pane.read_only => {}
                 KeyOutcome::Send(request) => {
                     if let Some((_, endpoint)) = &attachment {
                         if let Request::Prompt { text } = request {

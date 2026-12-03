@@ -120,6 +120,43 @@ fn layout_violations(manifest: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Empty directories left behind after module moves under `dir`.
+fn empty_dirs_in(dir: &Path, base: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("unreadable directory {}: {e}", dir.display()))?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("unreadable entry in {}: {e}", dir.display()))?;
+        paths.push(entry.path());
+    }
+    if paths.is_empty() && dir != base {
+        out.push(dir.strip_prefix(base).unwrap_or(dir).display().to_string());
+        return Ok(());
+    }
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            empty_dirs_in(&path, base, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Empty directories across `src/`, `crates/*/src/`, and `tests/`.
+fn empty_source_dirs(manifest: &Path) -> Result<Vec<String>, String> {
+    let mut roots = source_roots(manifest)?;
+    let tests = manifest.join("tests");
+    if tests.is_dir() {
+        roots.push(tests);
+    }
+    let mut out = Vec::new();
+    for root in roots {
+        empty_dirs_in(&root, manifest, &mut out)?;
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Blank comments and the contents of string/char literals (keeping byte offsets and newlines),
 /// so braces and paths inside them are neither counted nor matched.
 fn strip(text: &str) -> String {
@@ -978,6 +1015,8 @@ fn test_files_declared_inside_inline_modules_resolve_below_that_module() {
 const CRATE_LAYERS: &[&str] = &[
     // Plain-data wire vocabulary shared by the engine and clients; depends on nothing.
     "dial-protocol",
+    // Native local authority primitives; no engine dependencies.
+    "dial-local-ipc",
     "dial-build-info",
     "dial-core",
     "dial-llm",
@@ -987,7 +1026,7 @@ const CRATE_LAYERS: &[&str] = &[
     "dial-agent",
     "dial-ui",
     "dial-app",
-    // Frontend client: speaks the wire protocol; depends only on dial-protocol.
+    // Frontend client: speaks the wire protocol using engine-free local IPC primitives.
     "dial-client",
 ];
 
@@ -1140,6 +1179,39 @@ fn modules_have_one_conventional_definition() {
     let violations = layout_violations(Path::new(env!("CARGO_MANIFEST_DIR")))
         .unwrap_or_else(|error| panic!("architecture guard: {error}"));
     assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+/// Source and test trees hold no empty leftover directories from removed or relocated modules.
+#[test]
+fn no_empty_source_dirs() {
+    let empty = empty_source_dirs(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .unwrap_or_else(|error| panic!("architecture guard: {error}"));
+    assert!(
+        empty.is_empty(),
+        "empty source directories left behind:\n{}",
+        empty.join("\n")
+    );
+}
+
+#[test]
+fn empty_source_dirs_detects_empty_leaf_and_nested_directories() {
+    let base = std::env::temp_dir().join(format!("dial-arch-empty-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("src/live")).unwrap();
+    fs::write(base.join("src/live/mod.rs"), "").unwrap();
+    fs::create_dir_all(base.join("src/ghost")).unwrap();
+    fs::create_dir_all(base.join("crates/app/src/dead/leaf")).unwrap();
+    fs::create_dir_all(base.join("tests/stale")).unwrap();
+    let found = empty_source_dirs(&base).unwrap();
+    let _ = fs::remove_dir_all(&base);
+    assert_eq!(
+        found,
+        vec![
+            "crates/app/src/dead/leaf".to_owned(),
+            "src/ghost".to_owned(),
+            "tests/stale".to_owned(),
+        ]
+    );
 }
 
 #[test]

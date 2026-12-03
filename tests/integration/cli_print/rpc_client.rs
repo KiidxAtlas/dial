@@ -41,6 +41,199 @@ fn next(client: &mut Client) -> Message {
 }
 
 #[test]
+fn provider_admin_lists_and_cancels_without_creating_a_chat() {
+    let env = Env::new();
+    let layout = dial::config::paths::Layout::with_user_dir(env.project.path(), env.home.path().into()).unwrap();
+    let secret = "fixture-key-not-for-the-wire";
+    let proxy = "https://global.example.invalid/v1";
+    std::fs::write(env.home.path().join("config.toml"), format!(
+        "[providers.global_fixture]\nbase_url = {proxy:?}\nlabel = 'Global fixture'\n"
+    )).unwrap();
+    std::fs::create_dir_all(&layout.state_dir).unwrap();
+    std::fs::write(layout.state_dir.join("config.toml"),
+        "[providers.project_fixture]\nbase_url = 'https://project.example.invalid/v1'\nlabel = 'Project fixture'\n"
+    ).unwrap();
+    dial::llm::catalog::save_credential(env.home.path(), proxy, secret).unwrap();
+
+    for workspace in [false, true] {
+        let launch = Launch::new(env!("CARGO_BIN_EXE_dial"))
+            .arg("--provider-admin")
+            .env("DIAL_HOME", env.home.path())
+            .env("DIAL_SUBSCRIPTION_AUTH_HOME", env.home.path())
+            .current_dir(env.project.path());
+        let launch = if workspace { launch.arg("--dir").arg(env.project.path()) } else { launch };
+        let mut client = Client::connect(&launch, WAIT).unwrap();
+        assert!(client.ready().session_id.is_empty());
+        for method in ["state", "send", "new_session", "settings", "apply_settings"] {
+            assert!(!client.supports(method), "setup exposed {method}");
+        }
+        let list = client.call("auth_providers", json!({}), WAIT).unwrap();
+        assert!(!list.to_string().contains(secret));
+        let keys = list["endpoint_keys"].as_array().unwrap();
+        assert!(keys.iter().any(|p| p["provider"] == "api-key:global_fixture" && p["key_saved"] == true));
+        assert_eq!(keys.iter().any(|p| p["provider"] == "api-key:project_fixture"), workspace);
+        let provider = json!({"provider":"api-key:global_fixture"});
+        let request = client.request("login", provider.clone()).unwrap();
+        match next(&mut client) {
+            Message::Event(e) => {
+                assert_eq!(e.kind, "auth_prompt");
+                assert_eq!(e.body["provider"], provider["provider"]);
+                assert_eq!(e.body["secret"], true);
+                assert!(!e.body.to_string().contains(secret));
+            }
+            other => panic!("expected typed auth prompt, got {other:?}"),
+        }
+        assert_eq!(client.call("auth_cancel", provider, WAIT).unwrap()["cancelling"], true);
+        match next(&mut client) {
+            Message::Response { id, result: Err(error), .. } => {
+                assert_eq!(id, request);
+                assert!(error.message.contains("cancelled"));
+            }
+            other => panic!("expected cancelled login, got {other:?}"),
+        }
+        assert!(client.shutdown(WAIT).unwrap().success());
+        assert!(!layout.sessions_dir().exists());
+        assert!(!layout.checkpoints_dir().exists());
+    }
+    assert!(dial::llm::catalog::stored_credential_urls(env.home.path()).contains(proxy));
+
+    // Parse errors can quote the source line. The auth-only path must not return it to the UI.
+    std::fs::write(env.home.path().join("config.toml"), format!("api_key = '{secret}\n")).unwrap();
+    let mut client = Client::connect(&Launch::new(env!("CARGO_BIN_EXE_dial"))
+        .arg("--provider-admin")
+        .env("DIAL_HOME", env.home.path())
+        .current_dir(env.project.path()), WAIT).unwrap();
+    let error = client.call("login", json!({"provider":"api-key:global_fixture"}), WAIT).unwrap_err();
+    assert!(!error.to_string().contains(secret));
+    assert_eq!(code(error), "invalid_params");
+    assert!(client.shutdown(WAIT).unwrap().success());
+}
+
+#[test]
+fn interactive_draft_review_requires_opt_in_and_correlated_presented_consent() {
+    const DRAFT: &str = "## Objective\nAnswer concisely and distinguish evidence from guesses.";
+    const PROMPT: &str = "Please explain the existing architecture and keep the current behavior for callers, follow the conventions already used in this project, and explain anything surprising you find along the way so I can understand the result before we discuss any changes.";
+    // A legacy interactive client must not auto-accept or get stuck waiting for a new prompt kind.
+    for consent in [None, Some(false), Some(true)] {
+        let env = Env::new();
+        let config = env.home.path().join("config.toml");
+        let mut content = std::fs::read_to_string(&config).unwrap();
+        content.push_str("[experimental]\nturn_optimizer=true\n[ask]\nenabled=false\n");
+        std::fs::write(config, content).unwrap();
+        let server = Server::new(vec![text(DRAFT), text("Reviewed answer.")]);
+        let launch = launch(&env, &server)
+            .interactive(true)
+            .draft_review(consent.is_some());
+        let mut client = Client::connect(&launch, WAIT).unwrap();
+        assert_eq!(client.draft_review(), consent.is_some());
+        let turn = client.request("send", json!({"text": PROMPT})).unwrap();
+        let mut question_id = None;
+        let mut closed = false;
+        let result = loop {
+            match next(&mut client) {
+                Message::Event(event) if event.kind == "question" => {
+                    let accept = consent.expect("draft review was not negotiated");
+                    assert!(question_id.is_none());
+                    assert_eq!(event.request_id(), Some(turn));
+                    let request = &event.body["request"];
+                    assert_eq!(request["purpose"], "draft_review");
+                    assert_eq!(request["questions"][0]["question"], DRAFT);
+                    assert_eq!(request["session_id"], client.ready().session_id);
+                    assert_eq!(
+                        server.requests.lock().len(),
+                        1,
+                        "main model ran before consent"
+                    );
+                    question_id = request["question_id"].as_str().map(str::to_owned);
+                    let correlation = json!({
+                        "question_id": request["question_id"],
+                        "session_id": request["session_id"],
+                        "generation": request["generation"],
+                    });
+                    let mut answer = correlation.clone();
+                    answer["kind"] = json!(if accept { "answers" } else { "cancel" });
+                    if accept {
+                        answer["results"] = json!([{
+                            "id":request["questions"][0]["id"],
+                            "selectedOptions":[request["questions"][0]["options"][0]["label"]],
+                        }]);
+                    }
+                    assert_eq!(
+                        code(
+                            client
+                                .call("question_answer", answer.clone(), WAIT)
+                                .unwrap_err()
+                        ),
+                        "not_pending"
+                    );
+                    let mut stale = correlation.clone();
+                    stale["generation"] = json!(0);
+                    assert_eq!(
+                        code(client.call("question_presented", stale, WAIT).unwrap_err()),
+                        "not_pending"
+                    );
+                    client
+                        .call("question_presented", correlation.clone(), WAIT)
+                        .unwrap();
+                    let mut invalid = correlation;
+                    invalid["kind"] = json!("chat");
+                    assert_eq!(
+                        code(client.call("question_answer", invalid, WAIT).unwrap_err()),
+                        "invalid_params"
+                    );
+                    assert_eq!(server.requests.lock().len(), 1);
+                    client
+                        .call("question_answer", answer.clone(), WAIT)
+                        .unwrap();
+                    assert_eq!(
+                        code(client.call("question_answer", answer, WAIT).unwrap_err()),
+                        "not_pending"
+                    );
+                }
+                Message::Event(event) if event.kind == "question_closed" => {
+                    assert_eq!(event.body["question_id"].as_str(), question_id.as_deref());
+                    assert_eq!(
+                        event.body["outcome"],
+                        if consent == Some(true) {
+                            "answered"
+                        } else {
+                            "cancelled"
+                        }
+                    );
+                    closed = true;
+                }
+                Message::Response { id, result, .. } if id == turn => break result,
+                Message::Disconnected { .. } => panic!("disconnected during draft review"),
+                _ => {}
+            }
+        };
+        assert_eq!(closed, consent.is_some());
+        if consent == Some(true) {
+            assert_eq!(result.unwrap()["text"], "Reviewed answer.");
+            let requests = server.requests.lock();
+            assert_eq!(requests.len(), 2);
+            assert!(
+                requests[1]["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|msg| {
+                        let content = msg["content"].as_str().unwrap_or_default();
+                        msg["role"] == "user" && content.contains(PROMPT) && content.contains(DRAFT)
+                    })
+            );
+        } else {
+            assert!(
+                result.is_err(),
+                "unaccepted draft must not succeed: {result:?}"
+            );
+            assert_eq!(server.requests.lock().len(), 1);
+        }
+        assert!(client.shutdown(WAIT).unwrap().success());
+    }
+}
+
+#[test]
 fn collab_turn_recovers_project_decisions_after_restarting() {
     const DECISION: &str = "We chose a small offline pilot called Lantern.";
     let env = Env::new();
@@ -96,7 +289,7 @@ fn collab_turn_saves_project_memory_for_another_session() {
     let server = Server::new(vec![
         call(
             "memory",
-            json!({"action":"retain","scope":"project","content":FACT,"source":"user"}),
+            json!({"action":"save","scope":"project","content":FACT,"source":"user"}),
         ),
         text("Noted the pilot audience."),
         call(
@@ -189,6 +382,7 @@ fn collab_turn_does_not_offer_memory_when_disabled() {
 fn collab_turn_can_raise_a_lead_and_get_an_answer_without_leaking_mode() {
     let env = Env::new();
     let server = Server::new(vec![
+        call("tools", json!({"action":"load","names":["ask"]})),
         call(
             "ask",
             json!({"questions": [{
@@ -200,7 +394,7 @@ fn collab_turn_can_raise_a_lead_and_get_an_answer_without_leaking_mode() {
         text("We'll trace startup."),
         text("Ordinary turn."),
     ]);
-    let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
+    let mut client = Client::connect(&launch(&env, &server).interactive(true), WAIT).unwrap();
     let turn = client
         .request(
             "send",
@@ -211,10 +405,41 @@ fn collab_turn_can_raise_a_lead_and_get_an_answer_without_leaking_mode() {
         )
         .unwrap();
     let question = loop {
-        if let Message::Event(event) = next(&mut client)
-            && event.kind == "question"
-        {
-            break event.body["request"].clone();
+        match next(&mut client) {
+            Message::Event(event) if event.kind == "question" => {
+                assert_eq!(event.request_id(), Some(turn));
+                let requests = server.requests.lock();
+                assert!(
+                    requests.last().unwrap()["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|tool| { tool["function"]["name"] == "ask" }),
+                    "ask must be callable before the model requests human input"
+                );
+                break event.body["request"].clone();
+            }
+            Message::Response { id, result, .. } if id == turn => {
+                let requests = server.requests.lock();
+                let offered: Vec<_> = requests[0]["tools"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|tool| tool["function"]["name"].as_str())
+                    .collect();
+                let tool_results: Vec<_> = requests
+                    .iter()
+                    .filter_map(|request| request["messages"].as_array())
+                    .flatten()
+                    .filter(|message| message["role"] == "tool")
+                    .map(|message| &message["content"])
+                    .collect();
+                panic!(
+                    "turn completed without a question; outcome: {:?}; offered: {offered:?}; tool results: {tool_results:?}",
+                    result.as_ref().map(|result| &result["outcome"])
+                );
+            }
+            _ => {}
         }
     };
     assert_eq!(question["questions"][0]["header"], "Promising lead");
@@ -242,14 +467,21 @@ fn collab_turn_can_raise_a_lead_and_get_an_answer_without_leaking_mode() {
         .call("send", json!({"text":"Ordinary turn"}), WAIT)
         .unwrap();
     let requests = server.requests.lock();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 4);
+    assert!(
+        !requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["function"]["name"] == "ask")
+    );
     assert!(
         requests[0]["messages"]
             .to_string()
             .contains("Collab partner")
     );
     assert!(
-        requests[1]["messages"]
+        requests[2]["messages"]
             .as_array()
             .unwrap()
             .iter()
@@ -259,7 +491,7 @@ fn collab_turn_can_raise_a_lead_and_get_an_answer_without_leaking_mode() {
             })
     );
     assert!(
-        !requests[2]["messages"]
+        !requests[3]["messages"]
             .to_string()
             .contains("Collab partner")
     );
@@ -663,7 +895,10 @@ fn client_negotiates_and_drives_an_approved_turn_with_coded_refusals() {
 
     // A fresh engine in the same project should use the saved rule without asking again.
     let server = Server::new(vec![
-        call("write", json!({"path":"after-restart.txt","content":"allowed"})),
+        call(
+            "write",
+            json!({"path":"after-restart.txt","content":"allowed"}),
+        ),
         text("written after restart"),
     ]);
     let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
@@ -765,10 +1000,179 @@ fn a_lost_engine_reports_unknown_outcomes_and_a_new_connection_resumes_the_sessi
             .find(|message| message["role"] == "user")
             .unwrap();
         assert!(
-            user["content"].to_string().contains("explicit recovery prompt"),
+            user["content"]
+                .to_string()
+                .contains("explicit recovery prompt"),
             "{user}"
         );
     }
+    assert!(client.shutdown(WAIT).unwrap().success());
+}
+
+/// A real engine and filesystem with a deterministic local model. A successful write is not
+/// evidence of a passing check: first check the wrong value, then verify the exact saved bytes.
+#[test]
+fn client_write_and_verify_smoke() {
+    let env = Env::new();
+    std::fs::write(env.project.path().join("input.txt"), "input").unwrap();
+    let check = |expected: &str| {
+        call(
+            "verify",
+            json!({"acceptance": {
+                "name":format!("check {expected}"),
+                "command":format!("grep -Fxq {expected} sample.txt")
+            }}),
+        )
+    };
+    let server = Server::new(vec![
+        call("search", json!({"action":"paths","pattern":"*.txt"})),
+        call("write", json!({"path":"sample.txt", "content":"ready\n"})),
+        check("wrong"),
+        check("ready"),
+        text("Checks finished."),
+    ]);
+    let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
+    let turn = client
+        .send("Write sample.txt and check its contents")
+        .unwrap();
+    let mut results = Vec::new();
+    loop {
+        match next(&mut client) {
+            Message::Event(event) => {
+                if let Some(outcome) = event.tool_outcome() {
+                    assert_eq!(event.request_id(), Some(turn));
+                    let name = event.body["name"].as_str().unwrap();
+                    results.push((name.to_owned(), outcome.succeeded()));
+                } else if let Some(approval) = event.approval() {
+                    assert!(matches!(approval.tool.as_str(), "write" | "verify"));
+                    client
+                        .approve(&approval.approval_id, Decision::Allow, WAIT)
+                        .unwrap();
+                }
+            }
+            Message::Response { id, result, .. } if id == turn => {
+                result.unwrap();
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let requests = server.requests.lock();
+    let offered = requests[0]["tools"].as_array().expect("offered functions");
+    assert!(offered.iter().any(|t| t["function"]["name"] == "search"));
+    assert!(!offered.iter().any(|t| t["function"]["name"] == "glob"));
+    drop(requests);
+    assert_eq!(
+        results,
+        [
+            ("glob".into(), Some(true)),
+            ("write".into(), Some(true)),
+            ("bash".into(), Some(false)),
+            ("verify".into(), Some(false)),
+            ("bash".into(), Some(true)),
+            ("verify".into(), Some(true))
+        ]
+    );
+    assert_eq!(
+        std::fs::read(env.project.path().join("sample.txt")).unwrap(),
+        b"ready\n"
+    );
+    assert!(client.shutdown(WAIT).unwrap().success());
+}
+
+#[test]
+fn client_repairs_failed_check_before_plan_finish() {
+    check_client_repair(true);
+}
+
+#[test]
+fn client_rejects_plan_finish_without_repair() {
+    check_client_repair(false);
+}
+
+fn check_client_repair(repair: bool) {
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    let previous = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(config, format!("{previous}\n[[verification.commands]]\nname='artifact'\ncommand='grep -Fxq ready sample.txt'\nfile_extensions=['txt']\n")).unwrap();
+    let check = || call("verify", json!({"targets":["artifact"]}));
+    let finish = || {
+        call(
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Artifact verified."}),
+        )
+    };
+    let mut replies = vec![
+        call("write", json!({"path":"sample.txt","content":"pending\n"})),
+        check(),
+    ];
+    if repair {
+        replies.push(call(
+            "edit",
+            json!({"action":"modify","path":"sample.txt","old_string":"pending","new_string":"ready"}),
+        ));
+        replies.push(check());
+    }
+    replies.push(finish());
+    let server = Server::new(replies);
+    let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
+    let turn = client
+        .send("Make sample.txt contain ready and pass the artifact check.")
+        .unwrap();
+    let mut results = Vec::new();
+    loop {
+        match next(&mut client) {
+            Message::Event(e) => {
+                if let Some(outcome) = e.tool_outcome() {
+                    assert_eq!(e.request_id(), Some(turn));
+                    let name = e.body["name"].as_str().unwrap();
+                    if matches!(name, "write" | "edit" | "verify" | "finish") {
+                        results.push((name.to_owned(), outcome.succeeded()));
+                    }
+                } else if let Some(a) = e.approval() {
+                    assert!(matches!(
+                        a.tool.as_str(),
+                        "write" | "edit" | "verify" | "finish"
+                    ));
+                    client
+                        .approve(&a.approval_id, Decision::Allow, WAIT)
+                        .unwrap();
+                }
+            }
+            Message::Response { id, result, .. } if id == turn => {
+                let reply = result.unwrap();
+                assert_eq!(
+                    reply["outcome"],
+                    if repair { "completed" } else { "incomplete" },
+                    "{:?}",
+                    results
+                );
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let mut expected = vec![("write", true), ("verify", false)];
+    if repair {
+        expected.extend([("edit", true), ("verify", true)]);
+    }
+    // A successfully processed finish request need not imply a completed turn.
+    expected.push(("finish", true));
+    assert_eq!(
+        results,
+        expected
+            .into_iter()
+            .map(|(n, s)| (n.to_owned(), Some(s)))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        std::fs::read(env.project.path().join("sample.txt")).unwrap(),
+        if repair {
+            &b"ready\n"[..]
+        } else {
+            &b"pending\n"[..]
+        }
+    );
     assert!(client.shutdown(WAIT).unwrap().success());
 }
 

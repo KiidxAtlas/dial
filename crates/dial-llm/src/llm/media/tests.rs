@@ -117,3 +117,62 @@ fn references_stay_inside_the_project_and_count_toward_the_budget() {
         .is_none()
     );
 }
+
+#[test]
+fn a_known_length_counts_when_it_costs_more_than_the_size() {
+    // Ten minutes of video in 6 MB: 15,000 tokens by size, 180,000 by length.
+    let long = json!({"kind":"video","bytes":6_000_000,"seconds":600.0});
+    assert_eq!(estimate_tokens(&long), 180_000);
+    // A short, high-bitrate clip keeps the size estimate; audio costs 32 tokens a second.
+    assert_eq!(
+        estimate_tokens(&json!({"kind":"video","bytes":4_000_000,"seconds":5.0})),
+        10_000
+    );
+    assert_eq!(
+        estimate_tokens(&json!({"kind":"audio","bytes":400_000,"seconds":3600.0})),
+        115_200
+    );
+}
+
+/// Builds `[size][kind][body]` boxes.
+fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(body);
+    out
+}
+
+#[test]
+fn mp4_length_comes_from_the_movie_header() {
+    // Version 0: flags, two 4-byte times, timescale 1000, duration 22833.
+    let mut v0 = vec![0u8; 12];
+    v0.extend(1000u32.to_be_bytes());
+    v0.extend(22_833u32.to_be_bytes());
+    v0.extend([0u8; 80]);
+    let file = [
+        mp4_box(b"ftyp", b"isom\0\0\0\0"),
+        mp4_box(b"moov", &mp4_box(b"mvhd", &v0)),
+    ]
+    .concat();
+    assert_eq!(mp4_seconds(&file), Some(22.833));
+    // Version 1: 8-byte times and duration; the moov after a large mdat is still found.
+    let mut v1 = vec![1u8, 0, 0, 0];
+    v1.extend([0u8; 16]);
+    v1.extend(600u32.to_be_bytes());
+    v1.extend(36_000u64.to_be_bytes());
+    let file = [
+        mp4_box(b"mdat", &[7u8; 5000]),
+        mp4_box(b"moov", &mp4_box(b"mvhd", &v1)),
+    ]
+    .concat();
+    assert_eq!(mp4_seconds(&file), Some(60.0));
+    // Not MP4, cut short, or a zero timescale.
+    assert_eq!(mp4_seconds(b"\x1aE\xdf\xa3matroska"), None);
+    assert_eq!(mp4_seconds(&file[..file.len() - 4]), None);
+    let mut zero = vec![0u8; 12];
+    zero.extend([0u8; 8]);
+    assert_eq!(
+        mp4_seconds(&mp4_box(b"moov", &mp4_box(b"mvhd", &zero))),
+        None
+    );
+}

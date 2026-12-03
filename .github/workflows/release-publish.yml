@@ -9,6 +9,11 @@ on:
           repository. A pull request opened with GITHUB_TOKEN gets no CI run, so without this
           token the packaging pull request is opened but needs a manual merge.
         required: false
+      DIAL_WEB_REFRESH_TOKEN:
+        description: >-
+          Bearer token matching NUXT_RELEASE_REFRESH_TOKEN on dial-web, used to refresh
+          dial.rootatlas.dev/release.json immediately after publishing a new latest release.
+        required: false
 
 permissions:
   contents: read
@@ -72,6 +77,13 @@ jobs:
             echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
             echo "Downstream package metadata and container jobs can be retried independently; do not rebuild published binaries."
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Refresh the website's release cache
+        if: steps.latest.outputs.latest == 'true' && vars.DIAL_WEB_REFRESH_URL != ''
+        env:
+          URL: ${{ vars.DIAL_WEB_REFRESH_URL }}
+          TOKEN: ${{ secrets.DIAL_WEB_REFRESH_TOKEN }}
+        run: |
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" "$URL" || echo "::warning::website refresh failed; the site re-checks GitHub on its own within one to five minutes"
 
   packaging:
     name: Propose package metadata update

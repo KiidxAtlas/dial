@@ -215,17 +215,18 @@ class ScriptedProviderTests(unittest.TestCase):
         self.assertEqual(self.server.redirect_requests, ["PTY-REDIRECT-MAIN", "PTY-REDIRECT-NOW"])
 
     def test_os_job_script_starts_once_then_acknowledges_tool_receipt(self):
-        prompt = [{"role": "user", "content": "PTY-OS-JOB"}]
-        # Without bg in the offer, the script loads it rather than calling an unavailable tool.
-        loader = [{"type": "function", "function": {"name": "tool_search"}}]
+        prompt = [{"role": "assistant", "content": "prior text", "tool_calls": None},
+                  {"role": "user", "content": "PTY-OS-JOB"}]
+        # A sibling jobs action is not proof jobs.start is offered.
+        loader = [self.tool("tools", "load"), self.tool("jobs", "output")]
         load = self.post(prompt, loader).respond.call_args.args[0]["choices"][0]["message"]["tool_calls"][0]
         self.assertEqual((load["function"]["name"], json.loads(load["function"]["arguments"])),
-                         ("tool_search", {"names": ["bg"]}))
+                         ("tools", {"action": "load", "names": ["jobs.start"]}))
         self.assertEqual(self.server.job_starts, 0)
-        offered = [{"type": "function", "function": {"name": "bg"}}]
+        offered = [self.tool("jobs", "start")]
         first = self.post(prompt, offered).respond.call_args.args[0]["choices"][0]
         call = first["message"]["tool_calls"][0]
-        self.assertEqual(call["function"]["name"], "bg")
+        self.assertEqual(call["function"]["name"], "jobs")
         arguments = json.loads(call["function"]["arguments"])
         self.assertEqual((arguments["action"], arguments["name"]), ("start", "pty-os-job"))
         self.assertIn("exec sleep 120", arguments["command"])
@@ -235,15 +236,18 @@ class ScriptedProviderTests(unittest.TestCase):
         self.assertEqual(result.respond.call_args.args[0]["choices"][0]["message"]["content"], "OS-JOB-STARTED")
         self.assertEqual(self.server.job_starts, 1)
 
-    def test_loader_uses_the_offered_contract_and_refuses_missing_loader(self):
+    @staticmethod
+    def tool(name, action):
+        return {"type": "function", "function": {"name": name, "parameters": {
+            "properties": {"action": {"const": action}}}}}
+
+    def test_loader_uses_the_offered_contract_and_refuses_discover_only(self):
         handler = object.__new__(Handler)
-        for loader in ("tool_search", "tool_load"):
-            tools = [{"type": "function", "function": {"name": loader}}]
-            call = handler.load(7, "todo", tools)["tool_calls"][0]["function"]
-            self.assertEqual(call["name"], loader)
-            self.assertEqual(json.loads(call["arguments"]), {"names": ["todo"]})
+        call = handler.load(7, "plan.create", [self.tool("tools", "load")])["tool_calls"][0]["function"]
+        self.assertEqual(call["name"], "tools")
+        self.assertEqual(json.loads(call["arguments"]), {"action": "load", "names": ["plan.create"]})
         with self.assertRaisesRegex(AssertionError, "no offered loader"):
-            handler.load(7, "todo", [])
+            handler.load(7, "plan.create", [self.tool("tools", "discover")])
 
 
 class RefusedEndpointTests(unittest.TestCase):

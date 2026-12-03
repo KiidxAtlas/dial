@@ -51,7 +51,7 @@ impl Repo {
     ///
     /// A project that is not a repository uses its only nested repository. Several nested
     /// repositories are never guessed between: the error names them so the user can choose.
-    pub(crate) fn at_repository_root(mut self) -> Result<Self, String> {
+    pub fn at_repository_root(mut self) -> Result<Self, String> {
         self.root = match &self.selected {
             Some(folder) => selected_root(&self.root, folder)?,
             None => match top_of(&self.root) {
@@ -65,7 +65,10 @@ impl Repo {
         };
         Ok(self)
     }
-
+    /// Root of the resolved checkout (or the original path before resolution).
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
     /// Watches the worktree and git state. Fails when git or the OS watcher cannot start.
     pub(crate) fn watch(&self) -> Result<Watch, String> {
         Watch::start(&self.root)

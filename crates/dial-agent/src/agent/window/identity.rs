@@ -105,7 +105,7 @@ pub(in crate::agent) fn format_identity_context(ctx: &IdentityContext) -> String
     if !ctx.files.is_empty() {
         out.push_str("\n## Reference Files\n");
         out.push_str(
-            "These files are mounted read-only for this turn. Use the `read` tool on any path below (including PDFs, which `read` decodes page-by-page) whenever you need exact details.\n",
+            "These files are mounted read-only for this turn. Use `read` action=file on any path below (including PDFs, which it decodes page by page) when you need exact details.\n",
         );
         for file in &ctx.files {
             out.push_str(&format!("\n### {}", sanitize_body(&file.name)));

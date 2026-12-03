@@ -191,7 +191,7 @@ impl Agent<'_> {
 
 fn unattended_running_notice(running: &[String]) -> String {
     format!(
-        "[Unattended run: background work is still running]\n{}\nNo user can steer this run, so Dial stopped waiting for it. If a server or service must stay up after you finish, stop it and start it with `bg` action=start persist=true name=<name> (without `ready`), then confirm it serves. If you need a result, use a bounded `bg wait`. Otherwise stop it with `bg kill`. Later completion waits skip these jobs.",
+        "[Unattended run: background work is still running]\n{}\nNo user can steer this run, so Dial stopped waiting. For a service that must stay up, stop it and use `jobs` action=start persist=true name=<name> (without ready), then confirm it serves. Otherwise use `jobs` action=wait with a bounded timeout if you need its result, or action=kill to stop it. Later completion waits skip these jobs.",
         running.join("\n")
     )
 }

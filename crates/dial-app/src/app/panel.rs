@@ -15,6 +15,9 @@ pub(super) const RECOVERY_PANEL: &str = "Recovery needs direction";
 /// Title of the plan review panel. Its body is markdown (the plan) up to `MARKDOWN_END`.
 pub(super) const PLAN_PANEL: &str = "Review plan";
 
+/// Executable settings must be reviewed without prose wrapping eliding shell whitespace.
+pub(super) const CHECK_REVIEW_PANEL: &str = "Save project check change?";
+
 /// Ends the markdown part of a plan panel's body: what follows (key hints, the draft) stays plain
 /// text. A C0 control, so `text::sanitize` drops it wherever the body is shown as plain text.
 pub(super) const MARKDOWN_END: char = '\u{1f}';
@@ -197,8 +200,8 @@ pub(super) fn panel_inner(width: u16) -> usize {
 }
 
 /// A panel's sanitized body rows at `inner` columns: the scroll unit of the renderer and the page
-/// keys alike. The plan panel renders its plan as markdown (headings, lists, code) like the
-/// transcript does; every other body, and the plan panel's tail, is word-wrapped plain text.
+/// keys alike. The plan uses markdown; the check review uses literal wrapping; other bodies and
+/// the plan's tail use word-wrapped plain text.
 pub(super) fn panel_body_lines(
     theme: &crate::ui::theme::Theme,
     title: &str,
@@ -206,7 +209,18 @@ pub(super) fn panel_body_lines(
     inner: usize,
 ) -> Rows {
     let plain = |body: &str| -> Rows {
-        text::wrap_words(&text::sanitize(body), inner)
+        let body = text::sanitize(body);
+        if title == CHECK_REVIEW_PANEL {
+            return text::wrap(
+                body.split('\n')
+                    .map(|line| {
+                        Line::from(Span::styled(line.to_owned(), theme.fg(Tok::ToolOutput)))
+                    })
+                    .collect(),
+                inner,
+            );
+        }
+        text::wrap_words(&body, inner)
             .iter()
             .map(|line| {
                 Line::from(Span::styled(

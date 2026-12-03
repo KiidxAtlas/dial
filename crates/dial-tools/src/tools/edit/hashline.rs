@@ -435,19 +435,11 @@ impl EditStore {
                 .find(|snap| snap.text.as_ref() == lf && snap.raw_revision == revision)
         });
         match snapshot {
-            None => {
-                let hint = if snapshots.is_some() {
-                    "witness was dropped from memory pressure; re-read its affected lines"
-                } else {
-                    "read its affected lines"
-                };
-                Err(format!(
-                    "{} has no current source/read witness ({} with a targeted read such as `{}:START-END`); for a hashline edit, retry with the fresh [path#TAG] header that read returns; otherwise retry the edit after the refreshed read",
-                    path.display(),
-                    hint,
-                    path.display()
-                ))
-            }
+            None => Err(format!(
+                "{} has no current source/read witness for this revision; use a targeted read such as `{}:START-END` for the affected lines. For a hashline edit, retry with the fresh [path#TAG] header that read returns; otherwise retry the edit after the refreshed read",
+                path.display(),
+                path.display()
+            )),
             Some(snapshot) => {
                 for &(a, b) in ranges {
                     if let Some((first, last)) = snapshot.seen.first_unseen(a, b) {

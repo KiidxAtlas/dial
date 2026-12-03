@@ -57,6 +57,28 @@ pub fn open_private_writable(
     Ok(conn)
 }
 
+/// Observe an existing private database without creating, migrating, or following its file link.
+pub fn open_private_read_only(path: &Path, busy_timeout: Duration) -> Result<Connection> {
+    let parent = path
+        .parent()
+        .context("private database requires a parent directory")?;
+    ensure!(
+        std::fs::symlink_metadata(parent)?.is_dir(),
+        "private database parent must be a real directory"
+    );
+    let file = platform_fs::open_nofollow_nonblocking(OpenOptions::new().read(true), path)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "private database must be a regular file"
+    );
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    conn.busy_timeout(busy_timeout)?;
+    Ok(conn)
+}
+
 /// Secure creation and writable opening common to the project stores and the user-wide stats
 /// ledger. The caller owns schema checks, migrations and journal policy.
 pub fn open_private_path(path: &Path, busy_timeout: Duration) -> Result<Connection> {

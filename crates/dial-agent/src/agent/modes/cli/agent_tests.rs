@@ -196,3 +196,133 @@ fn read_only_launch_roots_survive_session_preparation_without_becoming_write_gra
         );
     });
 }
+
+#[test]
+fn scoped_plan_view_excludes_siblings_on_the_offer_and_at_native_admission() {
+    with_agent(|agent| {
+        // Use the action surface, but keep the isolated hermetic fixture and no model request.
+        agent.hermetic = false;
+        agent
+            .set_launch(Launch {
+                tools: Some(["plan.view".to_owned()].into()),
+                ..Default::default()
+            })
+            .unwrap();
+        use crate::agent::run::public_tools::{
+            decode, offers_action, project_with, route_eligible,
+        };
+        use serde_json::json;
+        let mut offer = agent.schemas(&agent.offered()).unwrap();
+        project_with(
+            &mut offer,
+            |route| route_eligible(agent, route),
+            Some(&agent.ext),
+        );
+        assert!(offers_action(&offer, "plan", "view", "todo"));
+        assert!(!offers_action(&offer, "plan", "finish", "finish"));
+        assert!(
+            !agent
+                .offered_for_children()
+                .iter()
+                .any(|name| name == "todo")
+        );
+        let call = |name: &str, arguments| crate::llm::ToolCall {
+            id: "test".into(),
+            name: name.into(),
+            arguments,
+            malformed_arguments: false,
+        };
+        let mut view = call("plan", json!({"action":"view"}));
+        decode(&mut view, &offer).unwrap();
+        assert!(agent.scope_allows_call(&view));
+        let mut backend = agent.backend.take().unwrap();
+        let mut ui = crate::agent::NullUi;
+        let before = agent.todo.snapshot();
+        let result = agent.dispatch(&mut backend, &view, &mut ui);
+        assert!(!result.is_error, "{}", result.text);
+        let mut malformed = view;
+        malformed.malformed_arguments = true;
+        for refused in [
+            malformed,
+            call(
+                "todo",
+                json!({"op":"set","tasks":[{"content":"not authorized"}]}),
+            ),
+        ] {
+            let result = agent.dispatch(&mut backend, &refused, &mut ui);
+            assert!(result.is_error, "{}", result.text);
+            assert_eq!(agent.todo.snapshot(), before);
+        }
+
+        for (name, args) in [
+            ("plan", json!({"action":"create","tasks":[]})),
+            ("plan.view", json!({"op":"set"})),
+            ("todo", json!({"op":"state_patch"})),
+        ] {
+            let mut denied = call(name, args);
+            assert!(decode(&mut denied, &offer).is_err() || !agent.scope_allows_call(&denied));
+        }
+        for args in [
+            json!({"op":"append"}),
+            json!({"done":true}),
+            json!({"op":[]}),
+        ] {
+            assert!(!agent.scope_allows_call(&call("todo", args)));
+        }
+    });
+}
+
+#[test]
+fn scoped_search_keeps_native_modes_distinct_in_offer_and_dispatch() {
+    use crate::agent::run::public_tools::{decode, offers_action, project_with, route_eligible};
+    use serde_json::json;
+    for (selected, other, structural) in [("text", "structure", false), ("structure", "text", true)]
+    {
+        with_agent(|agent| {
+            agent.hermetic = false;
+            agent
+                .set_launch(Launch {
+                    tools: Some([format!("search.{selected}")].into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            let mut wire = agent.schemas(&agent.offered()).unwrap();
+            project_with(
+                &mut wire,
+                |route| route_eligible(agent, route),
+                Some(&agent.ext),
+            );
+            assert!(offers_action(&wire, "search", selected, "grep"));
+            assert!(!offers_action(&wire, "search", other, "grep"));
+            let call = |name: &str, arguments| crate::llm::ToolCall {
+                id: "test".into(),
+                name: name.to_owned(),
+                arguments,
+                malformed_arguments: false,
+            };
+            let mut allowed = call(
+                "search",
+                json!({"action": selected, "pattern": "fn example() {}"}),
+            );
+            decode(&mut allowed, &wire).unwrap();
+            assert!(agent.scope_allows_call(&allowed));
+            let mut backend = agent.backend.take().unwrap();
+            let mut ui = crate::agent::NullUi;
+            for denied in [
+                call(
+                    "grep",
+                    json!({"pattern":"fn example() {}", "ast": !structural}),
+                ),
+                call("grep", json!({"pattern":"fn example() {}", "ast": "true"})),
+                call("ast_search", json!({"pattern":"fn example() {}"})),
+            ] {
+                let output = agent.dispatch(&mut backend, &denied, &mut ui);
+                assert!(
+                    output.is_error && output.text.contains("withheld"),
+                    "{}",
+                    output.text
+                );
+            }
+        });
+    }
+}

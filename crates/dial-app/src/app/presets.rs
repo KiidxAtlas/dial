@@ -54,6 +54,15 @@ pub(crate) fn snapshot(config: &Config) -> ModelPreset {
 
 /// Settings writes that save the current roles as preset `name` (global).
 pub(crate) fn save_changes(config: &Config, name: &str, mode: Save) -> Result<Vec<Change>> {
+    save_snapshot(config, name, mode, snapshot(config))
+}
+
+pub(crate) fn save_snapshot(
+    config: &Config,
+    name: &str,
+    mode: Save,
+    mut preset: ModelPreset,
+) -> Result<Vec<Change>> {
     check_name(name)?;
     let existing = config.model_presets.get(name);
     match mode {
@@ -64,7 +73,6 @@ pub(crate) fn save_changes(config: &Config, name: &str, mode: Save) -> Result<Ve
         Save::Update => ensure!(existing.is_some(), "preset not found: {name}"),
         Save::Overwrite => {}
     }
-    let mut preset = snapshot(config);
     // Updating a captured working setup keeps its controls; only the models are replaced.
     if let Some(existing) = existing {
         preset.setup = existing.setup.clone();

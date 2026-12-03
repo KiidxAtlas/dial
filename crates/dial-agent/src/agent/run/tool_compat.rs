@@ -13,12 +13,14 @@ const NAME_PREFIXES: [&str; 5] = [
 ];
 
 /// The name without a namespace prefix or a trailing `:N` call index (`functions.read:0`).
-fn bare_name(name: &str) -> &str {
-    let mut bare = name.trim();
-    while let Some(rest) = NAME_PREFIXES.iter().find_map(|p| bare.strip_prefix(p)) {
-        bare = rest;
-    }
-    match bare.rsplit_once(':') {
+pub(super) fn bare_name(name: &str) -> &str {
+    bare_name_until(name, |_| false)
+}
+
+/// As above, but preserve a reserved qualified public operation such as `tools.discover`.
+pub(super) fn bare_name_until(name: &str, keep: impl Fn(&str) -> bool) -> &str {
+    let name = name.trim();
+    let mut bare = match name.rsplit_once(':') {
         Some((head, index))
             if !head.is_empty()
                 && !index.is_empty()
@@ -26,8 +28,14 @@ fn bare_name(name: &str) -> &str {
         {
             head
         }
-        _ => bare,
+        _ => name,
+    };
+    while !keep(bare)
+        && let Some(rest) = NAME_PREFIXES.iter().find_map(|p| bare.strip_prefix(p))
+    {
+        bare = rest;
     }
+    bare
 }
 
 // Compare ASCII identifiers, not arbitrary text. Ignore single word separators, but keep
@@ -100,6 +108,17 @@ pub(in crate::agent) fn canonical_name<'a>(name: &'a str, catalog: &[String]) ->
     let bare = bare_name(name);
     if catalog.iter().any(|n| n == bare) {
         return Cow::Borrowed(bare);
+    }
+    // Qualified actions resolve only to an offered backend; validation, permissions and
+    // completion gates still belong to that backend.
+    let action_target = match bare {
+        "search.paths" => Some("glob"),
+        "search.text" => Some("grep"),
+        "plan.finish" => Some("finish"),
+        _ => None,
+    };
+    if let Some(target) = action_target.filter(|target| catalog.iter().any(|n| n == *target)) {
+        return Cow::Borrowed(target);
     }
     let targets = TOOL_ALIASES
         .iter()

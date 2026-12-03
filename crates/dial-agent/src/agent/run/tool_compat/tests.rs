@@ -12,6 +12,14 @@ fn aliases_are_catalog_scoped_and_real_names_win() {
 }
 
 #[test]
+fn search_actions_only_resolve_offered_backends() {
+    let catalog = vec!["glob".into()];
+    assert_eq!(canonical_name("search.paths", &catalog), "glob");
+    assert_eq!(canonical_name("search.text", &catalog), "search.text");
+    assert_eq!(canonical_name("search.text", &["grep".into()]), "grep");
+}
+
+#[test]
 fn namespace_prefixes_call_indexes_and_case_resolve_to_one_offered_tool() {
     let catalog = vec!["read".into(), "web_fetch".into(), "Mixed_Tool".into()];
     for (given, want) in [

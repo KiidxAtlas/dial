@@ -401,37 +401,15 @@ Remote routes use the declared protocol: OpenAI-compatible chat completions, Res
 Messages, Gemini or Ollama native streaming. Both **ChatGPT subscription** and **Claude subscription**
 have dedicated OAuth sign-in flows and use their respective official inference APIs.
 
-**Gemini on a Google AI subscription.** In `/providers`, sign in to **Google Antigravity** with
-the account that holds your subscription, then refresh `/models` (F5). When Google lists effort as
-part of a model ID, Dial shows one row for the family. For example, pick `gemini-4-neon`, then
-choose **high** to send `gemini-4-neon-high`. The picker offers only the variants in your project's
-listing. You can change the level later with `/effort` without picking the model again. Distinct
-models such as Flash and Flash Lite stay separate. The group uses the smallest known input window
-across its efforts. If Google does not report one, Neon uses Dial's catalog value of **524,288
-tokens**. An explicit smaller cap still applies.
-The refreshed listing is tied to the active sign-in and Google project, even if the token has no
-account ID. After changing accounts or signing in again, refresh the picker before switching models.
-For Gemini variants with thinking enabled, Dial requests a thought summary without changing the
-selected effort. A summary appears only if Google returns one.
-
-If listing fails, Dial reports the provider as unavailable instead of offering bundled models as
-account models. Highlight **Google Antigravity** in `/providers` for the request error.
-Model lists use the catalog response limit (2 MiB), not the smaller OAuth token limit (256 KiB).
-A previously selected ID can still appear as **Configured (unverified)**. Seeing Neon in the Gemini web app, or quota in `/usage`,
-doesn't guarantee that Antigravity will accept `gemini-4-neon` for generation.
-The separate **Google Gemini CLI** sign-in no longer serves consumer Google AI subscriptions.
-The **Google Gemini** API-key route does not use Antigravity subscription quota.
-
-If the project lists only the plain `gemini-3.1-pro` ID, its low and high levels still use Gemini's
-`thinkingLevel` instead of changing the ID. A successful `/usage` quota lookup does not confirm
-access to a particular model.
-
 **Antigravity CLI (`agy`).** This separate provider runs `agy` locally over ACP. In **Full auto**
 or **YOLO**, Dial selects `agy`'s native **Auto** mode if the CLI advertises it and the chat is
 not in Plan mode, sandboxed, or subject to Dial deny rules or tool hooks. Auto approves routine
 edits and safe commands; `agy` can still ask before irreversible actions. Dial does not use
 `agy`'s permission-skip flag. Other approval modes keep the CLI's starting mode, and permission
-requests that `agy` emits still come to Dial for a decision.
+requests that `agy` emits still come to Dial for a decision. The transcript shows tools run by
+`agy`, including edit previews when the CLI supplies a diff. These entries report what `agy` did;
+they do not run a Dial tool or create a Dial checkpoint. Plans and permission denials remain
+status notices. Only ACP thought chunks count as model reasoning.
 
 **Use your ChatGPT/Codex subscription.** Restart Dial, open `/providers`, select **ChatGPT
 subscription**, and choose **Continue with ChatGPT (add account)**. In the browser, authorize Dial

@@ -6,7 +6,7 @@ model, and neither appears in the model-role picker. An absent selection leaves 
 | Feature | Used by | Unconfigured |
 | --- | --- | --- |
 | `grounding` | `computer` `target.locate(description)` and `browser` `action=locate`: find a described UI element in a screenshot | Both calls fail with a message that names `/setup grounding` |
-| `image_embedding` | The read-only `image_search` tool, and a prompt-similarity line after `image_gen` writes an image | `image_search` is not offered and no similarity line is added |
+| `image_embedding` | The read-only `search.image` action, and a prompt-similarity line after `image_gen` writes an image | `search.image` is not offered and no similarity line is added |
 
 Both features run on Dial's local MLX model server on Apple Silicon (the pinned `mlx-vlm` runtime) or
 on any OpenAI-compatible endpoint (`chat-completions` protocol). Other protocols, such as Anthropic,
@@ -68,9 +68,16 @@ stays resident.
 
 Grounding is a vision model's estimate. Verify each action with a screenshot.
 
+Tool images larger than the 5 MiB model input limit are re-encoded as bounded previews before
+attachment. The artifact is marked `preview: true`; its media type describes the retained bytes.
+The preview does not change the native screenshot's capture frame or pointer coordinates, and
+does not take the place of the exact bytes required by a native capture receipt.
+
 ## Image search
 
-`image_search` is read-only and needs no approval. It has three modes:
+Call `search` with `action: "image"` to use the `image_search` owner. This action is read-only
+and uses the existing owner permission rules. It is never a fallback for ranked or exact search.
+It has three modes:
 
 - `mode=text`: ranks images under `path` (default: the workspace root) against `query`.
 - `mode=similar`: ranks images under `path` by likeness to the reference `image`. The reference

@@ -101,7 +101,10 @@ dial benchmark examples/benchmarks/lifecycle-efficiency.toml --report benchmarks
 
 Compare provider-reported input/cache tokens, requests and per-turn efficiency counters:
 `questions_before_investigation`, `completion_nudges`, `incomplete_stops`, `full_builds` and
-`delivered_answer_bytes`. Missing counters in older reports remain unknown rather than becoming
+`delivered_answer_bytes`. `tool_rounds`, `tool_round_calls` and `single_call_rounds` (by tool) give
+calls per tool-calling reply; a single-call reply is an observation, not proof that the call could
+have shared a reply, because its arguments may have depended on the previous result. Missing
+counters in older reports remain unknown rather than becoming
 zero. A completion nudge or incomplete stop is a controller observation, not an English-promise
 classifier or proof of task quality. Independent outcome checks remain necessary. Deterministic
 `llm::fake` lifecycle tests cover both completion surfaces, premature questions, unchanged schema

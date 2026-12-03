@@ -362,7 +362,7 @@ impl Guest {
                         option.as_str().unwrap_or_default()
                     ));
                 }
-                text.push_str("\nAnswer with /collab answer <number>; the host may also answer.");
+                text.push_str("\nUse /collab status to review the open question. The host may also answer.");
                 notes.push(text);
                 self.question = Some(msg.clone());
             }

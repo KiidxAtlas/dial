@@ -33,7 +33,7 @@ pub(super) struct App {
     pub(super) launch: crate::agent::modes::Launch,
     /// `--add-dir` roots added to every agent built here.
     pub(super) add_dirs: Vec<std::path::PathBuf>,
-    /// `--plan` / `--prewalk` startup state; the startup arm runs once for the first agent.
+    /// Startup mode flags, applied once to the first agent.
     pub(super) mode_flags: crate::cli::mode_flags::ModeFlags,
     /// The user skipped model setup: agents run without a model until one is picked.
     pub(super) model_deferred: bool,

@@ -81,29 +81,46 @@ fn call(arguments: Value) -> ToolCall {
     }
 }
 
+fn execution_call(agent: &Agent<'_>, arguments: Value, grouped: bool) -> ToolCall {
+    use crate::agent::run::public_tools::{decode, project_with};
+
+    let mut request = call(arguments);
+    if grouped {
+        let mut schemas = vec![agent.ext.get("bg").unwrap().schema()];
+        project_with(&mut schemas, |_| true, Some(&agent.ext));
+        request.name = "jobs".into();
+        decode(&mut request, &schemas).unwrap();
+    }
+    request
+}
+
 #[test]
 fn admitted_tool_call_returns_a_managed_job_and_structured_result() {
-    with_agent(|agent, hits| {
-        let launch = json!({"action":"start","name":"analysis","call":{"name":"bg_probe","arguments":{"value":42}}});
-        assert!(
-            agent
-                .run_background_tool("bg", &launch, &mut NullUi, Some(&mut backend()))
-                .is_none(),
-            "nested launch must be admitted on the live controller"
-        );
-        let start = agent.dispatch(&mut backend(), &call(json!({"action":"start","name":"analysis","call":{"name":"bg_probe","arguments":{"value":42}}})), &mut NullUi);
-        assert!(!start.is_error, "{start:?}");
-        assert_eq!(start.data.as_ref().unwrap()["name"], "analysis");
-        let output = agent.dispatch(
-            &mut backend(),
-            &call(json!({"action":"wait","name":"analysis","timeout":5})),
-            &mut NullUi,
-        );
-        assert!(!output.is_error, "{output:?}");
-        assert_eq!(output.data.as_ref().unwrap()["answer"], 42);
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
-        assert!(agent.ext.get("bg").unwrap().awaited_work().is_empty());
-    });
+    for grouped in [false, true] {
+        with_agent(|agent, hits| {
+            let launch = json!({"action":"start","name":"analysis","call":{"name":"bg_probe","arguments":{"value":42}}});
+            assert!(
+                agent
+                    .run_background_tool("bg", &launch, &mut NullUi, Some(&mut backend()))
+                    .is_none(),
+                "nested launch must be admitted on the live controller"
+            );
+            let launch = execution_call(agent, launch, grouped);
+            let start = agent.dispatch(&mut backend(), &launch, &mut NullUi);
+            assert!(!start.is_error, "{start:?}");
+            assert_eq!(start.data.as_ref().unwrap()["name"], "analysis");
+            let wait = execution_call(
+                agent,
+                json!({"action":"wait","name":"analysis","timeout":5}),
+                grouped,
+            );
+            let output = agent.dispatch(&mut backend(), &wait, &mut NullUi);
+            assert!(!output.is_error, "{output:?}");
+            assert_eq!(output.data.as_ref().unwrap()["answer"], 42);
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+            assert!(agent.ext.get("bg").unwrap().awaited_work().is_empty());
+        });
+    }
 }
 
 #[test]

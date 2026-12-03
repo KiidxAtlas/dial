@@ -1,4 +1,4 @@
-//! Per-session file checkpoints so a bad turn can be undone (`/rollback`).
+//! Per-session file checkpoints so a bad turn can be undone (`/undo` or `/undo files`).
 //!
 //! Before the first mutation of a file in a turn, the tool layer calls `before_write`; we store the
 //! file's original bytes (or the fact that it did not exist) under

@@ -2,6 +2,10 @@
 
 `dial rpc` speaks the newline-delimited JSON control protocol on stdin/stdout; `dial acp` exposes ACP v1 over stdio. Stdout is owned by one blocking writer thread. It uses a private unlinked spool when the consumer falls behind, preserving complete ordered frames without changing shared descriptor flags. Protocol producers reserve positions before mapping events, so concurrent notifications and replies cannot reorder.
 
+Unlike the interactive terminal, whose engine runs in the terminal process, Dial Desktop and
+other native RPC clients launch this child themselves. Starting another child does not attach
+to a running turn or transfer a session's writer lock.
+
 Native RPC can negotiate `ready` with an empty `model` on first run. Clients can list sign-in providers and choose a model without sending an inference request. ACP still requires a configured model.
 
 `list_models` without `refresh` reads offline listings. With `refresh: true`, the chat list includes available models from the provider scan, even when the signed-in provider has no explicit configuration or its subscription catalog wasn’t written to disk. Discovery does not make an inference request or change the active model.
@@ -12,7 +16,13 @@ RPC query methods remain available during active turns; commands that mutate or 
 
 [rpc-schema.json](rpc-schema.json) is a hand-maintained JSON Schema (draft 2020-12) of the plain `dial rpc` request, response and event frames; ACP uses JSON-RPC 2.0 and is not covered. Tests in `crates/dial-app/src/rpc/tests.rs` fail when its request methods, event names or limits drift from the implementation (method names are checked against the dispatch arms, event names against every emitted `"event"`). Print mode (`dial --print`) answers exactly one prompt per invocation: the positional words are joined with spaces and piped stdin is appended as context. Piped stdin is read up to 4 MiB; larger input, or a pipe still open after 10 minutes without reaching end-of-file, fails before any request is sent, and nothing is truncated silently. The same 10-minute deadline applies to `--image -`. Stdin is read whenever it is not a terminal, even when the prompt is given as an argument, so a supervisor that leaves stdin open without writing to it (for example `ssh host dial -p …` without `-n`) should redirect it from the null device: `</dev/null`, or `<NUL` on Windows. `--image <path>` (repeatable) attaches images to that prompt through the same pipeline as `@path` in the TUI; if the selected model does not accept image input, the run fails before any request is sent. `--image -` reads one image from stdin instead (PNG, JPEG, GIF or WebP, detected from the leading magic bytes; oversized or non-image input is refused before any request is sent). Stdin then carries image bytes and is not appended as prompt text; a terminal stdin is refused, and at most one `-` is accepted. Stdout is drained before exit. `stream-json` omits repeated full-history snapshots.
 
+Schema definitions do not grant capability: only the methods advertised in this connection's
+`ready.methods` are supported. The schema also retains definitions from the retired shared
+transport for compatibility.
+
 For an image-bearing tool result, `data.artifact.uri` identifies its retained image. Native clients can request `read_image_artifact {uri}` even during a turn; it returns `media_type` and base64 `data` for a verified PNG, JPEG, GIF or WebP in this project's artifact store. Recovered tool messages carry the references in `dial_images`.
+
+`dial rpc --session-id EXACT_ID` opens an existing saved session in its own stdio process. It requires the exact ID in the launched project and acquires the exclusive journal lock before reporting readiness. It never forks or creates a new chat on contention or a missing ID.
 
 ## Print mode and session automation
 
@@ -85,7 +95,8 @@ directory and permission options remain available to commands that use them.
 Execution uses shared, revisioned result bodies backed by the session's branch-aware JSONL journal.
 RPC `state` exposes a `tree` containing session, conversation and execution nodes. Each execution
 node has an `id`, `parent`, `kind`, `label` and `result` (`text`, optional structured `data`, `phase`,
-`revision`). `state_reset` clears the current observer view; `state_node` replaces one node whenever
+`revision`). Conversation (`message`) nodes give the role as `label` and the message text, without
+structured `data`; read full messages with `messages_page`. `state_reset` clears the current observer view; `state_node` replaces one node whenever
 its metadata (label, kind, parent, call ID, presentation, phase, execution or structured data) changed,
 and `state_delta` appends text to a running node at the supplied revision only when the text alone
 grew. Worker updates use bounded
@@ -98,7 +109,7 @@ still assign an explicit child model.
 Ctrl-C interrupts silent HTTP response reads without replacing the configured inference deadline with
 a short timeout. Connection establishment and partial writes still use their configured deadlines.
 
-RPC `state` replies come from one worker-owned projection, the same one the worker uses, and never include message history; read `messages` or `messages_page` for history. Typed RPC `notice` events keep their plain `message` and add `kind`, `lane` (`context`, `divider` or `alert`), `tokens` and, when the engine has them, `detail` as additive fields. `detail` is tagged by `type`: `model_switch` carries `from` (null when unknown), `to` and `reason` (`fallback`, `restore`, `promotion` or `prewalk`); `review` carries the advisor's `severity` and `note`, which are advice and never verified. Plain notices remain valid without these fields.
+RPC `state` replies come from one worker-owned projection, the same one the worker uses, and never include message history; read `messages` or `messages_page` for history. Typed RPC `notice` events keep their plain `message` and add `kind`, `lane` (`context`, `divider` or `alert`), `tokens` and, when the engine has them, `detail` as additive fields. `detail` is tagged by `type`: `model_switch` carries `from` (null when unknown), `to` and `reason` (`fallback`, `restore` or `promotion`); `review` carries the advisor's `severity` and `note`, which are advice and never verified. Plain notices remain valid without these fields.
 
 An incoming live-worker or project-peer delivery emits one `notice` with the same short `message`
 as the terminal and a `received_message` object: `from` identifies the sender, and `text` is the
@@ -111,6 +122,52 @@ without consuming it or starting inference.
 `messages` and `messages_page` return the active branch's conversation as it happened: compaction does not remove earlier messages from them or add its summary, carried state or file contents. The model's compacted context is separate and is not exposed here. `dial-client`'s `Conversation` shows harness-written user-role records (summaries, reminders, worker results) as notices, or hides them, and never as user rows; `is_harness_message` reports which records those are.
 
 Native RPC emits `turn_files {file_changes:{paths,incomplete}}` on turn settlement; history includes the same receipt as a `dial_turn_files` record. The list is based on net filesystem changes, not Git, and is independent of undo. Paths under the primary root are relative; paths in separate attached roots are absolute. The scan excludes private trees, Git metadata, dependency/build caches, scratch space and directories excluded by a repository's root `.gitignore` or `.git/info/exclude` (such as experiment output), and does not follow symlinks. Ignored files inside scanned directories still count, and nested `.gitignore` files are not read. A non-null `incomplete` explains why the list could not be confirmed. Older turns may have only tool receipts; missing coverage is not evidence of zero changes.
+
+For a persisted native turn, `run_started` carries a journal-generated `run_id` after the
+owning session durably records admission. It contains no prompt or token. Correlate it using
+the event's `session_id` and `request_id`, not an ID in tool output or model text. The turn
+reply carries the same `run_id` on successful dispatch results (including an incomplete outcome),
+and `turn_files` carries that ID and `run_terminal {outcome,effects_unknown,step_limit}` after
+the terminal journal record is confirmed. An RPC error alone cannot establish the disposition.
+
+An idle `recovery_snapshot` may include `latest_run {run_id,terminal}` for the active branch.
+`terminal` has the same three fields, or is null when the outcome is unknown. Legacy and
+ephemeral sessions may omit `latest_run`; absence does not mean that no effects occurred. This
+is point-in-time evidence, not an event replay cursor or a request deduplication key. Never
+automatically retry a mutating request whose disposition is unknown.
+
+Use `run_status {session_id,run_id}` for an exact read after reconnect or restart. The session
+must be active; this method never opens or mutates another session. It returns the same bounded
+terminal fields (or null) and can find a run on an archived branch of that session. `not_found`
+means there is no matching receipt in the active session, not that an action had no effects.
+
+`send_once` is native-only. It takes the usual `send` fields plus the exact active
+`session_id` and a caller-chosen `submission_id` (1–128 ASCII letters, digits, underscores or
+hyphens). Use only when advertised. On explicit resend with the same ID and identical
+parameters it returns `{session_id,run_id,duplicate:true,terminal,events}` instead of running
+again. A changed payload or different active session yields `conflict`. The terminal field is
+null when the original disposition is unknown: a duplicate response is not a success verdict.
+Neither the client nor the engine automatically resends a mutating request. This does not
+guarantee exactly-once effects in external tools or services.
+Services advertising `ready.features.keyed_send_options` accept `literal` and native strict
+`require_slash_command` on `send_once` as on `send`. Strict command admission and literal mode
+are mutually exclusive; strict command admission cannot be combined with unattended mode.
+
+`run_status` optionally accepts `after_event` (0, 1 or 2) and adds `events`: a bounded,
+per-run metadata outbox, with ordinal 1 for admission and 2 only for a recorded terminal
+receipt. The same journal records commit both state and this projection; this is not replay of
+stream tokens, prompts, tool traffic, or the service's process-scoped event sequence.
+
+If the connection died before you learned the run ID, use the read-only
+`submission_status {session_id,submission_id,after_event?}` with the original key. It returns
+the same evidence as `run_status`, without the prompt and without resending. A currently
+unavailable or damaged journal is not evidence that the key is available for reuse.
+
+Run records add versioned fields inside existing journal control messages. Opening legacy
+journals does not rewrite them; a compatible older writer can still append ordinary messages
+without interpreting the run fields, but cannot use `send_once`. Keep the original journal and
+companions for rollback. Unknown run-record versions or interior integrity errors fence keyed
+admission and lookup rather than treating a missing claim as safe to retry.
 
 `messages_page` accepts an unsigned `offset` or a decimal-string `cursor` (offset takes precedence),
 and an unsigned `limit` defaulting to 50 and clamped to 1–500. Invalid types, malformed cursors and
@@ -207,11 +264,12 @@ Session administration, models and settings (native `dial rpc` only for the `ses
 - `list_sessions` (`offset`, `limit` 1–500 default 50, `include_empty`): this project's sessions in picker order, pinned first then latest activity. Each entry has `session_id`, `title`, `started`, `updated`, `messages`, `user_messages`, `model`, `parent_id`, `first_message`, `last_message`, `last_answer`, `pinned`, `current` and `open_elsewhere`. The page has `offset`, `total` and `next_offset`. Sessions without a user request are omitted unless `include_empty` is true; the current session is always listed. Over ACP, `session/list` keeps its own ACP shape.
   `last_conversation_activity` orders the list; `journal_updated_at` (also returned as legacy `updated`) includes metadata writes.
 - `resolve_session` (`prefix`): returns the unique `{session_id}` across all journals in the project, including empty ones. It never opens a session. Missing prefixes return `not_found`; empty or ambiguous prefixes return `invalid_params`.
-- `session_messages` (`session_id`): the saved conversation of one session of this project, read
-  without resuming it or claiming its writer lock. Returns `{session_id, messages}` in the same
-  shape as `messages` (the active branch's full conversation). Clients can show a session at once
-  and resume it in the background. Unknown ids return `not_found`.
-  An oversized preview returns `refused` instead of sending an unreadable frame; clients can skip the preview and continue with resume and paged recovery.
+- `session_messages` (`session_id`, optional `recent: true`): reads the saved conversation of one
+  session of this project without resuming it or claiming its writer lock. Returns `{session_id,
+  messages}`. Without `recent`, the reply is the full active branch in the same shape as `messages`;
+  an oversized reply returns `refused`. With `recent`, the reply considers only the newest 80
+  records and omits records that would exceed a 120 KiB message budget. This is a read-only display
+  preview, not a recovery snapshot. Unknown ids return `not_found`.
 - `search_sessions` (`query`, optional `limit` 1–1,000 default 50): read-only full-text history
   search through the same local index as `/search`. The nonblank query is capped at 4,096 UTF-8
   bytes after trimming. Returns `{query, limit, hits, has_more}`; hits contain `session_id`,
@@ -223,6 +281,7 @@ Session administration, models and settings (native `dial rpc` only for the `ses
 - `pin_session` (`session_id`, `pinned`): idempotent; `changed` reports whether anything changed.
 - `delete_session` (`session_id`, optional `missing_ok` boolean, default `false`): removes another session of this project together with its pin and the unsent input a terminal saved for it. The active session and journals held by another writer are refused. A session that does not exist is `not_found`; with `missing_ok: true` a session confirmed absent by the exact id lookup returns `{session_id, deleted: false}` instead. Any other failure, including an unreadable journal, stays an error, and `missing_ok` never hides it. The pin is dropped as soon as the journal is gone, even when a side-thread or stream-journal cleanup fails afterwards; that failure is reported as `failed` with a message saying the session was deleted, so a client must not report the session as kept. Repeating `delete_session` for that id removes the leftover side-thread, stream-journal and saved-input files and answers `{session_id, deleted: true}`; while they still cannot be removed it reports `failed` again.
 - `fork_session` (optional `session_id`, default the active session): an actor method like `resume`, refused while a turn runs. It forks the session into a new one and switches to it, running the same branch and switch hooks as `/fork`. Returns `session_id`, `forked_from` and `plan_mode`.
+- `fork_before` (`workspace_root`, `session_id`, `prompt`, one-based `occurrence`, total `matches`): native stdio. While idle, it checks the exact active workspace and session and resolves the occurrence against the persisted active client transcript before creating a copy. Text matches a string content value or the concatenated text parts; harness user-role records also count. A changed count returns `conflict`. It runs the branch gate, not the switch gate, and returns `{session_id, forked_from}` without changing the source, activating the copy, or restoring files. Treat a lost reply as unconfirmed, not safe to retry.
 - `list_models` (optional `provider`, optional `purpose` `chat` (default), `image`, `embedding` or `decision`): every model `set_model` accepts without a network round trip. That covers the main, current, role, favorite and profile models, the bundled catalog of the providers they and `[providers]` name, downloaded local models, and the saved `/models` listings of those providers. Models whose metadata declares a non-chat kind (embedding, rerank, image, audio) are left out. Each row has `provider`, `model_id`, `label`, `sources`, `current` and `thinking_levels`, plus catalog or local metadata when known (`context_window`, `max_output_tokens`, `vision`, `reasoning`, `default_thinking`, `pricing`, `kind`, and `image_output`, true when the model also generates images). Live provider listings are not queried.
   With `purpose: "image"` the reply lists the models that generate images instead, for `image.model`: downloaded local models and saved `/models` listings of any provider whose metadata declares image output (the same test as the terminal's `/settings` picker; names are never guessed, and an explicit `disabled` excludes a model). Each row has `provider` (the id a role assignment saves), `provider_label` (the name to show, e.g. `gguf` for a local GGUF file on `mlx`), `model_id`, `label`, `sources`, `current` (it is the configured `image.model`), `base_url` and `image_api` (the `image.base_url` and `image.api` values that model needs). With `purpose: "embedding"` the reply lists, from the same sources, the models whose metadata declares the embedding kind (the terminal's embedding role rule), for the `embedding` role; rows have the same fields without `image_api`, and `current` marks the assigned `model_roles.embedding`. With `purpose: "decision"`, chat judges and dedicated Laya and TypeSafe services are listed for `model_roles.decision`. `current` means explicitly assigned to that role, not the conversation model. Service rows report whether setup prerequisites are present, not endpoint health. TypeSafe handles shared judgments; active-message steering uses chat or Laya. Another `purpose` is `invalid_params`.
   The embedding list also includes installed local Ollama embedders and refreshes the on-disk checkpoint list even when reusing a provider scan. Downloaded checkpoints that Dial cannot run are marked `enabled: false` with a `setup_hint`.
@@ -260,6 +319,8 @@ Listing also returns `discovery_paths`, the paths a scan would read, without ope
 
 `extension_action` (`intent`, optional `scope` `global`/`project`, optional `confirm`) runs one `/extensions` action through the overlay's own owner, including its health check and its rule for which config layer an existing server is changed in. `intent` is tagged by `op`: `install_curated_mcp {id}`, `install_mcp {id, values?}`, `toggle_mcp {id, enable}`, `remove_mcp {id}`, `test_mcp {id}`, `import_mcp {id}`, `remove_skill {id}`, `install_skill {source}`, `smithery_install {name}`, `smithery_key {name, key}`, `smithery_deploy {name, values}` and `catalog_browse {tab, query, page}`. Actions that change files, run a downloaded command, or remove or disable something need `confirm: true` (the overlay's confirm step) and are otherwise refused with `invalid_params`. The reply comes when the action finishes: `{ok, message, action, saved_scope, apply_settings, form, catalog}`. Progress lines arrive meanwhile as `extension_progress` (`action`, `message`). A saved change applies to the running session on `apply_settings`. When the owner needs values (a Smithery key, a server's settings, required inputs), `form` is `{submit, target, title, note, error, fields: [{key, label, hint, required, secret}]}`: ask the user, then send the intent named by `submit` with `target` and the answers. Typed values are never echoed. `catalog` is a browse page (`tab`, `query`, `page`, `rows`, `more`, `message`, `error`). One action runs at a time; another is refused with `busy`.
 
+`list_mcp_servers` is a read-only native RPC query. Send `{}` for up to 200 definitions in name order or `{name}` for one exact configured server. It returns `{servers, truncated}`; each row contains `name`, `scope` (`global`, `project`, or `launch` for a launch override), `enabled`, `transport` (`stdio`, `http`, `sse`, or `unconfigured`), `sandbox` (the requested setting), and `trust_read_only_hint`. The settings are not live connection state, proof of sandbox enforcement, or tool approval. No raw configuration, locations, credentials or diagnostics from a server are exposed. The query does not start or contact MCP servers, read foreign definitions, or apply settings. Unknown names are `refused`; extra parameters are `invalid_params`.
+
 - `private_ask` (`text`, `confirm: true`, `side_threads` group) asks one tool-free question without including or changing the active conversation, memory or usage stats. Returns `{answer}`. A client must disclose that the selected provider receives the question; without confirmation the engine returns `refused`. Client storage and RPC transport buffering remain outside the chat retention promise.
 - `evidence` with `action: "turns"` includes the `main_request_receipt` on newly recorded turns. Older turns have no receipt; do not infer zero traffic from its absence.
 
@@ -271,10 +332,13 @@ Session control (native `dial rpc` only, `session_control` group):
 
 Permission rules (native RPC): `list_permission_rules` returns the active `rules` with zero-based `index`, `effect`, `tool`, `command_prefix`, `paths` and a readable `scope`. `add_permission_rule` takes `effect` (`allow` or `deny`), `tool`, optional `command_prefix` (shell words) or `paths` (path globs), and optional `persist`. `remove_permission_rule` takes a returned `index` and optional `persist`. A change is session-only unless `persist: true` is requested. Re-list before removing a rule, since indices change after removal.
 
+For a reviewed removal, call `list_permission_rules` with `{review_session: SESSION_ID}`; the reply echoes the checked `session_id` and adds a `saved` boolean to each rule. `remove_permission_rule` may include `expected: {session_id, rule: {effect, tool, command_prefix, paths}, saved}`. This is a precondition, not a grant: a different session, index, rule or saved scope returns `conflict`. With `persist: true`, reviewed removal requires that the matching project rule is still present under the permissions lock. A session-only removal never writes the project store. Legacy request shapes and controller admission are unchanged.
+
 Workspace directories (native `dial rpc` only, `workspace` group): `list_dirs` (controller method, answers during a turn) returns `{root, dirs}`, also reported as `state.workspace`. `add_dir` and `remove_dir` (`path`: absolute, `~`, or relative to the primary root; actor methods) change the workspace as `/add-dir` and `/remove-dir` do, persist it, and return `{changed, path, dirs}`.
 
-Background jobs (native `dial rpc` only, `jobs` group; controller methods, answer during a turn): `list_jobs` returns the session's `bg` jobs, each `{name, command, status, running, stop_requested, terminal}`. `stop_job` (`name`) stops one and returns `{name, stopped}`; an unknown job is `not_found`. Attaching to a job's terminal stays terminal-only.
-Pass `include_persistent: true` to also discover this project’s restart-surviving jobs. `persistent_jobs` is a separate, read-only list of `{name, status, lifetime_secs}` (or `persistent_error` if unavailable). Names may coincide across lists; `stop_job` only addresses session jobs.
+Background compute: `compute_status {}` returns `{busy, background_paused}` without enumerating jobs or projects.
+
+Background jobs (`jobs` group; controller methods, not ACP; usable during a turn): `list_jobs` returns the session's `bg` jobs, each `{name, command, status, running, stop_requested, terminal}`. `stop_job` (`name`) stops one and returns `{name, stopped}`; an unknown job is `not_found`.
 
 Usage (native `dial rpc` only, `usage` group; controller method, answers during a turn): `usage` returns `{providers: [{provider, plan, report, error}]}` for every signed-in provider with a usage endpoint, as `/usage` shows. `plan` is the account's readable plan or tier (`Plus`, `Pro`, `Max 20x`, a Copilot or Z.AI plan, a Gemini tier) or `null` when the provider does not report one; `report` is the provider's limits, notes and metadata. One provider's failure is its `error`; the others still report. Spending a saved reset (`/usage reset`) stays terminal-only.
 
@@ -304,8 +368,8 @@ turn rather than silently queueing a session change behind it.
   An idle RPC actor is required. The standalone `dial lsp status [path]` inspects server candidates
   without a model; it cannot borrow language servers from another Dial process.
 
-- **Modes:** `get_modes` inspects state; `set_mode` controls vibe, skillful, plan, prewalk,
-  advisor, external thinking and plan-yolo through their existing session owners. Drafter,
+- **Modes:** `get_modes` inspects state; `set_mode` controls vibe, skillful, plan,
+  advisor and external thinking through their existing session owners. Drafter,
   fast/ultra/slow and extended-context preferences use the same settings plans as the terminal
   and adopt through a validated rebuild. Drafter is project-scoped; fast/slow and extended
   context retain the terminal's global scope. Unsupported provider tiers are refused.
@@ -333,10 +397,11 @@ turn rather than silently queueing a session change behind it.
   `move_saved_session` takes the same destination and confirmation, plus an exact `session_id`.
   It only moves a saved journal with no live writer and leaves the connection in its source project.
   The reply includes `moved`, the canonical destination `path`, and the unchanged `session_id`.
-- **Schedules:** `list_schedules`, `add_schedule`, `remove_schedule` and `schedule_status`
-  reuse the persisted scheduler store and lease. Add/remove require explicit `confirm:true`;
-  confirmation does not grant write permissions. Schedules remain read-only unless the request
-  specifies allowed capabilities. Status probes the existing lease; it does not start a daemon.
+- **Schedules (native RPC only):** `list_schedules`, `add_schedule`, `remove_schedule`,
+  `schedule_status` and `schedule_log` reuse the project scheduler store. `schedule_log {id}`
+  returns `{id, found, text, truncated}` for the exact attached-project schedule ID, including
+  removed definitions with retained logs. It reads up to the last 32 KiB of the current log; a
+  missing log returns `found:false`. Add/remove require explicit `confirm:true`; confirmation does not grant tool permissions. Status probes the existing lease; these requests do not start a scheduler.
 - **Learning:** `research_status` reports stored versions, metrics, admission evidence and the
   session's actual version/steering state. `research_action` evaluates a pending candidate or
   promotes an evaluated steering vector with explicit confirmation and the existing admission
@@ -366,6 +431,11 @@ turn rather than silently queueing a session change behind it.
     pending review, so its own receipt stays valid). Anything else (the tool is not installed, a
     query or update command failed, verification did not come back current) is `failed`.
 - **Project peers (native `peer_coordination` capability):** `list_peers {session_id}` reads the same-checkout `/watch` board without draining mail, including live peer instance IDs, recent messages and observed inbox status. `send_peer_message {session_id,to,text}` queues a human letter for the exact live peer instance and returns `{session_id,to,queued:true}` only after acceptance. `to` is a peer instance ID from the board, not a session journal ID or worker label. Both methods work during an active turn without making model requests. The required `session_id` identifies **your active session**: requests during a switch/rebuild can return `busy`, stale session IDs return `conflict`, and disabled coordination or denied sends return `refused`. A queued message is not a read receipt; a recipient sees it at its next model-request boundary. These are not relay room or child-task operations.
+  `claim_peer_paths {session_id,scopes}` replaces that active session's advisory scopes; paths
+  must be nonblank, portable and workspace-relative. `clear_peer_claims {session_id}` releases
+  only its scopes. Neither accepts a peer target. Both require the idle actor, use the existing
+  coordination owner and return its claim receipt with `session_id`. Neither starts inference
+  or operates a relay room.
 - **Collaboration:** `collaboration_start {confirm:true,read_only?:bool}` hosts the current
   conversation using the existing encrypted room owner; read-only is the default.
   `collaboration_invite {confirm:true}` deliberately returns a secret bearer link; clients must
@@ -380,8 +450,8 @@ turn rather than silently queueing a session change behind it.
   `~/.ssh/config` aliases with `[ssh_hosts]` and marks each `origin` (`dial` or `ssh_config`).
   Both read the saved configuration, so an edit made with `set_setting`/`reset_setting` (keys
   `hooks` and `ssh_hosts.<name>`) is listed at once. `list_worktrees` (bare `/wt` or `/wt list`)
-  returns the repository's worktrees with `primary` and `current` flags; worktree mutations still
-  run in the terminal. `list_changes` returns the `/changes` Git snapshot as `files` with `path`,
+  returns worktrees with `primary` and `current` flags. `list_changes`
+  returns the `/changes` Git snapshot as `files` with `path`,
   `added`, `removed`, and `untracked` fields. Counts are null for binary and new files.
   `project_understanding {query?}` and `project_experience` return the same reports as the
   respective CLI `--json` commands. They do not run a model; rebuilding understanding and
@@ -416,9 +486,16 @@ with a `notice` of `kind: "steering_discarded"` and `count`; it never leaks into
 that input again explicitly if still wanted. Session activation clears prior live state and reseeds
 the activated session's todos. Unchanged side-conversation polls reuse their current projection.
 
-### One process per session
+`review {target?}` uses the engine's frozen, read-only Git review workflow (including the
+project/user review guidance). It accepts an empty target, `uncommitted`, `base <ref>`,
+`ref <ref>` or `commit <ref>`; it cannot take a path, session ID, remote PR, or tool arguments.
+An interactive controller must be at the Git root. The reply is `{text}` and does not start a
+chat turn. Even though the workspace is not changed, inference can incur cost; never replay a
+lost reply automatically.
 
-Each `dial rpc` process is the single writer of its active session's journal. `list_sessions` marks journals held elsewhere `open_elsewhere`; both `resume` and `delete_session` refuse a held journal with `busy`. Use `fork_session` explicitly to work independently. Native `session_diagnostic` takes an exact `session_id` and `action` (`dump`, `dump_all`, `dump_anon`, or `trace`); it returns the dump path and warning or the loopback trace URL without switching sessions.
+### One writer per saved session
+
+Each `dial rpc` process is the single writer of its active session's journal. `list_sessions` marks journals held elsewhere `open_elsewhere`; both `resume` and `delete_session` refuse a held journal with `busy`. Use `fork_session` explicitly to work independently. Native `session_diagnostic` takes an exact `session_id` and `action` (`dump`, `dump_all`, `dump_anon`, `anonymize`, or `trace`); it returns the local output path and warning or the loopback trace URL without switching sessions.
 
 ### Event envelope
 
@@ -442,7 +519,7 @@ The first event on every connection is `ready`. Besides `protocol_version` (the 
 
 - `supported_protocol_versions`: array of versions the server serves (currently `[1, 2]`). Refuse to continue when none is one you implement.
 - `methods`: request methods this transport accepts. `capabilities`: the capability groups those methods belong to (`prompt`, `query`, `plan_mode`, `sessions`, `session_admin`, `maintenance`, `context_seed`, `tasks`, `steering`, `abort`, `approvals`, `questions`, `live_voice`, `model`, `export`, `host_tools`, `host_uris`, `auth`, `settings`, `checkpoints`, `extensions`, `schema`, `session_control`, `workspace`, `jobs`, `usage`, `benchmarks`, `checks`, `evidence`, `diagnostics`, `skills`, `shutdown`). Over ACP the `questions`, `live_voice`, `host_tools`, `host_uris`, `auth`, `session_admin`, `settings`, `checkpoints`, `extensions`, `schema`, `session_control`, `workspace`, `jobs`, `usage`, `benchmarks`, `checks`, `evidence`, `diagnostics` and `skills` groups are absent. The method table, capability groups and error codes are defined once in the `dial-protocol` crate, which the engine and `dial-client` share.
-- `limits`: `max_request_bytes` (1 MiB for RPC, 8 MiB for ACP; a longer line is drained and answered with an error), `max_pending_steering` (8), `max_seed_messages` (200), `max_seed_message_bytes` (1 MiB), `max_memory_command_bytes` (8192), `messages_page_default` (50), `messages_page_max` (500) and `tool_result_event_bytes` (24 KiB; `tool_result` event text is clipped, the model-visible result is not).
+- `limits`: `max_request_bytes` counts the JSON payload without the newline (1 MiB for native RPC, 8 MiB for ACP, 96 MiB for the private `--print` worker). The stdio engine drains an oversized line and answers with an error. The remaining limits are `max_pending_steering` (8), `max_seed_messages` (200), `max_seed_message_bytes` (1 MiB), `max_memory_command_bytes` (8192), `messages_page_default` (50), `messages_page_max` (500) and `tool_result_event_bytes` (24 KiB; `tool_result` event text is clipped, the model-visible result is not).
 
 `hello` also takes `interactive` (boolean, default false; native `dial rpc` only, echoed in the reply). A GUI where a person answers sets it to true: the engine may then ask for things it otherwise refuses over RPC, such as the directory-access grant the model requests to work outside the workspace (sent as an ordinary `approval` event). Scripts leave it false and keep the non-interactive behaviour. `dial-client`'s `Launch::interactive` sets it.
 
@@ -452,7 +529,7 @@ The first event on every connection is `ready`. Besides `protocol_version` (the 
 
 Protocol negotiation (`hello`, `params.protocol_version`): send one `hello` as the first request to move the connection to the highest version you speak. The response carries the negotiated `protocol_version` and `supported_protocol_versions`. A client that never sends `hello` stays on version 1 and sees exactly the v1 frames. Version 2 changes one thing: failed requests carry a stable `error.code` next to `error.message`. Codes are:
 
-- `busy`: another operation owns the session (a turn or maintenance is running, the session is closing) or the steering queue is full. Read jobs do not take the session's busy slot. Each connection has four general read slots (including history, repository reads, `usage` and `list_models` with `refresh: true`), and six separate slots for local settings, integration status and offline model lists. Runtime update checks have their own two slots. A full lane refuses further requests for that lane with `busy` rather than queuing them. When the connection ends, new reads are refused, cancellable reads (`usage` and runtime update checks) receive the connection's cancel token, and answers not yet delivered are dropped; non-cancellable reads finish on their own under their owner's limits. Retry after a request in the same lane settles.
+- `busy`: another operation owns the session (a turn or maintenance is running, the session is closing) or the steering queue is full. Read jobs do not take the session's busy slot. Each connection has four general read slots (including repository reads, `usage` and `list_models` with `refresh: true`), four separate slots for session listing, search, resolution and saved transcript previews, and six slots for local settings, integration status and offline model lists. Runtime update checks have their own two slots. A full lane refuses further requests for that lane with `busy` rather than queuing them. When the connection ends, new reads are refused, cancellable reads (`usage` and runtime update checks) receive the connection's cancel token, and answers not yet delivered are dropped; non-cancellable reads finish on their own under their owner's limits. Retry after a request in the same lane settles.
 - `invalid_params`: the request is malformed or a value is out of range (missing `text`, `approval_id` or `protocol_version`, an unknown approval `decision`, an invalid history cursor, an unparsable question payload or answer, a built-in command name sent as a prompt).
 - `not_pending`: the targeted turn, approval or question is not, or no longer, pending (`steer` with no active turn, a stale or already answered `approval_id`, a mismatched, unacknowledged, expired or replayed question). Drop the stale card rather than retrying.
 - `not_found`: the named session, setting, checkpoint turn or file does not exist.

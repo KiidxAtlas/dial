@@ -49,12 +49,6 @@ impl Agent<'_> {
                 .push_advisory(crate::agent::run::guidance::Priority::Review, hints);
         }
         let budget_window = self.budget_window();
-        let route = self.route.generation();
-        self.before_request(backend, &turn.names, turn.notices.pending_mut(), ui)?;
-        // A mode hook (prewalk handoff) may have installed another model: size for it.
-        if self.route.generation() != route {
-            turn.max_tokens = backend.output_budget(turn.harness.max_tokens);
-        }
         let mut messages = self.system_messages();
         self.session.extend_model_history(&mut messages);
         let mut request_control = self.session.control_state();

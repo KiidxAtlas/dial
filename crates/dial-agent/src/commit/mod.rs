@@ -29,6 +29,7 @@ mod text;
 mod types;
 mod validation;
 pub use commit_types::{CommitError, format_conventional_commit};
+pub use model_selection::resolve_commit_config;
 
 use crate::config::types::Config;
 

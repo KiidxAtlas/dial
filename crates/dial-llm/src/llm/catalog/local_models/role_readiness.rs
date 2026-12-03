@@ -2,7 +2,8 @@
 //! operation is labelled separately from successful inference.
 
 use super::{
-    can_run_mlx_embedding, chat_template, local_weights_present, lora_support, python_package, snapshot,
+    can_run_mlx_embedding, chat_template, local_weights_present, lora_support, python_package,
+    snapshot,
 };
 use crate::config::types::Config;
 use crate::llm::catalog::readiness::{Evidence, Readiness, ReadinessState, Role, RoleReadiness};
@@ -97,11 +98,15 @@ fn embedding(config: &Config, path: &Path, format: Option<LocalFormat>) -> Readi
     if let Some(venv) = managed_python_venv(config) {
         if python_package(&venv, "mlx_vlm").is_some_and(|package| {
             package.join("embedding_loader.py").is_file()
-                && (package.join("server.py").is_file() || package.join("server/__init__.py").is_file())
+                && (package.join("server.py").is_file()
+                    || package.join("server/__init__.py").is_file())
         }) {
             return declared_ready();
         }
-        return missing("embedding_runtime_missing", "Dial's Python environment does not contain the MLX-VLM embedding server. Repair it with /setup mlx-runtime.");
+        return missing(
+            "embedding_runtime_missing",
+            "Dial's Python environment does not contain the MLX-VLM embedding server. Repair it with /setup mlx-runtime.",
+        );
     }
     probe_required(
         Evidence::Runtime,
@@ -178,7 +183,10 @@ fn chat(
     }
     if format == LocalFormat::Gguf {
         let info = local_format::gguf_info(path);
-        let engines = info.as_ref().map(local_format::GgufInfo::engines).unwrap_or_default();
+        let engines = info
+            .as_ref()
+            .map(local_format::GgufInfo::engines)
+            .unwrap_or_default();
         if engines == Default::default() && pin == LocalEngine::Auto {
             return unknown_kind();
         }
@@ -197,7 +205,10 @@ fn chat(
             Err(error) => return missing("chat_runtime_missing", error.to_string()),
         }
         if matches!(loader, GgufLoader::LlamaCpp | GgufLoader::Atomic)
-            && info.as_ref().and_then(|info| info.chat_template.as_deref()).is_some_and(|s| !s.trim().is_empty())
+            && info
+                .as_ref()
+                .and_then(|info| info.chat_template.as_deref())
+                .is_some_and(|s| !s.trim().is_empty())
         {
             return declared_ready();
         }
@@ -233,13 +244,19 @@ fn chat(
                 ),
             );
         }
-        if engine == LocalEngine::Mlx && let Some(venv) = managed_python_venv(config) {
+        if engine == LocalEngine::Mlx
+            && let Some(venv) = managed_python_venv(config)
+        {
             let vlm = super::uses_mlx_vlm(path);
             let package = if vlm { "mlx_vlm" } else { "mlx_lm" };
             let Some(package) = python_package(&venv, package) else {
-                return missing("chat_runtime_missing", "The selected MLX server package is not installed in Dial's Python environment. Repair it with /setup mlx-runtime.");
+                return missing(
+                    "chat_runtime_missing",
+                    "The selected MLX server package is not installed in Dial's Python environment. Repair it with /setup mlx-runtime.",
+                );
             };
-            if !vlm && lora_support(Some(&package.join("models")), path) == Some(true)
+            if !vlm
+                && lora_support(Some(&package.join("models")), path) == Some(true)
                 && chat_template(path).is_some_and(|s| !s.trim().is_empty())
             {
                 return declared_ready();

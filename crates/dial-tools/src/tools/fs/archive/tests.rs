@@ -15,6 +15,8 @@ fn current_project_reads_need_no_approval_but_other_projects_do() {
     let project = tempfile::tempdir().unwrap();
     let tool = tool(home.path(), project.path());
     assert!(!tool.needs_approval(&json!({"action":"sessions"})));
+    assert!(!tool.needs_approval(&json!({"action":"failures"})));
+    assert!(tool.needs_approval(&json!({"action":"failures","project":"*"})));
     assert!(!tool.needs_approval(&json!({"action":"prompts","query":"x"})));
     assert!(!tool.needs_approval(&json!({"action":"recaps","project": project.path()})));
     assert!(tool.needs_approval(&json!({"action":"projects"})));
@@ -45,4 +47,11 @@ fn errors_name_the_recovery() {
     );
     let empty = tool.run(&json!({"action":"sessions"})).unwrap();
     assert!(empty.text.starts_with("No sessions"));
+    let failures = tool.run(&json!({"action":"failures"})).unwrap();
+    assert_eq!(
+        failures.data.unwrap()["records"],
+        json!({
+            "sessions": [], "failures_total": 0, "failures": []
+        })
+    );
 }

@@ -92,7 +92,7 @@ fn local_warming_discards_reply_and_preserves_backend_without_a_conversation_tur
         "data: {event}\n\ndata: [DONE]\n\n"
     ))]);
     let mut a = agent(&config, root.path());
-    a.hermetic = true; // No user telemetry, memory, hooks or persistence in this fixture.
+    // Exercise the ordinary startup path, not the sealed eval contract.
     a.backend = Some(Backend::new(
         ProviderKind::Endpoint {
             base_url: format!("{}/v1", server.url),
@@ -111,6 +111,20 @@ fn local_warming_discards_reply_and_preserves_backend_without_a_conversation_tur
     let payload = llm::fake::body(&requests[0]);
     assert_eq!(payload["max_tokens"], 1);
     assert!(!payload["messages"].to_string().contains("discard me"));
+    let tools = payload["tools"]
+        .as_array()
+        .expect("the warm request carries tools");
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "search")
+    );
+    assert!(tools.iter().any(|tool| tool["function"]["name"] == "read"));
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| matches!(tool["function"]["name"].as_str(), Some("glob" | "grep")))
+    );
 }
 
 #[test]

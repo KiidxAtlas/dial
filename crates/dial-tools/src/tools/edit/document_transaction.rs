@@ -129,6 +129,10 @@ impl Drop for DocumentLease {
 pub(crate) fn rebase(ws: &Workspace, changes: &mut [Change]) -> Result<Vec<String>, String> {
     let mut notes = Vec::new();
     for change in changes {
+        if change.require_exact_before {
+            super::edit_transaction::ensure_current(ws, change)?;
+            continue;
+        }
         let (Some(before), Some(after)) = (&change.before, &change.after) else {
             continue;
         };

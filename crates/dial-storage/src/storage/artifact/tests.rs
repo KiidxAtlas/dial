@@ -19,6 +19,46 @@ fn missing_artifacts_are_explicit_in_both_paging_modes() {
 }
 
 #[test]
+fn oversized_tool_png_becomes_a_decodable_model_preview() {
+    use base64::Engine;
+    use image::{ImageEncoder, codecs::png::PngEncoder};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ArtifactStore::new(dir.path()).unwrap();
+    // A deterministic noisy screenshot exercises the encoded-byte limit, not just dimensions.
+    let (width, height) = (1600, 1200);
+    let mut seed = 0x1234_5678u32;
+    let pixels: Vec<u8> = (0..width * height * 3)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        })
+        .collect();
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&pixels, width, height, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    let max = crate::llm::images::MAX_IMAGE_BYTES as usize;
+    assert!(png.len() > max, "fixture must exceed the model cap");
+    let mut output = ToolOutput::structured(json!({
+        "width": width, "height": height,
+        "artifact": {"media_type":"image/png", "encoding":"base64", "data":base64::engine::general_purpose::STANDARD.encode(&png)}
+    }));
+    let reference = capture_image(Some(&store), &mut output).unwrap().unwrap();
+    let (bytes, mime) = crate::llm::images::verified_bytes(&reference).unwrap();
+    assert!(bytes.len() <= max);
+    assert!(image::load_from_memory(&bytes).is_ok());
+    let data = output.data.unwrap();
+    assert_eq!(data["artifact"]["preview"], true);
+    assert_eq!(data["artifact"]["uri"], reference["uri"]);
+    assert_eq!(data["artifact"]["bytes"], bytes.len());
+    assert_eq!(data["artifact"]["media_type"], mime);
+    assert_eq!(data["width"], width);
+    assert_eq!(data["height"], height);
+    assert!(data["artifact"].get("data").is_none());
+}
+
+#[test]
 fn ranged_and_immutable() {
     let dir = tempfile::tempdir().unwrap();
     let store = ArtifactStore::new(dir.path()).unwrap();
@@ -26,6 +66,24 @@ fn ranged_and_immutable() {
     assert_eq!(uri, store.retain("a\nb\nc\n").unwrap());
     assert!(store.retrieve(&uri, 2, 1).unwrap().contains("2:b\n"));
     assert!(store.retrieve("artifact://../x", 1, 1).is_err());
+}
+
+#[test]
+fn tail_uses_the_end_and_preserves_line_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ArtifactStore::new(dir.path()).unwrap();
+    for content in ["first\nmiddle\nlast\n", "first\nmiddle\nlast"] {
+        let uri = store.retain(content).unwrap();
+        assert_eq!(
+            store.retrieve_tail(&uri, 2).unwrap(),
+            store.retrieve(&uri, 2, 2).unwrap()
+        );
+        assert_eq!(
+            store.retrieve_tail(&uri, 20).unwrap(),
+            store.retrieve(&uri, 1, 3).unwrap()
+        );
+        assert!(store.retrieve_tail(&uri, 0).is_err());
+    }
 }
 
 #[test]

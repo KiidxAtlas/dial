@@ -198,6 +198,22 @@ fn foreground_sessions_share_compute_but_exclude_background_work() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn stop_marker_symlink_cannot_truncate_a_different_file() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let layout = Layout::with_user_dir(&project, root.path().join("user")).unwrap();
+    let state = layout.state_dir.join("models/abcd");
+    let _store = Store::open(&state, "model", "project", &Harness::default()).unwrap();
+    let other = root.path().join("unchanged");
+    fs::write(&other, b"sentinel").unwrap();
+    std::os::unix::fs::symlink(&other, state.join("improvement.stop")).unwrap();
+    assert!(request_stop(&layout, "abcd").is_err());
+    assert_eq!(fs::read(other).unwrap(), b"sentinel");
+}
 #[test]
 fn project_jobs_distinguish_locks_from_stale_status_and_stop_pauses() {
     let root = tempfile::tempdir().unwrap();
@@ -227,6 +243,10 @@ fn project_jobs_distinguish_locks_from_stale_status_and_stop_pauses() {
     assert!(request_stop(&layout, "../abcd").is_err());
     assert_eq!(
         request_stop(&layout, "abcd").unwrap()["running_worker_supports_stop"],
+        true
+    );
+    assert_eq!(
+        request_stop(&layout, "abcd").unwrap()["stop_requested"],
         true
     );
     assert!(!enabled(&config, &store).unwrap());

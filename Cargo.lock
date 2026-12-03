@@ -2425,6 +2425,7 @@ dependencies = [
  "anyhow",
  "ast-grep-core",
  "ast-grep-language",
+ "dial-local-ipc",
  "ignore",
  "libc",
  "parking_lot 0.13.0",
@@ -2472,6 +2473,14 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "dial-local-ipc"
+version = "0.4.4"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

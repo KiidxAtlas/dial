@@ -148,6 +148,65 @@ fn scheduler_status_tracks_the_real_lease_and_releases_its_probe() {
 }
 
 #[test]
+fn schedule_log_is_bounded_project_local_and_uses_the_exact_id() {
+    let (_project, _home, source) = layout();
+    let other = tempfile::tempdir().unwrap();
+    let target = Layout::with_user_dir(other.path(), source.user_dir.clone()).unwrap();
+    let id = json!({"id":"finished"});
+    let log = Store::new(&source).unwrap().log_path("finished");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let input = format!("older run\n{}\nlatest\r\nunsafe\x1b\x07\n", "x".repeat(64 * 1024));
+    std::fs::write(&log, input).unwrap();
+    // The retained log is available even when its definition has been removed.
+    let result = schedule_log(&source, &id).unwrap();
+    assert_eq!(result["id"], "finished");
+    assert_eq!(result["found"], true);
+    assert_eq!(result["truncated"], true);
+    let text = result["text"].as_str().unwrap();
+    assert!(text.len() <= 32 * 1024 && !text.contains("older run"));
+    assert!(text.ends_with("\nlatest\nunsafe\n"));
+    assert_eq!(schedule_log(&target, &id).unwrap()["found"], false);
+    for bad in [json!({}), json!({"id":"../finished"}), json!({"id":"finished.log"}), json!({"id":"finished","path":source.project_root})] {
+        assert_eq!(code(schedule_log(&source, &bad).unwrap_err()), ErrorCode::InvalidParams);
+    }
+    let outside = other.path().join("outside.log");
+    std::fs::write(&outside, "private").unwrap();
+    std::fs::remove_file(&log).unwrap();
+    std::fs::hard_link(&outside, &log).unwrap();
+    assert_eq!(code(schedule_log(&source, &id).unwrap_err()), ErrorCode::Failed);
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    assert_eq!(code(schedule_log(&source, &id).unwrap_err()), ErrorCode::Failed);
+}
+
+#[cfg(unix)]
+#[test]
+fn schedule_log_never_follows_file_or_directory_symlinks() {
+    use std::os::unix::fs::symlink;
+    let (_project, _home, layout) = layout();
+    let outside = tempfile::tempdir().unwrap();
+    let data = outside.path().join("finished.log");
+    std::fs::write(&data, "private").unwrap();
+    let log = Store::new(&layout).unwrap().log_path("finished");
+    let dir = log.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    symlink(&data, &log).unwrap();
+    let params = json!({"id":"finished"});
+    assert_eq!(code(schedule_log(&layout, &params).unwrap_err()), ErrorCode::Failed);
+    std::fs::remove_dir_all(dir).unwrap();
+    symlink(outside.path(), dir).unwrap();
+    assert_eq!(code(schedule_log(&layout, &params).unwrap_err()), ErrorCode::Failed);
+    std::fs::remove_file(dir).unwrap();
+    std::fs::create_dir(dir).unwrap();
+    std::fs::write(log, "private").unwrap();
+    let projects = layout.user_dir.join("projects");
+    let elsewhere = outside.path().join("projects");
+    std::fs::rename(&projects, &elsewhere).unwrap();
+    symlink(&elsewhere, &projects).unwrap();
+    assert_eq!(code(schedule_log(&layout, &params).unwrap_err()), ErrorCode::Failed);
+}
+
+#[test]
 fn archive_returns_owner_records_and_rejects_unsupported_filters() {
     let (_project, _home, layout) = layout();
     let mut session = Session::create(

@@ -4,9 +4,9 @@ use super::*;
 #[test]
 fn approved_application_monitor_wakes_and_repairs_under_existing_permissions() {
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"names":["bg"]})),
+        Reply::Call("tools", json!({"action":"load","names":["bg"]})),
         Reply::Call(
-            "bg",
+            "jobs",
             json!({"action":"watch","name":"site","path":"site.log"}),
         ),
         Reply::Text("Watching for new errors."),
@@ -79,9 +79,9 @@ fn approved_application_monitor_wakes_and_repairs_under_existing_permissions() {
 #[test]
 fn denied_application_monitor_never_arms_in_auto_mode() {
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"names":["bg"]})),
+        Reply::Call("tools", json!({"action":"load","names":["bg"]})),
         Reply::Call(
-            "bg",
+            "jobs",
             json!({"action":"watch","name":"site","path":"site.log"}),
         ),
         Reply::Text("Monitoring was declined."),
@@ -116,8 +116,8 @@ fn application_monitor_is_revoked_before_attached_root_removal() {
     let path = attached.path().join("site.log");
     std::fs::write(&path, "").unwrap();
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"names":["bg"]})),
-        Reply::Call("bg", json!({"action":"watch","name":"site","path":path})),
+        Reply::Call("tools", json!({"action":"load","names":["bg"]})),
+        Reply::Call("jobs", json!({"action":"watch","name":"site","path":path})),
         Reply::Text("Watching the attached log."),
     ]);
     let mut e = env(&server.url, "auto");

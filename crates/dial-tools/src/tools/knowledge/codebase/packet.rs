@@ -100,9 +100,9 @@ impl Codebase {
         }
         if owners.is_empty() {
             let note = if partial {
-                "No indexed owner matched this task in the files read so far; coverage is partial, so an owner may be unread. Use codebase_memory recall or read the workspace directly.\n"
+                "No indexed owner matched this task in the files read so far; coverage is partial, so an owner may be unread. Use memory action=codebase, operation=recall or read the workspace directly.\n"
             } else {
-                "No indexed owner matched this task; use codebase_memory recall or read the workspace directly.\n"
+                "No indexed owner matched this task; use memory action=codebase, operation=recall or read the workspace directly.\n"
             };
             if out.len() + note.len() + checks.len() <= max_bytes {
                 out.push_str(note);

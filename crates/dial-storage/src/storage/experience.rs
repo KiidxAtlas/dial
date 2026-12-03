@@ -146,6 +146,17 @@ pub fn failure_kind(text: &str) -> &'static str {
     }
 }
 impl Experience {
+    pub fn open_read_only(layout: &Layout) -> Result<Self> {
+        let conn = super::sqlite::open_private_read_only(
+            &layout.state_dir.join("experience.sqlite3"),
+            Duration::from_millis(200),
+        )?;
+        super::sqlite::check_version(&conn, 1)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
     pub fn open(layout: &Layout) -> Result<Self> {
         let conn = super::sqlite::open_private_writable(
             layout,

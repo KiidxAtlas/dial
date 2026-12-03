@@ -25,8 +25,8 @@ fn open_execution_steps_refuse_a_final_reply_on_every_route_and_are_never_closed
     for lean in [false, true] {
         let server = serve(vec![
             Reply::Call(
-                "todo",
-                json!({"op":"set","tasks":[
+                "plan",
+                json!({"action":"create","tasks":[
                     {"content":"Summarize the parser"},
                     {"content":"Check error handling"},
                     {"content":"Maybe add docs","kind":"follow_up"}
@@ -98,8 +98,8 @@ fn the_investigation_nudge_is_lean_only_and_never_ends_a_turn_incomplete() {
 #[test]
 fn a_question_for_the_user_pauses_once_with_or_without_finish() {
     let typed = serve(vec![Reply::Call(
-        "finish",
-        json!({"outcome":"needs_input","summary":"Need the target branch.","reason":"Which branch should I use?","options":["main","feature/parser"]}),
+        "plan",
+        json!({"action":"finish","outcome":"needs_input","summary":"Need the target branch.","reason":"Which branch should I use?","options":["main","feature/parser"]}),
     )]);
     let e = route_env(&typed.url, false);
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));

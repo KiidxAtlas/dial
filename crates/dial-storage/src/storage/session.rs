@@ -19,6 +19,7 @@
 //! `Session::take_recovery_diagnostics`. Loading never rewrites or truncates the file.
 mod context;
 mod exploration;
+mod fork_journal;
 mod journal;
 mod lifecycle;
 mod listing;
@@ -26,6 +27,7 @@ mod message;
 mod metrics;
 mod relocate;
 mod rewind;
+mod run;
 mod runtime_state;
 mod search;
 pub mod session_search_tool;
@@ -53,6 +55,7 @@ use crate::runtime::tool_output::ToolOutput;
 pub use context::{ContextNotesRevision, MAX_CONTEXT_NOTES_BYTES};
 use context::{context_notes_text, ensure_closed_context_groups, valid_context_bootstrap};
 pub use exploration::ExplorationRewind;
+pub use fork_journal::ForkJournal;
 use journal::{Claimed, MAX_LINE, busy_session_error, entry_json, read_bounded_line};
 pub use lifecycle::Resumed;
 pub use listing::{SessionInfo, latest_conversation};
@@ -67,6 +70,7 @@ pub use metrics::SessionIoMetrics;
 use metrics::{add_elapsed, bump};
 use relocate::sync_dir;
 pub use relocate::{RemovalError, ensure_side_thread_free, relocate_side_thread};
+pub use run::{RunReceipt, RunSubmission, RunTerminal};
 pub use search::SearchHit;
 pub use transcript::{MessageCursor, MessageDelta};
 
@@ -200,6 +204,12 @@ pub struct Session {
     additional_dirs: Vec<PathBuf>,
     /// Load-time findings about this journal; `take_recovery_diagnostics` drains them.
     recovery: Vec<JournalDiagnostic>,
+    /// Only freshly admitted runs may settle or survive an in-turn branch transition.
+    live_run: Option<String>,
+    /// Do not project an applied terminal append whose durability could not be confirmed.
+    uncertain_run_sync: bool,
+    /// A damaged or unsupported journal may have lost a claim; taking diagnostics does not clear it.
+    run_history_untrusted: bool,
     /// Process-local write/sync measurements; never journaled and never read by session logic.
     io: SessionIoMetrics,
 }
@@ -638,20 +648,14 @@ impl Session {
             line.len(),
             MAX_LINE
         );
-        if let Some(file) = self.file.as_mut() {
-            // Writer ownership excludes divergent in-memory leaves and interleaved append syscalls.
+        if self.file.is_some() {
             let mut buf = String::with_capacity(line.len() + 2);
             if self.pending_newline {
                 buf.push('\n');
             }
             buf.push_str(&line);
             buf.push('\n');
-            if let Err(e) = file.write_all(buf.as_bytes()) {
-                self.pending_newline = true;
-                self.file = None;
-                return Err(e).context("appending to session; a partial journal entry may exist; reopen and reclaim the canonical journal before continuing, no rollback or retry is implied");
-            }
-            self.pending_newline = false;
+            self.write_journal_records(buf.as_bytes())?;
         }
         let id = entry.id.clone();
         self.by_id.insert(id.clone(), self.entries.len());
@@ -726,11 +730,17 @@ impl Session {
 
     /// Durable harness state is append-only but never sent as a chat role to providers.
     pub fn control_state(&self) -> Value {
-        let state = if self.active.control_state.is_null() {
+        let mut state = if self.active.control_state.is_null() {
             json!({})
         } else {
             self.active.control_state.clone()
         };
+        if self.uncertain_run_sync
+            && let Some(state) = state.as_object_mut()
+        {
+            state.remove("turn_summary");
+            state.remove("turn_outcome");
+        }
         self.with_history_generation_floor(state)
     }
 

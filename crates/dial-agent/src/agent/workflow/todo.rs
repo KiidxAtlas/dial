@@ -369,7 +369,7 @@ impl TodoList {
 
     /// Current step plus a bounded tail of investigation findings. Ordinary single-step lists
     /// need no reminder. Appended transiently to mid-turn requests to preserve the cached prefix.
-    /// Final replies never close steps, so the focus always asks for an explicit `todo done`.
+    /// Final replies never close steps, so the focus always asks for an explicit plan update.
     pub fn focus(&self) -> Option<String> {
         if self.tasks.len() < 2 && !self.tasks.iter().any(|t| t.investigation) {
             return None;
@@ -388,12 +388,12 @@ impl TodoList {
             .find(|(_, t)| t.status == Status::Pending && t.kind == Kind::Step)
             .map(|(i, t)| {
                 format!(
-                    "Next: {}. When this step is done, send todo done in the same response as the next step's first call.",
+                    "Next: {}. When this step is done, call plan with action=update and op=done before starting the next step.",
                     t.label(i + 1)
                 )
             })
             .unwrap_or_else(|| {
-                "This is the last open step; close it with todo done before finishing. A final reply never closes execution steps."
+                "This is the last open step; close it with plan action=update and op=done before finishing. A final reply never closes execution steps."
                     .to_owned()
             });
         let mut focus = format!(
@@ -478,7 +478,10 @@ impl TodoList {
     /// `status`/`phase`, unknown task fields) change nothing the op does, so they are dropped and
     /// named in the returned notes rather than failing the call. Only `done: true` beside a
     /// different op is refused: the two requests contradict each other.
-    fn normalize(&self, args: &Value) -> Result<(Value, Vec<String>), String> {
+    pub(in crate::agent) fn normalize_arguments(
+        args: &Value,
+        plan_empty: bool,
+    ) -> Result<(Value, Vec<String>), String> {
         let Some(map) = args.as_object() else {
             return Err(format!("todo arguments must be a JSON object. {OPS_HINT}"));
         };
@@ -551,7 +554,7 @@ impl TodoList {
         if !map.contains_key("op") {
             let op = if !map.contains_key("tasks") {
                 return Err(format!("missing \"op\". {OPS_HINT}"));
-            } else if self.tasks.is_empty() {
+            } else if plan_empty {
                 "set"
             } else {
                 "append"
@@ -579,7 +582,7 @@ impl TodoList {
         args: &Value,
         entry: Option<&str>,
     ) -> ToolOutput {
-        let (args, notes) = match self.normalize(args) {
+        let (args, notes) = match Self::normalize_arguments(args, self.tasks.is_empty()) {
             Ok(normalized) => normalized,
             Err(error) => {
                 let mut output = fail(error);

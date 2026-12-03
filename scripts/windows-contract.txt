@@ -92,7 +92,9 @@ test-integration dial integration cli_print::rpc_client::a_lost_engine_reports_u
 test-integration dial integration cli_print::rpc_client::a_session_has_one_writer_process_and_only_an_explicit_fork_copies_it
 test-integration dial integration cli_print::rpc_lifecycle::eof_cancels_active_silent_inference_without_discarding_its_response
 test-integration dial integration review::selective_revert_
-
+# Drive the Cargo-built binary in native ConPTY; the exact-artifact candidate run is opt-in.
+test-integration dial integration terminal_windows::private_interactive_conpty
+test-lib dial-core platform::windows::pipe::tests::
 # Process-group deadlines and pipe handling are exercised with POSIX `/bin/sh` fixtures. Windows
 # needs its own job-object fixtures before these run here.
 skip runtime::process::tests::captures_streams_with_caps_and_stdin # /bin/sh fixture; no Windows shell

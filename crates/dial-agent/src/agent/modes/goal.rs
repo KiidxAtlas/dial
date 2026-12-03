@@ -1,4 +1,4 @@
-//! `/goal` and `/guided-goal`: a persistent objective the agent keeps working on across turns.
+//! `/goal`: a persistent objective the agent keeps working on across turns.
 //! Budget accounting, continuation and budget-limit prompts, the `goal` tool operations, and the
 //! stall rule. Continuations run inside `Agent::turn` as follow-up turns, so one user turn drives the
 //! whole loop. With `goal.progress_file` set, each goal turn also mirrors the goal to that
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroU64;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -33,6 +34,10 @@ pub enum Status {
 }
 
 impl Status {
+    fn live(self) -> bool {
+        self.running() || self == Status::Paused
+    }
+
     /// Statuses that keep the goal in the autonomous loop (tokens are counted, the tool stays offered).
     fn running(self) -> bool {
         matches!(self, Status::Active | Status::BudgetLimited)
@@ -55,7 +60,7 @@ pub struct State {
     pub goal: Option<Goal>,
     /// Goal id whose budget-limit prompt already ran; the prompt runs once per exhaustion.
     pub budget_reported_for: Option<String>,
-    /// `/guided-goal` interview in progress: the `goal` tool stays offered until the objective is created.
+    /// A guided goal interview is in progress: the `goal` tool stays offered until the objective is created.
     pub interview: bool,
     /// Digests of the current turn's tool calls and results.
     #[serde(skip)]
@@ -68,23 +73,100 @@ pub struct State {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit<'a> {
+    Set {
+        objective: &'a str,
+        token_budget: Option<NonZeroU64>,
+    },
+    Guided(&'a str),
+    Pause,
+    Resume,
+    Drop,
+    Budget(Option<NonZeroU64>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EditRefusal {
+    #[error("a goal already exists; drop it first")]
+    ExistingGoal,
+    #[error("no active goal")]
+    NoBudgetGoal,
+    #[error("goal is already complete")]
+    CompletedBudgetGoal,
+    #[error("{0}")]
+    State(&'static str),
+}
+
+/// A human edit evaluated once against the current goal. The session owner commits it only after
+/// any required turn admission, without dispatching another request between prepare and commit.
+pub struct PreparedEdit {
+    next: State,
+    prompt: Option<String>,
+}
+
+impl PreparedEdit {
+    pub fn requires_turn(&self) -> bool {
+        self.prompt.is_some()
+    }
+}
+
+impl Edit<'_> {
+    /// Input text has already been validated by the command or RPC adapter.
+    pub fn prepare(self, current: &State) -> Result<PreparedEdit, EditRefusal> {
+        let mut next = current.clone();
+        let prompt = match self {
+            Self::Set {
+                objective,
+                token_budget,
+            } => {
+                next.start(objective, token_budget.map(NonZeroU64::get));
+                Some(objective.to_owned())
+            }
+            Self::Guided(idea) => {
+                if next.has_live_goal() {
+                    return Err(EditRefusal::ExistingGoal);
+                }
+                next.interview = true;
+                Some(idea.to_owned())
+            }
+            Self::Pause => {
+                next.pause().map_err(EditRefusal::State)?;
+                None
+            }
+            Self::Resume => {
+                next.resume().map_err(EditRefusal::State)?;
+                Some("/goal resume".into())
+            }
+            Self::Drop => {
+                next.drop_goal().map_err(EditRefusal::State)?;
+                None
+            }
+            Self::Budget(token_budget) => {
+                match next.goal.as_ref().map(|goal| goal.status) {
+                    None | Some(Status::Dropped) => return Err(EditRefusal::NoBudgetGoal),
+                    Some(Status::Complete) => return Err(EditRefusal::CompletedBudgetGoal),
+                    Some(_) => {}
+                }
+                next.set_budget(token_budget.map(NonZeroU64::get));
+                next.running().then(|| match token_budget {
+                    Some(tokens) => format!("/goal budget {tokens}"),
+                    None => "/goal budget off".into(),
+                })
+            }
+        };
+        Ok(PreparedEdit { next, prompt })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Continuation,
     BudgetLimit,
 }
 
-const TOOL_DESCRIPTION: &str = r#"Manage active goal-mode objective.
+const TOOL_DESCRIPTION: &str = "Manage the goal-mode objective. Creating a goal requires an objective and optionally a positive token budget. Inspect its state and resume a paused goal before continuing. Complete only when every deliverable is verified against current evidence; budget exhaustion is not completion. Dropping ends goal mode without completing the goal. Do not drop a goal just to replace it: ask the user to set a new objective.";
 
-Single `op` field:
-- `create`: starts goal; enables goal mode. Requires `objective`; optional positive `token_budget`. Only when no goal exists and none is paused.
-- `get`: returns current active/paused goal and remaining token budget.
-- `resume`: re-activates paused goal for continued work.
-- `complete`: marks goal complete only when actually done and every deliverable verified against current evidence. NEVER because budget low or turn ending.
-- `drop`: discards current goal without completing it and ends goal mode; `goal` tool leaves your tool set immediately, so you cannot `create` a replacement (not even later in the same turn or eval cell). To change the objective, NEVER drop; ask the user to set the new goal.
-
-Paused goal from `get` → `resume` it before continuing work."#;
-
-/// Prompt for `/guided-goal [initial]`: the interview kickoff, with the rough goal as data.
+/// Kickoff prompt for a guided goal interview, with the rough goal as data.
 pub fn guided_kickoff(initial: &str) -> String {
     let initial = initial.trim();
     let middle = if initial.is_empty() {
@@ -95,7 +177,7 @@ pub fn guided_kickoff(initial: &str) -> String {
         )
     };
     format!(
-        "`/guided-goal`: goal mode — one persistent autonomous objective loop until success criteria met or stop condition fires.\n\n{middle}\n\n{GUIDED_RULES}"
+        "`/goal guided`: goal mode — one persistent autonomous objective loop until success criteria met or stop condition fires.\n\n{middle}\n\n{GUIDED_RULES}"
     )
 }
 
@@ -201,15 +283,13 @@ fn all_blocked(todo: &TodoList) -> bool {
 }
 
 impl State {
+    fn has_live_goal(&self) -> bool {
+        self.goal.as_ref().is_some_and(|goal| goal.status.live())
+    }
+
     /// Whether the `goal` tool is offered this turn.
     pub fn tool_offered(&self) -> bool {
-        self.interview
-            || self.goal.as_ref().is_some_and(|goal| {
-                matches!(
-                    goal.status,
-                    Status::Active | Status::Paused | Status::BudgetLimited
-                )
-            })
+        self.interview || self.has_live_goal()
     }
 
     /// Whether a goal is in the autonomous loop right now.
@@ -279,11 +359,7 @@ impl State {
                     .filter(|text| !text.is_empty())
                     .ok_or("objective is required when op=create")?;
                 let budget = tool_budget(&args["token_budget"])?;
-                if self
-                    .goal
-                    .as_ref()
-                    .is_some_and(|goal| !matches!(goal.status, Status::Dropped | Status::Complete))
-                {
+                if self.has_live_goal() {
                     return Err("cannot create a new goal because this session already has a goal");
                 }
                 self.start(objective, budget);
@@ -296,19 +372,22 @@ impl State {
             }
             Some("complete") => self.complete(),
             Some("drop") => {
-                let goal = self.goal.as_mut().ok_or("No active goal.")?;
-                if !matches!(
-                    goal.status,
-                    Status::Paused | Status::Active | Status::BudgetLimited
-                ) {
-                    return Err("No active goal.");
-                }
-                goal.status = Status::Dropped;
-                self.interview = false;
+                self.drop_goal()?;
                 Ok("Goal dropped.".to_owned())
             }
             _ => Err("op must be one of create, get, resume, complete, drop"),
         }
+    }
+
+    fn drop_goal(&mut self) -> Result<(), &'static str> {
+        let goal = self
+            .goal
+            .as_mut()
+            .filter(|goal| goal.status.live())
+            .ok_or("No active goal.")?;
+        goal.status = Status::Dropped;
+        self.interview = false;
+        Ok(())
     }
 
     /// Re-activates a paused goal. Exhausted budgets go straight back to budget-limited.
@@ -357,7 +436,7 @@ impl State {
         Ok(report)
     }
 
-    fn describe(&self) -> String {
+    pub fn describe(&self) -> String {
         let Some(goal) = self.goal.as_ref() else {
             return "No active goal.".to_owned();
         };
@@ -454,7 +533,26 @@ impl Agent<'_> {
         user_text: &str,
         ui: &mut dyn Ui,
     ) -> Result<TurnReport> {
-        let mut report = self.goal_turn(user_text, ui, TurnOrigin::User)?;
+        self.turn_with_goal_inner(user_text, ui, true)
+    }
+
+    /// A one-shot RPC send can continue a saved goal, but must not clear an abort received
+    /// after request admission (including between goal continuation turns).
+    pub fn turn_with_goal_preserving_interrupt(
+        &mut self,
+        user_text: &str,
+        ui: &mut dyn Ui,
+    ) -> Result<TurnReport> {
+        self.turn_with_goal_inner(user_text, ui, false)
+    }
+
+    fn turn_with_goal_inner(
+        &mut self,
+        user_text: &str,
+        ui: &mut dyn Ui,
+        reset_interrupt: bool,
+    ) -> Result<TurnReport> {
+        let mut report = self.goal_turn(user_text, ui, TurnOrigin::User, reset_interrupt)?;
         let mut previous = None;
         let mut continued = false;
         loop {
@@ -478,14 +576,20 @@ impl Agent<'_> {
                 &self.session.control_state(),
                 &self.session.messages(),
             );
-            report = self.goal_turn(&prompt, ui, TurnOrigin::Harness)?;
+            report = self.goal_turn(&prompt, ui, TurnOrigin::Harness, reset_interrupt)?;
         }
         Ok(report)
     }
 
-    fn goal_turn(&mut self, text: &str, ui: &mut dyn Ui, origin: TurnOrigin) -> Result<TurnReport> {
+    fn goal_turn(
+        &mut self,
+        text: &str,
+        ui: &mut dyn Ui,
+        origin: TurnOrigin,
+        reset_interrupt: bool,
+    ) -> Result<TurnReport> {
         let started = Instant::now();
-        let report = self.turn_with_state(text, ui, true, None, origin)?;
+        let report = self.turn_with_state(text, ui, reset_interrupt, None, origin)?;
         if self.modes.goal.goal.is_some() {
             let checks = self
                 .step_checks
@@ -543,6 +647,9 @@ impl Agent<'_> {
 
     /// Runs one `goal` tool call against the session's goal state and persists the result.
     pub(crate) fn goal_tool(&mut self, args: &Value) -> std::result::Result<String, String> {
+        if !self.modes.goal.tool_offered() || !self.tool_eligible("goal") {
+            return Err("Goal operations are unavailable outside an active or guided goal.".into());
+        }
         // `complete` ends the autonomous loop, so it must clear the same blockers as `finish completed`.
         // A refusal returns before the goal state is touched, so the goal stays as it was.
         if args["op"].as_str() == Some("complete") {
@@ -553,7 +660,13 @@ impl Agent<'_> {
         outcome.map_err(str::to_owned)
     }
 
-    /// Edits the goal state from a slash command and persists it.
+    /// Persists exactly the state that passed admission and returns its literal prompt, if any.
+    pub fn commit_goal_edit(&mut self, edit: PreparedEdit) -> Result<Option<String>> {
+        self.goal_mutate(|state| *state = edit.next)?;
+        Ok(edit.prompt)
+    }
+
+    /// Edits the goal state and persists it.
     pub fn goal_mutate<T>(&mut self, edit: impl FnOnce(&mut State) -> T) -> Result<T> {
         let value = edit(&mut self.modes.goal);
         self.save_modes()?;

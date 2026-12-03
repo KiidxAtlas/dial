@@ -260,27 +260,15 @@ pub fn make_backend(config: &Config) -> Result<Backend> {
         backend = backend.with_account(id);
     }
     if let Some(profile) = config.active_model_profile() {
-        if signed_route && provider == "google-antigravity" {
-            // Refresh the signed account's model-variant list before using a saved effort.
-            if let Some(profile) = crate::config::thinking::reasoning_profile(config)? {
-                backend = backend.with_profile(profile);
-            }
-        } else {
-            backend = backend.with_profile(profile.clone());
-        }
-    } else if matches!(
-        protocol,
-        Some(ApiProtocol::Gemini | ApiProtocol::CloudCodeAssist | ApiProtocol::Antigravity)
-    ) && let Some(mut profile) = crate::config::thinking::reasoning_profile(config)?
-        && (matches!(
+        backend = backend.with_profile(profile.clone());
+    } else if protocol == Some(ApiProtocol::Gemini)
+        && let Some(mut profile) = crate::config::thinking::reasoning_profile(config)?
+        && matches!(
             profile.capabilities.reasoning,
             ReasoningApi::GeminiBudget | ReasoningApi::GeminiLevel
-        ) || (signed_route
-            && provider == "google-antigravity"
-            && profile.capabilities.reasoning == ReasoningApi::AntigravityModelVariant))
+        )
     {
         // Request the model's thought summaries without overriding its default effort.
-        // Model variants keep selecting effort through their wire IDs.
         profile.reasoning_effort = None;
         backend = backend.with_profile(profile);
     } else if config.provider.as_deref() == Some(llm::chatgpt::PROVIDER)

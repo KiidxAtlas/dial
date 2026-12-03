@@ -604,3 +604,73 @@ fn interface_and_verification_gaps_share_a_round_with_verification_first() {
         assert!(matches!(decide(agent), Decision::Accept(_)));
     });
 }
+
+#[test]
+fn unattended_completion_on_a_check_that_never_read_the_named_input_is_deferred_once() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
+    let shape = "python3 -c \"import csv; assert len(list(csv.reader(open('summary.csv')))) == 4\"";
+    let recount = "test \"$(grep -c '\\[ERROR\\]' logs/day.log)\" = \"$(sed -n 2p summary.csv)\"";
+    let prepared = |agent: &mut crate::agent::Agent<'_>, check: &str| {
+        let root = agent.workspace.root().to_path_buf();
+        std::fs::create_dir_all(root.join("logs")).unwrap();
+        std::fs::write(
+            root.join("logs/day.log"),
+            "2025-08-12 [WARNING] Next attempt will ERROR\n",
+        )
+        .unwrap();
+        agent
+            .session
+            .set_control_state(json!({
+                "current_instruction": "Count each severity in ./logs and write summary.csv."
+            }))
+            .unwrap();
+        agent.step_checks.uncheckpointed_shell_commands = 2;
+        let revision = agent.step_checks.revision();
+        agent.step_checks.shell_check_passed = Some(revision);
+        agent
+            .step_checks
+            .shell_check_runs
+            .push((check.to_owned(), true, revision));
+    };
+    let decide = |agent: &mut crate::agent::Agent<'_>| {
+        agent.completion_decision(
+            TurnOutcome::Completed,
+            ReplyChannel::Explicit,
+            &mut crate::agent::NullUi,
+        )
+    };
+    with_agent("[compaction]\nenabled=false", |agent| {
+        prepared(agent, shape);
+        // Attended runs keep the user as the judge.
+        assert!(matches!(decide(agent), Decision::Accept(_)));
+        agent.modes.launch.unattended = true;
+        match decide(agent) {
+            Decision::Continue(reason) => assert!(
+                reason.contains("never reads `./logs`") && reason.contains("raw records"),
+                "{reason}"
+            ),
+            _ => panic!("expected one deferral"),
+        }
+        // Asked once: the model may already have established it.
+        assert!(matches!(decide(agent), Decision::Accept(_)));
+    });
+    // A check that reads the input is the evidence the deferral asks for.
+    with_agent("[compaction]\nenabled=false", |agent| {
+        prepared(agent, recount);
+        agent.modes.launch.unattended = true;
+        assert!(matches!(decide(agent), Decision::Accept(_)));
+    });
+    // An earlier check that read the input does not cover a later revision of the deliverable.
+    with_agent("[compaction]\nenabled=false", |agent| {
+        prepared(agent, recount);
+        agent.modes.launch.unattended = true;
+        agent.step_checks.uncheckpointed_shell_commands += 1;
+        let revision = agent.step_checks.revision();
+        agent.step_checks.shell_check_passed = Some(revision);
+        agent
+            .step_checks
+            .shell_check_runs
+            .push((shape.to_owned(), true, revision));
+        assert!(matches!(decide(agent), Decision::Continue(_)));
+    });
+}

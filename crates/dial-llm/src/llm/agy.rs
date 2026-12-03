@@ -397,7 +397,7 @@ fn drive(
                     "\n[agy] Denied: {} (Dial cannot ask for approval here)\n",
                     render::tool_title(&params["toolCall"])
                 );
-                reason(&mut turn, &note, on_event)?;
+                status(note, on_event)?;
                 match denied {
                     Some(option) => conversation.client.respond(
                         &id,
@@ -439,7 +439,7 @@ fn apply_update(
         }
         "tool_call" | "tool_call_update" => {
             if let Some(line) = render::tool_activity(&mut turn.tools, update) {
-                reason(turn, &line, on_event)?;
+                status(line, on_event)?;
             } else if !on_event(&StreamEvent::Activity) {
                 return Err(Interrupted.into());
             }
@@ -447,7 +447,7 @@ fn apply_update(
         "plan" => {
             let plan = render::plan(update);
             if !plan.is_empty() {
-                reason(turn, &plan, on_event)?;
+                status(plan, on_event)?;
             }
         }
         _ => {
@@ -457,6 +457,14 @@ fn apply_update(
         }
     }
     Ok(())
+}
+
+fn status(text: String, on_event: &mut dyn FnMut(&StreamEvent) -> bool) -> Result<()> {
+    if on_event(&StreamEvent::ProviderStatus(text)) {
+        Ok(())
+    } else {
+        Err(Interrupted.into())
+    }
 }
 
 fn reason(

@@ -61,7 +61,7 @@ pub(in crate::agent) trait Approver {
             result
         }
     }
-    /// Calls recovered from text must reach an approval owner, never an automatic fallback.
+    /// Recovered calls and auxiliary reads require an approval owner, never this fallback.
     fn authorize_from(
         &mut self,
         call: &ToolCall,
@@ -70,7 +70,7 @@ pub(in crate::agent) trait Approver {
         provenance: approval::CallProvenance,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), Denial> {
-        if provenance == approval::CallProvenance::RecoveredText {
+        if provenance != approval::CallProvenance::Structured {
             return Err(Denial::User);
         }
         self.authorize_with_cancel(call, summary, needs_approval, cancel)

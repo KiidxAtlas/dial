@@ -120,7 +120,12 @@ fn unknown_recipients_fail_with_the_live_roster_and_finished_ones_get_a_receipt(
         let row = &receipt.json()["receipts"][0];
         assert_eq!(row["status"], "finished");
         assert_eq!(row["worker_status"], "completed");
-        assert!(row["note"].as_str().unwrap().contains("`task`"));
+        assert_eq!(row["to"], "task-1");
+        let note = row["note"].as_str().unwrap();
+        assert!(
+            note.contains("`agent` action=status or action=wait"),
+            "{note}"
+        );
     }
     assert!(team.drain("task-1").is_empty(), "nothing is delivered");
     // A broadcast reaches only live workers.

@@ -279,7 +279,7 @@ impl Codebase {
         }
         let context = self.architecture_context(&path, 3000)?;
         Ok(Some(format!(
-            "Before editing {path}, saved assumptions that cite it need review: {}. Read the current file and its dependencies; correct contradicted claims with codebase_memory remember or invalidate. Retry the edit after checking current evidence.\n{context}",
+            "Before editing {path}, saved assumptions that cite it need review: {}. Read the current file and its dependencies; correct contradicted claims with `memory` action=codebase, operation=remember or invalidate. Retry the edit after checking current evidence.\n{context}",
             review.join(", ")
         )))
     }

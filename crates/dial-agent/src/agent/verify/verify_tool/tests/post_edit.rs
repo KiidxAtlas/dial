@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::run::tool_exposure::default_offer_tests::with_review_disabled as with_agent;
-use crate::agent::verify::verify_tool::{VerifyBatch, VerifyStep};
+use crate::agent::verify::verify_tool::{VerifyBatch, VerifyStep, check_option};
 
 const OVERLAY: &str = "approval='auto'\n[compaction]\nenabled=false\n[harness]\nedit_mode='replace'\n[edit]\nstreaming_abort=false\n[verification]\nautomatic_checks=false\n";
 const COMMAND: &str = "grep -q after candidate.txt";
@@ -116,6 +116,24 @@ fn callback_writes_settle_before_a_later_cell_failure_without_double_counting() 
                 std::fs::read_to_string(agent.workspace.root().join(path)).unwrap(),
                 "committed\n"
             );
+        }
+        let persisted =
+            crate::storage::session::Session::read(agent.session.path().unwrap()).unwrap();
+        let intents = persisted.custom_records("tool_intent_v1");
+        let settlements = persisted.custom_records("tool_settlement_v1");
+        let writes: Vec<_> = intents
+            .iter()
+            .filter(|(_, intent)| intent["name"] == "write")
+            .collect();
+        assert_eq!(writes.len(), 2);
+        assert_ne!(writes[0].1["intent"], writes[1].1["intent"]);
+        for (_, write) in writes {
+            let (_, result) = settlements
+                .iter()
+                .find(|(_, result)| result["intent"] == write["intent"])
+                .unwrap();
+            assert_eq!(result["status"], "ok");
+            assert_eq!(result["effects"], "known");
         }
         agent.backend = Some(backend);
     });
@@ -452,7 +470,10 @@ fn batch_entries_run_once_after_the_last_mutation() {
         VerifyStep::Deferred
     ));
     match batch.mutation_finished(&source, true) {
-        VerifyStep::Run(targets) => assert_eq!(targets, ["test_a.py", "test_b.py"]),
+        VerifyStep::Run(requested) => {
+            assert_eq!(requested.targets, ["test_a.py", "test_b.py"]);
+            assert!(requested.acceptance.is_empty());
+        }
         _ => panic!("the last mutation runs every collected entry"),
     }
 
@@ -482,7 +503,241 @@ fn batch_entries_run_once_after_the_last_mutation() {
 
     batch.end();
     match batch.mutation_finished(&test, true) {
-        VerifyStep::Run(targets) => assert_eq!(targets, ["test_a.py"]),
+        VerifyStep::Run(requested) => assert_eq!(requested.targets, ["test_a.py"]),
         _ => panic!("outside a batch a mutation runs its own entries"),
     }
+}
+
+fn with_acceptance(mut args: Value, name: &str, command: &str) -> Value {
+    args["acceptance"] = json!({"name":name,"command":command});
+    args
+}
+
+/// A shell check carried by the mutation runs through the acceptance owner once the change is
+/// on disk; its verdict is separate from the mutation's.
+#[test]
+fn acceptance_on_a_mutation_runs_after_it_and_preserves_separate_outcomes() {
+    for tool in ["edit", "write"] {
+        for (command, status) in [
+            (COMMAND, "passed"),
+            (
+                "grep -q absent candidate.txt || { echo AssertionError: candidate missing; exit 1; }",
+                "code_failed",
+            ),
+        ] {
+            with_agent(OVERLAY, |agent| {
+                seed(agent);
+                let out = dispatch_mutation(
+                    agent,
+                    tool,
+                    with_acceptance(args(tool, None, "before"), "candidate", command),
+                );
+                assert!(!out.is_error, "the {tool} succeeded: {}", out.text);
+                assert!(!out.execution.changed_paths.is_empty());
+                assert_eq!(
+                    std::fs::read_to_string(agent.workspace.root().join("candidate.txt")).unwrap(),
+                    "after\n"
+                );
+                let verify = post_mutation_verify(&out).expect("attached result");
+                assert_eq!(verify["is_error"], status != "passed", "{verify}");
+                let result = &verify["data"]["results"][0];
+                assert_eq!(result["name"], "acceptance: candidate");
+                assert_eq!(result["command"], command);
+                assert_eq!(result["status"], status);
+                assert_eq!(result["ran"], true);
+                assert_eq!(verify["data"]["origin"], "model_registered");
+                assert_eq!(agent.step_checks.mutations, 1);
+                assert_eq!(agent.step_checks.registered_acceptance.len(), 1);
+                assert!(
+                    agent.step_checks.evidence.latest_status(command).is_some(),
+                    "the run is in the evidence ledger"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn acceptance_and_test_targets_of_one_mutation_report_together() {
+    const SHAPE: &str = "test -s candidate.txt";
+    with_agent(&overlay(COMMAND), |agent| {
+        seed(agent);
+        let out = dispatch_mutation(
+            agent,
+            "edit",
+            with_acceptance(
+                args("edit", Some(json!(["candidate"])), "before"),
+                "shape",
+                SHAPE,
+            ),
+        );
+        assert!(!out.is_error, "{}", out.text);
+        let verify = post_mutation_verify(&out).expect("attached result");
+        assert_eq!(verify["is_error"], false, "{verify}");
+        let results = verify["data"]["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2, "{verify}");
+        assert_eq!(results[0]["command"], SHAPE, "the shell check runs first");
+        assert_eq!(results[1]["command"], COMMAND);
+        assert!(results.iter().all(|result| result["status"] == "passed"));
+        assert!(
+            out.text.contains("Verify: Passed 1, Failed 0"),
+            "{}",
+            out.text
+        );
+        // The test pass is still current after the shell check advanced the effect revision.
+        let revision = agent.step_checks.revision();
+        assert_eq!(
+            agent.step_checks.evidence.current_status(COMMAND, revision),
+            "passed"
+        );
+    });
+}
+
+#[test]
+fn malformed_or_disabled_acceptance_refuses_before_mutating() {
+    let disabled = OVERLAY.replace(
+        "automatic_checks=false",
+        "automatic_checks=false\nenabled=false",
+    );
+    for tool in ["edit", "write"] {
+        for (overlay, acceptance, reason) in [
+            (
+                OVERLAY,
+                json!({"name":"","command":COMMAND}),
+                "acceptance.name",
+            ),
+            (
+                OVERLAY,
+                json!({"name":"candidate","command":" "}),
+                "acceptance.command",
+            ),
+            (
+                disabled.as_str(),
+                json!({"name":"candidate","command":COMMAND}),
+                "acceptance requires verification.enabled",
+            ),
+        ] {
+            with_agent(overlay, |agent| {
+                seed(agent);
+                let mut arguments = args(tool, None, "before");
+                arguments["acceptance"] = acceptance.clone();
+                let out = dispatch_mutation(agent, tool, arguments);
+                assert!(out.is_error, "{}", out.text);
+                assert!(out.text.contains(reason), "{}", out.text);
+                assert!(
+                    out.text.contains("no mutation was executed"),
+                    "{}",
+                    out.text
+                );
+                assert_eq!(
+                    std::fs::read_to_string(agent.workspace.root().join("candidate.txt")).unwrap(),
+                    "before\n"
+                );
+                assert!(out.execution.changed_paths.is_empty());
+                assert!(agent.step_checks.registered_acceptance.is_empty());
+            });
+        }
+    }
+}
+
+/// Approving the mutation never approves its shell check: the command meets the approval a
+/// model `bash` call meets.
+#[test]
+fn denied_acceptance_command_leaves_the_change_applied_and_runs_no_process() {
+    for tool in ["edit", "write"] {
+        with_agent(OVERLAY, |agent| {
+            seed(agent);
+            agent.set_approval(crate::config::types::Approval::Ask);
+            agent
+                .always
+                .push(crate::agent::safety::approval::PermissionRule {
+                    effect: crate::agent::safety::approval::Effect::Allow,
+                    tool: tool.into(),
+                    command_prefix: vec![],
+                    paths: vec![],
+                });
+            let out = dispatch_mutation(
+                agent,
+                tool,
+                with_acceptance(args(tool, None, "before"), "marker", "touch unauthorized"),
+            );
+            assert!(!out.is_error, "{}", out.text);
+            let verify = post_mutation_verify(&out).expect("attached result");
+            assert_eq!(verify["is_error"], true, "{verify}");
+            assert_eq!(verify["data"]["results"][0]["status"], "permission_denied");
+            assert_eq!(verify["data"]["results"][0]["ran"], false);
+            assert!(!agent.workspace.root().join("unauthorized").exists());
+            assert_eq!(
+                std::fs::read_to_string(agent.workspace.root().join("candidate.txt")).unwrap(),
+                "after\n"
+            );
+        });
+    }
+}
+
+#[test]
+fn batch_acceptance_runs_once_with_collected_targets_and_never_after_a_failed_last_edit() {
+    let check = json!({"name":"shape","command":"python3 check.py"});
+    let call = |id: &str, name: &str, arguments: Value| ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments,
+        malformed_arguments: false,
+    };
+    let first = call(
+        "1",
+        "write",
+        json!({"verify":["test_a.py"],"acceptance":check}),
+    );
+    let last = call("2", "edit", json!({"acceptance":check}));
+    for option in [&first, &last] {
+        assert!(check_option(option).is_some());
+    }
+    assert_eq!(check_option(&last), Some("acceptance"));
+    assert_eq!(
+        check_option(&call("3", "verify", json!({"acceptance":check}))),
+        None,
+        "the verify tool's own argument is not a mutation option"
+    );
+    assert_eq!(
+        check_option(&call("4", "edit", json!({"acceptance":null,"verify":[]}))),
+        None
+    );
+
+    let mut batch = VerifyBatch::default();
+    batch.begin(&[first.clone(), last.clone()]);
+    assert!(matches!(
+        batch.mutation_finished(&first, true),
+        VerifyStep::Deferred
+    ));
+    match batch.mutation_finished(&last, true) {
+        VerifyStep::Run(requested) => {
+            assert_eq!(requested.targets, ["test_a.py"]);
+            assert_eq!(
+                requested.acceptance,
+                std::slice::from_ref(&check),
+                "named once"
+            );
+        }
+        _ => panic!("the last mutation runs every collected check"),
+    }
+
+    batch.begin(&[first.clone(), last.clone()]);
+    assert!(matches!(
+        batch.mutation_finished(&first, true),
+        VerifyStep::Deferred
+    ));
+    assert!(
+        matches!(
+            batch.mutation_finished(&last, false),
+            VerifyStep::Skipped(2)
+        ),
+        "a failed last edit runs neither the tests nor the shell check"
+    );
+
+    batch.end();
+    assert!(matches!(
+        batch.mutation_finished(&last, false),
+        VerifyStep::Skipped(1)
+    ));
 }

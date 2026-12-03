@@ -190,7 +190,7 @@ pub(super) static LEARNING: &[SettingDef] = &[
         IM,
         "Learn from other models",
         "Learn from models",
-        "Models whose verified work in this project may train the local MLX model (e.g. claude-sonnet-5-5 or anthropic/claude-sonnet-5-5). Uses their self-play and /outcome-verified trajectories plus corrected tool calls. Empty uses none.",
+        "Models whose verified work in this project may train the local MLX model (e.g. claude-sonnet-5-5 or anthropic/claude-sonnet-5-5). Uses their verified trajectories and corrected tool calls. Empty uses none.",
         Kind::StringList,
     ),
     field!(

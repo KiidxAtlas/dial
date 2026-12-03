@@ -301,7 +301,6 @@ impl Agent<'_> {
             self.version.harness.max_steps
         };
         self.record_turn_baseline(ui)?;
-        self.prewalk_resume()?;
         self.plan_model_resume()?;
         self.switch_resume();
         Ok(AdmittedTurn {

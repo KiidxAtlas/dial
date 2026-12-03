@@ -15,6 +15,7 @@ pub mod integrations;
 pub mod kernel;
 pub mod lsp;
 pub mod mcp;
+pub mod selectors;
 pub mod ssh;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -5,7 +5,7 @@ fn strict_requests_refuse_ignored_fields_and_invalid_values() {
     for request in [
         json!({"mode":"vibe","enabled":true,"confirm":true}),
         json!({"mode":"plan","enabled":"yes"}),
-        json!({"mode":"prewalk","action":"toggle"}),
+        json!({"mode":"prewalk","action":"arm"}),
         json!({"mode":"unknown","enabled":true}),
     ] {
         assert!(parse::<ModeRequest>(&request).is_err(), "{request}");
@@ -14,67 +14,23 @@ fn strict_requests_refuse_ignored_fields_and_invalid_values() {
 }
 
 #[test]
-fn goal_lifecycle_preserves_budget_and_refuses_completion_bypass() {
-    let mut state = crate::agent::modes::goal::State::default();
-    let prompt = apply_goal(
-        &mut state,
-        &GoalRequest::Set {
-            objective: "ship".into(),
-            token_budget: Some(10),
-        },
-    )
-    .unwrap();
-    assert_eq!(prompt.as_deref(), Some("ship"));
-    state.account(10, 0);
-    assert_eq!(
-        state.goal.as_ref().unwrap().status,
-        crate::agent::modes::goal::Status::BudgetLimited
-    );
-    let prompt = apply_goal(
-        &mut state,
-        &GoalRequest::Budget {
-            token_budget: Some(20),
-        },
-    )
-    .unwrap();
-    assert_eq!(prompt.as_deref(), Some("/goal budget 20"));
-    apply_goal(&mut state, &GoalRequest::Pause {}).unwrap();
-    assert!(
-        apply_goal(
-            &mut state,
-            &GoalRequest::Guided {
-                idea: "replace".into()
-            }
-        )
-        .is_err()
-    );
-    apply_goal(&mut state, &GoalRequest::Resume {}).unwrap();
-    apply_goal(&mut state, &GoalRequest::Drop {}).unwrap();
-    assert!(apply_goal(&mut state, &GoalRequest::Resume {}).is_err());
-    assert!(apply_goal(&mut state, &GoalRequest::Budget { token_budget: None }).is_err());
-    assert!(parse::<GoalRequest>(&json!({"action":"complete"})).is_err());
-}
-
-#[test]
-fn invalid_goal_inputs_do_not_change_the_objective() {
-    let mut state = crate::agent::modes::goal::State::default();
-    state.start("original", Some(10));
-    for request in [
-        GoalRequest::Set {
-            objective: " ".into(),
-            token_budget: None,
-        },
-        GoalRequest::Set {
-            objective: "replacement".into(),
-            token_budget: Some(0),
-        },
-        GoalRequest::Budget {
-            token_budget: Some(0),
-        },
+fn goal_requests_refuse_invalid_inputs_and_completion_bypass() {
+    for params in [
+        json!({"action":"set","objective":" "}),
+        json!({"action":"set","objective":"replacement","token_budget":0}),
+        json!({"action":"budget","token_budget":0}),
+        json!({"action":"guided","idea":"  "}),
+        json!({"action":"complete"}),
+        json!({"action":"pause","objective":"ignored"}),
     ] {
-        assert!(apply_goal(&mut state, &request).is_err());
-        assert_eq!(state.goal.as_ref().unwrap().objective, "original");
-        assert_eq!(state.goal.as_ref().unwrap().token_budget, Some(10));
+        let error = parse::<GoalRequest>(&params)
+            .and_then(|request| goal_edit(&request).map(|_| ()))
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<super::super::RequestError>().unwrap().code,
+            ErrorCode::InvalidParams,
+            "{params}",
+        );
     }
 }
 
@@ -209,4 +165,28 @@ fn mode_preferences_reject_malformed_requests_before_planning() {
             "{request}"
         );
     }
+}
+
+#[test]
+fn toggle_uses_owner_config_and_profile_off_only_removes_project_override() {
+    use crate::config::settings_store::{Change, Scope};
+    for current in [false, true] {
+        let mut config = crate::config::Config::default();
+        config.experimental.turn_optimizer = current;
+        let (scope, changes) =
+            mode_settings(&config, &json!({"mode":"drafter", "enabled":"toggle"}))
+                .unwrap()
+                .unwrap();
+        assert_eq!(scope, Scope::Project);
+        assert!(
+            matches!(changes.as_slice(), [Change::Set { path, value }] if path == "experimental.turn_optimizer" && value.as_bool() == Some(!current))
+        );
+    }
+    let config = crate::config::Config::default();
+    let (scope, changes) = mode_settings(&config, &json!({"mode":"profile", "name":"off"}))
+        .unwrap()
+        .unwrap();
+    assert_eq!(scope, Scope::Project);
+    assert!(matches!(changes.as_slice(), [Change::Remove { path }] if path == "model_profile"));
+    assert!(mode_settings(&config, &json!({"mode":"profile", "name":"missing"})).is_err());
 }

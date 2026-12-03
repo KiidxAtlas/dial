@@ -17,6 +17,48 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Session lists, search and saved transcript previews have their own RPC read slots, so provider model discovery and other general background reads cannot block them.
+- Goal setup now lives under `/goal guided <idea>` and `/goal contract <task>`; `/guided-goal` and `/contract` are no longer built-ins. Use `/mode read-only-tools` to restrict the tools offered and `/mode skillful` to control whether the skill catalog is offered. The standalone `/vibe` and `/skillful` commands are gone.
+- Removed `/prewalk` and its automatic model handoff, `/ratchet` and its evaluation runner, `/tan` and its one-request background clone, and `/outcome` and its manual numeric score entry. Foreground forks, worker tasks, project checks, and previously recorded ratings are unchanged.
+- Everyday command discovery and guidance put goals, plan review, workers and checks first. Expert workflows remain available through explicit search, `/help all` where supported, or their existing entry points.
+- **Removed commands:** replace `/review-file` with `/review files` to inspect checkpointed edits, and `/rollback` with `/undo files` to restore files without rewinding the conversation. `/plan-yolo` and its automatic approval and model handoff are gone; use `/plan` and explicitly review the plan instead. The built-in `/graphify` browser launcher is gone; the separate Graphify MCP integration is unchanged.
+- **Removed:** the experimental shared-engine launch, attach and watch modes. The interactive terminal runs its own engine; Desktop and other native RPC clients launch a child engine over stdio. Saved conversations stay in place, and their one-writer journal locks still apply. The terminal's `/watch` and `dial watch` live feed are unchanged.
+- Keep working in the same turn after a premature finish when tracked work or outstanding checks have shrunk. A blocked step no longer ends the turn while other tracked work can proceed; unchanged finish attempts still stop.
+
+- Run valid calls to eligible deferred tools on the first attempt, without pinning their schemas or skipping normal approvals.
+- Oversized tool images now produce a bounded model preview instead of failing at retention. Evidence inspection explains when to use a manifest citation versus a plain artifact read.
+- `memory.history` can list recorded failures across recent project sessions without including prompts or call arguments. Retained text supports the `:-N` tail selector, and invalid Git operation selectors point to the offered native Git call.
+
+- **Removed:** the **Google Antigravity** and **Google Gemini CLI** sign-in providers, their `antigravity` and `cloud-code-assist` protocols, their `/usage` quota reports and the Antigravity account model listing. The **Antigravity CLI (`agy`)** provider is unchanged. Saved provider entries, model profiles, roles and favorites that used the removed providers are dropped from configuration on the next load so it still validates; a top-level model selection that names one reports the provider as unknown until another model is chosen.
+- RPC `state` tree message nodes carry the role and text but no longer repeat the full message as `data`, so a long session's `state` reply stays under the client frame limit. Read messages with `messages_page`.
+- Plan creation guidance no longer passes the private todo selector. Desktop calls to `apps` show the required `apps.list` or `apps.open` method, and edit recovery no longer assumes memory pressure when the current source witness is missing.
+- Embedded `grep` treats unescaped basic-regex parentheses as literals instead of rejecting them as unclosed groups.
+
+- Unattended turns can satisfy the general verification gate with current native captures of explicitly declared visual targets when all declared requirements are observed. This does not waive required checks or turn screenshots into behavioral test passes. Built-in guidance also distinguishes file readbacks and live service responses from test results.
+- Antigravity CLI (`agy`) chats show provider-run tools in the transcript, including edit previews when supplied. Tool activity, plans, and permission notices stay separate from model reasoning.
+
+- Existing chats can continue after the `task` tool adds optional `scope` and `deliverable` fields. Saved calls stay unchanged and are not rerun.
+
+- Anthropic Messages accepts Dial's grouped tool definitions again: unsupported root schema combinators are omitted on that wire without changing runtime action validation.
+
+- Unattended runs defer completion once when the request names an existing input directory or data file that no passing check on the delivered state mentions; the follow-up asks for a value recomputed from the raw records. Built-in guidance now asks the model to sample real input and name the field holding each value before computing, and to test each stated exclusion as the consumer will run it. The match is lexical and does not prove the input was read. Effect on live-model outcomes is unmeasured.
+
+- Built-in batching guidance now asks for every call with known arguments in one response (lookups, disjoint edits, an edit with its check, plan updates, waits, then finish) and states that a call needing a failed edit is skipped. Efficiency metrics add `tool_rounds`, `tool_round_calls` and `single_call_rounds` by tool so a benchmark can compare calls per reply. When a lone successful edit is twice followed by a lone edit or check in the next reply, the turn adds advice to send them together. Effect on live-model outcomes is unmeasured.
+
+- `edit` and `write` accept `acceptance: {name, command}`: a shell check that runs once the change succeeds, in the same call. It is the `verify` acceptance registration (same name and command limits, four names per turn, same evidence ledger) and its command is approved like a shell command; approving the edit never approves it. A malformed check or disabled verification refuses the call before it mutates, a failed mutation runs nothing, and a failing or denied check leaves the change applied and reports separately. Mutations in one response run their checks once, after the last. Child workers refuse the option. Standalone-artifact guidance now points at this field instead of a separate `verify` call. The hosted core schema budget rises from 30 KiB to 31 KiB so the field (about 245 bytes on each tool) does not push `task` and `message` out of the first-request offer. Effect on live-model outcomes is unmeasured.
+
+- RPC `work_plan` returns the tasks and progress view that `/todo` shows, so `/todo` is no longer terminal-only.
+
+- Model calls to `search.paths` and `search.text` now route to the offered `glob` and `grep` tools without changing their workspace or approval boundaries.
+- `search.ranked` returns separately labeled workspace results and permitted local project facts, with source-specific limits and partial failures. Exact path, text and structural searches remain workspace-only.
+- `search.structure` exposes AST-grep captures and source observations independently of `search.text`; legacy `grep` still accepts `ast: true`. `search.image` explicitly selects the configured image embedding owner and is never part of ranked search.
+- Constrained tool-call repair now follows the exact public request surface. Legacy ranked searches retain their workspace-only meaning in projected history, and action-qualified tool selection refuses to silently change sibling operations.
+- `plan.finish` routes to the offered `finish` tool. RPC regression tests cover failing a check, repairing the saved file and rerunning that check, and attempting to finish without a repair.
+- Notebook reads and revision-checked edits have separate `read.notebook` and `edit.notebook` actions. `read.database`, `code_intel.scan`, and `debugger.ida` remain separately enabled and keep their existing approval boundaries.
+- Snapcompact overlay recovery uses `memory` with `action:"session"` and `view:"layers"`. An overlay-only worker can recover its own layers, not browse raw journals or other sessions. Layered compaction still refuses if recovery is withheld.
+- CLI and configured tool selections accept exact public selectors such as `search.paths` and explicit `shell.*`; unsupported narrower actions are refused rather than enabling a wider backend scope. Existing backend and policy names are unchanged.
+- The headless client example now reports settled tool results using the same outcome decoder as Desktop's conversation model. See the local write-and-verify smoke test in [client contracts](docs/client-contracts.md#write-and-verify-smoke-test).
+
 - RPC voice mode and explicit read-aloud use the voice settings currently saved for the project, including changes saved from another Desktop tab.
 - Native RPC clients can save linked settings atomically in one configuration layer with `set_settings`. Existing single-setting methods remain supported.
 - Native RPC clients can switch a session's conversation model and reasoning effort together with `set_model_selection`. Existing single-choice methods remain supported.

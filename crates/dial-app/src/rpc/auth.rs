@@ -11,7 +11,11 @@
 use super::{Sender, coded};
 use crate::config::types::Config;
 use crate::llm::oauth::{self, Interaction};
-use crate::llm::{anthropic_oauth, catalog, chatgpt};
+use crate::llm::{
+    anthropic_oauth,
+    catalog::{self, KeyEndpoint, configured_key_endpoints},
+    chatgpt,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use dial_protocol::ErrorCode;
 use serde_json::{Value, json};
@@ -50,6 +54,12 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl AuthState {
+    pub(super) fn cancel_active(&self) {
+        if let Some(job) = locked(&self.job).as_ref() {
+            job.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Registers a prompt, announces its id through `emit`, and waits for `answer`. `emit`
     /// receives only the prompt id, never the answer. The wait ends on cancel, on a gone client,
     /// or after [`PROMPT_TIMEOUT`].
@@ -209,6 +219,42 @@ pub(super) fn ensure_v2(out: &Sender) -> Result<()> {
     Ok(())
 }
 
+/// The credential operations used by Desktop setup, also available on ordinary native RPC.
+pub(super) fn setup_request(
+    state: &Arc<AuthState>,
+    out: &Sender,
+    user_dir: &Path,
+    configured: impl FnOnce() -> Result<Config>,
+    method: &str,
+    id: &Value,
+    params: &Value,
+) {
+    let reply = || -> Result<Option<Value>> {
+        ensure_v2(out)?;
+        Ok(Some(match method {
+            "auth_providers" => providers(user_dir, configured().ok().as_ref()),
+            "login" => {
+                start_login(state, out, user_dir, configured, id, params)?;
+                return Ok(None);
+            }
+            "mcp_login" => {
+                start_mcp_login(state, out, &configured()?, id, params)?;
+                return Ok(None);
+            }
+            "auth_code" => submit_code(state, params)?,
+            "auth_cancel" => cancel_login(state, params)?,
+            "logout" => logout(state, user_dir, params)?,
+            "remove_api_key" => remove_api_key(state, user_dir, configured, params)?,
+            _ => return Err(super::unknown_method()),
+        }))
+    };
+    match reply() {
+        Ok(Some(value)) => out.result(id, Ok(value)),
+        Err(error) => out.result(id, Err(error)),
+        Ok(None) => {} // A flow owns this response now.
+    }
+}
+
 /// Starts `login`. The request is answered by the worker thread when the flow finishes. Flows
 /// that need typed input (`needs_terminal` in `auth_providers`) ask through `auth_prompt`.
 /// `configured` loads the saved configuration, and is called only for an `api-key:` ID the
@@ -355,36 +401,6 @@ pub(super) fn cancel_login(state: &AuthState, params: &Value) -> Result<Value> {
     Ok(json!({"provider": provider, "cancelling": true}))
 }
 
-/// Where a key entered for an `api-key:<id>` provider is saved.
-struct KeyEndpoint {
-    id: String,
-    label: String,
-    base_url: String,
-}
-
-/// Custom endpoints saved as `providers.<id>` that take an API key: not reset, not sign-in only,
-/// with a literal base URL, and not an ID the catalog already offers a key for.
-fn configured_endpoints(config: &Config) -> impl Iterator<Item = KeyEndpoint> + '_ {
-    config
-        .providers
-        .iter()
-        .filter(|(id, spec)| {
-            !spec.is_reset()
-                && !spec.base_url.is_empty()
-                && !spec.base_url.contains('<')
-                && spec.auth != crate::llm::model_config::AuthMethod::OAuth
-                && catalog::key_providers().all(|known| &known.id != *id)
-        })
-        .map(|(id, spec)| KeyEndpoint {
-            id: id.clone(),
-            label: if spec.label.is_empty() {
-                id.clone()
-            } else {
-                spec.label.clone()
-            },
-            base_url: spec.base_url.clone(),
-        })
-}
 
 /// Resolve only the opaque inventory IDs used by login and removal, never a caller's URL: a
 /// catalog endpoint, else the custom endpoint saved under that ID, whose URL comes from the
@@ -402,7 +418,7 @@ fn key_endpoint(
             base_url: p.base_url.clone(),
         });
     }
-    configured_endpoints(&configured()?)
+    configured_key_endpoints(&configured()?)
         .find(|endpoint| endpoint.id == id)
         .ok_or_else(unknown)
 }
@@ -487,7 +503,7 @@ pub(super) fn providers(user_dir: &Path, config: Option<&Config>) -> Value {
         .collect();
     let endpoint_keys: Vec<_> = config
         .into_iter()
-        .flat_map(configured_endpoints)
+        .flat_map(configured_key_endpoints)
         .map(|endpoint| {
             json!({
                 "provider": format!("api-key:{}", endpoint.id), "name": endpoint.label,

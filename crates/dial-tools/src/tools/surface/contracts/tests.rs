@@ -355,7 +355,7 @@ fn edit_history_recorded_before_allow_syntax_errors_stays_valid() {
 }
 
 #[test]
-fn edit_history_before_optional_verify_stays_valid_in_every_grammar() {
+fn edit_history_before_optional_verify_or_revision_stays_valid_in_every_grammar() {
     use crate::config::types::EditMode;
     let registry = Registry::new();
     for mode in [
@@ -366,19 +366,25 @@ fn edit_history_before_optional_verify_stays_valid_in_every_grammar() {
         EditMode::Sloppy,
     ] {
         let current = crate::tools::schema("edit", mode).unwrap();
-        let mut before = current.clone();
-        assert_eq!(
-            before["function"]["parameters"]["properties"]
-                .as_object_mut()
-                .unwrap()
-                .remove("verify")
-                .unwrap()["type"],
-            "array"
-        );
-        let old = identities(&[before], &registry)["edit"].clone();
-        let history = vec![json!({"role":"assistant","dial_tool_contracts":{"edit":old}})];
-        validate_history(&history, &[current], &registry)
-            .unwrap_or_else(|error| panic!("{mode:?}: {error}"));
+        let mut additive = vec![("verify", "array")];
+        if mode == EditMode::Replace {
+            additive.push(("expected_sha256", "string"));
+        }
+        for (property, kind) in additive {
+            let mut before = current.clone();
+            assert_eq!(
+                before["function"]["parameters"]["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(property)
+                    .unwrap()["type"],
+                kind
+            );
+            let old = identities(&[before], &registry)["edit"].clone();
+            let history = vec![json!({"role":"assistant","dial_tool_contracts":{"edit":old}})];
+            validate_history(&history, std::slice::from_ref(&current), &registry)
+                .unwrap_or_else(|error| panic!("{mode:?} before {property}: {error}"));
+        }
     }
 }
 

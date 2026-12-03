@@ -6,9 +6,7 @@ use crate::app::core::App;
 use crate::app::drive::Step;
 use crate::app::overlay::start_streaming_job;
 use crate::app::shell::Shell;
-use crate::app::shell::teach::TEACH_OFF;
 use crate::config::settings_store::{Change, Scope};
-use crate::config::types::Outcome;
 use crate::storage::skills;
 use anyhow::Result;
 
@@ -59,26 +57,14 @@ impl Shell {
             );
             return Ok(Step::Done);
         }
-        if args != "off" && !config.model_profiles.contains_key(args) {
-            self.note(
-                "Profile",
-                format!(
-                    "Unknown profile `{args}`. Define it under [model_profiles] or run /profile to list them."
-                ),
-            );
-            return Ok(Step::Done);
-        }
-        let changes = if args == "off" {
-            vec![Change::Remove {
-                path: "model_profile".into(),
-            }]
-        } else {
-            vec![Change::Set {
-                path: "model_profile".into(),
-                value: args.into(),
-            }]
+        let change = match crate::config::working_modes::profile_change(&config, args) {
+            Ok(change) => change,
+            Err(error) => {
+                self.note("Profile", error.to_string());
+                return Ok(Step::Done);
+            }
         };
-        match self.save(app, agent, &changes, Scope::Project) {
+        match self.save(app, agent, &[change], Scope::Project) {
             Ok(step) => Ok(step),
             Err(error) => {
                 self.note("Profile", format!("not changed: {error:#}"));
@@ -209,43 +195,6 @@ impl Shell {
                 format!("Cleared saved architecture synthesis ({removed} records)."),
             ),
             Err(error) => self.note("Understanding", format!("error: {error:#}")),
-        }
-    }
-
-    /// `/outcome <0-100> [note]`: scores the last completed turn (during a turn, the previous one).
-    pub(super) fn outcome_command(&mut self, app: &App, args: &str) {
-        let (score, comment) = args
-            .split_once(char::is_whitespace)
-            .map_or((args, ""), |(score, comment)| (score, comment.trim()));
-        match (
-            score.parse::<f64>().ok(),
-            self.last_trajectory,
-            app.store.as_ref(),
-        ) {
-            (Some(score), Some(trajectory), Some(store)) => {
-                let outcome = Outcome {
-                    trajectory,
-                    score,
-                    source: "user".into(),
-                    reference: (!comment.is_empty()).then(|| comment.to_owned()),
-                };
-                match store.outcome(&outcome) {
-                    Ok(()) => {
-                        self.note(
-                            "Outcome",
-                            format!("recorded {score} for trajectory {trajectory}"),
-                        );
-                        self.start_live_monitor("Outcome", app.config.clone());
-                    }
-                    Err(error) => self.transcript.error(&format!("{error:#}")),
-                }
-            }
-            (None, _, _) => self.note("Outcome", Self::OUTCOME_USAGE),
-            (_, None, _) => self.note(
-                "Outcome",
-                "No completed turn to score yet. Finish a turn, then rate it with /outcome <0-100>.",
-            ),
-            (_, _, None) => self.note("Outcome", TEACH_OFF),
         }
     }
 }

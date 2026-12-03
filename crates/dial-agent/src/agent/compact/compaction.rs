@@ -994,6 +994,8 @@ pub(in crate::agent) fn compact_history_with_execution(
                     if policy.snapcompact.overlay
                         || crate::agent::compact::snapcompact::views::available(&request.messages)
                     {
+                        // Compaction receives the admitted owner schemas, before wire projection
+                        // groups this capability under memory. A fact-bank schema is not recovery.
                         ensure!(
                             request.tools.iter().any(|schema| schema["function"]["name"]
                                 == "session_search"
@@ -1002,7 +1004,7 @@ pub(in crate::agent) fn compact_history_with_execution(
                                     .is_some_and(|values| values
                                         .iter()
                                         .any(|value| value == "layers"))),
-                            "layered snapcompact requires the permitted session_search layer recovery tool; no compaction was committed"
+                            "layered snapcompact requires the permitted memory action=session with view=layers; no compaction was committed"
                         );
                     }
                     let max_frames = (context.window / 1024).clamp(1, 32) as usize;

@@ -128,6 +128,7 @@ pub(super) fn pack(agent: &Agent<'_>, params: &Value) -> Result<Value> {
 #[serde(deny_unknown_fields)]
 struct BranchRequest {
     turns: usize,
+    entry_id: Option<String>,
     #[serde(default)]
     confirm: bool,
 }
@@ -141,9 +142,22 @@ pub(super) fn branch(
 ) -> Result<Value> {
     let params: BranchRequest = request(params)?;
     consent(params.confirm)?;
-    let available = agent.session().branchable_user_messages().len();
-    if params.turns == 0 || params.turns > available {
-        return Err(invalid(format!("turns must be between 1 and {available}")));
+    let turns = agent.session().branchable_user_messages();
+    if params.turns == 0 || params.turns > turns.len() {
+        return Err(invalid(format!(
+            "turns must be between 1 and {}",
+            turns.len()
+        )));
+    }
+    if params
+        .entry_id
+        .as_ref()
+        .is_some_and(|entry| entry != &turns[turns.len() - params.turns].0)
+    {
+        return Err(coded(
+            ErrorCode::Conflict,
+            "branch target changed; preview and confirm again",
+        ));
     }
     let approval = crate::rewind::preflight_rewind(agent, params.turns)
         .map_err(|error| coded(ErrorCode::Refused, error))?;
@@ -256,6 +270,25 @@ pub(super) fn schedule_list(layout: &Layout, params: &Value) -> Result<Value> {
         json!({"last_run":runs.get(&entry.id),"access":entry.access_description(),"entry":entry})
     }).collect();
     Ok(json!({"schedules":entries}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleLogRequest {
+    id: String,
+}
+
+/// Read only the bounded retained log from the attached project, never an arbitrary path.
+pub(super) fn schedule_log(layout: &Layout, params: &Value) -> Result<Value> {
+    let params: ScheduleLogRequest = request(params)?;
+    if !Entry::valid_id(&params.id) {
+        return Err(invalid("invalid schedule id"));
+    }
+    let log = Store::log_tail(layout, &params.id).map_err(owner_error)?;
+    Ok(match log {
+        Some((text, truncated)) => json!({"id":params.id,"found":true,"text":text,"truncated":truncated}),
+        None => json!({"id":params.id,"found":false,"text":"","truncated":false}),
+    })
 }
 
 #[derive(Deserialize)]

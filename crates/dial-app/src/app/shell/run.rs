@@ -139,10 +139,6 @@ impl Shell {
             if crate::app::commands::extensions_browser::poll(self, app, agent) {
                 dirty = true;
             }
-            for note in agent.finished_tan_jobs() {
-                self.note("Tan", note);
-                dirty = true;
-            }
             if self.poll_voice(app) {
                 dirty = true;
             }

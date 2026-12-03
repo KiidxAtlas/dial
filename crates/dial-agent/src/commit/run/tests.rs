@@ -328,6 +328,11 @@ fn commit_git_reads_refuse_executable_conversion_config_for_both_indexes() {
         std::fs::write(root.join("README.md"), "unstaged change\n").unwrap();
         let (program, marker) = read_canary(root);
         git(root, &["config", "--local", key, program]);
+        assert!(
+            !marker.exists(),
+            "writing fixture config must not invoke the canary"
+        );
+        let preview_before = std::fs::read(preview.path()).unwrap();
 
         for index in [None, Some(preview.path())] {
             for args in [
@@ -356,6 +361,7 @@ fn commit_git_reads_refuse_executable_conversion_config_for_both_indexes() {
             std::fs::read(root.join(".git/index")).unwrap(),
             index_before
         );
+        assert_eq!(std::fs::read(preview.path()).unwrap(), preview_before);
     }
 }
 

@@ -6,7 +6,7 @@ use crate::agent::Agent;
 use crate::agent::safety::approval::{Effect, PermissionRule, bash_prefix};
 use anyhow::Result;
 use dial_protocol::ErrorCode;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const MAX_TOOL_BYTES: usize = 128;
@@ -24,15 +24,25 @@ fn request<T: for<'de> Deserialize<'de>>(params: &Value) -> Result<T> {
     .map_err(invalid)
 }
 
-/// `list_permission_rules` takes no parameters; any field is refused rather than ignored.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ListRequest {}
+struct ListRequest {
+    /// Only the reviewed form exposes whether each rule is saved in the project.
+    review_session: Option<String>,
+}
+
+/// Keep the published RPC add-rule contract distinct from internal/persisted policy effects.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AddEffect {
+    Allow,
+    Deny,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AddRequest {
-    effect: Effect,
+    effect: AddEffect,
     tool: String,
     #[serde(default)]
     command_prefix: Vec<String>,
@@ -48,6 +58,30 @@ struct RemoveRequest {
     index: usize,
     #[serde(default)]
     persist: bool,
+    expected: Option<ReviewedRule>,
+}
+
+/// A compare-and-remove precondition, not a grant or a substitute for controller admission.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReviewedRule {
+    pub(crate) session_id: String,
+    pub(crate) rule: PermissionRule,
+    pub(crate) saved: bool,
+}
+
+fn stale() -> anyhow::Error {
+    coded(
+        ErrorCode::Conflict,
+        "Permission rule or session changed; reopen /permissions. Nothing was removed.",
+    )
+}
+
+fn saved_rules(agent: &Agent<'_>) -> Result<Vec<PermissionRule>> {
+    agent.layout().map_or_else(
+        || Ok(Vec::new()),
+        |layout| crate::agent::safety::approval::load(&layout.state_dir.join("permissions.toml")),
+    )
 }
 
 /// One rule as the wire shows it: its zero-based index, the persisted fields and the `/permissions` wording.
@@ -64,14 +98,31 @@ fn rule_json(index: usize, rule: &PermissionRule) -> Value {
 
 /// Every session rule, in evaluation order. Result: `{rules:[{index, effect, tool, command_prefix, paths, scope}]}`.
 pub(super) fn list(agent: &Agent<'_>, params: &Value) -> Result<Value> {
-    request::<ListRequest>(params)?;
+    let params: ListRequest = request(params)?;
+    let saved = if let Some(session) = &params.review_session {
+        if agent.session().id() != session {
+            return Err(stale());
+        }
+        Some(saved_rules(agent)?)
+    } else {
+        None
+    };
     let rules: Vec<Value> = agent
         .permission_rules()
         .iter()
         .enumerate()
-        .map(|(index, rule)| rule_json(index, rule))
+        .map(|(index, rule)| {
+            let mut row = rule_json(index, rule);
+            if let Some(saved) = &saved {
+                row["saved"] = json!(saved.contains(rule));
+            }
+            row
+        })
         .collect();
-    Ok(json!({ "rules": rules }))
+    Ok(match params.review_session {
+        Some(session) => json!({"session_id": session, "rules": rules}),
+        None => json!({"rules": rules}),
+    })
 }
 
 /// Normalise one requested rule as `/permissions allow|deny` does. A bash prefix is stored as the
@@ -102,7 +153,10 @@ fn build_rule(params: AddRequest) -> Result<(PermissionRule, bool)> {
         params.command_prefix
     };
     let rule = PermissionRule {
-        effect: params.effect,
+        effect: match params.effect {
+            AddEffect::Allow => Effect::Allow,
+            AddEffect::Deny => Effect::Deny,
+        },
         tool: tool.to_owned(),
         command_prefix,
         paths: params
@@ -135,14 +189,34 @@ pub(super) fn add(agent: &mut Agent<'_>, params: &Value) -> Result<Value> {
 /// Result: `{removed, persisted, count}`.
 pub(super) fn remove(agent: &mut Agent<'_>, params: &Value) -> Result<Value> {
     let params: RemoveRequest = request(params)?;
-    let Some(rule) = agent.permission_rules().get(params.index).cloned() else {
-        return Err(coded(
-            ErrorCode::NotFound,
-            format!("no permission rule at index {}", params.index),
-        ));
+    let Some(rule) = agent.permission_rules().get(params.index) else {
+        return Err(if params.expected.is_some() {
+            stale()
+        } else {
+            coded(
+                ErrorCode::NotFound,
+                format!("no permission rule at index {}", params.index),
+            )
+        });
     };
-    let shown = rule_json(params.index, &rule);
-    agent.remove_permission_rule(params.index, params.persist)?;
+    let shown = rule_json(params.index, rule);
+    if let Some(expected) = params.expected {
+        if agent.session().id() != expected.session_id || rule != &expected.rule {
+            return Err(stale());
+        }
+        if params.persist {
+            if !expected.saved || !agent.revoke_reviewed_permission_rule(params.index)? {
+                return Err(stale());
+            }
+        } else {
+            if expected.saved != saved_rules(agent)?.contains(rule) {
+                return Err(stale());
+            }
+            agent.remove_permission_rule(params.index, false)?;
+        }
+    } else {
+        agent.remove_permission_rule(params.index, params.persist)?;
+    }
     Ok(json!({
         "removed": shown,
         "persisted": params.persist,

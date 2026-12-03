@@ -22,6 +22,9 @@ fn artifact_selectors_choose_lines_info_annotations_or_bytes() {
     assert_eq!(view(":50+20"), lines(50, Some(20)));
     assert_eq!(view(":50-"), lines(50, None));
     assert_eq!(view(":7"), lines(7, Some(1)));
+    assert_eq!(view(":-7"), Ok((true, ArtifactView::Tail { count: 7 })));
+    assert!(view(":-0").is_err());
+    assert!(view(":--7").is_err());
     assert_eq!(view(":info"), Ok((true, ArtifactView::Info)));
     assert_eq!(view(":annotations"), Ok((true, ArtifactView::Annotations)));
     assert_eq!(

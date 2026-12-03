@@ -209,11 +209,30 @@ fn read_is_bounded_and_footer_names_the_next_range() {
     let out = run(&ws, "read", json!({"path": "big.txt", "limit": 10000}));
     assert!(!out.is_error);
     assert!(out.text.len() <= 64 * 1024 + 300, "{}", out.text.len());
-    let footer = out.text.lines().last().unwrap();
-    assert!(
-        footer.contains("output truncated") && footer.contains("`big.txt:"),
-        "{footer}"
-    );
+    let coverage = &out.data.as_ref().unwrap()["read_coverage"];
+    assert_eq!(coverage["status"], "partial");
+    assert_eq!(coverage["requested_ranges"], json!([[1, 3000]]));
+    assert_eq!(coverage["clipped_ranges"], json!([]));
+    // Determine the boundary from the actual numbered output, not the budget's current tuning.
+    let last = out
+        .text
+        .lines()
+        .filter_map(|row| {
+            let (number, _) = row.split_once(':')?;
+            number.parse::<usize>().ok()
+        })
+        .last()
+        .unwrap();
+    assert!((5..3000).contains(&last));
+    let first_unseen = last + 1;
+    assert_eq!(coverage["shown_ranges"], json!([[1, last]]));
+    assert_eq!(coverage["missing_ranges"], json!([[first_unseen, 3000]]));
+    assert_eq!(coverage["next"], format!("big.txt:{first_unseen}-3000"));
+    // The pagination footer can be followed by coverage or supplemental context notes.
+    let continuation = format!("big.txt:{first_unseen}-");
+    assert!(out.text.lines().any(|line| line == format!(
+        "[output truncated at the byte budget after line {last} of 3000; continue with `{continuation}`]"
+    )), "no pagination footer naming {continuation}");
     // Only the displayed lines are editable.
     let tag = tag_in(&out.text, "big.txt");
     let unseen = patch(
@@ -226,6 +245,27 @@ fn read_is_bounded_and_footer_names_the_next_range() {
         unseen.text
     );
     assert!(!patch(&ws, &format!("[big.txt#{tag}]\nPUT 5.=5:\n+changed\n")).is_error);
+
+    let continued = read(&ws, &continuation);
+    assert!(!continued.is_error, "{}", continued.text);
+    let continued_coverage = &continued.data.as_ref().unwrap()["read_coverage"];
+    assert_eq!(continued_coverage["shown_ranges"][0][0], first_unseen);
+    assert!(
+        continued
+            .text
+            .lines()
+            .any(|row| row == format!("{first_unseen}:{line}"))
+    );
+    let tag = tag_in(&continued.text, "big.txt");
+    let applied = patch(
+        &ws,
+        &format!("[big.txt#{tag}]\nPUT {first_unseen}.={first_unseen}:\n+continued\n"),
+    );
+    assert!(!applied.is_error, "{}", applied.text);
+    assert_eq!(
+        content(&dir, "big.txt").lines().nth(first_unseen - 1),
+        Some("continued")
+    );
 }
 
 #[test]

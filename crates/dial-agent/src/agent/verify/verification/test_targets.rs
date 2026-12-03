@@ -350,7 +350,7 @@ fn javascript_check(root: &Path, path: &Path, selector: Option<&str>) -> Result<
         return Ok(command);
     }
     Err(format!(
-        "no installed jest or vitest `test` script covers `{}`; run it with bash instead",
+        "no installed jest or vitest `test` script covers `{}`; use `shell` action=run instead",
         path.display()
     ))
 }

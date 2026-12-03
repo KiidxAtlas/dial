@@ -303,7 +303,9 @@ copy started from; others are reported as conflicts, never overwritten, and the 
 go through checkpoints (`/undo` works). On remote endpoints isolated workers run concurrently. This is a
 file copy, not `git worktree`, so it works with dirty trees and non-git projects.
 
-**Schedules.** `dial schedule add "prompt" --every 30m --watch 'src/**/*.rs' [--allow read,edit | -y]`,
+### Schedules
+
+`dial schedule add "prompt" --every 30m --watch 'src/**/*.rs' [--allow read,edit | -y]`,
 `list`, `remove <id>`, `log <id>` and `run [--once]` (a foreground scheduler, one per project; keep it in
 tmux or launchd). Runs are ordinary `dial -p` children, read-only unless `--allow`/`-y` was given at add
 time, one at a time. Nobody answers approval prompts during a scheduled run, so `schedule add` stores one
@@ -328,10 +330,11 @@ error naming the file rather than re-running every interval schedule. Move the n
 Definition and checkpoint publication flush the file and, on Unix, synchronize its parent directory
 before acknowledging success. A post-publication sync error reports uncertain durability: the new
 file may already be visible, so inspect it rather than assuming the write never happened.
-The interactive `/schedule add` accepts the same repeated or comma-separated `--allow` values
-and reports the resulting access policy when saving. `/schedule run` runs due entries once in a
-background job; `dial schedule run` remains the persistent foreground scheduler unless `--once`
-is supplied. Neither confirmation nor a named allow list grants approval to unlisted write tools.
+In the terminal, `/schedule add` accepts the same repeated or comma-separated `--allow` values
+and reports the resulting access policy when saving. `/schedule run` runs due entries once in
+a background job. Use `/schedule log <id>` for retained output. `dial schedule run` runs the
+scheduler in the foreground unless `--once` is supplied. A named allow list does not grant
+approval to unlisted write tools.
 
 Failed child starts preserve the pending watch trigger and interval timestamp; retries use a
 separate exponential backoff from 2 seconds up to 60 seconds. Filesystem notifications are bounded
@@ -357,7 +360,11 @@ remain readable and conservatively cause one change observation.
 (no approval) and `add`, `unstage`, `commit`, `branch_create`, `switch`, `push`, `pr_create` (approval),
 plus `pr_view`, `pr_checks`, `issue_view` through the `gh` CLI. Arguments are validated and never pass
 through a shell; external diff drivers and textconv are disabled, read actions run without repository hooks, and approved `commit` and `push` run repository hooks unless `git.bypass_hooks` is set; push never forces.
-Host-side reads refuse configured textconv drivers. Configured clean/smudge/process filters (for example a global git-lfs install) never run on host-side reads: `status`, `diff` and `blame` disable them for that one invocation with `-c filter.<name>.*=` overrides and add a note naming the drivers, because files they track are then compared unconverted and can appear modified or show raw content. `log`, `reflog`, `show` and `branches` read only objects and refs, so filters cannot run for them. Use approved `bash` when the converted view matters.
+Host-side reads, including history and ref reads, disable configured clean/smudge/process filters
+for the invocation. Worktree comparisons can therefore show raw content or report modified files
+that would be clean after conversion. Tool output names disabled drivers, not their commands. The
+read is refused if configuration cannot be checked, a driver cannot be disabled, or a textconv
+driver is configured. Use approved `bash` when the converted view matters.
 Path permission rules apply to `git` `paths`. Default prompt commands `/review`, `/commit-work` and `/pr` use
 it; a file in `.dial/commands/` with the same name replaces them. The former `commit` prompt command is now `/commit-work`, since `/commit` is the commit command that generates the message and commits.
 

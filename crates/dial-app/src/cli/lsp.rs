@@ -14,10 +14,13 @@ pub struct LspArgs {
     action: String,
     /// File in the current workspace.
     path: Option<String>,
+    /// Source line for a position-based query such as hover or definition.
     #[arg(long)]
     line: Option<u32>,
+    /// Source column on the selected line.
     #[arg(long)]
     column: Option<u32>,
+    /// Symbol name or search text for a workspace symbol query.
     #[arg(long)]
     query: Option<String>,
 }
@@ -110,29 +113,4 @@ pub(crate) fn query_with(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn status_is_model_free_and_effectful_actions_are_refused() {
-        let root = tempfile::tempdir().unwrap();
-        let ws = Workspace::new(root.path()).unwrap();
-        let config = Config::default();
-        let text = query(&ws, &config, &json!({"action":"status", "path":"main.rs"})).unwrap();
-        let status: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(status["starts_servers"], false);
-        for action in [
-            "reload",
-            "request",
-            "rename",
-            "format",
-            "execute_command",
-            "code_action_apply",
-        ] {
-            assert!(
-                query(&ws, &config, &json!({"action":action})).is_err(),
-                "{action}"
-            );
-        }
-    }
-}
+mod tests;

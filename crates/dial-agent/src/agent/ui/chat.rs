@@ -450,6 +450,10 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         llm::StreamEvent::Activity => {
                             let _ = tx.send(ChatEvent::Activity);
                         }
+                        llm::StreamEvent::ProviderStatus(text) => {
+                            let _ = tx.send(ChatEvent::Activity);
+                            let _ = tx.send(ChatEvent::Notice(text.trim().to_owned()));
+                        }
                         llm::StreamEvent::HiddenText(text) => {
                             let _ = tx.send(ChatEvent::HiddenText(text.clone()));
                         }

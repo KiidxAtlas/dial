@@ -22,6 +22,10 @@ use unix as imp;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
+pub use imp::pipe::{
+    PrivatePipeListener, WindowsPipeStream, reserve_private_pipe, same_user_pipe_client_pid,
+};
+#[cfg(windows)]
 pub use imp::pty::{NativePtyChild, spawn_conpty};
 #[cfg(windows)]
 use windows as imp;

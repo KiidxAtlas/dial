@@ -310,6 +310,8 @@ pub(in crate::agent) struct Job<'c> {
     pub depth: u32,
     pub resume_messages: Vec<Value>,
     pub resume_tools: Option<Vec<String>>,
+    /// Process-local report id for synchronous runs, not a resumable live task id.
+    report_id: String,
     pub label: String,
     /// Name shown to the user and the model: the agent type, or the preset that customised a scout.
     pub kind: &'c str,
@@ -989,7 +991,6 @@ pub(super) fn candidate_status(
 fn render(
     request: &Request,
     outcomes: Vec<Option<Outcome>>,
-    models: &std::collections::BTreeMap<usize, String>,
     workspace: Option<&Workspace>,
 ) -> ToolOutput {
     let artifacts = workspace.and_then(Workspace::artifacts);
@@ -1000,7 +1001,7 @@ fn render(
     let mut data = json!({"jobs": request.jobs.iter().zip(&outcomes).map(|(job,outcome)| {
         let status = outcome.status.wire();
         let text = outcome.status.text.as_str();
-        let mut result = json!({"name":job.label,"agent":job.kind,"status":status,"steps":outcome.steps,"result":outcome.data.clone().unwrap_or_else(|| json!(text))});
+        let mut result = json!({"id":job.report_id,"name":job.label,"agent":job.kind,"status":status,"steps":outcome.steps,"result":outcome.data.clone().unwrap_or_else(|| json!(text))});
         result["inspections"] = json!(outcome.inspections);
         result["scheduling"] = json!(outcome.scheduling);
         result["acceptance"] = json!(outcome.acceptance);
@@ -1008,10 +1009,9 @@ fn render(
         result["candidate"] = candidate_status(status, outcome.acceptance.state, &job.acceptance_checks);
         let projection = result_projection(text, outcome.data.as_ref(), job.work_packet.as_ref().map(|p| p.acceptance.as_slice()).unwrap_or_default(), workspace, Some(&result));
         result["projection"] = projection;
-        result["role"] = json!(job.role);
-        result["model"] = json!(models.get(&job.index));
-        if let Some(route) = &outcome.model_route {
-            for key in ["role", "model", "model_source", "model_explanation"] { result[key] = route[key].clone(); }
+        let route = outcome.model_route.clone().unwrap_or_else(|| job.model_routes[0].metadata());
+        for key in ["role", "model", "model_source", "model_explanation", "model_fallback"] {
+            result[key] = route[key].clone();
         }
         if let Some(rules) = &outcome.portable_rules { result["portable_rules"] = rules.clone(); }
         if let Some(isolation) = &outcome.isolation {
@@ -1117,18 +1117,16 @@ fn render(
                 ("failed", text)
             }
         };
-        let model = outcome
-            .model_route
-            .as_ref()
-            .and_then(|route| route["model"].as_str())
-            .unwrap_or_else(|| models.get(&job.index).map_or("default", String::as_str));
-        let role = outcome
-            .model_route
-            .as_ref()
-            .and_then(|route| route["role"].as_str())
-            .unwrap_or(job.role);
+        let info = &data["jobs"][job.index];
+        let model = info["model"].as_str().unwrap_or("default");
+        let role = info["role"].as_str().unwrap_or(job.role);
+        let fallback = if info["model_fallback"] == true {
+            ", fallback"
+        } else {
+            ""
+        };
         sections.push_str(&format!(
-            "\n## {}. {} ({}, role {}, model {model}) - {status}, {} step(s)\n{body}\n",
+            "\n## {}. {} ({}, role {}, model {model}{fallback}) - {status}, {} step(s)\n{body}\n",
             job.index + 1,
             job.label,
             job.kind,

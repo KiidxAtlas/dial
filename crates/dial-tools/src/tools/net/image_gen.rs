@@ -616,7 +616,8 @@ impl ImageGen {
         args: &Value,
         cancel: Arc<std::sync::atomic::AtomicBool>,
     ) -> ToolOutput {
-        match generate(ctx, args, cancel) {
+        let mut submitted = false;
+        match generate(ctx, args, cancel, &mut submitted) {
             Ok(written) => {
                 let similarity = crate::tools::vision::search::prompt_similarity_line(
                     ctx.config,
@@ -672,7 +673,11 @@ impl ImageGen {
                 ))
                 .with_changes(written.files.into_iter().map(|file| file.path))
             }
-            Err(error) => ToolOutput::err(format!("{error:#}")),
+            Err(error) => {
+                use crate::runtime::execution::Effects;
+                ToolOutput::err(format!("{error:#}"))
+                    .with_effects(if submitted { Effects::Unknown } else { Effects::None })
+            }
         }
     }
 }
@@ -1054,6 +1059,7 @@ fn generate(
     ctx: &ToolContext,
     args: &Value,
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    submitted: &mut bool,
 ) -> Result<Written> {
     ensure!(
         !cancel.load(std::sync::atomic::Ordering::SeqCst),
@@ -1124,6 +1130,9 @@ fn generate(
     );
     let client = native::Client::new(&target, ctx.config, cancel);
     client.check()?;
+    // A failed response or local publish cannot establish that the provider did not generate,
+    // charge for the request, or leave remote work running.
+    *submitted = true;
     let images = request_image(&target, ctx.config, &request, &client)
         .map_err(|error| client.redact(error))?;
     ensure!(!images.is_empty(), "image API returned no image");

@@ -207,13 +207,20 @@ pub(crate) fn read(layout: &Layout, session: &str) -> Result<Option<Snapshot>> {
     let Some(bytes) = atomic::read_private(&state_path(layout, session)?)? else {
         return Ok(None);
     };
-    let snapshot: Snapshot = serde_json::from_slice(&bytes).context("invalid side-pane state")?;
+    decode(&bytes).map(Some)
+}
+
+fn decode(bytes: &[u8]) -> Result<Snapshot> {
+    check_version(serde_json::from_slice(bytes).context("invalid side-pane state")?)
+}
+
+pub(super) fn check_version(snapshot: Snapshot) -> Result<Snapshot> {
     ensure!(
         snapshot.version == VERSION,
         "the session publishes side-pane state version {}, this pane reads {VERSION}; run the pane from the same Dial build",
         snapshot.version
     );
-    Ok(Some(snapshot))
+    Ok(snapshot)
 }
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);

@@ -125,6 +125,21 @@ fn index_session(conn: &mut Connection, sid: &str, path: &Path) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut file = platform_fs::open_nofollow_nonblocking(OpenOptions::new().read(true), path)?;
     let len = file.metadata()?.len();
+    // Check even when the cached prefix matches: older indexers accepted any header version.
+    // Use the same open file and length limit as the index pass, then rewind before hashing.
+    let header = journal::first_schema_header(BufReader::new((&mut file).take(len)))?;
+    let schema = match header.as_ref().map(migrate::header_version).transpose() {
+        Ok(schema) => schema.unwrap_or(0),
+        Err(_) => {
+            // This is a derived cache, not session state. Keep other journals searchable and
+            // leave the incompatible source alone so a compatible build can read it later.
+            tx.execute("DELETE FROM msgs WHERE session_id = ?1", [sid])?;
+            tx.execute("DELETE FROM indexed WHERE session_id = ?1", [sid])?;
+            tx.commit()?;
+            return Ok(());
+        }
+    };
+    file.rewind()?;
     let identity = platform_fs::identity(&file)?;
     let identity = format!("{}:{}", identity.device, identity.inode);
     let previous: Option<(i64, String, String)> = tx
@@ -179,9 +194,10 @@ fn index_session(conn: &mut Connection, sid: &str, path: &Path) -> Result<()> {
             if line.oversized {
                 continue;
             }
-            let Ok(v) = serde_json::from_slice::<Value>(&buf) else {
+            let Ok(mut v) = serde_json::from_slice::<Value>(&buf) else {
                 continue;
             };
+            migrate::upgrade_record(schema, &mut v);
             if v.get("type").and_then(Value::as_str) != Some("message")
                 || v.get("copied").and_then(Value::as_bool) == Some(true)
             {

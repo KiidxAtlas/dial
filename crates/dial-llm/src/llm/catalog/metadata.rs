@@ -230,22 +230,6 @@ impl DeclaredReasoning {
         super::bundled::effort_names(self.efforts(), role != "main")
     }
 
-    /// A `ModelVariant` declaration: each listed effort selects its own wire ID, so the levels
-    /// are the exact set the account's listing routes. Levels outside [`DECLARABLE_EFFORTS`] are
-    /// not representable and are dropped.
-    pub(super) fn model_variant(
-        efforts: impl IntoIterator<Item = crate::llm::profiles::ReasoningEffort>,
-    ) -> Self {
-        let bits = efforts
-            .into_iter()
-            .filter_map(|effort| DECLARABLE_EFFORTS.iter().position(|e| *e == effort))
-            .fold(0u8, |bits, bit| bits | (1 << bit));
-        Self {
-            mode: ThinkingMode::ModelVariant,
-            efforts: bits,
-        }
-    }
-
     /// Anthropic `/v1/models` row: only capabilities reported as `{"supported": true}` count.
     fn from_anthropic_row(row: &Value) -> Option<Self> {
         let supported = |path: &str| {
@@ -280,26 +264,10 @@ impl DeclaredReasoning {
     }
 }
 impl ModelEntry {
-    /// Whether this row answers `selection`: the same model on the same route, or, for a grouped
-    /// `ModelVariant` row, a wire ID one of its listed levels selects on that route. Catalog
-    /// dedupe, the UI and RPC all use this one membership rule.
+    /// Whether this row answers `selection`: the same model on the same route. Catalog dedupe, the
+    /// UI and RPC all use this one membership rule.
     pub fn represents_selection(&self, selection: &ModelSelection) -> bool {
-        if same_model(&self.selection, selection) {
-            return true;
-        }
-        let Some(declared) = self
-            .metadata
-            .declared_reasoning
-            .filter(|declared| declared.mode == ThinkingMode::ModelVariant)
-        else {
-            return false;
-        };
-        super::cache::same_route(&self.selection, selection)
-            && declared.efforts().into_iter().any(|effort| {
-                super::subscription::antigravity_effort_model(&self.selection.model, effort)
-                    .as_deref()
-                    == Some(selection.model.as_str())
-            })
+        same_model(&self.selection, selection)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -656,24 +624,14 @@ pub fn declared_reasoning(
     user_dir: &Path,
     selection: &ModelSelection,
 ) -> Option<DeclaredReasoning> {
-    let cache = cached(user_dir);
-    let exact = cache
+    cached(user_dir)
         .get(&selection_cache_key(selection))
         .and_then(|entries| {
             entries
                 .iter()
                 .find(|entry| same_model(&entry.selection, selection))
                 .and_then(|entry| entry.metadata.declared_reasoning)
-        });
-    if exact.is_some() || selection.provider != "google-antigravity" {
-        return exact;
-    }
-    // Antigravity variants: a level is a member of a saved grouped row on the same route. The
-    // saved listing is read only for this provider, and only while its account is the active one.
-    super::subscription::saved_antigravity_models(user_dir)
-        .iter()
-        .find(|entry| entry.represents_selection(selection))
-        .and_then(|entry| entry.metadata.declared_reasoning)
+        })
 }
 pub(super) fn documented_context_window(selection: &ModelSelection) -> Option<u32> {
     if selection.provider == "anthropic"
@@ -683,10 +641,6 @@ pub(super) fn documented_context_window(selection: &ModelSelection) -> Option<u3
             .is_none_or(|url| url.trim_end_matches('/') == crate::llm::anthropic::BASE_URL)
     {
         crate::llm::anthropic::documented_context_window(&selection.model)
-    } else if selection.provider == "google-antigravity"
-        && bundled::selection_catalog_provider(selection) == Some("google-antigravity")
-    {
-        bundled::antigravity_context_window(&selection.model)
     } else if selection.provider != crate::llm::chatgpt::PROVIDER {
         bundled::selection_model(selection).and_then(|model| model.context_window)
     } else {
@@ -724,11 +678,6 @@ pub(crate) fn model_context_window(user_dir: &Path, selection: &ModelSelection) 
                     selection.account_id.as_deref(),
                     &selection.model,
                 )
-            } else if selection.provider == "google-antigravity" {
-                super::subscription::saved_antigravity_models(user_dir)
-                    .iter()
-                    .find(|entry| entry.represents_selection(selection))
-                    .and_then(|entry| entry.selection.context_window)
             } else if selection.provider == crate::llm::apple::PROVIDER {
                 crate::llm::apple::supported_build()
                     .then(|| crate::llm::apple::availability().context_size)

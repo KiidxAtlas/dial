@@ -65,7 +65,7 @@ impl Agent<'_> {
         call: &ToolCall,
         name: Option<String>,
     ) -> ToolOutput {
-        let Some(tool) = self.ext.get(&call.name).cloned() else {
+        let Some(make_registry) = self.ext.background_tool_registry(&call.name) else {
             return ToolOutput::err("background operation is no longer available");
         };
         // Do not capture the bg registry: that would retain the job owner while a provider runs.
@@ -76,9 +76,7 @@ impl Agent<'_> {
             name,
             command: format!("tool: {}", call.name),
             work: Box::new(move |cancel| {
-                let tool = tool.fork_background(cancel.clone()).unwrap_or(tool);
-                let mut registry = Registry::new();
-                registry.register(tool);
+                let registry = make_registry(cancel.clone());
                 // No borrowed mutation or confirmation authority survives the launch. If an
                 // opted-in operation discovers another prerequisite it must fail closed.
                 tools::exec::execution::native_read(

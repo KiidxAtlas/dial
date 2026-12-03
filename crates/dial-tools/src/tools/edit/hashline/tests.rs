@@ -1064,6 +1064,7 @@ fn check_version_ranges_without_a_matching_witness_asks_for_a_targeted_read() {
             err.contains("/w/a.txt has no current source/read witness"),
             "{err}"
         );
+        assert!(!err.contains("memory pressure"), "{err}");
         assert!(
             err.contains("targeted read such as `/w/a.txt:START-END`"),
             "{err}"

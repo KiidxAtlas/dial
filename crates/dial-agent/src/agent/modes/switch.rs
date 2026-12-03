@@ -235,7 +235,12 @@ impl Agent<'_> {
         {
             return backend.prepare_local_model(self.interrupt.clone());
         }
-        let mut base = if reset { self.config } else { self.effective_config() }.clone();
+        let mut base = if reset {
+            self.config
+        } else {
+            self.effective_config()
+        }
+        .clone();
         if let Some(pins) = saved_engines {
             base.local_model_engines = pins;
         }
@@ -253,16 +258,22 @@ impl Agent<'_> {
         // during a switch. On failure, return the old process if it survived; otherwise the
         // unchanged backend can start its own server on the next prompt.
         let previous_url = if prepare_local_model {
-            self.backend.as_mut().and_then(|prior| prior.take_resident_server()).map(|server| {
-                let url = server.base_url().to_owned();
-                backend.adopt_resident_server(server);
-                url
-            })
+            self.backend
+                .as_mut()
+                .and_then(|prior| prior.take_resident_server())
+                .map(|server| {
+                    let url = server.base_url().to_owned();
+                    backend.adopt_resident_server(server);
+                    url
+                })
         } else {
             None
         };
         let mut modes = self.modes.clone();
-        modes.switch = Some(Saved { selection: selection.clone(), effort });
+        modes.switch = Some(Saved {
+            selection: selection.clone(),
+            effort,
+        });
         let commit = (|| {
             if prepare_local_model {
                 backend.prepare_local_model(self.interrupt.clone())?;
@@ -278,8 +289,12 @@ impl Agent<'_> {
             }
             return Err(error);
         }
-        if !prepare_local_model && same_model
-            && let Some(server) = self.backend.as_mut().and_then(|prior| prior.take_resident_server())
+        if !prepare_local_model
+            && same_model
+            && let Some(server) = self
+                .backend
+                .as_mut()
+                .and_then(|prior| prior.take_resident_server())
         {
             backend.adopt_resident_server(server);
         }
@@ -305,11 +320,8 @@ impl Agent<'_> {
 
     /// Reapplies this session's saved `/switch` selection when no override is in memory (a rebuilt agent).
     /// A saved selection that fails to resolve is reported and the configured model is used instead.
-    pub(crate) fn switch_resume(&mut self) {
-        if self.model_override.is_some()
-            || self.plan_model_prior.is_some()
-            || self.modes.prewalk.handoff.is_some()
-        {
+    pub fn switch_resume(&mut self) {
+        if self.model_override.is_some() || self.plan_model_prior.is_some() {
             return;
         }
         let Some(saved) = self.modes.switch.clone() else {

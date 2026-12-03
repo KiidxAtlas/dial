@@ -17,6 +17,17 @@ pub(super) const STALL_AFTER: Duration = Duration::from_millis(100);
 /// Stalls kept for diagnosis; older entries are dropped first.
 const STALL_CAPACITY: usize = 16;
 
+/// The terminal's write state, history waiting for scrollback, and reveal/pacing state.
+pub(in crate::app) fn terminal_report(shell: &super::Shell) -> String {
+    format!(
+        "output backlogged: {}\nsettled history waiting for scrollback: {} block(s)\nsmooth reveal holding text back: {}\nrepaint interval: {} ms",
+        shell.term.output_backlogged(),
+        shell.transcript.settled_backlog(),
+        shell.transcript.has_pending_reveal(),
+        shell.frame_pacing.interval().as_millis(),
+    )
+}
+
 /// The part of a streaming callback that consumed the time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Phase {
@@ -97,7 +108,7 @@ impl FramePacing {
             stalls.join(", ")
         };
         format!(
-            "frames painted: {}\nlast frame: {} ms, repaint interval: {} ms\nworst frame: {} ms\nstalls of {} ms or more (oldest first): {}",
+            "frames painted: {}\nlast frame: {} ms, calculated repaint interval: {} ms\nworst frame: {} ms\nstalls of {} ms or more (oldest first): {}",
             self.frames,
             self.last_cost.as_millis(),
             self.interval().as_millis(),

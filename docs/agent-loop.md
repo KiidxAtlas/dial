@@ -254,7 +254,12 @@ edit batches, opt in with `verification.auto_registered_checks = true`. Diagnose
 rerun and disclose gaps rather than inventing required optional checks. When three model rounds in a row each make one lookup (`read`, search or safe
 shell, ignoring a `todo` call beside it), the turn adds advice to batch known
 lookups in one response — read every relevant search hit together with the next searches — and
-repeats it every three such rounds. Broader runs need affected interfaces,
+repeats it every three such rounds. When a round whose only work call was a successful `edit` or
+`write` is followed by a round whose only work call is another edit or a `bash`/`verify` call, and
+that happens twice without a multi-call round between, the turn adds advice to send the next edit
+or the check in the same response as the edit, and repeats it every second occurrence. A failed
+edit's follow-on is not counted, and one-call routes get no such advice. Both notes are advisory:
+the follow-on may have needed the earlier result. Broader runs need affected interfaces,
 unresolved risk, an explicit request or a required project gate. Passing evidence is reusable
 only while relevant code, command, configuration and environment remain unchanged; uncertain
 inputs need rechecking, and reuse is not a new execution. This guidance does not relax
@@ -439,6 +444,16 @@ truth (`primer3's oligotm tool should be considered the ground truth`) and no pa
 that tool, completion is deferred once: the model is asked to run the tool itself on its final
 result with the request's options, in a check:true that fails outside the request's limits, since
 a value computed another way can differ from the tool's.
+In an unattended run with effects, when the request names an existing input (a directory, or a
+data file such as `.csv`, `.json`, `.log` or `.txt`, that this turn's edits did not touch) and no
+passing `check:true` command on the delivered state mentions it, completion is deferred once: the
+model is asked to open a few raw records, say which field or position carries each requested
+value, recompute at least one delivered value from the input by reading only that field, and
+compare it with the saved deliverable. A check that reads only the output shows its shape, not
+that the input was read correctly. The match is lexical (the path's final component in the
+command, or in a small workspace script the command names), so it cannot prove a read, and it is
+skipped when a focused or configured check passed. A request path outside the workspace is not
+resolved.
 In an unattended run, when a `bash` command wrote to a service or repository through its client
 (`git push`, `curl`/`wget` sending data or a write method, or a database client running
 `INSERT`, `UPDATE`, `DELETE` or `DROP TABLE`, or `redis-cli` running a write such as `SET`), completion is
@@ -846,17 +861,17 @@ classification and starts at once, during streaming or tool execution, without c
 as follow-up input rather than silently steering the foreground task. These choices do not grant
 worker permissions or bypass isolation, approval, or concurrency limits.
 
-Any routable queued message (not only Steer now) also stops the current wait early: `task wait`,
-`task action=question_wait`, `bg wait`, and a foreground `bash` command that has not yet moved to the
+Any routable queued message (not only Steer now) also stops the current wait early: `agent.wait`,
+`agent.question_wait`, `jobs.wait`, and a foreground `shell.run` command that has not yet moved to the
 background. The awaited work keeps running and its result still arrives at a later request
 boundary; the wait reports that it stopped for a new message, and the message is routed at the
 next step boundary. Input deferred until after the turn does not stop waits.
 
 ### Event-driven continuation
 
-When a live foreground agent yields without tool calls, or requests `finish completed`, Dial
+When a live foreground agent yields without tool calls, or requests `plan.finish` with a completed status, Dial
 suspends inference if session-owned completion-blocking work is still running. This includes
-shell/eval work adopted by `bg`, live workers and tool-free side questions. The next model
+shell/eval work adopted by `jobs`, live workers and tool-free side questions. The next model
 request waits for a terminal result or worker message, new routable user input, cancellation,
 or a turn deadline/cost boundary. The final step-limit wrap-up request is never suspended.
 Explicit blockers and requests for human input still end normally. Hermetic evaluation keeps
@@ -867,8 +882,8 @@ events and side-question completion notify it; registration precedes state inspe
 losing a completion between checking and sleeping. Spurious wakes and ordinary progress do not
 trigger inference. A local check at most every 250 ms keeps legacy host input, UI heartbeats,
 approvals and budget checks responsive; it does not send model polling requests. Explicit
-`task wait` and `task action=question_wait` also use this wake channel and preserve their timeout
-meanings. `bg wait` retains its existing event-driven exit/regex/readiness conditions.
+`agent.wait` and `agent.question_wait` also use this wake channel and preserve their timeout
+meanings. `jobs.wait` retains its existing event-driven exit/regex/readiness conditions.
 
 Completion only resumes the existing turn: results keep their ordinary delivery and trust
 framing, and must be incorporated before completion is accepted. Waiting is not verification
@@ -1198,7 +1213,7 @@ claiming that the model captured the whole request. Removing, cancelling or rede
 an explicit human scope confirmation through the existing question surface. Refusal, timeout or an
 unattended surface leaves the whole update unchanged. Confirmed redefinitions reopen the obligation
 and discard old evidence; legacy cancellations without a runtime receipt still block completion.
-`/contract <task>` starts a turn that asks the model to record the task as a contract first:
+`/goal contract <task>` starts a turn that asks the model to record the task as a contract first:
 `goal`, `constraints`, and one `open` deliverable per observable "done when" condition. It asks
 about ambiguity before starting, and if blocked it stops, records what it tried and marks the
 deliverable `blocked`. It adds no new gate: the existing deliverable and evidence rules below
@@ -1366,11 +1381,13 @@ This does not force a plan or change which tools are eligible.
 On multi-call routes, Dial can send several `eval` calls in one model response. Each has its own approval and result. Use foreground cells for ordered work in a shared language namespace; wait for a result before composing a cell whose source depends on it.
 
 Plain final replies and `finish` use the shared state gate and final configured verification/repair
-pipeline. Missing work and post-edit evidence get at most one instruction-scoped corrective nudge;
-repeated rejection remains incomplete with its candidate and diagnostic. Empty/malformed replies
-have separate bounded transport recovery. Invalid todo arguments retain their correction and
-recovery limits; neither bookkeeping nor an inner-loop rebuild renews completion recovery.
-Interruption and uncertain effects never grant continuation.
+pipeline. An instruction gets one corrective nudge by default. If required work shrinks or the set
+of outstanding post-edit checks shrinks, Dial can continue in the same turn, up to eight completion
+nudges per instruction. Repeating a finish attempt without progress remains incomplete with its
+candidate and diagnostic. A blocked finish does not end the turn while the plan still records both
+a blocked prerequisite and independently actionable work. Empty/malformed replies and invalid todo
+arguments keep their separate recovery limits. An inner-loop rebuild does not renew completion
+recovery, and interruption and uncertain effects never grant extra continuation.
 
 Default guidance starts with focused source inspection and moves to implementation once the path is known. It does not force a plan after an arbitrary number of reads. The optional reasoning-recovery plan gate still applies when explicitly enabled. Progress lists help substantial multi-step work; concise investigations and informational answers need no checklist.
 
@@ -1426,7 +1443,7 @@ Dial's shared agent loop applies these controls to cloud and local models withou
 limits, reasoning budgets, approvals or verification requirements:
 
 - Ordinary hosted and local routes default to a stable core, with separate serialized-schema
-  budgets (30 KiB hosted, 12 KiB local). On compact local routes, Dial omits per-argument
+  budgets (31 KiB hosted, 12 KiB local). On compact local routes, Dial omits per-argument
   descriptions for `read`, `grep` and `glob` to make room for routine workspace search alongside
   the edit and shell tools. Argument names, types and validation are unchanged; full explanations
   remain available in argument-error feedback. Eligibility, the byte ceiling and
@@ -1818,11 +1835,11 @@ installing the report on the immutable conversation branch. This is context mana
 not Git/file undo: completed effects, usage, todos, working state, notes and permissions
 remain. New external input invalidates the investigation without discarding that input.
 `new_context` and `finish` cannot silently bypass an active investigation.
-Owner `session_search` with `query = ""`, `history = true`, `all_branches = true` pages
-canonical archived evidence from that same session. Child archives are private to the
-task lifetime and do not claim post-task persistence.
-Explicit model tool profiles must permit `session_search` for checkpoint recovery; profiles
-that exclude it do not enable an investigation whose evidence could not be recovered.
+When permitted, `memory` with `action = "session"`, `query = ""`, `history = true`, and
+`all_branches = true` pages canonical evidence from that same session. Child journals are
+private to the task lifetime and do not claim post-task persistence; the child cannot search
+other sessions. A model profile that withholds session recovery cannot enable an
+investigation whose evidence would be inaccessible.
 
 ## Compaction policies
 
@@ -2091,16 +2108,16 @@ replaces visual tool-result bodies with explicit omission markers; exact records
 through software recovery. Original PNGs are also retained with the exact source records, so
 layer metadata and separately attached source images both consume bounded storage.
 
-The existing `session_search` tool exposes `view:"layers"` for the current session (or a child's
-own private journal). Use `query:""` to list layers, select `layer:<id>` to recover one, or supply
-query terms to retrieve matching and explicitly linked records across generations. `format:"text"`
-is the default exact-text recovery path; `format:"image"` generates a clean, high-contrast view
+The `memory` session action exposes `view:"layers"` for the current session (or a child's
+own private journal). Call `memory` with `action:"session", view:"layers", query:""` to list
+layers, select `layer:<id>` to recover one, or supply terms for matching and explicitly linked
+records. `format:"text"` is the default exact-text path; `format:"image"` generates a clean view
 from preserved source, not from the composite. Results are bounded and include continuation
 information; follow that information rather than treating a page as the entire archive. Only
 the two latest successful views remain expanded in model-facing requests. Earlier tool results
-and source layers remain in the canonical journal. Tool permissions still apply: layered
-compaction refuses if the active tool set withholds layer recovery. Archive size, image/frame
-and prompt-budget limits fail closed rather than silently dropping a generation.
+and source layers remain in the canonical journal. Overlay recovery alone does not grant raw
+history. Layered compaction refuses if the active tool set withholds layer recovery. Archive
+size, image/frame and prompt-budget limits fail closed rather than silently dropping a generation.
 
 Overlay readability, model recall and token savings have not been established by a blind
 provider/model benchmark. Colors are a visual presentation, not a reliable bit channel.
@@ -2113,8 +2130,8 @@ completed tasks. Local compute follows foreground lease ownership rather than du
 Experimental context management exposes branch-owned `context_notes` and explicitly requested
 `new_context`; notes are untrusted data, and a reset is acknowledged only after paired tool results,
 protected-state budget validation and durable journal commit. Rollover needs both notebook tools
-and raw-history `session_search`. A stable compact offer reserves room for eligible recovery tools
-before adding optional schemas. Restrictions still apply; disabling a required tool does not
+and permission for `memory` session recovery with `history:true`. A stable compact offer reserves
+room for eligible recovery tools before adding optional schemas. Restrictions still apply; disabling a required tool does not
 silently substitute a summary or reset.
 Reset outcomes identify `kind = "new_context"` with no compaction method and genuine archive
 evidence. Child notebooks and archives are owned private task sessions, never the parent's session.

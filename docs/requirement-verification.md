@@ -6,6 +6,21 @@ For requests that ask for every qualifying result, Dial's built-in guidance asks
 
 In unattended runs, Dial can defer completion once when the only passing check compares a file's contents against a short value the run itself printed earlier. The follow-up asks for independent evidence, such as comparing the saved output with a separately enumerated result set. This heuristic does not certify completeness.
 
+## Match the evidence to the claim
+
+- **File contents:** Read the current saved file to verify what it says. For generated data, assert
+  its structure or values against an expected result rather than just printing it. A read does not
+  prove the application loads or uses the file.
+- **Live behavior:** Observe the real service response and check the status and fields that matter.
+  An HTTP success alone does not prove the body or side effects are correct. To record a passing
+  check, use a configured check or a foreground shell check that exits nonzero on a mismatch.
+- **Appearance:** Inspect fresh pixels from the relevant running page or window. A build, source
+  read, or DOM inspection does not establish appearance.
+
+Report separately what was done, what was observed, and what was not verified. A read-only answer
+does not need a test pass. Useful observations are not automatically passing check receipts and do
+not replace explicitly required checks.
+
 ## Inspect the mapping before running checks
 
 The agent can call `verify` with `{"plan": true}` to inspect the existing contract without
@@ -106,6 +121,12 @@ does not identify a build, prove that the latest code was served, or establish v
 Compound desktop runs discard captures invalidated by later or overlapping native mutations.
 Eval retains capture receipts only from its final tool callback; a later callback clears earlier
 receipts rather than assigning old pixels the compound call's final revision.
+
+In an unattended turn that changed workspace or environment state, current native pixels of an
+explicit `visual_target` can satisfy the general verification gate when every declared requirement
+is observed. A capture without an exact declared target cannot substitute for a check at that gate.
+This does not waive focused checks, standalone-artifact checks, or requested-run obligations;
+the receipt still reports screenshots separately from checks.
 
 Coverage is `declared_requirements_observed` only for this declared mapping. Open tasks still take
 precedence as `open_obligations`. Undeclared requests remain `not_independently_assessed`. The report

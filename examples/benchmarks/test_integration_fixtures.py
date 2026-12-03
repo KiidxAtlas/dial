@@ -13,11 +13,13 @@ REPO = ROOT.parent.parent
 
 class IntegrationFixtureTests(unittest.TestCase):
     def test_contracts_have_path_coverage_and_separate_independent_outcomes(self):
-        for lane, tool in [('browser', 'browser'), ('delegation', 'task'), ('mcp', 'mcp__fixture__multiply')]:
+        for lane, tool, action in [('browser', 'browser', None), ('delegation', 'agent', 'run'),
+                                   ('mcp', 'mcp__fixture__multiply', None)]:
             suite = tomllib.loads((ROOT / f'integration-{lane}.toml').read_text())
             for case in suite['cases']:
                 self.assertIn(lane, case['categories'])
-                self.assertEqual([c['tool'] for c in case['checks'] if c['kind'] == 'tool_invoked'], [tool])
+                self.assertEqual([(c['tool'], c.get('action')) for c in case['checks'] if c['kind'] == 'tool_invoked'],
+                                 [(tool, action)])
                 self.assertTrue(any(c['kind'] in ('command', 'file_equals') for c in case['checks']))
                 self.assertTrue((REPO / case['project']).is_dir())
 

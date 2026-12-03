@@ -423,12 +423,7 @@ pub(crate) fn save_settings(
     scope: Scope,
 ) -> Result<()> {
     let current = merged(layout, overlay)?;
-    let changes = entries.into_iter().map(|(key, value)| {
-        let value = crate::config::schema::coerce_value(&current, &key, value);
-        crate::config::schema::check_value_for(&current, &key, &value).map_err(anyhow::Error::msg)?;
-        check_written_value(&layout.user_dir, &key, &value)?;
-        Ok(Change::Set { path: key, value })
-    }).collect::<Result<Vec<_>>>()?;
+    let changes = checked_changes(layout, &current, entries)?;
     settings_store::save_config(layout, scope, &changes).map_err(|error| {
         if let [Change::Set { path, .. }] = changes.as_slice() {
             unknown_key_error(error, path, &current)
@@ -437,6 +432,24 @@ pub(crate) fn save_settings(
         }
     })?;
     Ok(())
+}
+
+/// Check entries against the caller's settings snapshot without publishing.
+pub(crate) fn checked_changes(
+    layout: &Layout,
+    current: &toml::Table,
+    entries: impl IntoIterator<Item = (String, toml::Value)>,
+) -> Result<Vec<Change>> {
+    entries
+        .into_iter()
+        .map(|(key, value)| {
+            let value = crate::config::schema::coerce_value(current, &key, value);
+            crate::config::schema::check_value_for(current, &key, &value)
+                .map_err(anyhow::Error::msg)?;
+            check_written_value(&layout.user_dir, &key, &value)?;
+            Ok(Change::Set { path: key, value })
+        })
+        .collect()
 }
 
 /// Removes one setting from a layer as `dial config reset` does. Returns `false` (and writes

@@ -133,7 +133,21 @@ impl Store {
 
     fn publish(&mut self, record: Record) -> Result<()> {
         self.renew_lease()?;
+        self.publish_claimed(record)
+    }
+
+    fn require_lease(&self) -> Result<()> {
+        ensure!(
+            fs::path_identity(&self.lock_path)? == fs::identity(&self._lease)?,
+            "saved input lease changed"
+        );
+        Ok(())
+    }
+
+    fn publish_claimed(&mut self, record: Record) -> Result<()> {
+        self.require_lease()?;
         let (bytes, referenced) = images::prepare(&record, &self.path)?;
+        self.require_lease()?;
         atomic::write_private(&self.path, &bytes)?;
         self.record = record;
         // Only the committed record may retire sidecars. If pruning fails, the leftovers are
@@ -178,6 +192,11 @@ impl Store {
     /// lives; the caller removes it once the writer is dropped.
     fn erase(&mut self) -> Result<()> {
         self.renew_lease()?;
+        self.erase_claimed()
+    }
+
+    fn erase_claimed(&mut self) -> Result<()> {
+        self.require_lease()?;
         erase(&self.path)?;
         self.record.pending.clear();
         self.record.current = RecoverySnapshot::default();
@@ -280,8 +299,9 @@ pub(in crate::app) fn carry_saved_input(
     erased
 }
 
-/// Create the private recovery directory if needed and take the session's exclusive writer lease.
-fn acquire_lease(dir: &Path, session: &str) -> Result<(PathBuf, File)> {
+/// Create an owner-private local state directory if needed and lock a session's store.
+pub(in crate::app) fn acquire_lease(dir: &Path, session: &str) -> Result<(PathBuf, File)> {
+    ensure!(valid_session(session), "invalid local state session identity");
     atomic::private_dir(dir)?;
     let lock_path = dir.join(format!("{session}.lock"));
     let mut options = OpenOptions::new();
@@ -289,7 +309,7 @@ fn acquire_lease(dir: &Path, session: &str) -> Result<(PathBuf, File)> {
     let lease = fs::open_nofollow_nonblocking(&options, &lock_path)?;
     atomic::check_file(&lease)?;
     fs::try_lock_journal(&lease, true)
-        .context("another Dial process owns this session's input recovery")?;
+        .context("another Dial process owns this session's local state store")?;
     Ok((lock_path, lease))
 }
 

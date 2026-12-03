@@ -2,6 +2,7 @@
 mod cache;
 mod related;
 mod semantic;
+mod sources;
 mod vector;
 use crate::config::types::Config;
 use crate::tools::fs::walk::Walk;
@@ -11,6 +12,7 @@ use ast_grep_core::{AstGrep, Language};
 use ast_grep_language::SupportLang;
 pub use semantic::{SemanticRequest, semantic_request};
 use serde_json::{Value, json};
+pub use sources::{MEMORY_MAX_BYTES, RankedSources, SearchSourceFailure, SourceResult};
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet, BinaryHeap},
@@ -85,7 +87,7 @@ impl Tool for Find {
     fn schema(&self) -> Value {
         tool_schema(
             "find",
-            "Locate code when you don't know where it lives: describe the behavior (default mode), or use exact text, or file/directory names (mode=path). Rows show the numbered lines that matched. The top files also come back as complete numbered excerpts that count as reads and can be edited, so don't read those lines again. Path results are names only. Use grep for a known identifier.",
+            "Locate code by behavior (default), exact text, or path words. Rows show matching source. Complete numbered excerpts count as reads and can support edits; path results are names only. Use search.text for known identifiers.",
             json!({
                 "query": {"type":"string", "description":"Behavior, quoted phrases, exact text, or path words: all match the path, at least one overlaps the basename; case/order ignored"},
                 "path": {"type":"string", "description":"File/directory scope, default workspace"},
@@ -95,6 +97,7 @@ impl Tool for Find {
                 "lsp_path": {"type":"string", "description":"Source file selecting a language server for symbol metadata; startup needs approval"},
                 "lsp_query": {"type":"string", "description":"Exact symbol for language-server metadata (default query)"},
                 "related": {"type":"boolean", "description":"Include related evidence (default true in behavior mode, false in exact)"},
+                "sources": {"type":"array", "minItems":1, "maxItems":2, "items":{"type":"string", "enum":["workspace", "project_memory"]}, "description":"Ranked modes only; omit for workspace only. Project memory requires its own authorization."},
                 "limit": {"type":"integer", "minimum":1, "maximum":100}
             }),
             &["query"],
@@ -112,6 +115,22 @@ impl Tool for Find {
                 .is_some_and(|args| self.lsp.needs_approval(&args))
     }
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
+        match RankedSources::parse(args) {
+            Ok(Some(sources)) => {
+                return sources.render(
+                    sources
+                        .workspace()
+                        .then(|| self.call(ctx, &sources.workspace_args(args))),
+                    sources.project_memory().then(|| {
+                        Err(SearchSourceFailure::unavailable(
+                            "project memory requires the live execution controller",
+                        ))
+                    }),
+                );
+            }
+            Ok(None) => {}
+            Err(error) => return ToolOutput::err(error),
+        }
         if args["mode"] == "path" {
             return match path_find(ctx.workspace, args) {
                 Ok(text) => ToolOutput::ok(text),
@@ -657,7 +676,7 @@ fn path_find(ws: &Workspace, args: &Value) -> Result<String, String> {
     let mut out = crate::tools::fs::search::find_paths(ws, args, query, limit, MAX_OUTPUT)?;
     if out.starts_with("no matches") && query.contains(['*', '?']) {
         out.push_str(
-            "[hint: find(mode=\"path\") matches space-separated path words, not glob wildcards; use `glob` for wildcard patterns]\n",
+            "[hint: search.ranked mode=path matches space-separated path words, not wildcards; use search.paths for glob patterns]\n",
         );
     }
     Ok(out)

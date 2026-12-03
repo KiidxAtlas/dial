@@ -104,6 +104,7 @@ pub(super) fn terminal(rows: u16, cols: u16) -> Result<(File, File), String> {
 
 pub(super) struct Input {
     handle: Mutex<Option<Handle>>,
+    pub(super) instance: String,
     stopped: std::sync::Arc<AtomicBool>,
 }
 impl Input {
@@ -113,6 +114,7 @@ impl Input {
             .map_err(|e| format!("configuring background stdin: {e}"))?;
         Ok(Self {
             handle: Mutex::new(Some(handle)),
+            instance: format!("{:032x}", rand::random::<u128>()),
             stopped,
         })
     }

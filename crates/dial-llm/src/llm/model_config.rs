@@ -29,10 +29,6 @@ pub enum ApiProtocol {
     AzureResponses,
     /// GitHub Copilot chat surface (OAuth).
     Copilot,
-    /// Google Gemini CLI Cloud Code Assist.
-    CloudCodeAssist,
-    /// Google Antigravity's agent request protocol over Cloud Code Assist.
-    Antigravity,
     /// GitLab Duo AI-gateway proxy (OAuth or GITLAB_TOKEN).
     GitlabDuo,
     FactoryDroid,
@@ -58,8 +54,6 @@ impl ApiProtocol {
             Self::VertexAnthropic => "vertex-anthropic",
             Self::AzureResponses => "azure-responses",
             Self::Copilot => "copilot",
-            Self::CloudCodeAssist => "cloud-code-assist",
-            Self::Antigravity => "antigravity",
             Self::GitlabDuo => "gitlab-duo",
             Self::FactoryDroid => "factory-droid",
             Self::DevinAgent => "devin-agent",
@@ -874,10 +868,11 @@ pub const LEGACY_ROLE_MIGRATIONS: &[(&str, &str)] = &[
 ];
 
 impl ModelSelection {
-    pub fn display_name(&self) -> String {
+    /// The model's readable name without its provider: `org/name` for a Hugging Face cache
+    /// path, the file or folder name for another absolute path, and the ID itself otherwise.
+    pub fn model_name(&self) -> String {
         let path = std::path::Path::new(&self.model);
-        let name = path
-            .components()
+        path.components()
             .find_map(|part| {
                 part.as_os_str()
                     .to_str()
@@ -892,7 +887,11 @@ impl ModelSelection {
                 } else {
                     self.model.clone()
                 }
-            });
+            })
+    }
+
+    pub fn display_name(&self) -> String {
+        let name = self.model_name();
         match &self.account_id {
             Some(id) => format!("{}/{} [account {id}]", self.provider, name),
             None => format!("{}/{}", self.provider, name),

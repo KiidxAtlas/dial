@@ -354,3 +354,44 @@ fn a_cancelled_iteration_pauses_the_loop_and_reports_it() {
         Some("Loop paused. Send a prompt to resume.")
     );
 }
+
+#[test]
+fn shared_gate_requires_confirmed_status_and_current_budget() {
+    for (args, status, expired, cancelled, repeats) in [
+        ("2 --while=true", Some(0), false, false, true),
+        ("2 --while=true", Some(1), false, false, false),
+        ("2 --until=true", Some(1), false, false, true),
+        ("2 --until=true", Some(0), false, false, false),
+        ("2 --until=true", None, false, false, false),
+        ("2 --until=true", Some(1), false, true, false),
+        ("1s --until=true", Some(1), true, false, false),
+    ] {
+        let start = Instant::now();
+        let mut state = LoopMode::default();
+        state.enable(&parsed(args), start);
+        state.turn_started("/literal prompt");
+        state.turn_settled(start, false);
+        let due = start + AUTO_SUBMIT_DELAY;
+        assert!(
+            matches!(state.take_due_shared(due), SharedDue::Evaluate(command) if command == "true")
+        );
+        assert!(matches!(
+            state.take_due_shared(due),
+            SharedDue::Iteration(Due::Idle)
+        ));
+        if cancelled {
+            state.pause();
+        }
+        state.settle_shared_gate(status);
+        let now = if expired {
+            start + Duration::from_secs(1)
+        } else {
+            due
+        };
+        assert_eq!(
+            matches!(state.take_due_shared(now), SharedDue::Iteration(Due::Submit(prompt)) if prompt == "/literal prompt"),
+            repeats,
+            "{args}, {status:?}, expired={expired}, cancelled={cancelled}"
+        );
+    }
+}

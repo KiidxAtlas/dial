@@ -35,7 +35,10 @@ fn request_body_strips_bookkeeping_and_stringifies_tool_arguments() {
             ]}),
             json!({"role":"tool","tool_call_id":"c1","content":"text"}),
         ],
-        tools: vec![json!({"type":"function","function":{"name":"read","parameters":{}}})],
+        tools: vec![
+            json!({"type":"function","function":{"name":"read","parameters":{}},
+            (llm::tool_offer::PUBLIC_ROUTES):{"file":"read"}}),
+        ],
         temperature: 0.0,
         max_tokens: 64,
         seed: None,
@@ -47,6 +50,12 @@ fn request_body_strips_bookkeeping_and_stringifies_tool_arguments() {
         r#"{"path":"a"}"#
     );
     assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+    assert!(
+        body["tools"][0]
+            .get(llm::tool_offer::PUBLIC_ROUTES)
+            .is_none()
+    );
+    assert_eq!(body["tools"][0]["function"], req.tools[0]["function"]);
     assert_eq!(body["max_tokens"], 64);
 }
 

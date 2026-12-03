@@ -75,6 +75,7 @@ fn empty_plan_recovery_does_not_recommend_done() {
             false,
             "investigations must start open",
             &TodoList::new(),
+            Surface::Native,
         )
         .unwrap();
     assert!(advice.contains("\"op\":\"set\""));
@@ -96,6 +97,7 @@ fn optional_notes_recovery_keeps_the_simple_completion_contract() {
             false,
             "finding must be a string",
             &todo,
+            Surface::Native,
         )
         .unwrap();
     assert!(advice.contains("{\"op\":\"done\"}"));
@@ -107,12 +109,19 @@ fn optional_notes_recovery_keeps_the_simple_completion_contract() {
 fn only_a_successful_plan_change_clears_recovery() {
     let mut recovery = TodoRecovery::default();
     let todo = TodoList::new();
-    recovery.observe(&call("done"), true, false, "no active task", &todo);
-    recovery.observe(&call("view"), false, false, "", &todo);
+    recovery.observe(
+        &call("done"),
+        true,
+        false,
+        "no active task",
+        &todo,
+        Surface::Native,
+    );
+    recovery.observe(&call("view"), false, false, "", &todo, Surface::Native);
     assert!(recovery.reminder.is_some());
-    recovery.observe(&call("set"), false, false, "", &todo);
+    recovery.observe(&call("set"), false, false, "", &todo, Surface::Native);
     assert_eq!(recovery.failures, 1);
-    recovery.observe(&call("set"), false, true, "", &todo);
+    recovery.observe(&call("set"), false, true, "", &todo, Surface::Native);
     assert!(recovery.reminder.is_none());
     assert_eq!(recovery.failures, 0);
 }
@@ -123,13 +132,27 @@ fn identical_rejected_updates_escalate_even_across_plan_changes() {
     let todo = TodoList::new();
     // A successful plan change resets the whole rejection history, so each run counts from zero.
     for _ in 0..FAILURE_LIMIT {
-        recovery.observe(&call("done"), true, false, "no active task", &todo);
-        recovery.observe(&call("set"), false, true, "", &todo);
+        recovery.observe(
+            &call("done"),
+            true,
+            false,
+            "no active task",
+            &todo,
+            Surface::Native,
+        );
+        recovery.observe(&call("set"), false, true, "", &todo, Surface::Native);
     }
     assert_eq!(recovery.failures, 0);
     let mut last = None;
     for _ in 0..FAILURE_LIMIT {
-        last = recovery.observe(&call("done"), true, false, "no active task", &todo);
+        last = recovery.observe(
+            &call("done"),
+            true,
+            false,
+            "no active task",
+            &todo,
+            Surface::Native,
+        );
     }
     assert!(last.is_some_and(|text| text.contains("Escalation")));
 }

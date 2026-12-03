@@ -3,6 +3,7 @@ mod chat;
 mod cmd;
 mod dispatch;
 mod overlay;
+mod print_client;
 
 use anyhow::Result;
 use dial::repl::{OutputFormat, PrintExit, PrintUi};
@@ -97,18 +98,14 @@ fn main() {
         return;
     }
     dial::exit_quietly_on_closed_stdout();
-    let (cli, matches) = args::parse();
-    if let Some(suggestion) = args::mistyped_subcommand(&cli, std::env::args_os()) {
-        args::mistyped_subcommand_error(&cli.prompt[0], &suggestion).exit();
+    let argv: Vec<_> = std::env::args_os().collect();
+    if argv.len() == 3 && argv[1] == "rpc" && argv[2] == "--print-worker" {
+        print_client::worker();
+        flush_or_exit(0);
     }
-    // A print-mode prompt given as an argument is part of this process's command line, so a
-    // command the agent runs (`pkill -f qemu`) would match and kill Dial when the prompt mentions
-    // it. The parsed prompt is all that is needed from here on.
-    if cli.print && !cli.prompt.is_empty() {
-        let texts: Vec<&str> = cli.prompt.iter().map(String::as_str).collect();
-        if let Err(error) = dial::platform::argv::blank_arguments(&texts) {
-            eprintln!("dial: the prompt stays visible in the process list: {error}");
-        }
+    let (cli, matches) = args::parse(argv.clone());
+    if let Some(suggestion) = args::mistyped_subcommand(&cli, &argv) {
+        args::mistyped_subcommand_error(&cli.prompt[0], &suggestion).exit();
     }
     if cli.build_info {
         println!(
@@ -122,7 +119,7 @@ fn main() {
         .flatten()
         .map_or(cli.output_format, |mode| mode.output);
     let started = std::time::Instant::now();
-    if let Err(error) = real_main(cli, &matches) {
+    if let Err(error) = real_main(cli, &matches, Some(&argv)) {
         if let Some(exit) = error.downcast_ref::<PrintExit>() {
             flush_or_exit(exit.0);
         }

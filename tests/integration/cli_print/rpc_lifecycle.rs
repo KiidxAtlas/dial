@@ -38,6 +38,63 @@ fn finish(mut child: std::process::Child) -> Output {
 }
 
 #[test]
+fn private_stdio_rejects_retired_broker_requests_without_taking_the_busy_slot() {
+    let env = Env::new();
+    let server = Server::new(vec![]);
+    let mut rpc = RpcChild::start_transport(&env, &server, "rpc");
+    let ready = rpc.next();
+    assert_eq!(ready["event"], "ready");
+    let methods = ready["methods"].as_array().unwrap();
+    assert!(methods.contains(&json!("state")));
+    rpc.send(1, "hello", json!({"protocol_version":2}));
+    rpc.result(1);
+    let retired = ["abort_request", "steer_request", "worker_request", "activate_import",
+        "shared_mcp_toggle", "shared_model_collections", "edit_project_model", "record_outcome",
+        "session_research", "experiment_action", "learning_action", "direct_image", "tan"];
+    for (id, method) in (2..).zip(retired) {
+        assert!(!methods.contains(&json!(method)));
+        rpc.send(id, method, json!({}));
+    }
+    let state_id = retired.len() as u64 + 2;
+    rpc.send(state_id, "state", json!({}));
+    for id in 2..state_id {
+        let reply = error_response(&rpc, id);
+        assert_eq!(reply["error"]["code"], "unknown_method", "{reply}");
+    }
+    let state = rpc.result(state_id);
+    assert_eq!(state["busy"], false);
+    assert_eq!(state["session_id"], ready["session_id"]);
+    rpc.send(state_id + 1, "shutdown", json!({}));
+    assert_eq!(rpc.result(state_id + 1)["closing"], true);
+    assert!(server.requests.lock().is_empty());
+}
+
+#[test]
+fn private_stdio_lists_configured_mcp_servers_without_exposing_definitions() {
+    let env = Env::new();
+    let server = Server::new(vec![]);
+    std::fs::write(env.home.path().join("config.toml"),
+        "[mcp.fixture]\nenabled = false\nurl = 'https://example.invalid/not-for-the-client'\n").unwrap();
+    let mut rpc = RpcChild::start_transport(&env, &server, "rpc");
+    let ready = rpc.next();
+    assert!(ready["methods"].as_array().unwrap().contains(&json!("list_mcp_servers")));
+    rpc.send(1, "hello", json!({"protocol_version":2}));
+    rpc.result(1);
+    rpc.send(2, "list_mcp_servers", json!({"name":"fixture"}));
+    let inventory = rpc.result(2);
+    assert_eq!(inventory["servers"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["servers"][0]["name"], "fixture");
+    assert_eq!(inventory["servers"][0]["enabled"], false);
+    assert_eq!(inventory["servers"][0]["transport"], "http");
+    assert!(!inventory.to_string().contains("not-for-the-client"));
+    rpc.send(3, "list_mcp_servers", json!({"name":"missing"}));
+    assert_eq!(error_response(&rpc, 3)["error"]["code"], "refused");
+    rpc.send(4, "shutdown", json!({}));
+    assert_eq!(rpc.result(4)["closing"], true);
+    assert!(server.requests.lock().is_empty());
+}
+
+#[test]
 fn missing_local_weights_leave_rpc_connected_for_model_repair() {
     let env = Env::new();
     let missing = env.project.path().join("moved.gguf");
@@ -165,6 +222,7 @@ fn protocol_plan_launch_is_explicitly_rejected_for_commands_and_mode_routes() {
         // ModeArgs are root-only. Its optional model value must also stay empty rather
         // than consuming the following subcommand as a named planner model.
         vec!["--plan=", "rpc"],
+        vec!["--plan=@main", "rpc"],
         vec!["--plan=", "acp"],
         vec!["--mode", "rpc", "--plan"],
         vec!["--mode", "acp", "--plan"],
@@ -458,11 +516,16 @@ fn linked_settings_publish_together_or_leave_the_previous_layer_unchanged() {
     let mut rpc = RpcChild::start(&env, &server);
     rpc.send(99, "hello", json!({"protocol_version":2}));
     rpc.result(99);
-    let set = |max_steps, window| json!({"scope":"project", "values": {
-        "harness.max_steps":max_steps, "context_window":window
-    }});
+    let set = |max_steps, window| {
+        json!({"scope":"project", "values": {
+            "harness.max_steps":max_steps, "context_window":window
+        }})
+    };
     rpc.send(1, "set_settings", set(json!(7), json!(4096)));
-    assert_eq!(rpc.result(1), json!({"scope":"project", "saved":true, "restart_required":true}));
+    assert_eq!(
+        rpc.result(1),
+        json!({"scope":"project", "saved":true, "restart_required":true})
+    );
     rpc.send(2, "set_settings", set(json!(9), json!("not a window")));
     assert!(error_response(&rpc, 2)["error"]["message"].is_string());
     for (id, key, expected) in [(3, "harness.max_steps", 7), (4, "context_window", 4096)] {
@@ -471,7 +534,11 @@ fn linked_settings_publish_together_or_leave_the_previous_layer_unchanged() {
         assert_eq!(value["value"], expected);
         assert_eq!(value["scope"], "project");
     }
-    rpc.send(5, "set_settings", json!({"values":{"harness": {}, "harness.max_steps": 11}}));
+    rpc.send(
+        5,
+        "set_settings",
+        json!({"values":{"harness": {}, "harness.max_steps": 11}}),
+    );
     assert_eq!(error_response(&rpc, 5)["error"]["code"], "invalid_params");
 }
 
@@ -495,9 +562,11 @@ fn model_and_reasoning_change_together_and_survive_a_settings_rebuild() {
     rpc.send(1, "state", json!({}));
     let state = rpc.result(1);
     let session = state["session_id"].as_str().unwrap();
-    let select = |session: &str, model: &str, level: &str| json!({
-        "session_id":session, "provider":"openai-compatible", "model_id":model, "level":level
-    });
+    let select = |session: &str, model: &str, level: &str| {
+        json!({
+            "session_id":session, "provider":"openai-compatible", "model_id":model, "level":level
+        })
+    };
 
     rpc.send(2, "set_model_selection", select(session, "beta", "high"));
     let chosen = rpc.result(2);
@@ -505,8 +574,18 @@ fn model_and_reasoning_change_together_and_survive_a_settings_rebuild() {
     assert_eq!(chosen["thinking"]["level"], "high");
     rpc.send(3, "set_model_selection", select(session, "gamma", "max"));
     let invalid = error_response(&rpc, 3);
-    assert!(invalid["error"]["message"].as_str().unwrap().contains("reasoning"), "{invalid}");
-    rpc.send(4, "set_model_selection", select("another-chat", "gamma", "low"));
+    assert!(
+        invalid["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("reasoning"),
+        "{invalid}"
+    );
+    rpc.send(
+        4,
+        "set_model_selection",
+        select("another-chat", "gamma", "low"),
+    );
     assert!(error_response(&rpc, 4)["error"]["message"].is_string());
     let assert_choice = |rpc: &mut RpcChild, id| {
         rpc.send(id, "state", json!({}));
@@ -521,7 +600,11 @@ fn model_and_reasoning_change_together_and_survive_a_settings_rebuild() {
     assert_choice(&mut rpc, 7);
     rpc.send(8, "set_model_selection", select(session, "beta", "default"));
     assert_eq!(rpc.result(8)["thinking"]["level"], "low");
-    rpc.send(9, "set_model", json!({"provider":"openai-compatible", "model_id":"gamma"}));
+    rpc.send(
+        9,
+        "set_model",
+        json!({"provider":"openai-compatible", "model_id":"gamma"}),
+    );
     assert_eq!(rpc.result(9)["model"], "gamma");
     rpc.send(10, "set_thinking", json!({"level":"high"}));
     assert_eq!(rpc.result(10)["level"], "high");
@@ -572,8 +655,12 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
     collab.send(2, "live_start", json!({}));
     assert_eq!(collab.result(2)["voice"], "fixture-voice");
     collab.send(3, "live_listen", json!({}));
-    assert!(error_response(&collab, 3)["error"]["message"].as_str().unwrap()
-        .contains("speech recognition is disabled"));
+    assert!(
+        error_response(&collab, 3)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("speech recognition is disabled")
+    );
     collab.send(4, "live_stop", json!({}));
     assert_eq!(collab.result(4)["live"], false);
 
@@ -584,7 +671,10 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
         loop {
             if let Some(event) = events.iter().find(|event| event["event"] == "live_error") {
                 assert_eq!(event["speech_request_id"], id);
-                assert!(event["message"].as_str().unwrap().contains(expected), "{event}");
+                assert!(
+                    event["message"].as_str().unwrap().contains(expected),
+                    "{event}"
+                );
                 break;
             }
             events.push(collab.next());
@@ -596,6 +686,138 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
     }}));
     assert_eq!(settings.result(6)["saved"], true);
     spoken_error(7, "macOS say is unavailable");
+}
+
+#[test]
+fn durable_run_status_survives_rpc_process_restart() {
+    let env = Env::new();
+    let server = Server::new(vec![text("first answer")]);
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(99, "state", json!({}));
+    let state = rpc.result(99);
+    let owner = state["session_id"].as_str().unwrap();
+    let submission = json!({"text":"first prompt","session_id":owner,"submission_id":"client-001"});
+    rpc.send(1, "send_once", submission.clone());
+    let (result, events) = rpc.result_with_events(1);
+    let id = result["run_id"]
+        .as_str()
+        .expect("durable turn result names its run");
+    let starts: Vec<_> = events
+        .iter()
+        .filter(|event| event["event"] == "run_started")
+        .collect();
+    assert_eq!(starts.len(), 1);
+    let start = starts[0];
+    let terminal = events
+        .iter()
+        .find(|event| event["event"] == "turn_files")
+        .unwrap();
+    for event in [start, terminal] {
+        assert_eq!(event["run_id"], id);
+        assert_eq!(event["request_id"], 1);
+        assert_eq!(event["session_id"], result["session_id"]);
+    }
+    assert!(start["seq"].as_u64().unwrap() < terminal["seq"].as_u64().unwrap());
+    assert_eq!(terminal["run_terminal"]["outcome"], result["outcome"]);
+    let expected_terminal = terminal["run_terminal"].clone();
+    drop(rpc);
+
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(10, "hello", json!({"protocol_version":2}));
+    rpc.result(10);
+    rpc.send(11, "resume", json!({"session_id":owner}));
+    rpc.result(11);
+    rpc.send(
+        12,
+        "run_status",
+        json!({"run_id":id,"session_id":"different"}),
+    );
+    assert_eq!(error_response(&rpc, 12)["error"]["code"], "not_found");
+    rpc.send(13, "run_status", json!({"run_id":id,"session_id":owner}));
+    assert_eq!(
+        rpc.result(13),
+        json!({"session_id":owner,"run_id":id,"terminal":expected_terminal})
+    );
+    rpc.send(14, "send_once", submission.clone());
+    let (duplicate, events) = rpc.result_with_events(14);
+    assert_eq!(duplicate["duplicate"], true);
+    assert_eq!(duplicate["run_id"], id);
+    assert_eq!(duplicate["terminal"], expected_terminal);
+    assert!(!events.iter().any(|event| event["event"] == "run_started"));
+    assert_eq!(duplicate["events"][0]["ordinal"], 1);
+    assert_eq!(duplicate["events"][1]["ordinal"], 2);
+    rpc.send(
+        15,
+        "run_status",
+        json!({"run_id":id,"session_id":owner,"after_event":1}),
+    );
+    assert_eq!(rpc.result(15)["events"], json!([duplicate["events"][1]]));
+
+    for (number, field, value) in [
+        (16, "text", "changed prompt"),
+        (17, "session_id", "different"),
+    ] {
+        let mut changed = submission.clone();
+        changed[field] = json!(value);
+        rpc.send(number, "send_once", changed);
+        assert_eq!(error_response(&rpc, number)["error"]["code"], "conflict");
+    }
+    rpc.send(
+        18,
+        "submission_status",
+        json!({"submission_id":"client-001","session_id":owner,"after_event":1}),
+    );
+    assert_eq!(
+        rpc.result(18),
+        json!({"session_id":owner,"run_id":id,"terminal":expected_terminal,"events":[duplicate["events"][1]]})
+    );
+}
+
+#[test]
+fn interrupted_submission_recovers_unknown_without_replaying_an_effect() {
+    let env = Env::new();
+    let server = Server::new(vec![
+        call(
+            "write",
+            json!({"path":"durable-once.txt","content":"observed"}),
+        ),
+        json!({"wait_for_interrupt":true}),
+    ]);
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(90, "state", json!({}));
+    let state = rpc.result(90);
+    let owner = state["session_id"].as_str().unwrap();
+    let submission =
+        json!({"text":"Write a file", "submission_id":"lost-response", "session_id":owner});
+    rpc.send(1, "send_once", submission.clone());
+    for _ in 0..2 {
+        server.wait_for_request(Duration::from_secs(10)).unwrap();
+    }
+    let path = env.project.path().join("durable-once.txt");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "observed");
+    drop(rpc); // Kill the owner after external effects and before a terminal response.
+    drop(server);
+
+    let recovery_server = Server::new(vec![]);
+    let mut rpc = RpcChild::start(&env, &recovery_server);
+    rpc.send(2, "resume", json!({"session_id":owner}));
+    rpc.result(2);
+    rpc.send(
+        3,
+        "submission_status",
+        json!({"submission_id":"lost-response","session_id":owner,"after_event":0}),
+    );
+    let recovered = rpc.result(3);
+    assert!(recovered["terminal"].is_null());
+    assert_eq!(recovered["events"].as_array().unwrap().len(), 1);
+    assert_eq!(recovered["events"][0]["event"], "run_started");
+    rpc.send(4, "send_once", submission);
+    let duplicate = rpc.result(4);
+    assert_eq!(duplicate["duplicate"], true);
+    assert_eq!(duplicate["run_id"], recovered["run_id"]);
+    assert!(duplicate["terminal"].is_null());
+    assert!(recovery_server.requests.lock().is_empty());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "observed");
 }
 
 #[test]
@@ -662,6 +884,12 @@ fn apply_settings_rebuilds_around_the_same_session_and_gui_reads_answer_during_a
     // Controller reads a GUI polls while the turn holds the actor.
     rpc.send(11, "list_jobs", json!({}));
     assert!(rpc.result(11)["jobs"].is_array());
+    rpc.send(20, "schedule_log", json!({"id":"missing"}));
+    assert_eq!(rpc.result(20)["found"], false);
+    rpc.send(21, "list_schedules", json!({}));
+    assert_eq!(rpc.result(21)["schedules"], json!([]));
+    rpc.send(22, "schedule_status", json!({}));
+    assert_eq!(rpc.result(22)["running"], false);
     rpc.send(17, "list_jobs", json!({"include_persistent":true}));
     let listed = rpc.result(17);
     assert_eq!(listed["persistent_jobs"], json!([]), "{listed}");
@@ -679,6 +907,27 @@ fn apply_settings_rebuilds_around_the_same_session_and_gui_reads_answer_during_a
     assert_eq!(rpc.result(10)["interrupted"], true);
     rpc.send(1000, "shutdown", json!({}));
     rpc.result(1000);
+}
+
+#[test]
+fn durable_job_administration_refuses_invalid_targets_and_unconfirmed_stop() {
+    let env = Env::new();
+    let server = Server::new(vec![]);
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(1, "hello", json!({"protocol_version":2}));
+    rpc.result(1);
+    for (id, method, params, code) in [
+        (2, "persistent_job_log", json!({"name":"../outside"}), "invalid_params"),
+        (3, "persistent_job_log", json!({"name":"missing"}), "refused"),
+        (4, "stop_persistent_job", json!({"name":"missing","pin":"0123456789abcdef0123456789abcdef","confirm":false}), "refused"),
+    ] {
+        rpc.send(id, method, params);
+        let reply = error_response(&rpc, id);
+        assert_eq!(reply["error"]["code"], code, "{reply}");
+    }
+    assert!(!env.home.path().join("background-jobs").exists());
+    rpc.send(5, "shutdown", json!({}));
+    rpc.result(5);
 }
 
 #[test]

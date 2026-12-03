@@ -149,6 +149,16 @@ impl<'a> Agent<'a> {
         self.pump_subagents(ui);
         self.live_tasks.status(id).map_err(anyhow::Error::msg)
     }
+    pub fn subagent_transcript_page(
+        &mut self,
+        id: &str,
+        node: Option<&str>,
+        offset: u64,
+        ui: &mut dyn Ui,
+    ) -> Result<Value> {
+        self.pump_subagents(ui);
+        self.live_tasks.transcript_page(id, node, offset)
+    }
     pub fn subagent_message(&self, id: &str, text: &str) -> Result<Value> {
         self.live_tasks
             .message(id, text)

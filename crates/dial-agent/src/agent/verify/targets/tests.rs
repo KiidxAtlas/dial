@@ -135,6 +135,44 @@ fn named_paths_resolve_across_spaces_quotes_and_absolute_forms() {
 }
 
 #[test]
+fn requested_inputs_are_unchanged_directories_and_data_files_a_check_can_name() {
+    let (root, workspace) = workspace();
+    std::fs::create_dir_all(root.path().join("logs")).unwrap();
+    std::fs::write(root.path().join("logs/day.log"), "[ERROR] x\n").unwrap();
+    std::fs::write(root.path().join("summary.csv"), "period,count\n").unwrap();
+    std::fs::write(root.path().join("check.py"), "open('logs/day.log')\n").unwrap();
+    let request = "Count severities in ./logs and write summary.csv; see `local testing/snake.py`.";
+    let inputs = |changed: &[&str]| -> Vec<String> {
+        let changed: Vec<String> = changed.iter().map(|path| (*path).to_owned()).collect();
+        requested_inputs(&workspace, request, &changed)
+            .into_iter()
+            .map(|target| target.path)
+            .collect()
+    };
+    // Source files are left to ordinary tests; a file or directory this turn edited is a
+    // deliverable, not an input.
+    assert_eq!(inputs(&[]), ["logs", "summary.csv"]);
+    assert_eq!(inputs(&["summary.csv"]), ["logs"]);
+    assert_eq!(inputs(&["logs/day.log"]), ["summary.csv"]);
+
+    let logs = &requested_inputs(&workspace, request, &[])[0];
+    for reads in [
+        "python3 -c \"import os; assert os.listdir('logs')\"",
+        "grep -c '\\[ERROR\\]' logs/day.log",
+        "python3 check.py",
+    ] {
+        assert!(logs.named_by(&workspace, reads), "{reads}");
+    }
+    for blind in [
+        "python3 -c \"import csv; assert len(list(csv.reader(open('summary.csv')))) == 16\"",
+        "test -s summary.csv && wc -l catalogs.txt",
+        "python3 missing.py",
+    ] {
+        assert!(!logs.named_by(&workspace, blind), "{blind}");
+    }
+}
+
+#[test]
 fn commands_reference_targets_by_path_cwd_or_directory_and_file_name() {
     let (_root, workspace) = workspace();
     let dir = &requested_paths(&workspace, "local testing/")[0];

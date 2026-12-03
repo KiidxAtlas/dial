@@ -16,14 +16,10 @@ fn an_effect_closes_the_read_prefix_and_live_denials_never_start_work() {
     stream.completed(3, "later", "read", r#"{"path":"other"}"#);
     assert_eq!(approvals, vec!["denied"]);
     assert_eq!(stream.statistics(), (1, 0));
+    assert!(stream.take(&read("later", "other"), &mut NullUi).is_none());
     assert!(
         stream
-            .take(&call("read", json!({"path":"other"})), &mut NullUi)
-            .is_none()
-    );
-    assert!(
-        stream
-            .take(&call("read", json!({"path":"a.txt"})), &mut NullUi)
+            .take(&read("allowed", "a.txt"), &mut NullUi)
             .is_some()
     );
     assert_eq!(stream.statistics(), (1, 1));
@@ -76,17 +72,17 @@ fn completed_reads_start_early_and_serve_only_the_identical_call() {
     stream.arguments(1, "", "", r#"{"path":"b.txt"}"#);
     assert_eq!(stream.started(), 1);
 
-    let changed = call("read", json!({"path":"other.txt"}));
+    let changed = read("c1", "other.txt");
+    let sibling = read("different-id", "a.txt");
+    assert!(stream.take(&sibling, &mut NullUi).is_none());
     assert!(stream.take(&changed, &mut NullUi).is_none());
     let (output, _) = stream
-        .take(&call("read", json!({"path":"a.txt"})), &mut NullUi)
+        .take(&read("c1", "a.txt"), &mut NullUi)
         .expect("identical call reuses the early read");
     assert!(!output.is_error, "{}", output.text);
     assert!(output.text.contains("alpha contents"), "{}", output.text);
     assert!(
-        stream
-            .take(&call("read", json!({"path":"a.txt"})), &mut NullUi)
-            .is_none(),
+        stream.take(&read("c1", "a.txt"), &mut NullUi).is_none(),
         "a result is served once"
     );
 }
@@ -108,11 +104,11 @@ fn restart_drops_partial_calls_and_invalidation_discards_results() {
     stream.arguments(0, "c0", "read", r#"{"path":"a.txt"}"#);
     stream.arguments(1, "c1", "read", "{}");
     assert_eq!(stream.started(), 1);
+    stream.restart();
+    assert!(stream.take(&read("c0", "a.txt"), &mut NullUi).is_none());
     stream.invalidate();
     assert!(
-        stream
-            .take(&call("read", json!({"path":"a.txt"})), &mut NullUi)
-            .is_none(),
+        stream.take(&read("c0", "a.txt"), &mut NullUi).is_none(),
         "results after a serial call may be stale"
     );
     stream.arguments(2, "c2", "read", "{}");
@@ -151,7 +147,7 @@ fn failed_reads_are_not_started_early_but_corrected_calls_remain_available() {
     );
     assert!(stream.take(&failed, &mut NullUi).is_none());
     let (output, _) = stream
-        .take(&call("read", json!({"path":"fixed.txt"})), &mut NullUi)
+        .take(&read("corrected", "fixed.txt"), &mut NullUi)
         .unwrap();
     assert!(!output.is_error, "{}", output.text);
 }
@@ -173,10 +169,7 @@ fn provider_confirmed_single_read_finishes_while_response_is_pending() {
     );
     // No response-end or next-index event is delivered. Waiting on the worker channel
     // proves overlap deterministically, without a scheduler-dependent sleep threshold.
-    let receiver = stream
-        .started
-        .get(&key(&call("read", json!({"path":"a.txt"}))))
-        .unwrap();
+    let receiver = stream.started.get(&key(&read("c0", "a.txt"))).unwrap();
     let (output, read_secs) = receiver
         .receiver
         .recv_timeout(Duration::from_secs(5))
@@ -244,11 +237,23 @@ fn explicit_completion_never_bypasses_hooks_denials_or_interrupts() {
     let mut stream = dispatch(dir.path());
     stream.runner.interrupt.store(true, Ordering::SeqCst);
     stream.completed(0, "c0", "read", r#"{"path":"a.txt"}"#);
-    let (output, _) = stream
-        .take(&call("read", json!({"path":"a.txt"})), &mut NullUi)
-        .unwrap();
+    let (output, _) = stream.take(&read("c0", "a.txt"), &mut NullUi).unwrap();
     assert!(output.is_error);
     assert_eq!(output.text, interrupted_tool().text);
+}
+
+#[test]
+fn unresolved_file_references_never_start_speculative_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stream = dispatch(dir.path());
+    stream.completed(0, "missing-handle", "read", r#"{"path":"@f9999"}"#);
+    assert_eq!(stream.statistics(), (0, 0));
+    stream.completed(1, "valid-path", "read", r#"{"path":"probe.txt"}"#);
+    assert_eq!(
+        stream.statistics(),
+        (1, 0),
+        "a refused read does not seal the prefix"
+    );
 }
 
 #[test]
@@ -261,7 +266,7 @@ fn bookkeeping_keeps_the_read_prefix_and_later_reads_open() {
     assert_eq!(stream.started(), 1, "todo observes no workspace state");
     let todo = call("todo", json!({"todos":[]}));
     stream.ran(&todo, false, None);
-    assert!(stream.has(&call("read", json!({"path":"a.txt"}))));
+    assert!(stream.has(&read("c1", "a.txt")));
     assert!(!stream.cancelled());
 }
 
@@ -285,13 +290,13 @@ fn a_serial_call_drops_only_conflicting_reads_and_unknown_effects_cancel_the_str
     );
     assert!(footprint.is_some());
     stream.ran(&write, false, footprint.clone());
-    assert!(stream.has(&call("read", json!({"path":"a.txt"}))));
-    assert!(!stream.has(&call("read", json!({"path":"b.txt"}))));
+    assert!(stream.has(&read("c0", "a.txt")));
+    assert!(!stream.has(&read("c1", "b.txt")));
     assert!(!stream.cancelled(), "a disjoint read keeps running");
 
     // A hooked call may touch anything, even with a resolved footprint.
     stream.ran(&write, true, footprint);
-    assert!(!stream.has(&call("read", json!({"path":"a.txt"}))));
+    assert!(!stream.has(&read("c0", "a.txt")));
     assert!(stream.cancelled());
 }
 
@@ -301,9 +306,7 @@ fn a_cancelled_stream_never_delivers_an_extracted_read() {
     std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
     let mut stream = dispatch(dir.path());
     stream.completed(0, "c0", "read", r#"{"path":"a.txt"}"#);
-    let early = stream
-        .extract(&call("read", json!({"path":"a.txt"})))
-        .unwrap();
+    let early = stream.extract(&read("c0", "a.txt")).unwrap();
     stream.ran(&call("bash", json!({"command":"touch a.txt"})), false, None);
     assert!(stream.cancelled());
     assert!(
@@ -351,12 +354,20 @@ fn reads_beside_a_pending_approval_start_only_when_disjoint_and_admitted() {
         read("r4", "d.txt"),
     ];
     let mut asked = Vec::new();
-    let started = stream.start_beside(std::slice::from_ref(&barrier), &later, &mut |call| {
-        asked.push(call.id.clone());
-        call.id != "r3"
-    });
+    let started = stream.start_beside(
+        std::slice::from_ref(&barrier),
+        &later,
+        &mut |offset, call| {
+            asked.push((offset, call.id.clone()));
+            offset != 3
+        },
+    );
     assert_eq!(started, 1, "only the disjoint, controller-admitted read");
-    assert_eq!(asked, ["r1", "r3"], "the conflicting read is never offered");
+    assert_eq!(
+        asked,
+        [(0, "r1".into()), (3, "r3".into())],
+        "positions survive skipped siblings"
+    );
     assert!(stream.has(&read("r1", "a.txt")));
     assert!(
         !stream.has(&read("r2", "b.txt")),
@@ -392,7 +403,7 @@ fn a_denied_barrier_keeps_held_reads_and_reached_or_unknown_effects_discard_them
     // Denied: nothing ran, so every held read stays valid.
     let mut stream = dispatch(dir.path());
     assert_eq!(
-        stream.start_beside(std::slice::from_ref(&barrier), &later, &mut |_| true),
+        stream.start_beside(std::slice::from_ref(&barrier), &later, &mut |_, _| true),
         2
     );
     stream.settled_beside(
@@ -403,7 +414,7 @@ fn a_denied_barrier_keeps_held_reads_and_reached_or_unknown_effects_discard_them
     // Approved, but its recorded changes reached a held read's file: only that one re-runs.
     let mut stream = dispatch(dir.path());
     assert_eq!(
-        stream.start_beside(std::slice::from_ref(&barrier), &later, &mut |_| true),
+        stream.start_beside(std::slice::from_ref(&barrier), &later, &mut |_, _| true),
         2
     );
     let mut reached = ToolOutput::ok("wrote".into());
@@ -416,7 +427,7 @@ fn a_denied_barrier_keeps_held_reads_and_reached_or_unknown_effects_discard_them
     // Unknown effects may have reached anything.
     let mut stream = dispatch(dir.path());
     assert_eq!(
-        stream.start_beside(std::slice::from_ref(&barrier), &later, &mut |_| true),
+        stream.start_beside(std::slice::from_ref(&barrier), &later, &mut |_, _| true),
         2
     );
     stream.settled_beside(
@@ -427,7 +438,7 @@ fn a_denied_barrier_keeps_held_reads_and_reached_or_unknown_effects_discard_them
 
     // An invalidated stream never starts reads beside a barrier.
     assert_eq!(
-        stream.start_beside(std::slice::from_ref(&barrier), &later, &mut |_| true),
+        stream.start_beside(std::slice::from_ref(&barrier), &later, &mut |_, _| true),
         0
     );
 }

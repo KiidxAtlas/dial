@@ -100,7 +100,7 @@ pub(super) enum Which {
 }
 
 /// `subagent-open:<id>[#<entry>]` from the hub: the worker's transcript, scrolled to the entry.
-fn subagent_viewer_destination(action: &str) -> Option<Which> {
+pub(super) fn subagent_viewer_destination(action: &str) -> Option<Which> {
     let rest = action.strip_prefix("subagent-open:")?;
     let (id, entry) = match rest.split_once('#') {
         Some((id, entry)) => (id, entry.parse().ok()),

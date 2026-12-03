@@ -250,6 +250,88 @@ fn a_missing_requirement_stops_with_the_candidate_and_observed_failure() {
 }
 
 #[test]
+fn completion_continues_after_partial_progress_in_the_same_turn() {
+    for explicit in [false, true] {
+        let finish = || {
+            if explicit {
+                response(
+                    "",
+                    Some((
+                        "plan",
+                        json!({"action":"finish","outcome":"completed","summary":"Done."}),
+                    )),
+                )
+            } else {
+                response("Done.", None)
+            }
+        };
+        let plan = |args| response("", Some(("plan", args)));
+        let server = llm::fake::serve(vec![
+            plan(
+                json!({"action":"create","tasks":[{"content":"Fix first blocker"},{"content":"Fix second blocker"}]}),
+            ),
+            llm::fake::json(200, &json!({"total_slots":1})),
+            finish(),
+            plan(json!({"action":"update","op":"done","index":1})),
+            finish(),
+            plan(json!({"action":"update","op":"done","index":2})),
+            finish(),
+        ]);
+        with_agent("[compaction]\nenabled=false\n", |agent| {
+            agent.enabled_tools.insert("todo".into());
+            connect(agent, &server.url);
+            let report = agent.turn("Close every blocker", &mut NullUi).unwrap();
+            assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+            assert!(agent.todo.tasks().iter().all(|task| !task.status.is_open()));
+        });
+        assert_eq!(completion_requests(&server).len(), 6, "explicit={explicit}");
+    }
+}
+
+#[test]
+fn a_blocked_step_does_not_end_the_turn_before_independent_work() {
+    let plan = |args| response("", Some(("plan", args)));
+    let blocked = || {
+        response(
+            "",
+            Some((
+                "plan",
+                json!({"action":"finish","outcome":"blocked","summary":"Deployment is blocked.","reason":"Missing deployment credential"}),
+            )),
+        )
+    };
+    let server = llm::fake::serve(vec![
+        plan(
+            json!({"action":"create","tasks":[{"content":"Deploy"},{"content":"Run local checks"}]}),
+        ),
+        llm::fake::json(200, &json!({"total_slots":1})),
+        plan(
+            json!({"action":"update","op":"block","index":1,"reason":"Missing deployment credential"}),
+        ),
+        blocked(),
+        plan(json!({"action":"update","op":"done","index":2})),
+        blocked(),
+    ]);
+    with_agent("[compaction]\nenabled=false\n", |agent| {
+        agent.enabled_tools.insert("todo".into());
+        connect(agent, &server.url);
+        let report = agent
+            .turn("Deploy and run local checks", &mut NullUi)
+            .unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Blocked, "{}", report.text);
+        assert!(report.text.contains("Missing deployment credential"));
+        assert!(!agent.todo.tasks()[1].status.is_open());
+    });
+    let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 5);
+    assert!(
+        requests[3]["messages"]
+            .to_string()
+            .contains("Run local checks")
+    );
+}
+
+#[test]
 fn blocked_steps_refuse_both_plain_and_explicit_completion() {
     for explicit in [false, true] {
         let candidate = "The delivery is ready.";
@@ -418,10 +500,16 @@ fn exhausted_step_budget_retains_rejected_candidate_and_missing_prerequisite() {
 #[test]
 fn hosted_turn_without_store_retains_exact_requests_and_original_identity() {
     let server = llm::fake::serve(vec![
-        response("", Some(("read", json!({"path":"input.txt"})))),
+        response(
+            "",
+            Some(("read", json!({"action":"file","path":"input.txt"}))),
+        ),
         llm::fake::json(200, &json!({"total_slots":1})),
         response("The input says ready.", None),
-        response("", Some(("read", json!({"path":"input.txt"})))),
+        response(
+            "",
+            Some(("read", json!({"action":"file","path":"input.txt"}))),
+        ),
         response("The input still says ready.", None),
     ]);
     with_agent(
@@ -482,10 +570,12 @@ fn hosted_turn_without_store_retains_exact_requests_and_original_identity() {
                 assert_eq!(&messages[..messages.len() - 1], context.as_slice());
                 assert_eq!(example["tools"], request["tools"]);
             }
+            let target = &examples[0]["messages"].as_array().unwrap().last().unwrap()["tool_calls"]
+                [0]["function"];
+            assert_eq!(target["name"], "read");
             assert_eq!(
-                examples[0]["messages"].as_array().unwrap().last().unwrap()["tool_calls"][0]["function"]
-                    ["name"],
-                "read"
+                serde_json::from_str::<Value>(target["arguments"].as_str().unwrap()).unwrap(),
+                json!({"action":"file","path":"input.txt"})
             );
             assert_eq!(
                 examples[1]["messages"].as_array().unwrap().last().unwrap()["content"],
@@ -982,8 +1072,8 @@ fn a_permitted_computation_delivers_its_artifact_without_a_transcription_call() 
         response(
             "",
             Some((
-                "bash",
-                json!({"check":true,"command":"python3 -I -S -B - <<'PY'\nimport csv\nwith open('result.csv', 'w', newline='') as f:\n    writer = csv.writer(f, lineterminator='\\n')\n    writer.writerow(['value'])\n    writer.writerow([sum([2, 3])])\nwith open('result.csv', newline='') as f:\n    assert list(csv.reader(f)) == [['value'], ['5']], 'generated artifact failed verification'\nPY"}),
+                "shell",
+                json!({"action":"run","check":true,"command":"python3 -I -S -B - <<'PY'\nimport csv\nwith open('result.csv', 'w', newline='') as f:\n    writer = csv.writer(f, lineterminator='\\n')\n    writer.writerow(['value'])\n    writer.writerow([sum([2, 3])])\nwith open('result.csv', newline='') as f:\n    assert list(csv.reader(f)) == [['value'], ['5']], 'generated artifact failed verification'\nPY"}),
             )),
         ),
         llm::fake::json(200, &json!({"total_slots":1})),
@@ -1019,7 +1109,7 @@ fn a_permitted_computation_delivers_its_artifact_without_a_transcription_call() 
         .flatten()
         .map(|call| call["function"]["name"].as_str().unwrap())
         .collect();
-    assert_eq!(calls, ["bash"]);
+    assert_eq!(calls, ["shell"]);
 }
 
 #[test]
@@ -1132,6 +1222,56 @@ fn an_unattended_snapshot_of_one_result_prompts_an_independent_check() {
     let messages = requests[3]["messages"].to_string();
     assert!(messages.contains("independent evidence"));
     assert!(messages.contains("compare the full set"));
+}
+
+/// The sequence behind a count that matched a word anywhere in a record: the deliverable is
+/// written, a check passes on its shape alone, and the run finishes without reading the input again.
+#[test]
+fn an_unattended_check_that_never_reads_the_named_input_prompts_a_recount() {
+    let server = llm::fake::serve(vec![
+        response(
+            "",
+            Some((
+                "bash",
+                json!({"command":"printf 'severity,count\\nERROR,1\\n' > summary.csv"}),
+            )),
+        ),
+        llm::fake::json(200, &json!({"total_slots":1})),
+        response(
+            "",
+            Some((
+                "bash",
+                json!({"command":"test \"$(cat summary.csv)\" = \"$(printf 'severity,count\\nERROR,1')\"","check":true}),
+            )),
+        ),
+        response("Wrote summary.csv.", None),
+        response("Recounted from the bracketed severity field.", None),
+    ]);
+    with_launch(true, |agent| {
+        connect(agent, &server.url);
+        let root = agent.workspace.root().to_path_buf();
+        std::fs::create_dir_all(root.join("logs")).unwrap();
+        std::fs::write(
+            root.join("logs/day.log"),
+            "2025-08-12 [WARNING] Next attempt will ERROR\n",
+        )
+        .unwrap();
+        let report = agent
+            .turn(
+                "Count each severity in ./logs and write summary.csv with header severity,count.",
+                &mut NullUi,
+            )
+            .unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+    });
+    let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 4, "expected one completion deferral");
+    let messages = requests[3]["messages"].to_string();
+    assert!(messages.contains("never reads `./logs`"), "{messages}");
+    assert!(
+        !requests[2]["messages"].to_string().contains("never reads"),
+        "the deferral belongs to the finish attempt, not the check result"
+    );
 }
 
 #[test]

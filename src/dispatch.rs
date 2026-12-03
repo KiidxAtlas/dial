@@ -4,6 +4,7 @@ use crate::cmd;
 use crate::exit_with;
 use crate::overlay::overlay;
 use anyhow::{Result, bail};
+use dial::cli::cli_modes::Route;
 use dial::config::paths::Layout;
 use dial::config::types::Config;
 use dial::setup;
@@ -50,7 +51,7 @@ fn validate_protocol_invocation(
     use dial::cli::cli_modes::Route;
     use dial::repl::OutputFormat;
     let subcommand_route = match cli.command {
-        Some(Command::Rpc) => Some(Route::Rpc),
+        Some(Command::Rpc { .. }) => Some(Route::Rpc),
         Some(Command::Acp) => Some(Route::Acp),
         _ => None,
     };
@@ -102,7 +103,7 @@ fn validate_subcommand_invocation(cli: &Cli, matches: &clap::ArgMatches) -> Resu
         Command::Dev { command } | Command::Developer(command) => Some(command),
         _ => None,
     };
-    if matches!(command, Command::Rpc | Command::Acp)
+    if matches!(command, Command::Rpc { .. } | Command::Acp)
         || matches!(
             dev,
             Some(DevCommand::Weights {
@@ -142,11 +143,6 @@ fn validate_subcommand_invocation(cli: &Cli, matches: &clap::ArgMatches) -> Resu
             &[
                 ("mode", "--mode"),
                 ("goal", "--goal"),
-                ("plan_yolo", "--plan-yolo"),
-                ("plan_yolo_into", "--plan-yolo-into"),
-                ("prewalk", "--prewalk"),
-                ("prewalk_into", "--prewalk-into"),
-                ("no_prewalk", "--no-prewalk"),
                 ("advisor", "--advisor"),
                 ("external_thinking", "--external-thinking"),
                 ("read_only_dir", "--read-only-dir"),
@@ -178,9 +174,34 @@ fn validate_subcommand_invocation(cli: &Cli, matches: &clap::ArgMatches) -> Resu
     Ok(())
 }
 
-pub(crate) fn real_main(mut cli: Cli, matches: &clap::ArgMatches) -> Result<()> {
+pub(crate) fn real_main(
+    mut cli: Cli,
+    matches: &clap::ArgMatches,
+    argv: Option<&[std::ffi::OsString]>,
+) -> Result<()> {
+    // `None` denotes the worker after it consumed its launch-only preamble.
+    let print_worker = argv.is_none();
     let resolved_mode = validate_protocol_invocation(&cli, matches)?;
     validate_subcommand_invocation(&cli, matches)?;
+    cli.command = cli.command.map(Command::normalized);
+    if print_worker {
+        // The private preamble must never dispatch arbitrary public CLI handlers.
+        anyhow::ensure!(
+            !cli.build_info
+                && !cli.restore
+                && matches!(
+                    cli.command,
+                    None | Some(
+                        Command::Review(_)
+                            | Command::Developer(DevCommand::Weights {
+                                action: WeightsCommand::Improve { .. }
+                            })
+                    )
+                )
+                && resolved_mode.is_none_or(|mode| mode.route == Route::Chat),
+            "not a print launch"
+        );
+    }
     if let Some(Command::Completions { shell }) = &cli.command {
         // Rendered first, then written once, so a closed reader (`| head`) is a quiet exit
         // rather than a panic inside the generator.
@@ -212,8 +233,24 @@ pub(crate) fn real_main(mut cli: Cli, matches: &clap::ArgMatches) -> Result<()> 
         Some(dir) => dir.clone(),
         None => std::env::current_dir()?,
     };
+    if matches!(cli.command, Some(Command::Rpc { provider_admin: true, .. })) {
+        let unused = matches.ids().find(|id| {
+            matches.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine)
+                && id.as_str() != "dir"
+        });
+        if let Some(id) = unused {
+            bail!("--{} cannot be used with provider administration", id.as_str().replace('_', "-"));
+        }
+        return dial::rpc::run_provider_admin(&cwd, cli.dir.is_some());
+    }
     let layout = Layout::discover(&cwd)?;
-    cli.command = cli.command.map(Command::normalized);
+    let improving = weights_improve_prompt(&cli);
+    if let Some(prompt) = &improving {
+        cli.prompt = vec![prompt.clone()];
+    }
+    if matches!(cli.command, Some(Command::Review(_))) && !print_worker {
+        return crate::print_client::run(cli, &layout, argv.expect("validated frontend"), matches);
+    }
     match &cli.command {
         Some(Command::ProviderBatch(args)) => {
             return dial::cli::provider_batches::run(&layout, args);
@@ -382,31 +419,12 @@ pub(crate) fn real_main(mut cli: Cli, matches: &clap::ArgMatches) -> Result<()> 
             let run = args.run(&layout)?;
             let table = overlay(&cli)?;
             let config = Config::load(&layout, Some(table.clone()))?.for_coding();
-            let options = dial::app::Options {
-                session: None,
-                prompt: String::new(),
-                interactive: false,
-                restore: false,
+            let options = dial::rpc::PrintOptions {
                 overlay: table,
-                notices: Vec::new(),
-                print_thoughts: false,
-                launch: Default::default(),
-                add_dirs: Vec::new(),
-                mode_flags: Default::default(),
-                images: Vec::new(),
-                stdin_image: None,
-                output_schema: None,
-                output_last_message: args.output_last_message.clone(),
                 review: Some(run),
+                ..Default::default()
             };
-            let format = args.output_format.unwrap_or(cli.output_format);
-            return exit_with(dial::app::run_print(
-                layout,
-                config,
-                options,
-                format,
-                cli.allow.clone(),
-            )?);
+            return dial::rpc::run_print_engine(layout, config, options);
         }
         Some(Command::Search(args)) => {
             let config = Config::load(&layout, Some(overlay(&cli)?))?;
@@ -418,38 +436,25 @@ pub(crate) fn real_main(mut cli: Cli, matches: &clap::ArgMatches) -> Result<()> 
         }
         _ => {}
     }
-    let improving = match &cli.command {
-        Some(Command::Developer(DevCommand::Weights {
-            action: WeightsCommand::Improve { goal },
-        })) => Some(dial::weights::improvement_prompt(&goal.join(" "))),
-        _ => None,
-    };
-    if let Some(prompt) = &improving {
-        // The goal becomes the opening message of an ordinary session, so approvals, sessions and
-        // the model choice behave as they do everywhere else.
-        cli.prompt = vec![prompt.clone()];
+    if improving.is_some() {
+        // The remaining print or independently owned launch uses the same opening message.
         cli.command = None;
+    }
+    if let Some(argv) = argv
+        && cli.command.is_none()
+        && !cli.interactive_chat()
+        && resolved_mode.is_none_or(|mode| mode.route == Route::Chat)
+    {
+        return crate::print_client::run(cli, &layout, argv, matches);
     }
     let mut table = overlay(&cli)?;
     if improving.is_some() {
-        let config = dial::cli::model_flags::apply(
-            Config::load(&layout, Some(table.clone()))?,
-            &cli.model_flags,
-        )?;
-        dial::weights::target(&config)?;
-        let mut integrations = config.integrations.clone();
-        if !integrations.iter().any(|name| name == "model_weights") {
-            integrations.push("model_weights".into());
-        }
-        table.insert(
-            "integrations".into(),
-            toml::Value::Array(integrations.into_iter().map(Into::into).collect()),
-        );
+        enable_weights_improve(&cli, &layout, &mut table)?;
     }
     let mode = dial::cli::mode_flags::resolve(
         &cli.mode_args,
         dial::cli::mode_flags::LaunchContext {
-            interactive: cli.interactive_chat(),
+            interactive: !print_worker && cli.interactive_chat(),
             resumes_session: cli.continue_session || cli.restore || cli.resume.is_some(),
             has_positional_prompt: !cli.prompt.is_empty(),
             has_piped_input: !std::io::stdin().is_terminal(),
@@ -459,12 +464,13 @@ pub(crate) fn real_main(mut cli: Cli, matches: &clap::ArgMatches) -> Result<()> 
     mode.merge_into_overlay(&mut table);
     let base = Config::load(&layout, Some(table.clone()))?;
     let extra_known_tools: Vec<String> = base.tools.keys().cloned().collect();
-    let apply_tools =
-        if cli.command.is_none() || matches!(cli.command, Some(Command::Rpc | Command::Acp)) {
-            dial::cli::tool_flags::apply_for_launch
-        } else {
-            dial::cli::tool_flags::apply
-        };
+    let apply_tools = if cli.command.is_none()
+        || matches!(cli.command, Some(Command::Rpc { .. } | Command::Acp))
+    {
+        dial::cli::tool_flags::apply_for_launch
+    } else {
+        dial::cli::tool_flags::apply
+    };
     let tool_settings = apply_tools(
         &cli.tool_flags,
         &mut table,
@@ -497,10 +503,15 @@ pub(crate) fn real_main(mut cli: Cli, matches: &clap::ArgMatches) -> Result<()> 
         return crate::chat::private(&layout, &config);
     }
     let route = resolved_mode.map(|mode| mode.route);
-    if matches!(cli.command, Some(Command::Rpc)) || route == Some(dial::cli::cli_modes::Route::Rpc)
+    if matches!(cli.command, Some(Command::Rpc { .. }))
+        || route == Some(dial::cli::cli_modes::Route::Rpc)
     {
         mode.validate_protocol("RPC")?;
-        return dial::rpc::run_with_overlay(layout, config.for_coding(), launch, table);
+        let id = match &cli.command {
+            Some(Command::Rpc { session_id, .. }) => session_id.as_deref(),
+            _ => None,
+        };
+        return dial::rpc::run_with_rpc_launch(layout, config.for_coding(), launch, table, id);
     }
     if matches!(cli.command, Some(Command::Acp)) || route == Some(dial::cli::cli_modes::Route::Acp)
     {
@@ -564,7 +575,30 @@ pub(crate) fn real_main(mut cli: Cli, matches: &clap::ArgMatches) -> Result<()> 
         launch,
         tool_settings.add_dirs,
         mode,
+        print_worker,
     )
+}
+
+fn weights_improve_prompt(cli: &Cli) -> Option<String> {
+    match &cli.command {
+        Some(Command::Developer(DevCommand::Weights {
+            action: WeightsCommand::Improve { goal },
+        })) => Some(dial::weights::improvement_prompt(&goal.join(" "))),
+        _ => None,
+    }
+}
+
+fn enable_weights_improve(cli: &Cli, layout: &Layout, table: &mut toml::Table) -> Result<()> {
+    let mut config = dial::cli::model_flags::apply(
+        Config::load(layout, Some(table.clone()))?,
+        &cli.model_flags,
+    )?;
+    dial::weights::enable_improvement(&mut config)?;
+    table.insert(
+        "integrations".into(),
+        toml::Value::Array(config.integrations.into_iter().map(Into::into).collect()),
+    );
+    Ok(())
 }
 
 /// Reports shared with the interactive UI name slash commands; from the shell, say where they run.

@@ -95,6 +95,8 @@ pub struct CommandSpec {
     pub aliases: &'static [CommandAlias],
     pub during_turn: DuringTurn,
     pub visible: bool,
+    /// Excluded from primary discovery, even when visible in the full catalog.
+    pub expert_workflow: bool,
     pub cli: Option<&'static str>,
     pub availability: Availability,
     pub subcommands: &'static [&'static str],
@@ -122,6 +124,7 @@ impl CommandSpec {
             aliases: &[],
             during_turn: DuringTurn::AfterTurn,
             visible: true,
+            expert_workflow: false,
             cli: None,
             availability: Availability::Always,
             subcommands: &[],
@@ -166,11 +169,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
-        subcommands: &["plan", "approval", "vibe", "skillful"],
+        subcommands: &["plan", "approval", "read-only-tools", "skillful"],
         ..CommandSpec::new(
             "mode",
-            "[plan [on|off]|approval [ask|write|auto|readonly|yolo]|vibe [on|off|status]|skillful [on|off|status]]",
-            "choose session working modes and tool approval",
+            "[plan [on|off]|approval [ask|write|auto|readonly|yolo]|read-only-tools [on|off|status]|skillful [on|off|status]]",
+            "choose working modes, Read-only tools, or tool approval policy",
             Category::Modes,
             Surface::Group,
         )
@@ -303,16 +306,6 @@ pub const COMMANDS: &[CommandSpec] = &[
             "review",
             "[files [turn] [path]|uncommitted|base <ref>|ref <ref>|commit <ref>|pr://N|PR URL]",
             "AI review or keep and revert checkpointed files",
-            Category::Review,
-            Surface::Builtin,
-        )
-    },
-    CommandSpec {
-        visible: false,
-        ..CommandSpec::new(
-            "review-file",
-            "[turn] [path]",
-            "keep or revert a checkpoint's changes; AI review is /review",
             Category::Review,
             Surface::Builtin,
         )
@@ -611,18 +604,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
-        during_turn: DuringTurn::Stop,
-        visible: false,
-        help_order: Some(6),
-        ..CommandSpec::new(
-            "rollback",
-            "[n]",
-            "restore files from the last n turns, keeping the conversation",
-            Category::Review,
-            Surface::Builtin,
-        )
-    },
-    CommandSpec {
         during_turn: DuringTurn::Now,
         help_order: Some(14),
         ..CommandSpec::new(
@@ -808,17 +789,6 @@ pub const COMMANDS: &[CommandSpec] = &[
             "[ask|write|auto|readonly|yolo]",
             "choose when tool calls need approval",
             Category::Settings,
-            Surface::Builtin,
-        )
-    },
-    CommandSpec {
-        during_turn: DuringTurn::Now,
-        help_order: Some(54),
-        ..CommandSpec::new(
-            "outcome",
-            "<0-100> [note]",
-            "record your verdict on the last answer",
-            Category::Learning,
             Surface::Builtin,
         )
     },
@@ -1165,18 +1135,6 @@ pub const COMMANDS: &[CommandSpec] = &[
             "extensions",
             "[mcp|skills|tools|hooks]",
             "browse and install MCP servers and skills (/status shows the configuration)",
-            Category::Integrations,
-            Surface::Group,
-        )
-    },
-    CommandSpec {
-        during_turn: DuringTurn::Now,
-        subcommands: &["tree", "html", "callflow"],
-        help_order: Some(39),
-        ..CommandSpec::new(
-            "graphify",
-            "[tree|html|callflow]",
-            "open the project's Graphify knowledge graph in the browser (default: tree)",
             Category::Integrations,
             Surface::Group,
         )
@@ -1576,33 +1534,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        expert_workflow: true,
         ..CommandSpec::new(
             "loop",
             "[count|duration] [--while|--until '<command>'] [prompt]",
             "repeat a prompt after each turn, bounded by a count or duration",
             Category::Work,
-            Surface::Group,
-        )
-    },
-    CommandSpec {
-        visible: false,
-        subcommands: &["on", "off", "status"],
-        ..CommandSpec::new(
-            "vibe",
-            "[on|off|status]",
-            "toggle read-only vibe mode for this session",
-            Category::Modes,
-            Surface::Group,
-        )
-    },
-    CommandSpec {
-        visible: false,
-        subcommands: &["on", "off", "status"],
-        ..CommandSpec::new(
-            "skillful",
-            "[on|off|status]",
-            "show or set whether the skill catalog is offered this session",
-            Category::Modes,
             Surface::Group,
         )
     },
@@ -1645,15 +1582,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
-        ..CommandSpec::new(
-            "tan",
-            "<work>",
-            "fork the session into a background clone that runs one request",
-            Category::Work,
-            Surface::Group,
-        )
-    },
-    CommandSpec {
         subcommands: &[
             "open-artifacts",
             "performance",
@@ -1687,16 +1615,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
-        subcommands: &["restart", "off"],
-        ..CommandSpec::new(
-            "prewalk",
-            "[restart|off]",
-            "hand off to @small once the todo plan is done",
-            Category::Modes,
-            Surface::Group,
-        )
-    },
-    CommandSpec {
         ..CommandSpec::new(
             "switch",
             "[model]",
@@ -1715,44 +1633,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
-        subcommands: &["init", "plan", "split", "approve", "status", "climb"],
-        ..CommandSpec::new(
-            "ratchet",
-            "<flow> <init|plan|split|approve|status|climb> [flags]",
-            "eval gate and hill-climb runner: init, plan, split, approve, status, climb",
-            Category::Modes,
-            Surface::Group,
-        )
-    },
-    CommandSpec {
-        subcommands: &["set", "show", "pause", "resume", "drop", "budget"],
+        subcommands: &["set", "show", "pause", "resume", "drop", "budget", "guided", "contract"],
         ..CommandSpec::new(
             "goal",
-            "[set <objective>|show|pause|resume|drop|budget <tokens|off>]",
-            "persistent session objective: set, show, pause, resume, drop, budget",
+            "[set <objective>|show|pause|resume|drop|budget <tokens|off>|guided <idea>|contract <task>]",
+            "set or manage an ongoing objective for this session",
             Category::Work,
             Surface::Group,
         )
     },
     CommandSpec {
-        ..CommandSpec::new(
-            "guided-goal",
-            "<idea>",
-            "have the agent interview you in chat, then set up goal mode",
-            Category::Work,
-            Surface::Group,
-        )
-    },
-    CommandSpec {
-        ..CommandSpec::new(
-            "contract",
-            "<task>",
-            "start a task as a contract: goal, constraints and checkable done-when deliverables",
-            Category::Work,
-            Surface::Group,
-        )
-    },
-    CommandSpec {
+        expert_workflow: true,
         ..CommandSpec::new(
             "cleanse",
             "[request] [--all] [--tests] [-n N] [-m model]",
@@ -1775,6 +1666,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        expert_workflow: true,
         subcommands: &["on", "completion", "off", "status"],
         ..CommandSpec::new(
             "advisor",
@@ -1785,21 +1677,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        expert_workflow: true,
         subcommands: &["on", "off", "status"],
         ..CommandSpec::new(
             "external-thinking",
             "on|off|status",
             "private scratchpad reasoning hidden from the transcript (on, off, status)",
-            Category::Modes,
-            Surface::Group,
-        )
-    },
-    CommandSpec {
-        subcommands: &["off", "status"],
-        ..CommandSpec::new(
-            "plan-yolo",
-            "[MODEL|off|status]",
-            "plan mode whose next plan is auto-approved and handed to MODEL (default @small)",
             Category::Modes,
             Surface::Group,
         )

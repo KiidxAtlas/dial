@@ -605,10 +605,7 @@ fn run_at(
         Intent::ToggleMcp { id, enable } => Ok(Outcome {
             ok: true,
             message: format!("{} `{id}`", if *enable { "Enabled" } else { "Disabled" }),
-            changes: vec![Change::Set {
-                path: format!("mcp.{id}.enabled"),
-                value: toml::Value::Boolean(*enable),
-            }],
+            changes: vec![super::extensions::mcp_enabled_change(id, *enable)],
         }),
         Intent::RemoveMcp { id } => Ok(Outcome {
             ok: true,

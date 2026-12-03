@@ -16,6 +16,15 @@ use crossterm::event::Event;
 use std::sync::mpsc;
 use std::time::Duration;
 
+/// The clipboard uses only text assistant messages in the selected history, not live prose.
+pub(in crate::app) fn last_assistant_answer(messages: &[serde_json::Value]) -> Option<&str> {
+    messages
+        .iter()
+        .rev()
+        .filter(|message| message["role"] == "assistant")
+        .find_map(|message| message["content"].as_str().filter(|text| !text.is_empty()))
+}
+
 /// The picker loads only the newest sessions; parsing every journal would block the UI thread.
 /// Older sessions remain reachable by id through the direct prefix lookup.
 const PICKER_SESSION_LIMIT: usize = 200;
@@ -386,12 +395,7 @@ impl Shell {
 
     pub(super) fn copy_answer(&mut self, agent: &Agent<'_>) {
         let messages = agent.session().messages();
-        let Some(answer) = messages
-            .iter()
-            .rev()
-            .filter(|m| m["role"] == "assistant")
-            .find_map(|m| m["content"].as_str().filter(|s| !s.is_empty()))
-        else {
+        let Some(answer) = last_assistant_answer(&messages) else {
             self.note("Copy", "no assistant answer yet");
             return;
         };

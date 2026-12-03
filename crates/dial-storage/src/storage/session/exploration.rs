@@ -162,11 +162,16 @@ impl Session {
         );
         let mut staged_control = control.clone();
         staged_control["exploration"] = self.control_state()["exploration"].clone();
-        let mut kinds = vec![Kind::Message(
-            json!({"role":"dial_state","state":staged_control}),
-        )];
+        let discarded = &self.active.branch[anchor_at + 1..];
+        let mut boundary = json!({"role":"dial_state","state":staged_control});
+        // Carry the live run in the first record that changes ancestry. Even a partial batch
+        // that accepts this record cannot detach its validated admission from the new branch.
+        if let Some(start) = self.carried_run_start(discarded) {
+            boundary["run_start"] = start;
+        }
+        let mut kinds = vec![Kind::Message(boundary)];
         kinds.extend(
-            self.active.branch[anchor_at + 1..]
+            discarded
                 .iter()
                 .filter_map(|&index| match &self.entries[index].kind {
                     Kind::Runtime(node) => Some(Kind::Runtime(node.clone())),

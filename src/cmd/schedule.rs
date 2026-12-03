@@ -52,10 +52,18 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &ScheduleCommand) -> Resul
                 Err(error) => return Err(error.into()),
             }
         }
-        ScheduleCommand::Run { once } => {
+        ScheduleCommand::Run {
+            once,
+            readonly_review,
+        } => {
             let config = Config::load(layout, Some(overlay(cli)?))?;
             let stop = dial::platform::interrupt::install_sigint();
-            schedule::run(layout, *once, config.worker_timeout_secs, &stop)?;
+            let mode = match readonly_review.as_deref() {
+                Some(receipt) => schedule::RunMode::ReviewedReadOnly(receipt),
+                None if *once => schedule::RunMode::Once,
+                None => schedule::RunMode::Continuous,
+            };
+            schedule::run(layout, mode, config.worker_timeout_secs, &stop)?;
         }
     }
     Ok(())

@@ -265,6 +265,7 @@ impl Agent<'_> {
             }
         }
         self.push(message)?;
+        self.session.sync_tool_boundary()?;
         // A changed history snapshot may make a previously dead-ended compaction fit.
         turn.compaction_failed = false;
         let (tokens, estimated) = self.context_usage();

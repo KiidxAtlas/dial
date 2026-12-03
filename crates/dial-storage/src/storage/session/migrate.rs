@@ -12,7 +12,8 @@
 //!   records are new in the format but optional, and older builds skip unknown record types.
 //!
 //! A future version that changes a record's shape adds a [`RecordStep`] to [`RECORD_STEPS`] and
-//! bumps [`CURRENT_SCHEMA_VERSION`].
+//! bumps [`CURRENT_SCHEMA_VERSION`]. Changes to the derived search projection also need an
+//! index migration so preexisting offsets and results are not reused under the new rules.
 
 use anyhow::{Result, bail};
 use serde_json::Value;

@@ -582,7 +582,7 @@ fn read_target(
         let (offset, limit) = (opt_u64(args, "offset")?, opt_u64(args, "limit")?);
         if (offset.is_some() || limit.is_some()) && input != uri {
             return Err(
-                "use either offset/limit or an artifact selector (`:50+20`, `:info`, `:bytes=0+4096`), not both"
+                "use either offset/limit or an artifact selector (`:50+20`, `:-20`, `:info`, `:bytes=0+4096`), not both"
                     .into(),
             );
         }
@@ -594,6 +594,11 @@ fn read_target(
                     return Err("artifact line offset/limit must be positive".into());
                 }
                 serde_json::json!({"uri":uri, "start":start, "count":count.min(500)})
+            }
+            ArtifactView::Tail { count } => {
+                return store
+                    .retrieve_tail(&uri, count.min(500) as usize)
+                    .map_err(|error| format!("{error:#}"));
             }
             ArtifactView::Info => serde_json::json!({"uri":uri, "info":true}),
             ArtifactView::Annotations => serde_json::json!({"uri":uri, "annotations":true}),

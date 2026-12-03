@@ -12,6 +12,8 @@ pub(in crate::agent) enum CallProvenance {
     #[default]
     Structured,
     RecoveredText,
+    /// A secondary, local project-memory read must not prompt or inherit other tool grants.
+    AuxiliaryRead,
 }
 
 impl CallProvenance {
@@ -113,6 +115,10 @@ pub(in crate::agent) fn authorize_worker_call(
     } else if needs_approval && policy.read_only {
         super::explain(ui, call, PolicyReason::ReadOnly);
         Err(Denial::ReadOnly)
+    } else if provenance == CallProvenance::AuxiliaryRead
+        && (needs_approval || super::asked_by_rule(policy.rules, call, policy.root).is_some())
+    {
+        Err(Denial::Rule)
     } else if provenance == CallProvenance::RecoveredText {
         authorize_recovered_call(&policy, call, summary, ui)
     } else if !needs_approval {

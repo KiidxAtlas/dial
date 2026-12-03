@@ -22,7 +22,7 @@ pub mod modes;
 #[cfg(test)]
 mod verification_state_tests;
 pub use verify::verification::{plan_with_runner, related_tests_with_runner};
-pub use workers::live_tasks::LiveTaskControl;
+pub use workers::live_tasks::{LiveTaskControl, WorkerActivity, WorkerActivityKind};
 
 // Agent impl and helpers split out of this file by concern; private items are glob-imported so
 // sibling modules keep resolving them through `crate::agent::`.
@@ -176,6 +176,8 @@ struct StepChecks {
     observations: u64,
     /// At least one tool settled with uncertain effects; never inferred from diagnostic prose.
     effects_unknown: bool,
+    /// An interrupt between calls closed the batch with explicit results for every pending call.
+    interrupted_batch_settled: bool,
     /// Peer/monitor callbacks carry observations from their existing task, not a fresh work request.
     autonomous_continuation: bool,
     /// Slow check commands and the last observed native-edit count; hints never authorize reuse.
@@ -248,6 +250,8 @@ struct StepChecks {
     speed_hint_noted: bool,
     /// The request-names-a-reference-tool deferral already fired this turn.
     reference_tool_noted: bool,
+    /// The check-never-read-the-named-input deferral already fired this turn.
+    unread_input_noted: bool,
     /// At most one local advisory awaiting a reply; never consulted by verification gates.
     repair_brief: Option<verify::checks::RepairBrief>,
     /// Revision of the latest successful foreground shell check explicitly declared or configured.
@@ -444,7 +448,6 @@ pub struct Agent<'a> {
     always: Vec<safety::approval::PermissionRule>,
     plan_mode: bool,
     session_cost: Option<f64>,
-    tan_jobs: modes::tan::Jobs,
     pending_plan: Option<String>,
     /// Session-only model override set by `/switch`; the config on disk is never written.
     model_override: Option<Config>,

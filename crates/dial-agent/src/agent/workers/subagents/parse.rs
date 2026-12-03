@@ -14,6 +14,8 @@ const MAX_PROMPT: usize = 32 * 1024;
 const MAX_SCHEMA: usize = 16 * 1024;
 /// Longest shared batch `context` (bytes).
 const MAX_CONTEXT: usize = 16 * 1024;
+/// A child's explicit fixed/free constraints are part of its protected brief, too.
+const MAX_SOLUTION_SPACE: usize = 16 * 1024;
 /// Most skills one item may preload.
 const MAX_SKILLS: usize = 8;
 const MAX_NAME: usize = 40;
@@ -45,6 +47,11 @@ pub(in crate::agent) fn parse<'c>(args: &Value, config: &'c Config) -> Result<Re
         if !config.model_profiles.contains_key(name) {
             return Err(format!("unknown configured model profile {name:?}"));
         }
+    }
+    if (args.get("scope").is_some() || args.get("deliverable").is_some())
+        && (args.get("tasks").is_some() || !matches!(args["action"].as_str(), None | Some("start")))
+    {
+        return Err("scope and deliverable apply only to a single start".into());
     }
     let (entries, batch) = match (
         crate::tools::present(args, "task"),
@@ -133,13 +140,41 @@ fn parse_job<'c>(
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .ok_or("needs a non-empty `task`")?;
+    let scoped_start = entry.get("scope").is_some() || entry.get("deliverable").is_some();
+    let (prompt, solution_space) = if scoped_start {
+        if batch || entry.get("solution_space").is_some() {
+            return Err(
+                "scope and deliverable apply together to a single start without solution_space"
+                    .into(),
+            );
+        }
+        let field = |key| {
+            optional_str(entry, key)?
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| format!("needs a non-empty `{key}`"))
+        };
+        field("agent")?;
+        let scope = field("scope")?;
+        let deliverable = field("deliverable")?;
+        (format!("{prompt}\n\nDeliverable:\n{deliverable}"), scope)
+    } else {
+        let solution_space = optional_str(entry, "solution_space")?
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("needs a non-empty `solution_space`: how open-ended the problem is")?;
+        (prompt.to_owned(), solution_space)
+    };
     if prompt.len() > MAX_PROMPT {
-        return Err(format!("`task` exceeds {MAX_PROMPT} bytes"));
+        return Err(format!(
+            "`task` (including any deliverable) exceeds {MAX_PROMPT} bytes"
+        ));
     }
-    let solution_space = optional_str(entry, "solution_space")?
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or("needs a non-empty `solution_space`: how open-ended the problem is")?;
+    if solution_space.len() > MAX_SOLUTION_SPACE {
+        return Err(format!(
+            "`solution_space` exceeds {MAX_SOLUTION_SPACE} bytes"
+        ));
+    }
     let skills = parse_skills(entry.get("skills"))?;
     let requested = optional_str(entry, "agent")?.unwrap_or("scout");
     let mut allowed_tools = None;
@@ -289,6 +324,11 @@ fn parse_job<'c>(
         depth: 1,
         resume_messages: Vec::new(),
         resume_tools: None,
+        report_id: {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            format!("inline-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+        },
         index,
         label,
         kind,
@@ -301,7 +341,7 @@ fn parse_job<'c>(
         model_routes: Vec::new(),
         preset,
         allowed_tools,
-        prompt: prompt.to_owned(),
+        prompt,
         solution_space: solution_space.to_owned(),
         shared_context: shared_context.map(str::to_owned),
         handoff: Handoff::default(),

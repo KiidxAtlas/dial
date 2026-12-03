@@ -191,6 +191,12 @@ pub(in crate::agent) struct Metrics {
     pub changed_message_bytes: u64,
     pub observed_reply_text_bytes: u64,
     pub observed_tool_argument_bytes: u64,
+    /// Decoded replies that carried tool calls, and the calls they carried.
+    pub tool_rounds: u64,
+    pub tool_round_calls: u64,
+    /// Replies that carried exactly one call, by tool. Observed counts, not a judgment that the
+    /// call could have shared a reply: its arguments may have depended on the previous result.
+    pub single_call_rounds: BTreeMap<String, u64>,
     pub recovery_attempts: BTreeMap<String, u64>,
     /// Explicit controller-observed events, not inferred corrections or judgments of user intent.
     pub interventions: BTreeMap<&'static str, u64>,
@@ -333,6 +339,17 @@ impl Metrics {
             .iter()
             .map(|call| crate::llm::wire::json_bytes(&call.arguments) as u64)
             .sum::<u64>();
+        if reply.tool_calls.is_empty() {
+            return;
+        }
+        self.tool_rounds += 1;
+        self.tool_round_calls += reply.tool_calls.len() as u64;
+        if let [only] = reply.tool_calls.as_slice() {
+            *self
+                .single_call_rounds
+                .entry(only.name.clone())
+                .or_default() += 1;
+        }
     }
 
     pub fn recovery(&mut self, kind: &'static str) {

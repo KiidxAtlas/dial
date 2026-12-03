@@ -13,16 +13,25 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn snapshot(user: &Path) -> Result<Value> {
-    let lock = super::auto::lock_file(&user.join("compute.lock"))?;
-    let busy = match lock.try_lock().map_err(std::io::Error::from) {
-        Ok(()) => {
-            std::fs::File::unlock(&lock)?;
-            false
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => true,
+/// Check lease contention without reading other projects' jobs or process metadata.
+pub fn lease_busy(user: &Path) -> Result<bool> {
+    let lock = match fs::OpenOptions::new().read(true).write(true).open(user.join("compute.lock")) {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     };
+    match lock.try_lock().map_err(std::io::Error::from) {
+        Ok(()) => {
+            fs::File::unlock(&lock)?;
+            Ok(false)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn snapshot(user: &Path) -> Result<Value> {
+    let busy = lease_busy(user)?;
     let owner = if busy {
         fs::read(user.join("compute-owner.json"))
             .ok()

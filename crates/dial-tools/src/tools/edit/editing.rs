@@ -54,6 +54,7 @@ pub fn instructions(mode: EditMode) -> &'static str {
         }
     }
 }
+const EXACT_FIND_ALL: &str = "Exact replace-all: pass path, old_string, new_string, replace_all=true and expected_sha256 (raw source header). Read all matches first; revision changes are refused.";
 /// Optional on every grammar: commits an edit the lean local tiers would refuse for new parser errors.
 const ALLOW_SYNTAX_ERRORS: &str =
     "Set true only when valid code is refused for new syntax errors (parser dialect gap).";
@@ -89,31 +90,45 @@ pub fn verify_targets(args: &Value) -> Result<Vec<String>, String> {
         })
         .collect()
 }
+/// Optional model-authored shell check, shared by edits and whole-file writes. The agent's
+/// `verify` owner validates, authorizes and runs it; a mutation never executes it itself.
+pub(in crate::tools) fn acceptance_property() -> Value {
+    json!({"type":"object","description":"Shell check run once this change succeeds; exits non-zero on failure. Approved like a shell command.","properties":{"name":{"type":"string"},"command":{"type":"string"}},"required":["name","command"],"additionalProperties":false})
+}
+/// The `acceptance` check of an `edit`/`write` call; `None` when absent or null.
+pub fn acceptance_check(args: &Value) -> Result<Option<&Value>, String> {
+    match args.get("acceptance") {
+        None | Some(Value::Null) => Ok(None),
+        Some(check) if check.is_object() => Ok(Some(check)),
+        Some(_) => Err("acceptance must be an object {name, command}".into()),
+    }
+}
 pub fn schema(mode: EditMode) -> Value {
     let allow = json!({"type":"boolean","description":ALLOW_SYNTAX_ERRORS});
     let verify = verify_property();
+    let description = format!("{}\n{EXACT_FIND_ALL}", instructions(mode));
     match mode {
         EditMode::Replace => tool_schema(
             "edit",
-            instructions(mode),
-            json!({"path":{"type":"string"},"old_string":{"type":"string","minLength":1},"new_string":{"type":"string"},"replace_all":{"type":"boolean"},"allow_syntax_errors":allow,"verify":verify}),
+            &description,
+            json!({"path":{"type":"string"},"old_string":{"type":"string","minLength":1},"new_string":{"type":"string"},"replace_all":{"type":"boolean"},"expected_sha256":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9a-fA-F]{64}$","description":"Raw source revision. Requires replace_all=true and selects exact matching only."},"allow_syntax_errors":allow,"verify":verify,"acceptance":acceptance_property()}),
             &["path", "old_string", "new_string"],
         ),
         EditMode::Patch => tool_schema(
             "edit",
-            instructions(mode),
-            json!({"path":{"type":"string"},"edits":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"op":{"type":"string","enum":["create","update","delete"]},"rename":{"type":"string"},"diff":{"type":"string"}},"additionalProperties":false}},"allow_syntax_errors":allow,"verify":verify}),
+            &description,
+            json!({"path":{"type":"string"},"edits":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"op":{"type":"string","enum":["create","update","delete"]},"rename":{"type":"string"},"diff":{"type":"string"}},"additionalProperties":false}},"allow_syntax_errors":allow,"verify":verify,"acceptance":acceptance_property()}),
             &["path", "edits"],
         ),
         _ => tool_schema(
             "edit",
-            instructions(mode),
+            &description,
             json!({"input":{"type":"string","description":match mode {
                 EditMode::Hashline => "Hashline patch text: one or more `[PATH#TAG]` sections, each with any number of PUT/CUT operations; the tool description is the complete contract.",
                 EditMode::ApplyPatch => "Apply-patch text using *** Begin Patch and *** End Patch; follow the tool description.",
                 EditMode::Sloppy => "Sloppy patch text; the tool description is the complete contract.",
                 _ => unreachable!(),
-            }},"allow_syntax_errors":allow,"verify":verify}),
+            }},"allow_syntax_errors":allow,"verify":verify,"acceptance":acceptance_property()}),
             &["input"],
         ),
     }
@@ -145,12 +160,20 @@ pub(crate) fn mode_argument_names(mode: EditMode) -> &'static [&'static str] {
             "old_string",
             "new_string",
             "replace_all",
+            "expected_sha256",
             "allow_syntax_errors",
             "verify",
+            "acceptance",
         ],
-        EditMode::Patch => &["path", "edits", "allow_syntax_errors", "verify"],
+        EditMode::Patch => &[
+            "path",
+            "edits",
+            "allow_syntax_errors",
+            "verify",
+            "acceptance",
+        ],
         EditMode::Hashline | EditMode::ApplyPatch | EditMode::Sloppy => {
-            &["input", "allow_syntax_errors", "verify"]
+            &["input", "allow_syntax_errors", "verify", "acceptance"]
         }
     }
 }
@@ -185,6 +208,7 @@ pub(crate) fn validate_shape(mode: EditMode, args: &Value) -> Result<(), String>
         return Err("edit arguments contain fields from another mode or unknown fields".into());
     }
     verify_targets(args)?;
+    acceptance_check(args)?;
     Ok(())
 }
 
@@ -396,7 +420,7 @@ pub fn targets(mode: EditMode, args: &Value) -> Result<Vec<String>, String> {
         EditMode::Replace => {
             req_str(args, "old_string")?;
             req_str(args, "new_string")?;
-            opt_bool(args, "replace_all")?;
+            replace_revision(args, opt_bool(args, "replace_all")?)?;
             vec![literal_path(req_str(args, "path")?)?]
         }
         EditMode::Patch => patch_entries(args)?
@@ -622,6 +646,18 @@ impl From<&str> for PrepareError {
     }
 }
 
+fn replace_revision(args: &Value, all: bool) -> Result<Option<[u8; 32]>, String> {
+    if !present(args, "expected_sha256") {
+        return Ok(None);
+    }
+    if !all {
+        return Err("expected_sha256 requires replace_all=true".into());
+    }
+    super::edit_source::parse_revision(req_str(args, "expected_sha256")?)
+        .map(Some)
+        .ok_or_else(|| "expected_sha256 must be a 64-digit hexadecimal raw source SHA256".into())
+}
+
 fn replace_plan(
     ws: &Workspace,
     args: &Value,
@@ -629,17 +665,31 @@ fn replace_plan(
 ) -> Result<PreparedEdit, PrepareError> {
     use super::edit_native::{
         error::EditError,
-        fuzzy::{self, ReplaceOutcome},
+        fuzzy::{self, ReplaceOutcome, ReplaceScope},
     };
-    let path = ws.resolve(req_str(args, "path")?)?;
-    let mut change = Change::load(ws, path, None)?;
-    let text = change.require_text()?;
     let old = req_str(args, "old_string")?;
     let new = req_str(args, "new_string")?;
     let all = opt_bool(args, "replace_all")?;
     if old.is_empty() {
         return Err("old_string must not be empty".into());
     }
+    let revision = replace_revision(args, all)?;
+    let path = ws.resolve(req_str(args, "path")?)?;
+    let mut change = Change::load(ws, path, None)?;
+    if let Some(expected) = revision {
+        if !change
+            .before
+            .as_ref()
+            .is_some_and(|before| super::edit_source::revision(&before.text) == expected)
+        {
+            return Err(PrepareError::SourceChanged(format!(
+                "{} changed since expected_sha256; re-read it. Nothing was written.",
+                super::edit_source::display_path(ws.rel(&change.path))
+            )));
+        }
+        change.require_exact_before = true;
+    }
+    let text = change.require_text()?;
     let source = super::edit_source::Source::load(&change.path, Some(text))?;
     let lf = &source.text;
     // Desired text alone is not a retry receipt. Require a unique exact target and
@@ -682,16 +732,25 @@ fn replace_plan(
         )));
     }
     let witness = |start, end| {
-        source
-            .check_ranges(ws, &change.path, &[line_range(lf, start, end)])
-            .map_err(EditError::apply)
+        let ranges = [line_range(lf, start, end)];
+        let checked = if revision.is_some() {
+            ws.store()
+                .check_version_ranges(&change.path, lf, source.raw_revision, &ranges)
+        } else {
+            source.check_ranges(ws, &change.path, &ranges)
+        };
+        checked.map_err(EditError::apply)
     };
     let result = fuzzy::replace_text(
         lf,
         old,
         new,
         ws.edit_settings.fuzzy_match,
-        all,
+        match (all, revision) {
+            (true, Some(_)) => ReplaceScope::ExactAll,
+            (true, None) => ReplaceScope::All,
+            (false, _) => ReplaceScope::Single,
+        },
         Some(ws.edit_settings.fuzzy_threshold),
         &witness,
     )
@@ -707,6 +766,12 @@ fn replace_plan(
             );
         }
         ReplaceOutcome::Missed(outcome) => {
+            if revision.is_some() {
+                return Err(PrepareError::TargetNotFound(format!(
+                    "old_string has no literal match in {}; nothing was written",
+                    super::edit_source::display_path(ws.rel(&change.path))
+                )));
+            }
             let count = outcome
                 .occurrences
                 .or(outcome.fuzzy_matches)
@@ -1631,7 +1696,9 @@ fn finish_impl(
                 ws.rel(&policy.path) == receipt["path"].as_str().unwrap_or_default()
             })
         });
-        let verification = if crate::tools::edit::editing::verify_targets(args)?.is_empty() {
+        let verification = if crate::tools::edit::editing::verify_targets(args)?.is_empty()
+            && crate::tools::edit::editing::acceptance_check(args)?.is_none()
+        {
             "not_requested"
         } else {
             "requested"

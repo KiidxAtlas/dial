@@ -830,6 +830,18 @@ fn migrate_outline_version(conn: &Connection) -> Result<()> {
 }
 
 impl Codebase {
+    pub fn open_read_only(layout: &Layout) -> Result<Self> {
+        let conn = crate::storage::sqlite::open_private_read_only(
+            &layout.state_dir.join("codebase.sqlite3"),
+            Duration::from_millis(200),
+        )?;
+        Ok(Self {
+            root: layout.project_root.clone(),
+            conn: Mutex::new(conn),
+            enrichment: Mutex::new(None),
+        })
+    }
+
     pub fn open(layout: &Layout) -> Result<Self> {
         let conn = crate::storage::sqlite::open_private_writable(
             layout,
@@ -1256,8 +1268,9 @@ impl Codebase {
                 };
                 let mut record = json!({"topic":topic,"summary":summary,"sources":sources,"session":session,"revision":revision});
                 if clipped {
-                    record["summary_clipped"] =
-                        json!("use codebase_memory recall for the complete finding");
+                    record["summary_clipped"] = json!(
+                        "use memory action=codebase operation=recall for the complete finding"
+                    );
                 }
                 findings.push((100 + rank * 10, format!("Finding {record}\n")));
             }

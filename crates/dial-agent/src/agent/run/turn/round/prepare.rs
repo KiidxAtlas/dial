@@ -15,16 +15,35 @@ impl Agent<'_> {
         let repeat_streak = &round.repeat_streak;
         let narration_warning = engine.narration.observe(reply);
         self.edit_preview_intercepted = false;
+        let mut journal_schemas = std::borrow::Cow::Borrowed(schemas);
+        if !round.deferred_calls.is_empty() {
+            journal_schemas
+                .to_mut()
+                .extend(round.deferred_calls.values().cloned());
+        }
         let mut assistant =
-            crate::tools::surface::contracts::assistant_message(reply, schemas, &self.ext);
+            crate::tools::surface::contracts::assistant_message(reply, &journal_schemas, &self.ext);
         crate::agent::window::file_handles::capture_calls(&self.workspace, &mut assistant);
         self.push(assistant)?;
+        // The assistant entry is the batch's write-ahead record, including calls which
+        // may launch together. An append alone is not a durable admission.
+        self.session.sync_tool_boundary()?;
+        // Past the stronger guidance, an identical repeat is answered with its earlier result
+        // instead of running again. Only the repeated call set qualifies; anything else runs.
+        let duplicates = repeat_streak
+            .as_ref()
+            .filter(|repeat| {
+                round.argument_errors.is_empty()
+                    && repeat.count > crate::agent::safety::stream_guards::TOOL_CALL_LOOP_THRESHOLD
+            })
+            .and_then(|repeat| repeat.short_circuit(&reply.tool_calls));
         if !reply.text_calls_lifted
+            && duplicates.is_none()
             && (!single_call || reply.tool_calls.len() <= 1)
             && engine.pending_refusal().is_none()
         {
-            for call in reply.tool_calls.iter().skip(1) {
-                if !round.file_handle_errors.contains_key(&call.id)
+            for (index, call) in reply.tool_calls.iter().enumerate().skip(1) {
+                if !round.argument_errors.contains_key(&index)
                     && call_form_error(call, schemas, &turn.names).is_none()
                     && engine.rejection_at(&self.workspace, call).is_none()
                 {
@@ -32,14 +51,6 @@ impl Agent<'_> {
                 }
             }
         }
-        // Past the stronger guidance, an identical repeat is answered with its earlier result
-        // instead of running again. Only the repeated call set qualifies; anything else runs.
-        let duplicates = repeat_streak
-            .as_ref()
-            .filter(|repeat| {
-                repeat.count > crate::agent::safety::stream_guards::TOOL_CALL_LOOP_THRESHOLD
-            })
-            .and_then(|repeat| repeat.short_circuit(&reply.tool_calls));
         self.drain_background_check(ui, false);
         if duplicates.is_some() {
             ui.event(&crate::agent::ui::ui_event::UiEvent::new(crate::agent::ui::ui_event::EventKind::Recovery, "Repeated tool call not executed; the earlier identical result is already in context"));
@@ -57,9 +68,10 @@ impl Agent<'_> {
                 .tool_calls
                 .iter()
                 .take(32)
-                .filter_map(|call| {
+                .enumerate()
+                .filter_map(|(index, call)| {
                     if !matches!(call.name.as_str(), "edit" | "write" | "ast_edit")
-                        || round.file_handle_errors.contains_key(&call.id)
+                        || round.argument_errors.contains_key(&index)
                         || call_form_error(call, schemas, &turn.names).is_some()
                         || engine.rejection_at(&self.workspace, call).is_some()
                         || crate::agent::safety::hooks::wanted_for_tool(

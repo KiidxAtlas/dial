@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn print_bootstrap_omits_prompt_only_when_launch_options_are_preserved() {
+    use std::ffi::OsString;
+    for (argv, expected) in [
+        (
+            &["dial", "-p", "--model=fixture", "secret", "prompt"][..],
+            &["dial", "-p", "--model=fixture"][..],
+        ),
+        (&["dial", "-p", "--", "plan"][..], &["dial", "-p", "--"][..]),
+        (
+            &["dial", "-p", "--model", "same", "same"][..],
+            &["dial", "-p", "--model", "same", "same"][..],
+        ),
+    ] {
+        let input: Vec<OsString> = argv.iter().map(OsString::from).collect();
+        let (cli, matches) = parse_print_launch(input.clone()).unwrap();
+        assert!(!cli.prompt.is_empty());
+        let bootstrap = print_launch_argv(&input, &matches, &cli.prompt);
+        assert_eq!(
+            bootstrap,
+            expected.iter().map(OsString::from).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn print_bootstrap_round_trips_non_unicode_paths() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let dir = OsString::from_vec(b"work-\xff".to_vec());
+    let argv = vec![
+        "dial".into(),
+        "-p".into(),
+        "--dir".into(),
+        dir.clone(),
+        "prompt".into(),
+    ];
+    let (cli, matches) = parse_print_launch(argv.clone()).unwrap();
+    let wire = serde_json::to_vec(&print_launch_argv(&argv, &matches, &cli.prompt)).unwrap();
+    let (decoded, _) = parse_print_launch(serde_json::from_slice(&wire).unwrap()).unwrap();
+    assert_eq!(decoded.dir, Some(dir.into()));
+    assert!(decoded.prompt.is_empty());
+}
+#[test]
 fn root_help_groups_every_visible_command_once_and_help_spelling_still_works() {
     let help = help_command().render_help().to_string();
     let everyday = help.find("Everyday commands:").expect("grouped");
@@ -56,7 +100,7 @@ fn clients_can_append_to_the_system_prompt_after_rpc() {
         ["dial", "--append-system-prompt", "Draw diagrams.", "rpc"],
     ] {
         let cli = Cli::try_parse_from(argv).unwrap();
-        assert!(matches!(cli.command, Some(Command::Rpc)), "{argv:?}");
+        assert!(matches!(cli.command, Some(Command::Rpc { .. })), "{argv:?}");
         assert_eq!(
             cli.tool_flags.append_system_prompt.as_deref(),
             Some("Draw diagrams."),
@@ -505,6 +549,17 @@ fn dev_commands_parse_under_dev_and_at_the_hidden_top_level() {
         "gc",
     ] {
         assert!(dev_help.contains(listed), "{listed} missing:\n{dev_help}");
+    }
+}
+
+#[test]
+fn improve_rejects_retired_outcome_subcommand() {
+    for mut args in [vec!["dial", "dev", "improve"], vec!["dial", "improve"]] {
+        let mut status = args.clone();
+        status.push("status");
+        assert!(Cli::try_parse_from(status).is_ok());
+        args.extend(["outcome", "42", "--score", "100", "--source", "human-review"]);
+        assert!(Cli::try_parse_from(args).is_err());
     }
 }
 

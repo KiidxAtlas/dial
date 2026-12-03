@@ -15,6 +15,7 @@ pub(in crate::agent) mod intent;
 pub(in crate::agent) mod monitoring;
 pub(in crate::agent) mod notice_bus;
 pub mod outcome_gradient;
+pub mod public_tools;
 pub(in crate::agent) mod reply_triage;
 pub mod scheduling_replay;
 pub(in crate::agent) mod search_frontier;

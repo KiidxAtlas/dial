@@ -609,6 +609,18 @@ impl Tool for Facade {
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
         self.call_streaming(ctx, args, &|_| {}, &AtomicBool::new(false))
     }
+    fn project_memory_search(
+        &self,
+        root: &std::path::Path,
+        query: &str,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Option<anyhow::Result<Value>> {
+        // A folded specialist must never answer a native project fact lookup.
+        self.native
+            .as_ref()?
+            .project_memory_search(root, query, limit, max_bytes)
+    }
     fn call_streaming(
         &self,
         ctx: &ToolContext,
@@ -692,6 +704,12 @@ impl Tool for Facade {
     fn attach_user_pty(&self, name: &str, bytes: &[u8]) -> Result<usize, String> {
         first_ok(self.owners().map(|tool| tool.attach_user_pty(name, bytes)))
     }
+    fn job_pty_view(&self, name: &str, instance: Option<&str>) -> Result<crate::tools::integrations::ext::JobPtyView, String> {
+        self.native.as_ref().ok_or("no native PTY owner")?.job_pty_view(name, instance)
+    }
+    fn job_pty_input(&self, name: &str, instance: &str, bytes: &[u8]) -> Result<usize, String> {
+        self.native.as_ref().ok_or("no native PTY owner")?.job_pty_input(name, instance, bytes)
+    }
     /// Every owner's jobs (background processes and watches) in one panel.
     fn jobs_view(&self, attached: Option<&str>) -> Option<JobsView> {
         let mut merged: Option<JobsView> = None;
@@ -711,6 +729,9 @@ impl Tool for Facade {
     }
     fn kill_job(&self, name: &str) -> Result<String, String> {
         first_ok(self.owners().map(|tool| tool.kill_job(name)))
+    }
+    fn kill_reviewed_job(&self, name: &str, instance: u64) -> Result<String, String> {
+        self.native.as_ref().ok_or("no native job owner")?.kill_reviewed_job(name, instance)
     }
     fn dismiss_job(&self, name: &str) -> Result<String, String> {
         first_ok(self.owners().map(|tool| tool.dismiss_job(name)))

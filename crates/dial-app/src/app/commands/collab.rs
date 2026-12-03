@@ -301,22 +301,16 @@ fn share_session(shell: &mut Shell, app: &App, agent: &Agent<'_>, args: &str) ->
         let result = (|| -> Result<String> {
             let path = path.context("No session file yet — send a message first.")?;
             // Same payload as `dial share`: the active branch unless the diagnostic scope is named.
-            let transcript = share::transcript(&path, scope)?;
-            let fitted = share::fit_to_cap(&transcript, share::SHARE_CAP_BYTES)?;
+            let fitted = share::prepare(&path, scope)?;
             let trimmed = fitted
                 .trims
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("; ");
-            let encrypted = fitted.share;
-            // A configured server receives the share; without one, or with `/share gist`, it becomes
-            // a secret gist created through `gh`, which reports an actionable error when unavailable.
-            let link = if gist || endpoint.is_empty() {
-                share::upload_gist(&encrypted)?
-            } else {
-                share::upload(&encrypted, &endpoint)?
-            };
+            let link = share::Destination::selected(gist, Some(&endpoint))
+                .unwrap_or(share::Destination::Gist)
+                .upload(&fitted.share)?;
             let trim_note = if trimmed.is_empty() {
                 String::new()
             } else {

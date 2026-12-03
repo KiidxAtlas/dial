@@ -218,6 +218,32 @@ fn projecting_a_copy_never_mutates_the_original_history() {
 }
 
 #[test]
+fn legacy_overlay_guidance_changes_only_in_the_request_copy() {
+    let mut original = layered_history();
+    let overlay = original
+        .iter_mut()
+        .find(|message| is_layer(message))
+        .unwrap();
+    let notice = &mut overlay["content"][0]["text"];
+    let public = super::super::overlay::LAYER_LIST_INSTRUCTION;
+    let legacy = "Use session_search view:\"layers\", query:\"\"";
+    *notice = json!(notice.as_str().unwrap().replacen(public, legacy, 1));
+    let mut projected = original.clone();
+    project(&mut projected);
+    assert_eq!(snapcompact::layers(&projected).unwrap().len(), 2);
+    let original_notice = original[0]["content"][0]["text"].as_str().unwrap();
+    assert!(original_notice.contains(legacy));
+    assert_eq!(
+        projected[0]["content"][0]["text"],
+        original_notice.replacen(legacy, public, 1)
+    );
+    assert_eq!(
+        projected[0]["dial_snapcompact"],
+        original[0]["dial_snapcompact"]
+    );
+}
+
+#[test]
 fn schema_keeps_the_base_function_and_adds_layer_guidance() {
     let base = json!({
         "type": "function",

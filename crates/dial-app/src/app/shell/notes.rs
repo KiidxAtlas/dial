@@ -55,6 +55,73 @@ impl Shell {
         );
     }
 
+    /// Local inbox read state and navigation; the caller owns any settings destination.
+    pub(in crate::app) fn inbox_command(
+        &mut self,
+        args: &str,
+    ) -> Option<crate::app::overlay::Which> {
+        use crate::app::overlay::Which;
+        // The picker sends `/inbox open <value>`; typed commands may omit the verb.
+        let args = args.trim();
+        let args = args.strip_prefix("open ").unwrap_or(args).trim();
+        if args == "read-all" {
+            let count = self.inbox.read_all();
+            self.status.inbox_unread = self.inbox.unread();
+            self.note(
+                "Inbox",
+                if count == 0 {
+                    "No unread notices.".to_owned()
+                } else {
+                    format!(
+                        "Marked {count} notice{} read.",
+                        if count == 1 { "" } else { "s" }
+                    )
+                },
+            );
+            return None;
+        }
+        if args == "notifications" {
+            return Some(Which::SettingsAt("ui.notify".into()));
+        }
+        if let Some(id) = args
+            .trim()
+            .strip_prefix("notifications ")
+            .and_then(|id| id.parse().ok())
+        {
+            let path = self.inbox.settings_path(id).unwrap_or("ui.notify");
+            return Some(Which::SettingsAt(path.into()));
+        }
+        if let Some(choices) = args
+            .trim()
+            .strip_prefix("notice ")
+            .and_then(|id| id.parse().ok())
+            .and_then(|id| self.inbox.notice_choices(id))
+        {
+            return Some(Which::Choice(Box::new(choices)));
+        }
+        if matches!(args, "" | "all" | "unread") {
+            let choices = self.inbox.choices_filtered(args == "unread");
+            return Some(Which::Choice(Box::new(choices)));
+        }
+        let message = args
+            .trim()
+            .parse()
+            .ok()
+            .and_then(|id| self.inbox.read(id))
+            .map(|(title, text)| (title.to_owned(), text.to_owned()));
+        self.status.inbox_unread = self.inbox.unread();
+        if let Some((title, text)) = message {
+            // Reading a notice must not feed it back into the inbox.
+            self.transcript.notice(&title, &text);
+        } else {
+            self.note(
+                "Inbox",
+                "Notice not found. Open /inbox to choose a session notification.",
+            );
+        }
+        None
+    }
+
     pub(in crate::app) fn take_runtime_update_report(&mut self) -> Option<String> {
         self.runtime_updates.take_report()
     }

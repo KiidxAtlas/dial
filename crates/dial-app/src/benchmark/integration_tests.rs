@@ -21,18 +21,21 @@ fn integration_allowlists_are_explicit_and_bounded() {
         serde_json::from_str(r#"{"mode":"managed_shell"}"#).unwrap();
     assert_eq!(managed.mode, IntegrationMode::ManagedShell);
     managed.validate().unwrap();
-    for (text, tool) in [
+    for (text, tool, action) in [
         (
             include_str!("../../../../examples/benchmarks/integration-browser.toml"),
             "browser",
+            None,
         ),
         (
             include_str!("../../../../examples/benchmarks/integration-delegation.toml"),
-            "task",
+            "agent",
+            Some("run"),
         ),
         (
             include_str!("../../../../examples/benchmarks/integration-mcp.toml"),
             "mcp__fixture__multiply",
+            None,
         ),
     ] {
         let suite = BenchmarkSuite::parse_toml(text).unwrap();
@@ -40,7 +43,7 @@ fn integration_allowlists_are_explicit_and_bounded() {
             suite.cases[0]
                 .checks
                 .iter()
-                .any(|c| matches!(c, Assertion::ToolInvoked { tool: name } if name == tool))
+                .any(|c| matches!(c, Assertion::ToolInvoked { tool: name, action: op } if name == tool && op.as_deref() == action))
         );
         assert!(
             suite.cases[0]
@@ -105,7 +108,10 @@ fn invoked_suite(tool: &str) -> BenchmarkSuite {
         cases: vec![BenchmarkCase {
             id: "case".into(),
             prompt: "use the tool".into(),
-            checks: vec![Assertion::ToolInvoked { tool: tool.into() }],
+            checks: vec![Assertion::ToolInvoked {
+                tool: tool.into(),
+                action: None,
+            }],
             ..Default::default()
         }],
     }
@@ -152,6 +158,39 @@ fn tool_invoked_distinguishes_observed_calls_missing_calls_and_incomplete_traces
             if unavailable { vec![0] } else { vec![] },
             "trace {metrics:?}"
         );
+    }
+}
+
+#[test]
+fn tool_invoked_action_never_credits_family_or_other_action() {
+    let suite = BenchmarkSuite::parse_toml("version=1\nname='actions'\n[[cases]]\nid='one'\nprompt='test'\nchecks=[{kind='tool_invoked',tool='tools',action='discover'}]").unwrap();
+    for (actual, complete, passed, unavailable) in [
+        (Some("tools.discover"), true, true, false),
+        (Some("tools.discover"), false, true, false),
+        (Some("tools.load"), true, false, false),
+        (Some("search.discover"), true, false, false),
+        (Some("tools.load"), false, false, true),
+        (None, true, false, true),
+    ] {
+        let mut metrics = traced(&[("tools", 1), ("tool_search", 1)], complete);
+        metrics.tool_trace.as_mut().unwrap().invoked_actions =
+            actual.map(|action| [(action.into(), 1)].into());
+        let root = tempfile::tempdir().unwrap();
+        let report = suite
+            .run(
+                root.path(),
+                |_, _| Ok(metrics.clone()),
+                |_, _| panic!("no command checks"),
+            )
+            .unwrap();
+        let case = &report.cases[0];
+        assert_eq!(case.passed, passed, "{actual:?}, complete={complete}");
+        let evidence = case.evidence.as_ref().unwrap();
+        assert_eq!(
+            evidence.unavailable_check_indices,
+            if unavailable { vec![0] } else { vec![] }
+        );
+        assert_eq!(evidence.outcome_checks, 0);
     }
 }
 

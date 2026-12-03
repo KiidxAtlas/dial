@@ -15,6 +15,7 @@ fn streaming(
     }
     let cancel = Arc::new(AtomicBool::new(false));
     state.job = Some(Job {
+        instance: 1,
         session: session.to_string(),
         thread,
         question: "why?".to_string(),

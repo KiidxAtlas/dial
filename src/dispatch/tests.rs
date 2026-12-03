@@ -7,6 +7,39 @@ fn invocation(argv: &[&str]) -> (Cli, clap::ArgMatches) {
         .unwrap();
     (Cli::from_arg_matches(&matches).unwrap(), matches)
 }
+#[test]
+fn print_bootstrap_refuses_early_cli_handlers() {
+    for argv in [
+        &["dial", "completions", "bash"][..],
+        &["dial", "--build-info"],
+    ] {
+        let (cli, matches) = invocation(argv);
+        let error = real_main(cli, &matches, None).unwrap_err();
+        assert_eq!(error.to_string(), "not a print launch", "{argv:?}");
+    }
+}
+
+#[test]
+fn removed_shared_selectors_fail_at_argument_parsing() {
+    use clap::error::ErrorKind;
+    for argv in [
+        &["dial", "--shared", "message"][..],
+        &["dial", "--print", "--shared"],
+        &["dial", "rpc", "--serve"],
+        &["dial", "rpc", "--attach"],
+        &["dial", "rpc", "--watch"],
+        &["dial", "rpc", "--send", "message"],
+        &["dial", "rpc", "--shared-probe"],
+        &["dial", "rpc", "--start-independent"],
+        &["dial", "rpc", "--shared-worker"],
+        &["dial", "rpc", "--independent-chat-worker"],
+        &["dial", "watch", "--dashboard", "obsolete"],
+    ] {
+        let error = crate::args::help_command().try_get_matches_from(argv).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{argv:?}: {error}");
+    }
+    invocation(&["dial", "rpc", "--session-id", "exact-id"]);
+}
 
 #[test]
 fn slash_command_mentions_get_a_session_note() {

@@ -25,6 +25,9 @@ use std::{
 /// General reads one connection may have in flight at once.
 pub(super) const MAX_CONCURRENT_READS: usize = 4;
 
+/// Saved-session navigation must remain available during provider and other background reads.
+pub(super) const MAX_CONCURRENT_SESSION_READS: usize = 4;
+
 /// The Desktop role picker fans out four local reads at once. Leave two slots for concurrent
 /// settings or model UI requests without raising the bound for general reads.
 pub(super) const MAX_CONCURRENT_SETTINGS_READS: usize = 6;
@@ -32,6 +35,7 @@ pub(super) const MAX_CONCURRENT_SETTINGS_READS: usize = 6;
 #[derive(Clone, Copy)]
 pub(super) enum ReadLane {
     General,
+    Sessions,
     Settings,
     ModelVerification,
 }
@@ -45,6 +49,7 @@ pub(super) const MAX_CONCURRENT_RUNTIME_CHECKS: usize = 2;
 /// The background reads of one control connection.
 pub(super) struct ReadJobs {
     general: Arc<AtomicUsize>,
+    sessions: Arc<AtomicUsize>,
     settings: Arc<AtomicUsize>,
     model_verification: Arc<AtomicUsize>,
     /// Runtime update checks in flight, counted apart from the other two lanes.
@@ -58,6 +63,7 @@ impl ReadJobs {
     pub(super) fn new() -> Self {
         Self {
             general: Arc::new(AtomicUsize::new(0)),
+            sessions: Arc::new(AtomicUsize::new(0)),
             settings: Arc::new(AtomicUsize::new(0)),
             model_verification: Arc::new(AtomicUsize::new(0)),
             runtime_checks: Arc::new(AtomicUsize::new(0)),
@@ -79,6 +85,15 @@ impl ReadJobs {
     ) -> Result<()> {
         let (in_flight, limit) = match lane {
             ReadLane::General => (&self.general, MAX_CONCURRENT_READS),
+            ReadLane::Sessions => {
+                return self.spawn_in(
+                    &self.sessions,
+                    MAX_CONCURRENT_SESSION_READS,
+                    "session reads",
+                    work,
+                    deliver,
+                );
+            }
             ReadLane::Settings => (&self.settings, MAX_CONCURRENT_SETTINGS_READS),
             ReadLane::ModelVerification => {
                 return self.spawn_in(
@@ -159,6 +174,7 @@ impl ReadJobs {
     #[cfg(test)]
     pub(super) fn in_flight(&self) -> usize {
         self.general.load(Ordering::SeqCst)
+            + self.sessions.load(Ordering::SeqCst)
             + self.settings.load(Ordering::SeqCst)
             + self.runtime_checks.load(Ordering::SeqCst)
             + self.model_verification.load(Ordering::SeqCst)

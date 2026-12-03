@@ -10,7 +10,6 @@ use crate::app::{App, Shell, Step};
 use crate::tools::vcs::git::{self, Worktree};
 use anyhow::{Result, anyhow, bail};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) fn run(
     shell: &mut Shell,
@@ -146,7 +145,7 @@ fn create(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, branch: &str) -> 
         bail!("no session file to move (in-memory session)");
     }
     let branch = if branch.is_empty() {
-        default_branch()
+        git::default_worktree_branch()
     } else {
         branch.to_owned()
     };
@@ -379,14 +378,6 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn default_branch() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format!("wt-{secs}")
 }
 
 /// Split off the first whitespace-delimited word.

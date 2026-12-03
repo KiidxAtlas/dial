@@ -83,6 +83,10 @@ dial -p -y "summarize this repo"      # one-shot, prints the answer (for scripts
 dial -c                               # continue your last session
 ```
 
+The terminal runs its own engine. Dial Desktop launches its own engine, and editors and scripts
+can launch one over [RPC or ACP](docs/rpc-and-acp.md). Close the session in its current client before
+resuming it in another; the saved conversation has one writer at a time.
+
 Inside Dial:
 
 | Key or command          | What it does                 |

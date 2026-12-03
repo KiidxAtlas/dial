@@ -2055,7 +2055,7 @@ impl<'a> Agent<'a> {
             ));
         }
         if !self.side_questions.running_ids().is_empty() {
-            return Err("cannot complete while side questions are running; use `task` action=question_wait or question_cancel and collect their results".into());
+            return Err("cannot complete while side questions are running; use `agent` action=question_wait or question_cancel and collect their results".into());
         }
         if self.side_questions.has_undelivered() {
             return Err("cannot complete before completed side-question results have been delivered to the conversation".into());
@@ -2063,7 +2063,7 @@ impl<'a> Agent<'a> {
         let awaited = self.awaited_background_jobs();
         if !awaited.is_empty() {
             return Err(format!(
-                "cannot complete while background jobs are running:\n{}\nWait for them with `bg wait` or stop them with `bg kill`, then try again.",
+                "cannot complete while background jobs are running:\n{}\nUse `jobs` action=wait or action=kill, then try again.",
                 awaited.join("\n")
             ));
         }
@@ -2072,7 +2072,7 @@ impl<'a> Agent<'a> {
         let exit_bound = self.exit_bound_session_jobs();
         if !exit_bound.is_empty() {
             return Err(format!(
-                "cannot complete while session jobs are running in an unattended run:\n{}\nDial kills these jobs when this run exits. If the task needs one afterwards (a server or service), stop it with `bg kill`, start it again with `bg` action=start persist=true name=<name> (without `ready`), and confirm it serves; otherwise stop it with `bg kill`. Then try again.",
+                "cannot complete while session jobs are running in an unattended run:\n{}\nDial kills these jobs when this run exits. If the task needs one afterwards, use `jobs` action=kill, then action=start persist=true name=<name> (without ready) and confirm it serves. Otherwise stop it. Then try again.",
                 exit_bound.join("\n")
             ));
         }
@@ -2088,7 +2088,7 @@ impl<'a> Agent<'a> {
             .as_array()
             .is_some_and(|jobs| jobs.iter().any(|job| job["status"] == "running"))
         {
-            return Err("cannot complete while live tasks are running; wait with `task wait` or continue independent work, then try again".into());
+            return Err("cannot complete while live workers are running; use `agent` action=wait if offered or continue independent work, then try again".into());
         }
         // Every effect generation counts: a shell or extension repair after a failure is new work that the
         // automatic post-turn verification pass reruns together with the retained failures. Only that pass
@@ -2397,7 +2397,21 @@ impl<'a> Agent<'a> {
                 .step_checks
                 .evidence
                 .current_focused_behavior_pass(revision)
-            || eval_pass;
+            || eval_pass
+            // A capture can replace generic evidence only under an explicit, satisfied contract.
+            || (self
+                .config
+                .verification
+                .requirements
+                .values()
+                .any(|requirement| requirement.visual && requirement.visual_target.is_some())
+                && verify::requirements::snapshot(
+                    &self.config.verification,
+                    &self.step_checks.evidence,
+                    revision,
+                    &self.step_checks.visual,
+                )["coverage"]
+                    == "declared_requirements_observed");
         (!verified).then_some(UNATTENDED_UNVERIFIED)
     }
 
@@ -2472,6 +2486,63 @@ impl<'a> Agent<'a> {
             })
             .collect();
         (!unrun.is_empty()).then(|| reference_tool_reason(&unrun))
+    }
+
+    /// Once per turn in an unattended run with effects, when the request names an existing input
+    /// (a directory or data file this turn's edits did not touch) that no passing shell check on
+    /// the delivered state mentions: such a check can only restate how this run read the input.
+    pub(in crate::agent) fn unread_input_gap(&self) -> Option<String> {
+        if !self.modes.launch.unattended
+            || self.hermetic
+            || self.plan_mode
+            || self.step_checks.effect_epoch() == 0
+        {
+            return None;
+        }
+        let revision = self.step_checks.revision();
+        // Focused and configured checks are the project's own evidence. Only a check the model
+        // wrote for this delivery is in question.
+        if self
+            .step_checks
+            .evidence
+            .current_focused_behavior_pass(revision)
+        {
+            return None;
+        }
+        let checks: Vec<&str> = self
+            .step_checks
+            .shell_check_runs
+            .iter()
+            .filter(|(_, passed, at)| *passed && *at == revision)
+            .map(|(command, _, _)| command.as_str())
+            .collect();
+        let configured = &self.config.verification.commands;
+        if checks.is_empty()
+            || checks
+                .iter()
+                .any(|command| configured.iter().any(|check| check.command == *command))
+        {
+            return None;
+        }
+        let control = self.session.control_state();
+        let instruction = control["current_instruction"].as_str().unwrap_or_default();
+        let changed = self
+            .step_checks
+            .turn
+            .zip(self.checkpoints.as_ref())
+            .map(|(turn, checkpoints)| checkpoints.changed_files(turn))
+            .unwrap_or_default();
+        let unread: Vec<String> =
+            super::targets::requested_inputs(&self.workspace, instruction, &changed)
+                .into_iter()
+                .filter(|input| {
+                    !checks
+                        .iter()
+                        .any(|command| input.named_by(&self.workspace, command))
+                })
+                .map(|input| input.requested)
+                .collect();
+        (!unread.is_empty()).then(|| unread_input_reason(&unread))
     }
 
     /// Describe each applicable check from one selection and one refreshed evidence snapshot.
@@ -2806,10 +2877,10 @@ impl<'a> Agent<'a> {
 }
 
 /// Shared by the completed and answered delivery paths.
-pub(in crate::agent) const UNATTENDED_UNVERIFIED: &str = "This unattended run recorded workspace or environment effects, but no declared check has passed on the current state. Verify the deliverable with a configured check, `verify`, `bash` with check:true, or a file-bound Eval assertion that fails when the content is wrong; showing or listing the file does not count. Report a concrete blocker if verification cannot proceed.";
+pub(in crate::agent) const UNATTENDED_UNVERIFIED: &str = "This unattended run recorded workspace or environment effects but lacks qualifying evidence on the current state. Run a configured check, use `verify`, or assert the expected result with `bash` check:true or file-bound Eval. A current native capture can count when an exact visual target is declared and all declared requirements are observed. Simply displaying a file or response is not a passing check. Report a concrete blocker if verification cannot proceed.";
 
 /// Told once per unattended turn, on the first tool result after which verification is owed.
-pub(in crate::agent) const UNATTENDED_CHECK_HINT: &str = "[Dial] This run is unattended: finishing is accepted only after a check passes on the final state. When you verify the result, run that command as a foreground `bash` call with check:true (no pipe, or start it with `set -o pipefail;`), written to exit non-zero when the deliverable is wrong; a separate display or listing does not count.";
+pub(in crate::agent) const UNATTENDED_CHECK_HINT: &str = "[Dial] Unattended completion needs evidence on the final state, such as an assertion in a foreground `bash` check:true call that exits nonzero on mismatch (no pipe, or start with `set -o pipefail;`). An exact declared visual target can also count once all declared requirements are observed. A display or listing alone does not earn a check pass.";
 
 /// Why a zero-exit check is not counted, or `None` when it is real evidence: it only displays or
 /// lists files, or it excludes a test seen failing earlier in this turn (and not named by the
@@ -3178,6 +3249,19 @@ pub(in crate::agent) fn names_word(command: &str, word: &str) -> bool {
     command
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
         .any(|part| part == word)
+}
+
+/// Told once, in an unattended run, when the passing check never mentions an input the request
+/// names: it tested the deliverable against this run's own reading of that input.
+pub(in crate::agent) fn unread_input_reason(inputs: &[String]) -> String {
+    let list = inputs
+        .iter()
+        .map(|input| format!("`{input}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "The passing check never reads {list}, which the request names, so it only confirms what this run already assumed about the input. Before finishing, open a few raw records and state which field or position carries each requested value (the same word elsewhere in a record is not that field). Then recompute at least one delivered value from the input by reading only that field, and compare it with the saved deliverable in a check:true command. If this is already established, finish again."
+    )
 }
 
 /// Told once, in an unattended run, when the request names a ground-truth tool no check ran.

@@ -9,14 +9,12 @@
 //!
 //! Each provider module exposes `fetch(user_dir, cancel) -> Result<Option<UsageReport>>`, and a
 //! pure `parse(...)` used by fixture tests.
-mod antigravity;
 mod claude;
 mod codex;
 mod common;
 mod copilot;
 mod cursor;
 mod factory;
-mod gemini;
 pub mod history;
 mod kimi;
 pub mod resets;
@@ -24,7 +22,6 @@ pub mod types;
 mod xai;
 mod zai;
 
-pub(super) use antigravity::available_models as antigravity_available_models;
 pub use types::*;
 
 use anyhow::{Result, bail};
@@ -38,8 +35,6 @@ pub const PROVIDERS: &[&str] = &[
     "anthropic",
     "openai-codex",
     "copilot",
-    "google-gemini-cli",
-    "google-antigravity",
     "kimi-code",
     "zai",
     "xai-oauth",
@@ -57,8 +52,6 @@ pub fn fetch(
         "anthropic" => claude::fetch(user_dir, cancel)?,
         "openai-codex" => codex::fetch(user_dir, cancel)?,
         "copilot" => copilot::fetch(user_dir, cancel)?,
-        "google-gemini-cli" => gemini::fetch(user_dir, cancel)?,
-        "google-antigravity" => antigravity::fetch(user_dir, cancel)?,
         "kimi-code" => kimi::fetch(user_dir, cancel)?,
         "zai" => zai::fetch(user_dir, cancel)?,
         "xai-oauth" => xai::fetch(user_dir, cancel)?,

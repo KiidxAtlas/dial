@@ -46,6 +46,10 @@ impl Pending {
         project_root: &str,
     ) -> Option<Value> {
         (!self.form.projects_body()).then(|| {
+            let mut tools = tools.to_vec();
+            tools
+                .iter_mut()
+                .for_each(llm::tool_offer::strip_bookkeeping);
             json!({
                 "context": self.context, "tools": tools, "corrected": corrected,
                 "failure_kinds": self.kinds, "rejected": self.rejected,

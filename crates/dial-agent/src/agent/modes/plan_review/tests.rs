@@ -35,7 +35,7 @@ fn endpoint() -> Backend {
 }
 
 #[test]
-fn plan_review_re_asks_with_the_plan_stored_by_exit_plan() {
+fn plan_review_re_asks_after_exit_plan_ignores_a_legacy_arm() {
     // Plan artifacts land under `state_dir`; keep them out of the crate's working directory.
     let state = tempfile::tempdir().unwrap();
     let config = Config {
@@ -53,6 +53,16 @@ fn plan_review_re_asks_with_the_plan_stored_by_exit_plan() {
     };
     let mut agent =
         Agent::hermetic(&config, endpoint(), &version, workspace.path(), None, None).unwrap();
+    // Old journals can contain a valid, still-armed handoff. Restoring their other modes
+    // must neither reject the record nor bypass the next plan prompt.
+    let control = json!({"modes": {
+        "skillful": false,
+        "plan_yolo": {"started": true, "armed": {"provider": "endpoint", "model": "old-target"}},
+        "prewalk": {"started": true, "armed": {"provider": "endpoint", "model": "old-target"}}
+    }});
+    agent.session.set_control_state(control.clone()).unwrap();
+    agent.modes = crate::agent::modes::State::restore(&agent.session.control_state());
+    assert_eq!(agent.modes.skillful, Some(false));
     // Hermetic agents refuse plan mode through `set_plan_mode`; the flag is set directly so the
     // exit_plan path under test runs.
     agent.plan_mode = true;
@@ -68,7 +78,12 @@ fn plan_review_re_asks_with_the_plan_stored_by_exit_plan() {
         answers: vec![Decision::Deny],
         ..Default::default()
     };
-    let _ = agent.dispatch(&mut backend, &call, &mut rejecting);
+    assert!(agent.dispatch(&mut backend, &call, &mut rejecting).is_error);
+    assert_eq!(
+        rejecting.asked,
+        vec![("exit_plan".to_owned(), "PLAN".to_owned())]
+    );
+    assert!(agent.pending_plan.is_none());
     assert!(agent.plan_mode, "a denied plan keeps plan mode");
 
     let mut reviewer = Answers {
@@ -82,6 +97,8 @@ fn plan_review_re_asks_with_the_plan_stored_by_exit_plan() {
         vec![("exit_plan".to_owned(), "PLAN".to_owned())]
     );
     assert!(!agent.plan_mode);
+    assert!(json!(agent.modes()).get("prewalk").is_none());
+    assert_eq!(agent.session.control_state()["modes"], control["modes"]);
     assert!(
         agent
             .pending_plan

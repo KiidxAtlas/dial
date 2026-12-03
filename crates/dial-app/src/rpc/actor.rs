@@ -2,59 +2,18 @@
 //! model/tool work; the controller remains responsive to queries, approvals and cancellation.
 use super::*;
 
+mod print;
+mod session;
+
+use session::ParkedSession;
+
 fn parse_reasoning_level(level: &str) -> Result<crate::llm::profiles::ReasoningEffort> {
     crate::agent::modes::switch::parse_effort(level).ok_or_else(|| {
-        coded(ErrorCode::InvalidParams, format!("unknown reasoning level: {level}; use default to restore the model default"))
+        coded(
+            ErrorCode::InvalidParams,
+            format!("unknown reasoning level: {level}; use default to restore the model default"),
+        )
     })
-}
-
-/// Keep each parked session's execution surface and mode together. Removing a session
-/// cannot leave independently keyed tools or mode state behind.
-struct ParkedSession {
-    session: Session,
-    tools: crate::tools::integrations::ext::Registry,
-    plan: bool,
-}
-impl ParkedSession {
-    fn fresh(agent: &Agent<'_>, session: Session) -> Self {
-        Self {
-            session,
-            tools: agent.fresh_session_tools(),
-            plan: false,
-        }
-    }
-}
-
-fn activate_session(
-    agent: &mut Agent<'_>,
-    next: ParkedSession,
-    workspace: crate::agent::base::SessionWorkspace,
-    parked: &mut std::collections::HashMap<String, ParkedSession>,
-    current: bool,
-) {
-    let previous_id = agent.session().id().to_owned();
-    let previous = ParkedSession {
-        plan: agent.plan_mode(),
-        tools: agent.replace_session_tools(next.tools),
-        session: agent.swap_session_prepared(next.session, workspace),
-    };
-    agent.set_plan_mode(next.plan);
-    if current {
-        parked.insert(previous_id, previous);
-    }
-}
-
-/// Host tools and schemes belong to the session they were declared in. Every session switch drops
-/// them from the session being left (so no parked session carries them) and resets the host
-/// registration, so the host must declare again after switching back.
-fn drop_host_tools(
-    agent: &mut Agent<'_>,
-    bridge: &host_tools::HostBridge,
-    uris: &host_uris::HostUris,
-) {
-    let names = bridge.reset();
-    agent.unregister_host_tools(&names);
-    uris.reset();
 }
 
 /// Controls the controller uses while the actor is busy: worker tasks, background compaction and
@@ -90,6 +49,9 @@ enum SettingsChange {
 /// Owned endpoints transferred once from the controller to its actor thread.
 /// The shared flags/projections are the existing control boundary, not a second agent owner.
 pub(super) struct Actor {
+    pub initial_session: Option<Session>,
+    pub(super) print: Option<PrintEngine>,
+    pub max_request: usize,
     pub layout: Layout,
     pub config: Config,
     /// Command-line overrides, re-applied when `apply_settings` reloads the saved settings.
@@ -182,6 +144,9 @@ impl Actor {
 
     pub(super) fn run(self) -> Result<()> {
         let Self {
+            mut initial_session,
+            print,
+            max_request,
             layout,
             config,
             overlay,
@@ -218,6 +183,9 @@ impl Actor {
                 let mut layout = layout;
                 let mut rx = Some(rx);
                 let mut ui = Some(RpcUi {
+                    unattended: false,
+                    live_feed: None,
+                    policy_history: None,
                     out: worker_out.clone(),
                     approvals: approval_rx,
                     pending_approval: worker_pending,
@@ -226,6 +194,7 @@ impl Actor {
                     interrupt: flag.clone(),
                     input_disconnected: worker_disconnected,
                     steering: queue,
+                    query_cache: worker_query_cache.clone(),
                     active: active.clone(),
                     prompt_queued: worker_prompt_queued.clone(),
                     next: 0,
@@ -243,13 +212,20 @@ impl Actor {
                 let mut reply: Option<(Value, Value)> = None;
                 loop {
                     let (store, serving) = serving_setup(&config)?;
-                    let (backend, unavailable) = match make_backend(&serving) {
+                    let backend = match (print.as_ref(), initial_session.as_ref()) {
+                        (Some(_), Some(session)) => {
+                            crate::agent::make_session_backend(&serving, session)
+                        }
+                        _ => make_backend(&serving),
+                    };
+                    let (backend, unavailable) = match backend {
                         Ok(backend) => (backend, None),
                         Err(_) if !acp && serving.model.trim().is_empty() => {
                             (crate::agent::unconfigured_backend(&serving, ""), None)
                         }
                         Err(error)
                             if !acp
+                                && print.is_none()
                                 && handoff.is_none()
                                 && error.is::<crate::agent::LocalWeightsUnavailable>() =>
                         {
@@ -262,8 +238,19 @@ impl Actor {
                         Err(error) => return Err(error),
                     };
                     let image_input = backend.accepts_image_input();
+                    if print
+                        .as_ref()
+                        .is_some_and(|print| print.requires_image_input)
+                        && !image_input
+                    {
+                        anyhow::bail!(
+                            "--image needs a vision-capable model; the configured model does not accept image input"
+                        );
+                    }
                     let session = if acp || handoff.is_some() {
                         Session::ephemeral()
+                    } else if let Some(session) = initial_session.take() {
+                        session
                     } else {
                         Session::create(
                             &layout,
@@ -282,6 +269,9 @@ impl Actor {
                         flag.clone(),
                     )?;
                     agent.set_launch(launch.clone())?;
+                    if let Some(print) = &print {
+                        print::apply_launch(&mut agent, print)?;
+                    }
                     agent.set_wrap_up_flag(wrap_up.clone());
                     if acp {
                         // Bridged only for what the client advertises at `initialize` (checked per call).
@@ -361,12 +351,13 @@ impl Actor {
                     if fresh {
                         let mut ready = ready_frame(
                             agent.session().id(),
-                            &config.model,
+                            &agent.effective_config().model,
                             json!(agent.tool_names()),
-                            image_input,
+                            agent.accepts_image_input(),
                             acp,
                         );
                         ready["media_input"] = media_input_json(agent.accepts_media_input());
+                        ready["limits"]["max_request_bytes"] = json!(max_request);
                         worker_out.emit(ready);
                         worker_out.attribute(agent.session().id(), Value::Null);
                         if let Some(reason) = unavailable {
@@ -403,6 +394,7 @@ impl Actor {
                     let steering_cleanup =
                         SteeringCleanup::new(ui.as_ref().context("RPC UI already taken")?);
                     let mut runtime = ActorRuntime {
+                        print: print.as_ref(),
                         layout: &layout,
                         config: &config,
                         overlay: &overlay,
@@ -424,13 +416,20 @@ impl Actor {
                         projected_messages,
                         projected_at: std::time::Instant::now(),
                         recovery_reply: None,
+                        rule_review: Default::default(),
                         steering_cleanup,
                         parked: std::collections::HashMap::new(),
                         current: !acp,
                         peers: peers.clone(),
                         sides: sides.clone(),
                     };
-                    let (id, next, reconnect, moved) = match runtime.run(in_flight)? {
+                    let exit = runtime.run(in_flight);
+                    if print.is_some() && matches!(&exit, Ok(Exit::Closed) | Err(_)) {
+                        // The one-shot worker has no idle cycle to flush local evidence or
+                        // release a local server model whose keep-alive it extended.
+                        runtime.agent.end_local_session();
+                    }
+                    let (id, next, reconnect, moved) = match exit? {
                         Exit::Closed => return Ok(()),
                         Exit::Rebuild {
                             id,
@@ -539,8 +538,10 @@ impl Drop for SteeringCleanup {
 }
 
 struct ActorRuntime<'a> {
+    print: Option<&'a PrintEngine>,
     // Release an abandoned stdout fence before agent/task teardown can wait on output.
     recovery_reply: Option<ReservedReply>,
+    rule_review: super::rule_author::Review,
     // This owner closes steering before any agent, task or parked-session teardown.
     steering_cleanup: SteeringCleanup,
     // Fields drop in declaration order: parked sessions and UI before the agent, then its
@@ -606,7 +607,10 @@ impl ActorRuntime<'_> {
                 break;
             }
             let session_id = self.agent.session().id();
-            if !self.acp && attachment_session != session_id {
+            if !self.acp
+                && self.print.is_none()
+                && attachment_session != session_id
+            {
                 attachment = if self.agent.session().path().is_none() {
                     None
                 } else {
@@ -624,7 +628,9 @@ impl ActorRuntime<'_> {
             let request = match self.rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(request) => request,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    self.idle_tick()?;
+                    if self.print.is_none() {
+                        self.idle_tick()?;
+                    }
                     let Some(owner) = &attachment else { continue };
                     if !owner.pending()
                         || crate::collab::room::is_guest()
@@ -657,7 +663,7 @@ impl ActorRuntime<'_> {
             }
             if matches!(
                 request["method"].as_str(),
-                Some("send" | "live_listen" | "retry")
+                Some("send" | "send_once" | "live_listen" | "retry")
             ) {
                 if !self.acp {
                     self.worker_query_cache
@@ -677,6 +683,10 @@ impl ActorRuntime<'_> {
             }
             // A rebuild replies once the new agent exists (`Actor::run`), not here.
             let result = match request["method"].as_str().unwrap_or_default() {
+                method if self.print.is_some() && method != "send" => Err(coded(
+                    ErrorCode::Refused,
+                    "a private print worker only accepts send",
+                )),
                 "apply_settings" => match self.settings_change(&request["params"]) {
                     Ok(SettingsChange::Rebuild(next, reconnect)) => {
                         return Ok(Exit::Rebuild {
@@ -770,7 +780,8 @@ impl ActorRuntime<'_> {
             return Err(super::unknown_method());
         }
         if workflows::mode_settings(self.agent.effective_config(), params)?.is_none() {
-            return workflows::set_mode(&mut self.agent, params).map(SettingsChange::Live);
+            let result = workflows::set_mode(&mut self.agent, params)?;
+            return Ok(SettingsChange::Live(result));
         }
         if self
             .agent
@@ -824,27 +835,6 @@ impl ActorRuntime<'_> {
             }
             rebuild => Ok(rebuild),
         }
-    }
-
-    /// Validate a project move before the relocation owner can publish the destination journal.
-    fn move_session(&mut self, params: &Value) -> Result<Config> {
-        if self.acp {
-            return Err(unknown_method());
-        }
-        if self
-            .agent
-            .live_task_control()
-            .list()
-            .iter()
-            .any(|(_, running)| *running)
-        {
-            return Err(coded(
-                ErrorCode::Busy,
-                "workers are running; move after they finish or cancel them",
-            ));
-        }
-        self.sides.prepare_move()?;
-        maintenance::move_session(&mut self.agent, self.overlay, params)
     }
 
     /// Publish the post-request state and reply only after cancellation and close cleanup.
@@ -985,36 +975,71 @@ impl ActorRuntime<'_> {
         Ok(())
     }
 
-    /// Implicit ACP selection is a real session switch, including for query requests.
-    fn activate_parked(&mut self, wanted: &str) -> Result<()> {
-        let next = self
-            .parked
-            .get(wanted)
-            .ok_or_else(|| coded(ErrorCode::NotFound, "session is not open"))?;
-        self.agent
-            .gate_session_change(
-                "session_before_switch",
-                json!({"reason":"activate","target_session_id":wanted}),
-            )
-            .map_err(|error| coded(ErrorCode::Refused, error))?;
-        let workspace = self.agent.prepare_session_workspace(&next.session)?;
-        stop_owned_tasks(&mut self.agent, &mut self.ui);
-        drop_host_tools(&mut self.agent, &self.worker_host, &self.worker_uris);
-        let next = self.parked.remove(wanted).context("session is not open")?;
-        activate_session(
-            &mut self.agent,
-            next,
-            workspace,
-            &mut self.parked,
-            self.current,
-        );
-        self.current = true;
-        Ok(())
-    }
-
     fn handle_request(&mut self, request: &Value) -> Result<Value> {
         let params = &request["params"];
         let method = request["method"].as_str().unwrap_or("");
+        let print = print::Request::parse(&request["method"], params, self.acp, self.print)?;
+        let require_slash_command = match params.get("require_slash_command") {
+            None => false,
+            Some(Value::Bool(required)) if matches!(method, "send" | "send_once") && !self.acp => *required,
+            Some(_) => return Err(coded(ErrorCode::InvalidParams, "require_slash_command must be a boolean on send or send_once")),
+        };
+        if require_slash_command && (print.is_some() || params["literal"] == true) {
+            return Err(coded(ErrorCode::InvalidParams, "command admission cannot be combined with a literal or unattended send"));
+        }
+        let submission = if method == "send_once" {
+            if self.acp {
+                return Err(super::unknown_method());
+            }
+            if crate::collab::room::is_guest() {
+                return Err(coded(
+                    ErrorCode::Refused,
+                    "send_once requires the local session owner",
+                ));
+            }
+            let session = self.agent.session();
+            let owner = params["session_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| coded(ErrorCode::InvalidParams, "send_once requires session_id"))?;
+            if owner != session.id() {
+                return Err(coded(
+                    ErrorCode::Conflict,
+                    "send_once session_id is not the active session",
+                ));
+            }
+            session
+                .check_run_history()
+                .map_err(|error| coded(ErrorCode::Refused, error))?;
+            let id = params["submission_id"].as_str().ok_or_else(|| {
+                coded(ErrorCode::InvalidParams, "send_once requires submission_id")
+            })?;
+            let submission = crate::storage::session::RunSubmission::new(id, params)
+                .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+            if let Some(run) = session
+                .lookup_submission(&submission)
+                .map_err(|error| coded(ErrorCode::Conflict, error))?
+            {
+                let events = session.run_outbox(&run.run_id, 0)?;
+                return Ok(json!({"session_id":owner,"run_id":run.run_id,
+                    "duplicate":true,"terminal":run.terminal,"events":events}));
+            }
+            if !session.owns_journal() {
+                return Err(coded(
+                    ErrorCode::Refused,
+                    "send_once requires a persisted session",
+                ));
+            }
+            Some(submission)
+        } else {
+            if method == "send" && params.get("submission_id").is_some() {
+                return Err(coded(
+                    ErrorCode::InvalidParams,
+                    "use send_once with submission_id",
+                ));
+            }
+            None
+        };
         if !self.acp
             && method == "goal"
             && crate::collab::room::is_guest()
@@ -1031,7 +1056,10 @@ impl ActorRuntime<'_> {
             if (combined_selection || expected.is_some())
                 && expected.and_then(Value::as_str) != Some(self.agent.session().id())
             {
-                return Err(coded(ErrorCode::InvalidParams, "The active session changed; reopen its model picker"));
+                return Err(coded(
+                    ErrorCode::InvalidParams,
+                    "The active session changed; reopen its model picker",
+                ));
             }
         }
         if self.acp
@@ -1056,11 +1084,25 @@ impl ActorRuntime<'_> {
             }
             self.publish_activation();
         }
-        if !self.acp
-            && matches!(method, "send" | "retry" | "live_listen")
-            && let Some(result) = collaboration::prompt(method, params)
-        {
-            return result;
+        if !self.acp && matches!(method, "send" | "retry" | "live_listen") {
+            if print.is_some() && crate::collab::room::is_guest() {
+                return Err(coded(
+                    ErrorCode::Refused,
+                    "leave the collaboration guest session before sending an unattended turn",
+                ));
+            }
+            if require_slash_command && crate::collab::room::is_guest() {
+                return Err(coded(ErrorCode::Refused, "slash command admission requires the local session owner"));
+            }
+            if !require_slash_command && let Some(result) = collaboration::prompt(method, params) {
+                return result;
+            }
+        }
+        if matches!(method, "send" | "send_once" | "retry" | "live_listen") {
+            self.agent
+                .session()
+                .check_run_admission()
+                .map_err(|error| coded(ErrorCode::Refused, error))?;
         }
         let memory_compute = request["method"] == "memory"
             && self.config.memory_uses_local_compute()
@@ -1072,7 +1114,27 @@ impl ActorRuntime<'_> {
                     .next(),
                 None | Some("status" | "queue")
             );
-        let goal_compute = method == "goal" && workflows::goal_has_prompt(&self.agent, params)?;
+        // The actor retains exclusive ownership of the session across the cancellable lease
+        // wait. No other request can change the state between preparation and commit.
+        let goal_edit = if method == "goal" {
+            workflows::prepare_goal(&self.agent, params)?
+        } else {
+            None
+        };
+        let goal_compute = goal_edit.as_ref().is_some_and(|edit| edit.requires_turn());
+        let contract = if method == "contract" && !self.acp {
+            check_keys(params, &["task"], "contract")?;
+            Some(workflows::nonempty_param(params, "task")?)
+        } else {
+            None
+        };
+        if goal_compute || contract.is_some() {
+            if crate::collab::room::is_guest() {
+                return Err(coded(ErrorCode::Refused, "workflow requires a local interactive controller"));
+            }
+            self.agent.session().check_run_admission()
+                .map_err(|error| coded(ErrorCode::Refused, error))?;
+        }
         let prepare_local_model = matches!(method, "set_model" | "set_model_selection")
             && params["prepare_local_model"] == true;
         if prepare_local_model && params["provider"] != "mlx" {
@@ -1085,15 +1147,16 @@ impl ActorRuntime<'_> {
             && self.config.compute_locks
             && (memory_compute
                 || (self.agent.effective_config().requires_compute_lock()
-                    && (goal_compute
+                    && (goal_compute || contract.is_some()
+                        || method == "compact"
                         || matches!(
                             request["method"].as_str(),
                             Some(
                                 "send"
+                                    | "send_once"
                                     | "private_ask"
                                     | "retry"
                                     | "live_listen"
-                                    | "compact"
                                     | "task_start"
                                     | "branch_session"
                             )
@@ -1101,7 +1164,7 @@ impl ActorRuntime<'_> {
         {
             self.acquire_foreground_compute(&self.agent.effective_config().model.clone())?;
         }
-        if matches!(method, "send" | "retry" | "live_listen") || goal_compute {
+        if matches!(method, "send" | "send_once" | "retry" | "live_listen") || goal_compute || contract.is_some() {
             self.ui
                 .steering
                 .lock()
@@ -1149,18 +1212,96 @@ impl ActorRuntime<'_> {
                 snapshot["messages"] = Value::Array(self.agent.session().client_messages());
                 snapshot["busy"] = json!(false);
                 snapshot["todo"] = json!(self.agent.todo().snapshot());
+                if let Some(run) = self.agent.session().latest_run() {
+                    snapshot["latest_run"] = json!(run);
+                }
                 self.recovery_reply = Some(self.worker_out.reserve_reply(&output)?);
                 drop(output);
                 live_snapshot::bounded(snapshot, live_snapshot::MAX_RECOVERY_SNAPSHOT_BYTES)
             }
+            "run_status" | "submission_status" if !self.acp => {
+                let owner = params["session_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        coded(ErrorCode::InvalidParams, "run lookup requires session_id")
+                    })?;
+                let session = self.agent.session();
+                if session.id() != owner {
+                    return Err(coded(
+                        ErrorCode::NotFound,
+                        "run is not in the active session",
+                    ));
+                }
+                session
+                    .check_run_history()
+                    .map_err(|error| coded(ErrorCode::Refused, error))?;
+                let by_submission = method == "submission_status";
+                let field = if by_submission {
+                    "submission_id"
+                } else {
+                    "run_id"
+                };
+                let id = params[field].as_str().ok_or_else(|| {
+                    coded(
+                        ErrorCode::InvalidParams,
+                        format!("run lookup requires {field}"),
+                    )
+                })?;
+                let run = if by_submission {
+                    session.submission_status(id)
+                } else {
+                    session.lookup_run(id)
+                }
+                .map_err(|error| coded(ErrorCode::InvalidParams, error))?
+                .ok_or_else(|| coded(ErrorCode::NotFound, "run is not in the active session"))?;
+                let mut result =
+                    json!({"session_id":owner,"run_id":run.run_id,"terminal":run.terminal});
+                if let Some(after) = params.get("after_event") {
+                    let after = after.as_u64().filter(|after| *after <= 2).ok_or_else(|| {
+                        coded(
+                            ErrorCode::InvalidParams,
+                            "after_event must be an integer in 0..=2",
+                        )
+                    })?;
+                    result["events"] = json!(session.run_outbox(&run.run_id, after)?);
+                }
+                Ok(result)
+            }
             "set_mode" => workflows::set_mode(&mut self.agent, params),
             "goal" => {
-                let (state, prompt) = workflows::goal(&mut self.agent, params)?;
+                let prompt = match goal_edit {
+                    Some(edit) => self.agent.commit_goal_edit(edit)?,
+                    None => None,
+                };
                 if let Some(text) = prompt {
-                    self.turn_prompt(&Value::Null, text, None, None)
+                    let mut turn = self.turn_prompt(&Value::Null, text, None, None, None, None)?;
+                    turn["goal"] = json!(self.agent.modes().goal);
+                    Ok(turn)
                 } else {
-                    Ok(state)
+                    Ok(json!({"goal":self.agent.modes().goal}))
                 }
+            }
+            "contract" if !self.acp => {
+                let task = contract.expect("validated contract task");
+                self.turn_prompt(&Value::Null, crate::app::contract_kickoff(task), None, None, None, None)
+            }
+            "seance" if !self.acp => {
+                check_keys(params, &["source", "question"], "seance")?;
+                let source = workflows::nonempty_param(params, "source")?;
+                let question = workflows::nonempty_param(params, "question")?;
+                if !self.ui.interactive_input() || crate::collab::room::is_guest() {
+                    return Err(coded(ErrorCode::Refused, "seance requires an interactive session controller"));
+                }
+                // The consultant may select the recorded session's model, not the main model.
+                if self.compute.is_none() && self.config.compute_locks {
+                    self.acquire_foreground_compute(&self.agent.effective_config().model.clone())?;
+                }
+                let report = self.agent.run_seance(source, question, &mut self.ui);
+                if self.flag.load(Ordering::SeqCst) {
+                    return Err(coded(ErrorCode::Refused, "Seance cancelled"));
+                }
+                Ok(json!({"answer":report.map_err(|error| coded(ErrorCode::Refused, error))?}))
             }
             "private_ask" => {
                 if params["confirm"] != true {
@@ -1196,6 +1337,11 @@ impl ActorRuntime<'_> {
             "remove_schedule" => maintenance::schedule_remove(self.layout, params),
             "schedule_status" => maintenance::schedule_status(self.layout, params),
             "research_status" => research::inspect(&self.agent),
+            "learning_status" if params["view"] == "panel" => {
+                Err(coded(ErrorCode::Refused, "the learning dashboard is an attached controller view"))
+            }
+            "learning_status" if !self.acp => research::learning_status(self.layout, &self.agent, params),
+            "learning_stop" if !self.acp => research::learning_stop(self.layout, params),
             "research_action" => self.research_action(params),
             "runtime_update" => integrations::runtime_update(
                 self.layout,
@@ -1229,7 +1375,9 @@ impl ActorRuntime<'_> {
                     &self.flag,
                 )
             }
-            "send" | "live_listen" => self.send(request, params),
+            "send" | "send_once" | "live_listen" => {
+                self.send(request, params, submission.as_ref(), print, require_slash_command)
+            }
             "retry" => self.retry(params),
             "state" => Ok(state_projection(&self.agent)),
             "plan" => {
@@ -1240,6 +1388,118 @@ impl ActorRuntime<'_> {
                 );
                 Ok(json!({"enabled":self.agent.plan_mode()}))
             }
+            "review_plan" => {
+                if !params.is_null() {
+                    check_keys(params, &[], "review_plan")?;
+                }
+                if !self.ui.interactive_input() || crate::collab::room::is_guest() {
+                    return Err(coded(
+                        ErrorCode::Refused,
+                        "review_plan requires an interactive session controller",
+                    ));
+                }
+                if self.compute.is_none()
+                    && self.config.compute_locks
+                    && self.agent.effective_config().requires_compute_lock()
+                {
+                    self.acquire_foreground_compute(&self.agent.effective_config().model.clone())?;
+                }
+                self.agent
+                    .review_plan(&mut self.ui)
+                    .map_err(|err| coded(ErrorCode::Refused, err))?;
+                Ok(json!({"approved":!self.agent.plan_mode(),"plan_mode":self.agent.plan_mode()}))
+            }
+            "review" => {
+                if self.acp {
+                    return Err(super::unknown_method());
+                }
+                check_keys(params, &["target"], "review")?;
+                let target = match params.get("target") {
+                    None => "",
+                    Some(Value::String(target)) => target.trim(),
+                    Some(_) => {
+                        return Err(coded(
+                            ErrorCode::InvalidParams,
+                            "review target must be a string",
+                        ));
+                    }
+                };
+                if !self.ui.interactive_input() || crate::collab::room::is_guest() {
+                    return Err(coded(
+                        ErrorCode::Refused,
+                        "review requires an interactive session controller",
+                    ));
+                }
+                if self.compute.is_none()
+                    && self.config.compute_locks
+                    && self.agent.effective_config().requires_compute_lock()
+                {
+                    self.acquire_foreground_compute(&self.agent.effective_config().model.clone())?;
+                }
+                let layout = self.agent.layout().context("agent has no project layout")?;
+                layout.ensure_project_outside_storage()?;
+                let guidance = crate::cli::review::guidance(
+                    layout,
+                    &crate::cli::review::Request {
+                        target: target.to_owned(),
+                        instructions: String::new(),
+                    },
+                );
+                let text = self
+                    .agent
+                    .review_project(target, &guidance, false, &mut self.ui);
+                if self.flag.load(Ordering::SeqCst) {
+                    return Err(coded(ErrorCode::Refused, "Review cancelled"));
+                }
+                self.ui.publish_live_feed(|layout, session| {
+                    let body = match &text {
+                        Ok(report) => report.clone(),
+                        Err(error) => format!("{error:#}"),
+                    };
+                    crate::cli::watch::text_event(layout, session, "Review", body)
+                });
+                Ok(json!({"text":text.map_err(|error| coded(ErrorCode::Refused, error))?}))
+            }
+            "cleanse" if !self.acp => {
+                check_keys(params, &["session_id", "request", "all", "include_tests", "max_agents"], "cleanse")?;
+                if !self.ui.interactive_input() || crate::collab::room::is_guest() {
+                    return Err(coded(ErrorCode::Refused, "cleanse requires an interactive session controller"));
+                }
+                let mut args = crate::app::cleanse_args("").expect("default cleanse arguments");
+                args.request = match params.get("request") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(text)) if !text.trim().is_empty() && text.len() <= 4096 => {
+                        Some(text.trim().to_owned())
+                    }
+                    Some(_) => return Err(coded(ErrorCode::InvalidParams, "request must contain 1..=4096 bytes")),
+                };
+                for (key, slot) in [("all", &mut args.all), ("include_tests", &mut args.include_tests)] {
+                    match params.get(key) {
+                        None => {}
+                        Some(Value::Bool(value)) => *slot = *value,
+                        Some(_) => return Err(coded(ErrorCode::InvalidParams, format!("{key} must be a boolean"))),
+                    }
+                }
+                if let Some(value) = params.get("max_agents") {
+                    args.max_agents = value
+                        .as_u64()
+                        .filter(|count| (1..=256).contains(count))
+                        .ok_or_else(|| coded(ErrorCode::InvalidParams, "max_agents must be 1..=256"))?
+                        as usize;
+                }
+                if self.compute.is_none()
+                    && self.config.compute_locks
+                    && self.agent.effective_config().requires_compute_lock()
+                {
+                    self.acquire_foreground_compute(&self.agent.effective_config().model.clone())?;
+                }
+                let interrupt = self.flag.clone();
+                let text = crate::app::cleanse_run(&mut self.agent, &mut self.ui, &interrupt, &args);
+                if self.flag.load(Ordering::SeqCst) {
+                    return Err(coded(ErrorCode::Refused, "Cleanse cancelled"));
+                }
+                Ok(json!({"text":text.map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?}))
+            }
             "set_model" | "set_model_selection" => {
                 if combined_selection && self.acp {
                     return Err(super::unknown_method());
@@ -1248,7 +1508,12 @@ impl ActorRuntime<'_> {
                     match params["level"].as_str() {
                         Some("default") => (None, true),
                         Some(level) => (Some(parse_reasoning_level(level)?), false),
-                        None => return Err(coded(ErrorCode::InvalidParams, "set_model_selection requires params.level")),
+                        None => {
+                            return Err(coded(
+                                ErrorCode::InvalidParams,
+                                "set_model_selection requires params.level",
+                            ));
+                        }
                     }
                 } else {
                     (None, false)
@@ -1278,7 +1543,7 @@ impl ActorRuntime<'_> {
                 let selection = if inventory {
                     models::require_ready(
                         self.layout,
-                        saved.as_ref().expect("inventory loaded settings"),
+                        saved.as_ref().unwrap_or(self.config),
                         &current,
                         self.scan.as_ref(),
                         crate::llm::catalog::readiness::Role::Chat,
@@ -1361,10 +1626,34 @@ impl ActorRuntime<'_> {
                 }))
             }
             "get_available_commands" => Ok(super::available_commands(self.layout)),
+            "session_panel" if !self.acp => {
+                check_keys(params, &["session_id", "view", "pending"], "session_panel")?;
+                let session = params["session_id"].as_str().filter(|id| !id.is_empty())
+                    .ok_or_else(|| coded(ErrorCode::InvalidParams, "expected an exact active session_id"))?;
+                if session != self.agent.session().id() {
+                    return Err(coded(ErrorCode::Conflict, "session_id is not the active session"));
+                }
+                let pending = super::session_panel::pending(params)?;
+                let view = params["view"].as_str().unwrap_or_default();
+                let (text, state) = super::session_panel::render(&self.agent, view, &pending, || state_projection(&self.agent))?;
+                let mut result = json!({"session_id": session, "view": view, "text": text});
+                // `/status` also refreshes the client's status line from the same projection.
+                if let Some(state) = state {
+                    result["state"] = state;
+                }
+                Ok(result)
+            }
             "list_permission_rules" => permissions::list(&self.agent, params),
             "add_permission_rule" => permissions::add(&mut self.agent, params),
             "remove_permission_rule" => permissions::remove(&mut self.agent, params),
             "set_approval" => super::change_approval(&self.agent.live_approval(), params),
+            "rule_author" if !self.acp => {
+                // Private stdio has one client for the process lifetime; bind drafts to it.
+                let mut request = request.clone();
+                request["_rule_epoch"] = json!("stdio");
+                request["_rule_generation"] = json!(0);
+                self.rule_review.run(&mut self.agent, &request)
+            }
             "add_dir" | "remove_dir" => {
                 let path = params["path"]
                     .as_str()
@@ -1392,6 +1681,16 @@ impl ActorRuntime<'_> {
                 self.release_foreground_compute()?;
                 Ok(json!({"restarted":true}))
             }
+            "reset_provider_stream" => {
+                if !params.is_null() && !params.as_object().is_some_and(|p| p.is_empty()) {
+                    return Err(coded(
+                        ErrorCode::InvalidParams,
+                        "reset_provider_stream takes no parameters",
+                    ));
+                }
+                Ok(json!({"reset":self.agent.reset_provider_stream()}))
+            }
+            "run_shell" | "loop_condition" => self.run_shell(params, method == "loop_condition"),
             "warm_local_model" => {
                 let warmed = self
                     .agent
@@ -1402,6 +1701,12 @@ impl ActorRuntime<'_> {
             }
             "export" => self.export(params),
             "session_diagnostic" if !self.acp => super::sessions::diagnostic(self.layout, params),
+            "claim_peer_paths" | "clear_peer_claims" if !self.acp => {
+                if !self.current {
+                    return Err(coded(ErrorCode::Conflict, "no active session owns peer claims"));
+                }
+                super::peers::update_claims(&mut self.agent, method, params)
+            }
             "set_host_tools" => self.set_host_tools(params),
             "set_host_uri_schemes" => self.set_host_uri_schemes(params),
             "new_session" => self.new_session(),
@@ -1420,23 +1725,33 @@ impl ActorRuntime<'_> {
                     "Turn is no longer in this session’s review; reopen turn results",
                 ))
             }
+            "git_panel" if !self.acp => {
+                super::git_panel::handle(&self.agent, &mut self.ui, &self.flag, params)
+            }
             "list_checkpoints" => Ok(checkpoints::list(self.agent.checkpoints())),
             "checkpoint_files" => checkpoints::files(self.agent.checkpoints(), params),
             "checkpoint_diff" => checkpoints::diff(self.agent.checkpoints(), params),
+            "session_knowledge" if !self.acp => super::knowledge::session(&self.agent, params),
             "evidence" => diagnostics::evidence(&self.agent, params),
             "evidence_correct" => diagnostics::evidence_correct(&mut self.agent, params),
             "evidence_compare" => diagnostics::evidence_compare(&self.agent, params),
             "policy" => Ok(diagnostics::policy(&self.agent)),
             "reliability" => Ok(diagnostics::reliability(&self.agent)),
+            "work_plan" => {
+                let tasks = json!(self.agent.todo().snapshot());
+                Ok(json!({"tasks": tasks, "progress": self.agent.progress_view()}))
+            }
             "restore_checkpoint_files" => checkpoints::restore(self.agent.checkpoints(), params),
-            "restore_checkpoint_hunk" => checkpoints::restore_hunk(self.agent.checkpoints(), params),
+            "restore_checkpoint_hunk" => {
+                checkpoints::restore_hunk(self.agent.checkpoints(), params)
+            }
             "undo" => {
                 let turns = checkpoints::undo_turns(params)?;
                 let result =
                     crate::rewind::undo(self.config, &self.flag, &mut self.agent, turns, || {});
                 checkpoints::undo_result(turns, result)
             }
-            "compact" => self.compact(params),
+            "compact" | "compact_reviewed" => self.compact(params, method == "compact_reviewed"),
             "memory" => {
                 let command = params["command"].as_str().ok_or_else(|| {
                     coded(ErrorCode::InvalidParams, "memory requires params.command")
@@ -1452,6 +1767,7 @@ impl ActorRuntime<'_> {
             "seed_context" => self.seed_context(params),
             "resume" => self.resume(params),
             "fork_session" => self.fork_session(params),
+            "fork_before" if !self.acp => self.fork_before(params),
             "close_session" if self.acp => self.close_session(params),
             "list_sessions" if self.acp => self.list_sessions(params),
             "messages" => Ok(json!({"messages":self.agent.session().client_messages()})),
@@ -1465,9 +1781,24 @@ impl ActorRuntime<'_> {
             }
             "task_start" => self.agent.start_subagents(params, &mut self.ui),
             "_cancel" if self.acp => Ok(json!({})),
-            "task_status" => self
-                .agent
-                .subagent_status(super::task_status_id(params)?, &mut self.ui),
+            "task_status" => self.task_status(super::task_status_id(params)?),
+            "task_activity" if !self.acp => {
+                super::task_activity_params(params)?;
+                let workers = self.task_status(None)?;
+                Ok(super::task_activity_reply(
+                    workers,
+                    &self.agent.live_task_control(),
+                ))
+            }
+            "task_transcript" => {
+                let page = super::transcript_page_params(params)?;
+                self.agent.subagent_transcript_page(
+                    &page.id,
+                    page.node.as_deref(),
+                    page.offset,
+                    &mut self.ui,
+                )
+            }
             _ => Err(super::unknown_method()),
         }?;
         // ACP renders model and thought-level config options from these results without querying
@@ -1492,6 +1823,10 @@ impl ActorRuntime<'_> {
             );
         }
         Ok(result)
+    }
+
+    fn task_status(&mut self, id: Option<&str>) -> Result<Value> {
+        self.agent.subagent_status(id, &mut self.ui)
     }
 
     /// Maintenance temporarily owns exclusive compute; no foreground lease may survive into it.
@@ -1600,7 +1935,10 @@ impl ActorRuntime<'_> {
         let result = collaboration::join(self.agent.effective_config(), params, &self.flag)?;
         self.agent.cancel_background_compaction();
         self.agent.release_idle_models();
-        self.release_foreground_compute()?;
+        if let Err(error) = self.release_foreground_compute() {
+            let _ = collaboration::leave();
+            return Err(error);
+        }
         Ok(result)
     }
 
@@ -1621,18 +1959,19 @@ impl ActorRuntime<'_> {
         // As before, retry is text-only: request-supplied images are not newly attached.
         self.agent.set_client_context(client_context);
         self.agent.set_identity_context(identity_context);
-        let result = self.turn_prompt(&Value::Null, text, None, None);
+        let result = self.turn_prompt(&Value::Null, text, None, None, None, None);
         self.agent.set_identity_context(None);
         self.agent.set_client_context(None);
         result
     }
-    fn send(&mut self, request: &Value, params: &Value) -> Result<Value> {
-        if !self.acp
-            && let Some(result) =
-                collaboration::prompt(request["method"].as_str().unwrap_or("send"), params)
-        {
-            return result;
-        }
+    fn send(
+        &mut self,
+        request: &Value,
+        params: &Value,
+        submission: Option<&crate::storage::session::RunSubmission>,
+        print: Option<print::Request<'_>>,
+        require_slash_command: bool,
+    ) -> Result<Value> {
         let mut attached = None;
         let mut type_context = None;
         let mut client_context = super::client_context::parse(params)
@@ -1664,10 +2003,39 @@ impl ActorRuntime<'_> {
             let (text, context) = super::type_context::split(params, text)
                 .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
             type_context = context;
-            // `/custom args` and `/skill:name task` expand as they do in the terminal.
-            let text = crate::app::expand_prompt_command(self.layout, &text)
-                .map_err(|error| coded(ErrorCode::InvalidParams, error))?
-                .unwrap_or(text);
+            // A loop's inline prompt is literal; the caller explicitly bypasses slash expansion.
+            let literal = match params.get("literal") {
+                None => false,
+                Some(Value::Bool(literal)) if matches!(request["method"].as_str(), Some("send" | "send_once")) => *literal,
+                Some(_) => return Err(coded(ErrorCode::InvalidParams, "literal must be a boolean on send or send_once")),
+            };
+            let text = if literal {
+                text
+            } else if print.is_none() {
+                match crate::app::expand_prompt_command(self.layout, &text)
+                    .map_err(|error| coded(ErrorCode::InvalidParams, error))?
+                {
+                    Some(expanded) => expanded,
+                    // The composer requested a command, not permission to send the raw line.
+                    None if require_slash_command => return Err(coded(
+                        ErrorCode::InvalidParams,
+                        "Unknown slash command. Use /help for commands or reword the prompt to start with ordinary text.",
+                    )),
+                    None => text,
+                }
+            } else {
+                text.trim().to_owned()
+            };
+            if print
+                .as_ref()
+                .is_some_and(|profile| profile.review.is_none())
+                && text.is_empty()
+            {
+                return Err(coded(
+                    ErrorCode::InvalidParams,
+                    "an unattended send needs a prompt",
+                ));
+            }
             if !self.acp {
                 attached = self.attachments(&text, params)?;
             }
@@ -1677,7 +2045,17 @@ impl ActorRuntime<'_> {
         self.agent.set_type_context(type_context);
         self.agent.set_client_context(client_context);
         self.agent.set_identity_context(identity_context);
-        let result = self.turn_prompt(params, spoken, transcript, attached);
+        let unattended = print.is_some();
+        let shared_unattended = print.as_ref().is_some_and(|profile| !profile.private);
+        self.ui.unattended = unattended;
+        if shared_unattended {
+            self.agent.set_shared_unattended(true);
+        }
+        let result = self.turn_prompt(params, spoken, transcript, attached, submission, print);
+        if shared_unattended {
+            self.agent.set_shared_unattended(false);
+        }
+        self.ui.unattended = false;
         self.agent.set_identity_context(None);
         self.agent.set_type_context(None);
         self.agent.set_client_context(None);
@@ -1692,6 +2070,8 @@ impl ActorRuntime<'_> {
         spoken: String,
         transcript: Option<String>,
         attached: Option<crate::app::PreparedTurn>,
+        submission: Option<&crate::storage::session::RunSubmission>,
+        print: Option<print::Request<'_>>,
     ) -> Result<Value> {
         let started = Instant::now();
         let prompt = {
@@ -1702,7 +2082,11 @@ impl ActorRuntime<'_> {
                 .as_ref()
                 .map(|session| session.prompt_for(&spoken))
         };
-        let text = prompt.unwrap_or(spoken);
+        let text = if print.is_some() {
+            spoken
+        } else {
+            prompt.unwrap_or(spoken)
+        };
         if !self.acp {
             self.sides.bind(&self.agent, Some(&text))?;
             self.worker_query_cache
@@ -1710,7 +2094,23 @@ impl ActorRuntime<'_> {
                 .unwrap_or_else(|p| p.into_inner())
                 .turn_running = true;
         }
-        let turn = if self.acp {
+        let previous_run = self.agent.session().latest_run().map(|run| run.run_id);
+        let completed_before = self.agent.metrics().turns_completed;
+        if let Some(attached) = &attached {
+            for warning in &attached.warnings {
+                self.ui.notice(warning);
+            }
+        }
+        let turn = if let Some(review) = print.as_ref().and_then(|profile| profile.review) {
+            print::review(&mut self.agent, review, &mut self.ui)
+        } else if let Some(submission) = submission {
+            let (text, message) = match attached {
+                Some(prepared) => (prepared.text, Some(prepared.message)),
+                None => (text, None),
+            };
+            self.agent
+                .turn_submitted_preserving_interrupt(&text, message, submission, &mut self.ui)
+        } else if self.acp {
             self.agent.turn_prepared_preserving_interrupt(
                 &text,
                 params["_message"].clone(),
@@ -1722,23 +2122,52 @@ impl ActorRuntime<'_> {
                 prepared.message,
                 &mut self.ui,
             )
+        } else if print.as_ref().is_some_and(|profile| profile.private) {
+            self.agent
+                .turn_with_goal_preserving_interrupt(&text, &mut self.ui)
         } else {
             self.agent.turn_preserving_interrupt(&text, &mut self.ui)
         };
-        let report = match turn {
-            Ok(report) => report,
-            Err(_) if self.acp && self.flag.load(Ordering::SeqCst) => {
-                return Ok(json!({"interrupted":true,"plan_mode":self.agent.plan_mode()}));
+        self.ui.publish_live_feed(|layout, session| {
+            let outcome = match &turn {
+                Ok(report) if report.interrupted => crate::agent::TurnOutcome::Interrupted,
+                Ok(report) => report.outcome,
+                Err(_) => crate::agent::TurnOutcome::Failed,
+            };
+            crate::cli::watch::turn_outcome(layout, session, outcome)
+        });
+        let (report, print_fields) = if let Some(profile) = &print {
+            let (report, fields) =
+                profile.settle(&mut self.agent, &mut self.ui, turn, completed_before)?;
+            (report, Some(fields))
+        } else {
+            match turn {
+                Ok(report) => (report, None),
+                Err(_) if self.acp && self.flag.load(Ordering::SeqCst) => {
+                    return Ok(json!({"interrupted":true,"plan_mode":self.agent.plan_mode()}));
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
         };
-        if !report.interrupted {
+        if print.is_none() && !report.interrupted {
             speak_reply(&self.worker_live, self.worker_out, &report.text);
         }
         // The turn spent its whole step budget; clients need that distinct from other incomplete turns.
         let step_limit = report.reached_step_limit(self.config.harness.max_steps);
         let mut result = json!({"text":report.text,"outcome":report.outcome,"steps":report.steps,"interrupted":report.interrupted,"duration_ms":started.elapsed().as_millis(),"session_id":self.agent.session().id(),"plan_mode":self.agent.plan_mode(),"metrics":self.agent.metrics(),"efficiency":self.agent.efficiency_report(),"speculation":self.agent.speculation_stats()});
         result["step_limit"] = json!(step_limit);
+        if let Some(Value::Object(fields)) = print_fields {
+            result
+                .as_object_mut()
+                .expect("send result is an object")
+                .extend(fields);
+        }
+        if let Some(run) = self.agent.session().latest_run()
+            && Some(run.run_id.as_str()) != previous_run.as_deref()
+            && run.terminal.is_some()
+        {
+            result["run_id"] = json!(run.run_id);
+        }
         if let Some(transcript) = transcript {
             result["transcript"] = json!(transcript);
         }
@@ -1769,8 +2198,11 @@ impl ActorRuntime<'_> {
                 )),
             }
         };
-        let images: Vec<std::path::PathBuf> =
+        let mut images: Vec<std::path::PathBuf> =
             strings("images")?.into_iter().map(Into::into).collect();
+        if let Some(print) = self.print {
+            images.extend_from_slice(&print.images);
+        }
         // Project-relative audio/video for native input; refused for a route that cannot take it.
         let media: Vec<std::path::PathBuf> =
             strings("media")?.into_iter().map(Into::into).collect();
@@ -1889,45 +2321,154 @@ impl ActorRuntime<'_> {
         Ok(json!({"schemes": schemes}))
     }
 
-    fn publish_activation(&mut self) {
-        self.worker_out
-            .emit(json!({"event":"active_session","session_id":self.agent.session().id()}));
-        self.ui.todo(self.agent.todo());
-    }
-
-    fn new_session(&mut self) -> Result<Value> {
-        self.agent
-            .gate_session_change("session_before_switch", json!({"reason":"new"}))
-            .map_err(anyhow::Error::msg)?;
-        let session = Session::create(
-            self.layout,
-            SessionMeta {
-                model: self.config.model.clone(),
-            },
-        )?;
-        let workspace = self.agent.prepare_session_workspace(&session)?;
-        stop_owned_tasks(&mut self.agent, &mut self.ui);
-        drop_host_tools(&mut self.agent, &self.worker_host, &self.worker_uris);
+    fn run_shell(&mut self, params: &Value, condition: bool) -> Result<Value> {
+        use crate::tools::{self, Workspace};
         if self.acp {
-            let next = ParkedSession::fresh(&self.agent, session);
-            activate_session(
-                &mut self.agent,
-                next,
-                workspace,
-                &mut self.parked,
-                self.current,
-            );
-            self.agent.set_plan_mode(false);
-            self.current = true;
-        } else {
-            self.agent.swap_session_prepared(session, workspace);
-            self.agent.set_plan_mode(false);
+            return Err(super::unknown_method());
         }
-        self.publish_activation();
-        Ok(json!({"session_id":self.agent.session().id(),"plan_mode":self.agent.plan_mode()}))
+        if condition {
+            check_keys(params, &["command"], "loop_condition")?;
+            if !self.ui.interactive_input() || crate::collab::room::is_guest() {
+                return Err(coded(ErrorCode::Refused, "loop conditions require an interactive controller"));
+            }
+        } else {
+            check_keys(params, &["command", "include_in_context"], "run_shell")?;
+        }
+        let command = params["command"]
+            .as_str()
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty())
+            .ok_or_else(|| {
+                coded(
+                    ErrorCode::InvalidParams,
+                    "run_shell requires a non-empty params.command",
+                )
+            })?;
+        let include = !condition && match params.get("include_in_context") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => {
+                return Err(coded(
+                    ErrorCode::InvalidParams,
+                    "run_shell include_in_context must be a boolean",
+                ));
+            }
+        };
+        // Respect ordinary tool policy, then request fresh consent even if a shell grant applies.
+        if !self.agent.approve_user_shell(command, &mut self.ui)
+            || (condition && !matches!(self.ui.approve_with_cancel("loop condition", command, &self.flag),
+                Decision::Allow | Decision::AllowAlways | Decision::AllowProject))
+        {
+            return Ok(json!({
+                "approved": false,
+                "included": false,
+                "text": "",
+                "is_error": false,
+                "interrupted": false,
+            }));
+        }
+        let layout = self
+            .agent
+            .layout()
+            .context("agent has no project layout")?
+            .clone();
+        layout.ensure_project_outside_storage()?;
+        let ws = Workspace::new(&layout.project_root)
+            .and_then(|ws| {
+                tools::apply_sandbox_config(
+                    ws,
+                    &self.config.sandbox,
+                    Some((layout.state_dir.as_path(), layout.user_dir.as_path())),
+                )
+                .map(|ws| ws.with_shell_config(&self.config.shell))
+            })
+            .and_then(|ws| {
+                Ok(
+                    ws.with_artifacts(crate::storage::artifact::ArtifactStore::new(
+                        &layout.state_dir.join("artifacts"),
+                    )?),
+                )
+            })?;
+        if condition && self.flag.load(Ordering::SeqCst) {
+            return Err(coded(ErrorCode::Refused, "Loop condition cancelled"));
+        }
+        if !condition {
+            self.flag.store(false, Ordering::SeqCst);
+        }
+        let intent = self
+            .agent
+            .begin_user_shell_intent(condition)
+            .context("Shell command not started: recording durable intent")?;
+        let call_id = "user-shell";
+        self.ui.tool_call_with_id(call_id, "bash", command);
+        let out = self.worker_out.clone();
+        let on_output = |chunk: &[u8]| {
+            let text = String::from_utf8_lossy(chunk);
+            out.emit(super::tool_output_event(call_id, "bash", &text));
+        };
+        let output = if condition {
+            crate::tools::exec::shell::run_loop_predicate(
+                &ws, command, crate::agent::modes::loop_runner::CONDITION_TIMEOUT.as_secs(),
+                &on_output, &self.flag,
+            )
+        } else {
+            crate::tools::exec::shell::bash_tool_streaming(
+                &ws, &json!({"command":command}), 120, &on_output, &self.flag,
+            )
+        };
+        let mut output = match output {
+            Ok(output) => output,
+            Err(text) => ToolOutput {
+                execution: Default::default(),
+                data: None,
+                text,
+                is_error: true,
+            },
+        };
+        // Include only `!`, never `!!` or a predicate. Flush that transcript append with
+        // the independent settlement before replying or publishing the final tool result.
+        let settlement = (|| -> Result<()> {
+            if include {
+                self.agent.session_mut().append(json!({
+                    "role": "user",
+                    "content": format!(
+                        "I ran `{command}` myself:\n{}",
+                        crate::agent::safety::guard::clip_middle(&output.text, 8000)
+                    )
+                }))?;
+            }
+            self.agent.settle_user_shell_intent(intent, &output)
+        })()
+        .context("Shell result not durably recorded; inspect state before retrying");
+        if let Err(error) = &settlement {
+            output.is_error = true;
+            output.execution.effects = crate::runtime::execution::Effects::Unknown;
+            output.text.push_str(&format!("\n[{error:#}]"));
+        }
+        self.ui.tool_result_with_id(call_id, "bash", &output);
+        settlement?;
+        let interrupted = self.flag.load(Ordering::SeqCst);
+        if condition {
+            let exit_code = output.execution.process.as_ref()
+                .filter(|process| !interrupted && !output.is_error && process.started
+                    && !process.cancelled && !process.timed_out && process.signal.is_none()
+                    && process.output_complete)
+                .and_then(|process| process.exit_code);
+            return Ok(json!({"approved":true,"exit_code":exit_code,"interrupted":interrupted}));
+        }
+        Ok(json!({
+            "approved": true,
+            "included": include,
+            "text": crate::agent::safety::guard::clip_middle(&output.text, super::TOOL_RESULT_EVENT_BYTES),
+            "is_error": output.is_error,
+            "interrupted": interrupted,
+        }))
     }
 
-    fn compact(&mut self, params: &Value) -> Result<Value> {
+    fn compact(&mut self, params: &Value, reviewed: bool) -> Result<Value> {
+        if reviewed && self.acp {
+            return Err(super::unknown_method());
+        }
         let mut options: crate::config::compaction::CompactionOptions = if params.is_null() {
             Default::default()
         } else {
@@ -1945,6 +2486,28 @@ impl ActorRuntime<'_> {
             ));
         }
         options.suppress_continuation = true;
+        if reviewed {
+            if !self.ui.interactive_input() || crate::collab::room::is_guest() {
+                return Err(coded(ErrorCode::Refused, "compaction requires an interactive controller"));
+            }
+            options.require_method |= options.method.is_some();
+            let preview = crate::app::render_compaction_preflight(&self.agent, &options)?;
+            let preview = match &options.instructions {
+                Some(focus) => format!("Focus: {focus}\n\n{preview}"),
+                None => preview,
+            };
+            if !matches!(self.ui.approve_with_cancel("compact context", &preview, &self.flag),
+                Decision::Allow | Decision::AllowAlways | Decision::AllowProject)
+                || self.flag.load(Ordering::SeqCst)
+            {
+                return Ok(json!({"approved":false,"compacted":false,"context_reset":false}));
+            }
+            if self.compute.is_none() && self.config.compute_locks
+                && self.agent.effective_config().requires_compute_lock()
+            {
+                self.acquire_foreground_compute(&self.agent.effective_config().model.clone())?;
+            }
+        }
         let outcome = self.agent.compact_with_options(&mut self.ui, options)?;
         Ok(json!({
             "compacted":outcome.kind == crate::agent::compact::compaction::CompactionOutcomeKind::Compaction,
@@ -1981,256 +2544,6 @@ impl ActorRuntime<'_> {
                 .append(json!({"role":"user","content":text}))?;
         }
         Ok(json!({"seeded":messages.len()}))
-    }
-
-    fn resume(&mut self, params: &Value) -> Result<Value> {
-        let wanted = params["session_id"].as_str().ok_or_else(|| {
-            coded(
-                ErrorCode::InvalidParams,
-                "resume requires params.session_id",
-            )
-        })?;
-        if !self.current
-            || (if self.acp {
-                self.agent.session().id() != wanted
-            } else {
-                !self.agent.session().id().starts_with(wanted)
-            })
-        {
-            self.agent
-                .gate_session_change(
-                    "session_before_switch",
-                    json!({"reason":"resume","target_session_id":wanted}),
-                )
-                .map_err(|error| coded(ErrorCode::Refused, error))?;
-        }
-        if self.acp {
-            if !self.current || self.agent.session().id() != wanted {
-                let workspace = self
-                    .parked
-                    .get(wanted)
-                    .map(|next| self.agent.prepare_session_workspace(&next.session))
-                    .transpose()?;
-                let (session, workspace) = if let Some(workspace) = workspace {
-                    (
-                        self.parked
-                            .remove(wanted)
-                            .ok_or_else(|| coded(ErrorCode::NotFound, "session is not open"))?,
-                        workspace,
-                    )
-                } else {
-                    let info = Session::find_prefix(self.layout, wanted)?
-                        .into_iter()
-                        .find(|s| s.id == wanted)
-                        .ok_or_else(|| {
-                            coded(
-                                ErrorCode::NotFound,
-                                "session id not found in launched project",
-                            )
-                        })?;
-                    // ACP load returns the requested identity, not a replacement id. Never
-                    // create a hidden sibling when another connection owns this journal.
-                    let session = Session::open_exact(self.layout, &info.path)
-                        .map_err(|error| coded(ErrorCode::Refused, error))?;
-                    let workspace = self.agent.prepare_session_workspace(&session)?;
-                    (ParkedSession::fresh(&self.agent, session), workspace)
-                };
-                stop_owned_tasks(&mut self.agent, &mut self.ui);
-                drop_host_tools(&mut self.agent, &self.worker_host, &self.worker_uris);
-                activate_session(
-                    &mut self.agent,
-                    session,
-                    workspace,
-                    &mut self.parked,
-                    self.current,
-                );
-                self.current = true;
-            }
-            self.publish_activation();
-            if params["_replay"] == true {
-                for message in self.agent.session().client_messages() {
-                    if self.flag.load(Ordering::SeqCst)
-                        || self.worker_out.failed.load(Ordering::SeqCst)
-                    {
-                        break;
-                    }
-                    self.worker_out
-                        .emit(json!({"event":"replay_message","message":message}));
-                }
-            }
-            Ok(
-                json!({"session_id":self.agent.session().id(),"plan_mode":self.agent.plan_mode(),"forked_from":null}),
-            )
-        } else {
-            let target = super::sessions::unique_prefix(self.layout, wanted)?;
-            if self.agent.session().id() != target.id {
-                let session = Session::open_exact(self.layout, &target.path).map_err(|error| {
-                    let busy = error
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
-                    coded(
-                        if busy {
-                            ErrorCode::Busy
-                        } else {
-                            ErrorCode::Refused
-                        },
-                        error,
-                    )
-                })?;
-                let workspace = self.agent.prepare_session_workspace(&session)?;
-                stop_owned_tasks(&mut self.agent, &mut self.ui);
-                drop_host_tools(&mut self.agent, &self.worker_host, &self.worker_uris);
-                self.agent.swap_session_prepared(session, workspace);
-                self.agent.set_plan_mode(false);
-                self.publish_activation();
-            }
-            Ok(json!({"session_id":self.agent.session().id(),"forked_from":null}))
-        }
-    }
-
-    fn fork_session(&mut self, params: &Value) -> Result<Value> {
-        if !self.acp {
-            return self.fork_native(params);
-        }
-        let wanted = params["session_id"]
-            .as_str()
-            .ok_or_else(|| coded(ErrorCode::InvalidParams, "session_id required"))?;
-        self.agent
-            .gate_session_change(
-                "session_before_branch",
-                json!({"reason":"fork","source_session_id":wanted}),
-            )
-            .map_err(|error| coded(ErrorCode::Refused, error))?;
-        self.agent
-            .gate_session_change(
-                "session_before_switch",
-                json!({"reason":"fork","source_session_id":wanted}),
-            )
-            .map_err(|error| coded(ErrorCode::Refused, error))?;
-        let session = if self.current && self.agent.session().id() == wanted {
-            self.agent.session().fork(self.layout)?
-        } else if let Some(session) = self.parked.get(wanted) {
-            session.session.fork(self.layout)?
-        } else {
-            let info = Session::find_prefix(self.layout, wanted)?
-                .into_iter()
-                .find(|s| s.id == wanted)
-                .ok_or_else(|| {
-                    coded(
-                        ErrorCode::NotFound,
-                        "session id not found in launched project",
-                    )
-                })?;
-            Session::read(&info.path)?.fork(self.layout)?
-        };
-        let workspace = self.agent.prepare_session_workspace(&session)?;
-        stop_owned_tasks(&mut self.agent, &mut self.ui);
-        drop_host_tools(&mut self.agent, &self.worker_host, &self.worker_uris);
-        let next = ParkedSession::fresh(&self.agent, session);
-        activate_session(
-            &mut self.agent,
-            next,
-            workspace,
-            &mut self.parked,
-            self.current,
-        );
-        self.agent.set_plan_mode(false);
-        self.current = true;
-        self.publish_activation();
-        Ok(json!({"session_id":self.agent.session().id(),"plan_mode":self.agent.plan_mode()}))
-    }
-
-    /// Native `fork_session`: forks the active session (or another session of this project named by
-    /// `session_id`) into a new session and switches to it, as `resume` switches.
-    fn fork_native(&mut self, params: &Value) -> Result<Value> {
-        let current = self.agent.session().id().to_owned();
-        let wanted = match params.get("session_id").filter(|value| !value.is_null()) {
-            Some(value) => value
-                .as_str()
-                .ok_or_else(|| coded(ErrorCode::InvalidParams, "session_id must be a string"))?
-                .to_owned(),
-            None => current.clone(),
-        };
-        self.agent
-            .gate_session_change(
-                "session_before_branch",
-                json!({"reason":"fork","source_session_id":wanted}),
-            )
-            .map_err(|error| coded(ErrorCode::Refused, error))?;
-        self.agent
-            .gate_session_change(
-                "session_before_switch",
-                json!({"reason":"fork","source_session_id":wanted}),
-            )
-            .map_err(|error| coded(ErrorCode::Refused, error))?;
-        let session = if wanted == current {
-            self.agent.session().fork(self.layout)?
-        } else {
-            let info = Session::find_prefix(self.layout, &wanted)?
-                .into_iter()
-                .find(|s| s.id == wanted)
-                .ok_or_else(|| {
-                    coded(
-                        ErrorCode::NotFound,
-                        "session id not found in launched project",
-                    )
-                })?;
-            Session::read(&info.path)?.fork(self.layout)?
-        };
-        let workspace = self.agent.prepare_session_workspace(&session)?;
-        stop_owned_tasks(&mut self.agent, &mut self.ui);
-        drop_host_tools(&mut self.agent, &self.worker_host, &self.worker_uris);
-        self.agent.swap_session_prepared(session, workspace);
-        self.agent.set_plan_mode(false);
-        self.publish_activation();
-        Ok(
-            json!({"session_id":self.agent.session().id(),"forked_from":wanted,"plan_mode":self.agent.plan_mode()}),
-        )
-    }
-
-    fn close_session(&mut self, params: &Value) -> Result<Value> {
-        let wanted = params["session_id"]
-            .as_str()
-            .context("session_id required")?;
-        if self.current && self.agent.session().id() == wanted {
-            self.agent
-                .gate_session_change("session_before_switch", json!({"reason":"close"}))
-                .map_err(anyhow::Error::msg)?;
-            let session = Session::ephemeral();
-            let workspace = self.agent.prepare_session_workspace(&session)?;
-            stop_owned_tasks(&mut self.agent, &mut self.ui);
-            drop_host_tools(&mut self.agent, &self.worker_host, &self.worker_uris);
-            let tools = self.agent.fresh_session_tools();
-            self.agent.replace_session_tools(tools);
-            self.agent.swap_session_prepared(session, workspace);
-            self.agent.set_plan_mode(false);
-            self.current = false;
-        } else {
-            self.parked.remove(wanted).context("session is not open")?;
-        }
-        Ok(json!({}))
-    }
-
-    fn list_sessions(&self, params: &Value) -> Result<Value> {
-        let offset = match params["cursor"].as_str() {
-            Some(cursor) => cursor.parse::<usize>().context("invalid session cursor")?,
-            None => 0,
-        };
-        // One lookahead row tells whether a next page exists without loading the whole history.
-        let sessions = Session::list(self.layout, offset.saturating_add(101))?;
-        anyhow::ensure!(offset <= sessions.len(), "session cursor is past the end");
-        let page: Vec<_> = sessions
-            .iter()
-            .skip(offset)
-            .take(100)
-            .map(|s| json!({"sessionId":s.id,"cwd":self.layout.project_root,"title":s.title}))
-            .collect();
-        let next = offset + page.len();
-        let mut result = json!({"sessions":page});
-        if next < sessions.len() {
-            result["nextCursor"] = json!(next.to_string());
-        }
-        Ok(result)
     }
 }
 

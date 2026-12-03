@@ -45,6 +45,27 @@ fn oversized_preview_refuses_instead_of_breaking_the_resume_transport() {
 }
 
 #[test]
+fn session_messages_can_read_a_bounded_recent_preview_without_opening_the_chat() {
+    let (_project, _home, layout) = layout();
+    let mut session = Session::create(&layout, SessionMeta { model: "test-model".into() }).unwrap();
+    for i in 0..100 {
+        session.append(json!({"role":"user", "content": format!("prompt {i}")})).unwrap();
+    }
+    session.append(json!({"role":"assistant", "content": "x".repeat(128 * 1024)})).unwrap();
+    session.append(json!({"role":"user", "content": "latest"})).unwrap();
+    let id = session.id();
+    let preview = messages(&layout, &json!({"session_id":id, "recent":true})).unwrap();
+    assert_eq!(preview["session_id"], id);
+    let rows = preview["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 79);
+    assert_eq!(rows[0]["content"], "prompt 22");
+    assert_eq!(rows.last().unwrap()["content"], "latest");
+    assert!(serde_json::to_vec(&preview).unwrap().len() < 128 * 1024);
+    let full = messages(&layout, &json!({"session_id":id})).unwrap();
+    assert_eq!(full["messages"].as_array().unwrap().len(), 102);
+}
+
+#[test]
 fn resolve_session_checks_the_whole_project_without_opening_it() {
     let (_project, _home, layout) = layout();
     // The header and filename both carry the id, just as in a newly created journal.
@@ -106,6 +127,32 @@ fn diagnostic_dumps_only_the_named_journal_without_creating_a_session() {
     assert!(text.contains("unique message A") && !text.contains("unique message B"));
     assert_eq!(Session::count_for_picker(&layout, false).unwrap(), 2);
     assert!(diagnostic(&layout, &json!({"session_id": &a[..4], "action":"dump"})).is_err());
+}
+
+#[test]
+fn anonymize_writes_only_a_private_copy_of_the_exact_session() {
+    let (_project, _home, layout) = layout();
+    let first = conversation(&layout, "private first message");
+    let second = conversation(&layout, "private second message");
+    let source = find(&layout, &first).unwrap().path;
+    let before = std::fs::read(&source).unwrap();
+    let result = diagnostic(&layout, &json!({"session_id":first,"action":"anonymize"})).unwrap();
+    let out = std::path::Path::new(result["path"].as_str().unwrap());
+    let file = out.join(crate::storage::anonymize::safe_session_name(&source));
+    let copy = std::fs::read_to_string(&file);
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        file.metadata().unwrap().permissions().mode() & 0o777
+    };
+    std::fs::remove_dir_all(out).unwrap();
+    #[cfg(unix)]
+    assert_eq!(mode, 0o600);
+    assert_eq!(result["session_id"], first);
+    let copy = copy.unwrap();
+    assert!(copy.contains(&first) && !copy.contains(&second));
+    assert!(!copy.contains("private first message"));
+    assert_eq!(std::fs::read(source).unwrap(), before);
 }
 
 #[test]
@@ -506,4 +553,30 @@ fn exact_lookup_fails_closed_on_a_mismatched_header_or_a_nonregular_entry() {
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert_eq!(code(find(&layout, &id).unwrap_err()), "failed");
+}
+
+#[test]
+fn project_session_filters_apply_before_pagination_and_fork_rows_keep_hierarchy() {
+    let (_project, _home, layout) = layout();
+    let source = conversation(&layout, "from the original conversation");
+    let unrelated = conversation(&layout, "a hedgehog at midnight");
+    let session = Session::read(&find(&layout, &source).unwrap().path).unwrap();
+    let fork = session.fork(&layout).unwrap();
+    let filtered = list(
+        &layout,
+        None,
+        &json!({"query":"hedgehog midnight","limit":1}),
+    )
+    .unwrap();
+    assert_eq!(ids(&filtered), [unrelated]);
+    assert_eq!(filtered["total"], 1);
+    let tree = list(&layout, None, &json!({"tree":true})).unwrap();
+    let rows = tree["sessions"].as_array().unwrap();
+    let index = rows
+        .iter()
+        .position(|row| row["session_id"] == source)
+        .unwrap();
+    assert_eq!(rows[index]["depth"], 0);
+    assert_eq!(rows[index + 1]["session_id"], fork.id());
+    assert_eq!(rows[index + 1]["depth"], 1);
 }

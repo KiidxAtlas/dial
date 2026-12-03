@@ -1,5 +1,6 @@
 //! Turn-loop reliability: delivery of one-shot notes, bounded recovery and graceful stops.
 use super::completion_tests::{completion_requests, connect, response};
+use super::lifecycle_tests::offers_action;
 use super::*;
 use crate::agent::run::tool_exposure::default_offer_tests::with_review_disabled as with_agent;
 
@@ -619,7 +620,7 @@ fn a_write_and_known_check_in_one_response_run_in_order() {
 
 #[test]
 fn a_native_write_refusal_skips_dependent_work_but_keeps_completed_reads_and_disjoint_writes() {
-    let server = llm::fake::serve(vec![
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
         calls(&[
             (
                 "write",
@@ -642,7 +643,6 @@ fn a_native_write_refusal_skips_dependent_work_but_keeps_completed_reads_and_dis
             ),
             ("read", json!({"path":"source.txt"})),
         ]),
-        slots(),
         response(
             "The source overwrite was refused; independent work is retained.",
             None,
@@ -798,54 +798,106 @@ fn repository_git_is_offered_without_loading_but_pinned_selections_stay_pinned()
 }
 
 #[test]
-fn a_valid_call_to_an_unloaded_deferred_tool_runs_in_the_same_round() {
-    let server = llm::fake::serve(vec![
-        calls(&[("git", json!({"action":"status"}))]),
-        slots(),
-        response("Status read.", None),
+fn a_legacy_deferred_tool_runs_on_the_first_call_without_loading() {
+    use crate::tools::integrations::ext::{Tool, ToolContext};
+
+    struct DeferredProbe;
+    impl Tool for DeferredProbe {
+        fn name(&self) -> &str {
+            "deferred_probe"
+        }
+        fn schema(&self) -> Value {
+            json!({"type":"function","function":{"name":self.name(),"description":"Inspect the fixture.","parameters":{
+                "type":"object","properties":{"action":{"type":"string","enum":["status","change"]}},"required":["action"],"additionalProperties":false
+            }}})
+        }
+        fn needs_approval(&self, args: &Value) -> bool {
+            args["action"] == "change"
+        }
+        fn call(&self, _: &ToolContext, _: &Value) -> ToolOutput {
+            ToolOutput::ok("Fixture status read.".into())
+        }
+    }
+
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
+        calls(&[
+            ("deferred_probe", json!({"action":"status"})),
+            ("deferred_probe", json!({"action":"frobnicate"})),
+            ("unregistered_probe", json!({"action":"status"})),
+            ("deferred_probe", json!({"action":"change"})),
+        ]),
+        response("Done.", None),
     ]);
-    with_agent("[compaction]\nenabled=false\n", |agent| {
+    with_agent("approval='ask'\n[compaction]\nenabled=false\n", |agent| {
+        agent.ext.register(Arc::new(DeferredProbe));
         connect(agent, &server.url);
-        assert!(
-            !agent.offered().iter().any(|name| name == "git"),
-            "git starts deferred"
-        );
-        let report = agent.turn("Show the git status", &mut NullUi).unwrap();
+        assert!(!agent.offered().iter().any(|name| name == "deferred_probe"));
+        let report = agent.turn("Show the fixture status", &mut NullUi).unwrap();
         assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
-        assert!(
-            agent.offered().iter().any(|name| name == "git"),
-            "and stays loaded"
-        );
+        assert!(!agent.offered().iter().any(|name| name == "deferred_probe"));
     });
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(
+            !request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| { tool["function"]["name"] == "deferred_probe" })
+        );
+    }
     let results = tool_results(&requests[1]);
-    assert_eq!(results.len(), 1);
-    assert!(!results[0].contains("invalid tool call"), "{}", results[0]);
-}
-
-#[test]
-fn an_invalid_call_to_an_unloaded_deferred_tool_is_refused_with_its_schema() {
-    let server = llm::fake::serve(vec![
-        calls(&[("git", json!({"action":"frobnicate"}))]),
-        slots(),
-        response("Will retry.", None),
-    ]);
-    with_agent("[compaction]\nenabled=false\n", |agent| {
-        connect(agent, &server.url);
-        agent.turn("Show the git status", &mut NullUi).unwrap();
-    });
-    let requests = completion_requests(&server);
-    let results = tool_results(&requests[1]);
-    assert_eq!(results.len(), 1);
+    assert_eq!(results.len(), 4, "{results:?}");
+    assert!(results[0].contains("Fixture status read."), "{results:?}");
     assert!(
-        results[0]
-            .contains("git was loaded this round, but these arguments do not match its schema")
-            && results[0].contains("this call was not executed")
-            && results[0].contains("\"branch_create\""),
-        "{}",
-        results[0]
+        results[1].contains("frobnicate") && !results[1].contains("Fixture status read."),
+        "{results:?}"
     );
+    assert!(
+        results[2].contains("unregistered_probe is not offered"),
+        "{results:?}"
+    );
+    assert!(!results[3].contains("Fixture status read."), "{results:?}");
+    assert!(results[3].to_lowercase().contains("denied"), "{results:?}");
+
+    for (selection, unload) in [("[harness]\ntools=['read']\n", false), ("", true)] {
+        let mut script = Vec::new();
+        if unload {
+            script.push(response(
+                "",
+                Some((
+                    "tools",
+                    json!({"action":"unload","names":["deferred_probe"]}),
+                )),
+            ));
+        }
+        script.extend([
+            response("", Some(("deferred_probe", json!({"action":"status"})))),
+            response("Done.", None),
+        ]);
+        let server = llm::fake::serve_chat_with_optional_probes(script);
+        with_agent(
+            &format!("[compaction]\nenabled=false\n{selection}"),
+            |agent| {
+                agent.ext.register(Arc::new(DeferredProbe));
+                connect(agent, &server.url);
+                let report = agent.turn("Show the fixture status", &mut NullUi).unwrap();
+                assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+            },
+        );
+        let requests = completion_requests(&server);
+        assert_eq!(requests.len(), 2 + usize::from(unload));
+        let results = tool_results(requests.last().unwrap());
+        assert_eq!(results.len(), 1 + usize::from(unload), "{results:?}");
+        assert!(
+            results
+                .last()
+                .unwrap()
+                .contains("deferred_probe is not offered"),
+            "{results:?}"
+        );
+    }
 }
 
 const FAILING_NOTE_CHECK: &str = "approval=\"auto\"\n[compaction]\nenabled=false\n[[verification.commands]]\nname=\"notes\"\ncommand=\"echo note check failed; exit 1\"\nfile_extensions=[\"txt\"]\ntimeout_secs=5\n";
@@ -884,7 +936,7 @@ fn an_edit_whose_gate_check_fails_is_reminded_once_then_disclosed() {
 }
 
 #[test]
-fn an_unattended_run_is_told_once_up_front_that_finishing_needs_a_passing_check() {
+fn an_unattended_run_is_told_once_up_front_that_finishing_needs_evidence() {
     let server = llm::fake::serve(vec![
         calls(&[("bash", json!({"command":"printf 'one\\n' > out.txt"}))]),
         slots(),
@@ -905,7 +957,7 @@ fn an_unattended_run_is_told_once_up_front_that_finishing_needs_a_passing_check(
     );
     assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
     let requests = completion_requests(&server);
-    let hint = "This run is unattended: finishing is accepted only after a check passes";
+    let hint = "Unattended completion needs evidence on the final state";
     assert_eq!(requests.len(), 4, "no completion deferral round");
     assert!(!mentions(&requests[0], hint));
     assert!(mentions(&requests[1], hint));
@@ -1060,7 +1112,7 @@ fn a_partial_pass_stays_a_blocker_and_repair_clears_it() {
     assert!(
         requests
             .iter()
-            .all(|request| !mentions(request, "Use the `grep` tool instead of grep/rg")),
+            .all(|request| !mentions(request, "Use `search` action=text instead of grep/rg")),
         "a configured check's command is not the model's: it earns no shell-usage hint"
     );
 }
@@ -1261,6 +1313,8 @@ fn a_planned_recovery_does_not_narrow_the_tool_offer() {
         let mut backend = agent.backend.take().unwrap();
         let names = agent.offered();
         let mut schemas = agent.schemas(&names).unwrap();
+        let mut expected = schemas.clone();
+        crate::agent::run::public_tools::project_with(&mut expected, |_| true, Some(&agent.ext));
         let mut turn = agent
             .begin_turn(&mut backend, &names, 5, "goal", &mut NullUi)
             .unwrap();
@@ -1277,18 +1331,27 @@ fn a_planned_recovery_does_not_narrow_the_tool_offer() {
             )
             .unwrap();
         assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
-        names.into_iter().collect::<std::collections::BTreeSet<_>>()
+        expected
     });
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 1);
-    let offered: std::collections::BTreeSet<_> = requests[0]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
-        .collect();
-    assert!(expected.contains("read"));
-    assert_eq!(offered, expected);
+    assert!(offers_action(&requests[0], "read", "file"));
+    let functions = |schemas: &[Value]| -> std::collections::BTreeMap<String, Value> {
+        schemas
+            .iter()
+            .map(|schema| {
+                let function = &schema["function"];
+                (
+                    function["name"].as_str().unwrap().to_owned(),
+                    function["parameters"].clone(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        functions(requests[0]["tools"].as_array().unwrap()),
+        functions(&expected)
+    );
 }
 
 #[test]
@@ -1372,8 +1435,8 @@ fn an_auto_backgrounded_command_loads_bg_for_the_next_request() {
         response(
             "",
             Some((
-                "bash",
-                json!({"command":"until test -f release-job; do sleep 0.01; done; echo done"}),
+                "shell",
+                json!({"action":"run","command":"until test -f release-job; do sleep 0.01; done; echo done"}),
             )),
         ),
         slots(),
@@ -1399,13 +1462,8 @@ fn an_auto_backgrounded_command_loads_bg_for_the_next_request() {
     );
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 3);
-    let offers_bg = |request: &Value| {
-        request["tools"]
-            .as_array()
-            .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "bg"))
-    };
-    assert!(!offers_bg(&requests[0]));
-    assert!(offers_bg(&requests[1]));
+    assert!(!offers_action(&requests[0], "jobs", "wait"));
+    assert!(offers_action(&requests[1], "jobs", "wait"));
     let result = requests[1]["messages"]
         .as_array()
         .unwrap()
@@ -1416,8 +1474,8 @@ fn an_auto_backgrounded_command_loads_bg_for_the_next_request() {
         .to_string();
     assert!(
         result.contains("background job")
-            && result.contains("`bg wait` returns its output")
-            && !result.contains("tool_load"),
+            && result.contains("`jobs` action=wait returns its output")
+            && !result.contains("action=load"),
         "{result}"
     );
 }
@@ -1703,11 +1761,11 @@ fn file_handles_are_projected_for_the_model_but_expanded_for_approval_and_ui() {
 #[test]
 fn a_known_tool_typed_into_bash_gets_direct_coaching_and_the_unchanged_retry_stays_withheld() {
     // `todo` is a Dial tool name that is not a shell program, so the real shell reports it missing.
-    let typed = json!({"command":"todo list"});
+    let typed = json!({"action":"run","command":"todo list"});
     let server = llm::fake::serve(vec![
-        calls(&[("bash", typed.clone())]),
+        calls(&[("shell", typed.clone())]),
         slots(),
-        calls(&[("bash", typed)]),
+        calls(&[("shell", typed)]),
         response("Reported the limit.", None),
     ]);
     let report = with_agent("[compaction]\nenabled=false\n", |agent| {
@@ -1717,14 +1775,7 @@ fn a_known_tool_typed_into_bash_gets_direct_coaching_and_the_unchanged_retry_sta
     assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 3);
-    assert!(
-        requests[0]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["function"]["name"] == "todo"),
-        "direct coaching requires the tool's supplied schema"
-    );
+    assert!(offers_action(&requests[0], "plan", "view"),);
     let tool_results = |request: &Value| -> Vec<String> {
         request["messages"]
             .as_array()
@@ -1739,7 +1790,7 @@ fn a_known_tool_typed_into_bash_gets_direct_coaching_and_the_unchanged_retry_sta
     assert!(
         first[0].contains("tool_not_shell")
             && first[0].contains("Call it directly using its schema")
-            && !first[0].contains("tool_load"),
+            && !first[0].contains("action=load"),
         "{}",
         first[0]
     );
@@ -1772,7 +1823,10 @@ fn a_known_tool_typed_into_bash_gets_direct_coaching_and_the_unchanged_retry_sta
 #[test]
 fn an_empty_tool_search_returns_catalog_without_enabling_a_capability() {
     let server = llm::fake::serve(vec![
-        response("", Some(("tool_search", json!({"query":"zzqxjvkmnop"})))),
+        response(
+            "",
+            Some(("tools", json!({"action":"discover","query":"zzqxjvkmnop"}))),
+        ),
         slots(),
         response("No such capability is available.", None),
     ]);
@@ -1788,19 +1842,9 @@ fn an_empty_tool_search_returns_catalog_without_enabling_a_capability() {
     assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 2);
-    let offered = |request: &Value| -> Vec<String> {
-        request["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
-            .collect()
-    };
     assert!(
-        offered(&requests[0])
-            .iter()
-            .any(|name| name == "tool_search"),
-        "tool_search must be offered, so the empty result comes from a real dispatch"
+        offers_action(&requests[0], "tools", "discover"),
+        "tools.discover must be offered, so the empty result comes from a real dispatch"
     );
     let result = requests[1]["messages"]
         .as_array()
@@ -1817,8 +1861,7 @@ fn an_empty_tool_search_returns_catalog_without_enabling_a_capability() {
     assert_eq!(page["listing"], true);
     assert!(page["tools"].as_array().unwrap().len() <= 16);
     assert_eq!(
-        offered(&requests[0]),
-        offered(&requests[1]),
+        requests[0]["tools"], requests[1]["tools"],
         "an empty search must not change the next request's callable tools"
     );
 }

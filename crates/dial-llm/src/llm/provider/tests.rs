@@ -106,6 +106,56 @@ fn lora_runtime_distinguishes_loading_use_failure_and_release() {
 use super::*;
 
 #[test]
+fn grouped_actions_retain_branch_requirements_in_provider_conversions() {
+    let mut req = request();
+    let parameters = json!({
+        "type":"object",
+        "properties":{"action":{"type":"string","enum":["paths","text"]},"pattern":{"type":"string"},"regex":{"type":"string"}},
+        "required":["action"],
+        "oneOf":[
+            {"properties":{"action":{"enum":["paths"]},"pattern":{}},"required":["pattern"],"additionalProperties":false},
+            {"properties":{"action":{"enum":["text"]},"regex":{}},"required":["regex"],"additionalProperties":false}
+        ]
+    });
+    req.tools = vec![
+        json!({"type":"function","function":{"name":"search","parameters":parameters},
+        (llm::tool_offer::PUBLIC_ROUTES):{"paths":"glob","text":"grep"},(llm::tool_offer::PUBLIC_LEGACY):[]}),
+    ];
+    let chat = super::super::request_body("gpt", &req, 10, false).unwrap();
+    let messages = anthropic_request_body("claude-test", &req, false, None).unwrap();
+    let mut profile = llm::profiles::ModelProfile::minimal("openai", "gpt");
+    profile.capabilities.strict_tools = true;
+    let responses = llm::responses::request("gpt", &req, Some(&profile)).unwrap();
+    let response_tool = &responses["tools"][0]["tools"][0];
+    assert_eq!(response_tool["strict"], false);
+    for (tool, parameter_key) in [
+        (&chat["tools"][0]["function"], "parameters"),
+        (response_tool, "parameters"),
+    ] {
+        assert_eq!(tool["name"], "search");
+        assert_eq!(tool[parameter_key], parameters);
+    }
+    let anthropic_tool = &messages["tools"][0];
+    assert_eq!(anthropic_tool["name"], "search");
+    assert_eq!(
+        anthropic_tool["input_schema"],
+        json!({
+            "type":"object", "properties":parameters["properties"], "required":["action"]
+        })
+    );
+    for key in [
+        llm::tool_offer::PUBLIC_ROUTES,
+        llm::tool_offer::PUBLIC_LEGACY,
+    ] {
+        assert!(
+            chat["tools"][0].get(key).is_none()
+                && messages["tools"][0].get(key).is_none()
+                && response_tool.get(key).is_none()
+        );
+    }
+}
+
+#[test]
 fn diagnostic_controls_match_native_wire_and_never_include_prompt_or_tools() {
     let model = "claude-sonnet-4-6";
     let mut profile = llm::profiles::ModelProfile::minimal("anthropic", model);
@@ -1962,7 +2012,91 @@ fn image_references_reach_both_provider_wire_formats() {
     assert!(!content.to_string().contains("image_url"));
     assert!(!text.contains("Attached image file"));
 }
+#[test]
+fn anthropic_opus_receives_screenshot_pixels_after_tool_results() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(32, 32, image::Rgb([12u8, 143, 201]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let screenshot = llm::images::inline_attachment(&png).unwrap();
+    let endpoint_reply =
+        json!({"content":[{"type":"text","text":"received"}],"stop_reason":"end_turn"});
+    let server = fake::serve(vec![
+        Script::Sse(anthropic_sse(&thinking_tool_events())),
+        fake::json(200, &endpoint_reply),
+        fake::json(200, &endpoint_reply),
+    ]);
+    let mut remote = backend(ProviderKind::AnthropicEndpoint {
+        base_url: server.url.clone(),
+        model: "claude-opus-4-6".into(),
+        api_key: None,
+    });
+    let mut req = request();
+    req.tools = vec![read_tool_definition()];
+    let reply = remote.chat(None, &req, 5, Some(&mut |_| true)).unwrap();
+    let call = &reply.tool_calls[0];
+    let mut result = llm::tool_message(&call.id, "Screenshot captured");
+    result["dial_images"] = json!([screenshot]);
+    req.messages.push(llm::assistant_message(&reply));
+    req.messages.push(result);
 
+    remote.chat(None, &req, 5, None).unwrap();
+    let mut text_only = remote.with_metadata(llm::catalog::ModelMetadata {
+        vision: Some(false),
+        ..Default::default()
+    });
+    let mut notices = Vec::new();
+    text_only
+        .chat_with_control(
+            None,
+            &req,
+            5,
+            None,
+            &mut |notice| notices.push(notice.to_owned()),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+    assert!(notices.iter().any(|n| n.contains("cannot view images")));
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    for (request, vision) in requests[1..].iter().zip([true, false]) {
+        let body = fake::body(request);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[1]["content"][0]["signature"], "signed-block");
+        assert_eq!(messages[2]["role"], "user");
+        let result = &messages[2]["content"][0];
+        assert_eq!(result["type"], "tool_result");
+        assert_eq!(result["tool_use_id"], call.id);
+        assert_eq!(result["content"], "Screenshot captured");
+        assert_eq!(messages[3]["role"], "user");
+        let content = &messages[3]["content"];
+        if vision {
+            assert_eq!(content.as_array().unwrap().len(), 1);
+            assert_eq!(content[0]["type"], "image");
+            assert_eq!(content[0]["source"]["type"], "base64");
+            assert_eq!(content[0]["source"]["media_type"], "image/png");
+            let sent = STANDARD
+                .decode(content[0]["source"]["data"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(sent, png);
+        } else {
+            // Anthropic's cache marker can wrap plain text in a text block.
+            let text = if let Some(blocks) = content.as_array() {
+                assert_eq!(blocks.len(), 1);
+                assert_eq!(blocks[0]["type"], "text");
+                blocks[0]["text"].as_str().unwrap()
+            } else {
+                content.as_str().unwrap()
+            };
+            assert!(text.contains("not viewable by this model"));
+        }
+        assert!(!body.to_string().contains("dial_images"));
+    }
+}
 #[test]
 fn stale_image_notice_is_once_per_conversation_with_stable_wire_history() {
     let root = tempfile::tempdir().unwrap();
@@ -4491,7 +4625,6 @@ fn snapcompact_wire_family_follows_declared_protocol_not_model_name() {
         (Some(Protocol::VertexAnthropic), Family::Anthropic),
         (Some(Protocol::Gemini), Family::Google),
         (Some(Protocol::Vertex), Family::Google),
-        (Some(Protocol::CloudCodeAssist), Family::Google),
         (Some(Protocol::Responses), Family::OpenAi),
         (Some(Protocol::AzureResponses), Family::OpenAi),
         (Some(Protocol::Ollama), Family::Unknown),

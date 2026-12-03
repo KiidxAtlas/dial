@@ -18,7 +18,7 @@ fn join_requires_explicit_consent_and_validates_without_contacting_relay() {
         json!({"link":link,"confirm":true,"name":"\n"}),
         json!({"link":"secret-invalid-link","confirm":true}),
     ] {
-        let error = request(&params, "").unwrap_err();
+        let error = request(&params, "").err().expect("must refuse");
         assert_eq!(
             error
                 .downcast_ref::<super::super::RequestError>()

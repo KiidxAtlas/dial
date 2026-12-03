@@ -243,6 +243,9 @@ pub trait Driver: Send {
     ) -> Result<Value> {
         Err(self.unsupported("structured search"))
     }
+    fn search_project(&mut self, _: &Operation, _: &str, _: usize, _: usize) -> Result<Value> {
+        Err(self.unsupported("local project-only search"))
+    }
     fn save(
         &mut self,
         _: &Operation,
@@ -1179,6 +1182,39 @@ impl MemoryRuntime {
             _ => 10,
         }
     }
+    /// Bounded lexical search of this runtime's project bank. Unlike `recall`, this never
+    /// consults a user bank, calls a model or passes the query to an embedding service.
+    pub fn search_project(
+        &self,
+        authority: &MemoryAuthority,
+        root: &std::path::Path,
+        query: &str,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<Value> {
+        ensure!(
+            root == self.layout.project_root,
+            "memory handle belongs to a different workspace"
+        );
+        ensure!(
+            self.id() == MemoryBackendId::Semantic,
+            "{} memory does not support local project-only search",
+            self.id().as_str()
+        );
+        let query = clean(query, 8192)?;
+        let op = self.operation(authority)?;
+        // This auxiliary read must not stop maintenance or tie up a workspace search.
+        let mut driver = self
+            .driver
+            .try_lock_for(std::time::Duration::from_millis(50))
+            .context("project memory is busy")?;
+        op.check()?;
+        let result =
+            driver.search_project(&op, &query, limit.clamp(1, 50), max_bytes.clamp(1, 24_000))?;
+        op.check()?;
+        Ok(result)
+    }
+
     pub fn execute_tool(
         &self,
         authority: &MemoryAuthority,

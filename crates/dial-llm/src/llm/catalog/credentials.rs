@@ -8,6 +8,39 @@ use anyhow::{Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+/// A saved or bundled credential destination; credentials are scoped to the exact base URL.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeyEndpoint {
+    pub id: String,
+    pub label: String,
+    pub base_url: String,
+}
+
+/// Only literal API-key endpoints not already represented by the built-in inventory.
+pub fn configured_key_endpoints(
+    config: &crate::config::types::Config,
+) -> impl Iterator<Item = KeyEndpoint> + '_ {
+    config
+        .providers
+        .iter()
+        .filter(|(id, spec)| {
+            !spec.is_reset()
+                && !spec.base_url.is_empty()
+                && !spec.base_url.contains('<')
+                && spec.auth != crate::llm::model_config::AuthMethod::OAuth
+                && super::key_providers().all(|known| &known.id != *id)
+        })
+        .map(|(id, spec)| KeyEndpoint {
+            id: id.clone(),
+            label: if spec.label.is_empty() {
+                id.clone()
+            } else {
+                spec.label.clone()
+            },
+            base_url: spec.base_url.clone(),
+        })
+}
+
 pub(super) fn validated_url(base: &str, allow_insecure: bool) -> Result<ureq::http::Uri> {
     ensure!(
         !base.contains('#'),

@@ -82,14 +82,14 @@ const GOALS: &[Goal] = &[
     },
     Goal {
         title: "Manage ongoing work",
-        blurb: "workers, processes, live watch, queued messages and todos",
+        blurb: "session goals, workers, live watch, queued messages and todos",
         commands: &[
+            "goal",
             "workers",
             "processes",
             "watch",
             "todo",
             "queue",
-            "goal",
             "message",
             "cancel",
             "compute",
@@ -282,6 +282,7 @@ fn action_label(command: &CommandEntry) -> &str {
         "rename" => "Name this conversation",
         "fork" => "Branch this conversation",
         "plan" => "Plan before making changes",
+        "goal" => "Set or manage a session goal",
         "review" => "Review code changes",
         "changes" => "Inspect changed files",
         "undo" => "Undo the latest turn",
@@ -434,6 +435,9 @@ impl PaletteOverlay {
         for line in recent {
             let line = line.trim().trim_start_matches('/');
             let first = line.split_whitespace().next().unwrap_or_default();
+            if crate::ui::command_surface::expert_workflow(first) {
+                continue;
+            }
             let found = self
                 .entries
                 .iter()

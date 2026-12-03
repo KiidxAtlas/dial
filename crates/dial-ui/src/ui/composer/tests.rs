@@ -2618,6 +2618,22 @@ fn palette_prioritizes_prefix_then_word_start_and_matches_descriptions() {
 }
 
 #[test]
+fn expert_workflows_require_a_query_in_slash_completion() {
+    let entries = ["loop", "cleanse", "advisor", "external-thinking", "goal"]
+        .map(|name| cmd(name, "", CommandKind::Builtin));
+    let names = |query: &str| {
+        rank(&entries, query)
+            .iter()
+            .map(|m| entries[m.index].name.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(""), ["goal"]);
+    for command in &entries {
+        assert_eq!(names(&command.name).first(), Some(&command.name.as_str()));
+    }
+}
+
+#[test]
 fn menu_matches_track_the_current_query_synchronously() {
     let mut c = with_commands();
     c.set_draft("/old");
@@ -4097,6 +4113,29 @@ fn explicit_steer_is_separate_from_the_queue_and_reports_stages() {
         "stages never go back"
     );
     assert!(!c.mark_explicit("unrelated", SteerStage::Applied));
+}
+
+#[test]
+fn steering_transferred_to_a_remote_controller_is_not_resent_after_settlement() {
+    let env = Env::new();
+    let mut c = composer();
+    c.set_busy(true);
+    for text in ["admitted steering", "locally refused steering"] {
+        typed(&mut c, &env, text);
+        press(&mut c, &env, KeyCode::Enter);
+        key(&mut c, &env, KeyCode::Enter, KeyModifiers::CONTROL);
+    }
+    assert_eq!(
+        c.take_explicit_steering(),
+        ["admitted steering", "locally refused steering"]
+    );
+    c.transfer_explicit_steering("admitted steering");
+    c.set_busy(false);
+    assert_eq!(
+        c.take_follow_up().as_deref(),
+        Some("locally refused steering")
+    );
+    assert!(c.take_follow_up().is_none());
 }
 
 #[test]

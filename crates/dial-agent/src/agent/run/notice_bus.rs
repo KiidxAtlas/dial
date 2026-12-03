@@ -59,11 +59,6 @@ impl NoticeBus {
         &self.pending
     }
 
-    /// Mutable access for lifecycle hooks that append directly into a note buffer.
-    pub(in crate::agent) fn pending_mut(&mut self) -> &mut Vec<Value> {
-        &mut self.pending
-    }
-
     /// Record that a reply answered the last request: hold its queued notes until the reply is
     /// confirmed in durable history (`settle_delivered`).
     pub(in crate::agent) fn reply_received(&mut self, history_len: usize) {

@@ -22,6 +22,8 @@ pub(crate) const KNOWN_READ_TARGETS: &str =
     " If several relevant paths or ranges are already known, use one `read` with `paths`.";
 pub(crate) const KNOWN_LOOKUPS: &str =
     " Send other independent lookups with known arguments in one response.";
+/// Follows a count of lone edits whose next round was a lone edit or check.
+pub(crate) const SPLIT_EDITS: &str = " When the next edit or the check is already decided, send it in the same response as the edit: one `edit` call can change several places and files, and a call needing a failed edit is skipped. Wait when a result decides the next step.";
 pub(crate) const DISCOVERY_ONE_CALL: &str = "This request permits one tool call: inspect that declaration next if needed. One `read` can include other already-known relevant paths; wait for the result before choosing a dependent lookup.";
 pub(crate) const DISCOVERY_BATCH: &str = "Include other needed lookups in the same response only if their arguments are already known; wait for the result before choosing a dependent lookup.";
 
@@ -122,19 +124,19 @@ pub(crate) const TIMEOUT: &str = "Inspect process state and capture before retry
 pub(crate) const NOT_EXECUTED: &str =
     "Nothing ran. Resolve the failed prerequisite before retrying this operation.";
 /// A call the offered contract refused before execution; correctable, not a permission boundary.
-pub(crate) const CALL_CONTRACT: &str = "Nothing ran: schema mismatch, not a permission refusal. Fix the arguments or use an offered tool; find eligible tools with `tool_search`.";
+pub(crate) const CALL_CONTRACT: &str = "Nothing ran: schema mismatch, not a permission refusal. Fix the arguments or use an offered action; find eligible actions with `tools` action=discover when offered.";
 /// An identical repeat of a failed call, withheld by the retry barrier without running.
 pub(crate) const RETRY_BARRIER: &str = "Identical failed call withheld, not a permission boundary. Fix its original cause by changing arguments or the relevant state.";
 /// A browser request that found no listener.
-pub(crate) const NOTHING_LISTENING: &str = "Connection refused. Start the authorized server with `bg` if needed; wait for readiness before browsing. `bash` with `&` does not keep it alive.";
+pub(crate) const NOTHING_LISTENING: &str = "Connection refused. If permitted and needed, use `jobs` action=start to start the server and wait for readiness before browsing. A shell command with `&` does not keep it alive.";
 /// A `&` job inside a foreground `bash` call.
-pub(crate) const ASYNC_JOB: &str = "`bash` cleans up its `&`/nohup jobs; in-call success doesn't prove they're still running. Use `bg` start with readiness and observe it later (`persist=true` to outlive the run).";
+pub(crate) const ASYNC_JOB: &str = "A foreground shell call cleans up its `&`/nohup jobs; in-call success doesn't prove they're still running. Use `jobs` action=start with readiness and observe it later (`persist=true` to outlive the run), if permitted.";
 /// A `&` job paired with a fixed `sleep` in a foreground `bash` call.
-pub(crate) const ASYNC_SLEEP: &str = "`sleep` waits its full length even if the job fails; `bash` stops the job on return. Use a bounded foreground call or `bg start` then `bg wait` for its outcome.";
+pub(crate) const ASYNC_SLEEP: &str = "`sleep` waits its full length even if the job fails; the foreground shell stops the job on return. Use a bounded foreground call or `jobs` action=start and then action=wait for its outcome, if permitted.";
 /// A `setsid`/`disown` process started from a foreground `bash` call.
-pub(crate) const DETACHED_JOB: &str = "`setsid`/`disown` can leave the process running untracked by `bg`. Check its state before starting another; use managed `bg` for future launches.";
+pub(crate) const DETACHED_JOB: &str = "`setsid`/`disown` can leave the process untracked. Check its state before starting another; use managed `jobs` for future launches, if permitted.";
 /// An `eval` cell that tried to start a program; kernels run under a mandatory process-fork fence.
-pub(crate) const EVAL_NO_SUBPROCESS: &str = "`eval` blocks process creation. Inspect earlier cell effects; run permitted programs via `bash`, under its own approvals and sandbox.";
+pub(crate) const EVAL_NO_SUBPROCESS: &str = "`eval` blocks process creation. Inspect earlier cell effects; use `shell` action=run for permitted programs, under its own approvals and sandbox.";
 /// A final line filter may mask the upstream status and diagnostics.
 pub(crate) fn filter_exit(filter: &str) -> String {
     format!(
@@ -152,7 +154,7 @@ pub(crate) const TOOL_FAILURE: &str = "Correct the cause; retry only this call, 
 
 pub(crate) fn shell_tool_mistake(name: &str, next: &str) -> String {
     format!(
-        "\n<dial-notice kind=\"tool_not_shell\">`{name}` is a Dial tool, not a shell executable; don't install a namesake. {next}</dial-notice>"
+        "\n<dial-notice kind=\"tool_not_shell\">`{name}` refers to a Dial operation, not a shell executable; don't install a namesake. {next}</dial-notice>"
     )
 }
 
@@ -210,7 +212,7 @@ pub(crate) fn launch_diagnostic_advice(facts: &str, next: &str) -> String {
 
 pub(crate) fn managed_launch_observation(failed: bool, next: &str) -> String {
     let state = if failed {
-        "The process exited unsuccessfully even if the bg observation succeeded. Inspect retained output and launch before retrying."
+        "The process exited unsuccessfully even if job observation succeeded. Inspect retained output and launch before retrying."
     } else {
         "No exit observed. Inspect/control the existing job; don't duplicate it to change input mode."
     };

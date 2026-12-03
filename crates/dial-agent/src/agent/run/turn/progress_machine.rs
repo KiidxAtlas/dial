@@ -48,6 +48,12 @@ pub(in crate::agent::run::turn) fn evaluate_request_advisories(
     {
         notes.push(guidance::note(Priority::Loop, advice));
     }
+    if !recovery_cue
+        && !names.is_empty()
+        && let Some(advice) = pace.split_advice(single_call)
+    {
+        notes.push(guidance::note(Priority::Loop, advice));
+    }
     RequestAdvisories {
         repeat_streak,
         repetition_event,
@@ -65,6 +71,8 @@ pub(in crate::agent::run::turn) struct RoundSignals<'a> {
     pub(in crate::agent::run::turn) repeat_streak: Option<&'a guard::RepeatedToolCall>,
     pub(in crate::agent::run::turn) form_kinds: &'a [String],
     pub(in crate::agent::run::turn) execution_failed: bool,
+    /// An `edit` or `write` in the round failed, so nothing from it landed.
+    pub(in crate::agent::run::turn) edit_failed: bool,
     pub(in crate::agent::run::turn) observed_check_failure: bool,
     pub(in crate::agent::run::turn) round_checked: bool,
     pub(in crate::agent::run::turn) mutations: u64,
@@ -170,11 +178,14 @@ pub(in crate::agent::run::turn) fn evaluate_round(
         advisories.push((Priority::Failure, advice));
     }
     // A round in which work was withheld is not evidence of serial lookups.
-    pace.observe_round(if signals.short_circuited {
-        &[]
-    } else {
-        signals.tool_calls
-    });
+    pace.observe_round(
+        if signals.short_circuited {
+            &[]
+        } else {
+            signals.tool_calls
+        },
+        !signals.edit_failed,
+    );
     if signals.round_checked && signals.mutations > 0 {
         let score = signals.failed_checks + signals.failing_tests + signals.unnamed_failures;
         if let Some(advice) = outcome_gradient.observe(score, signals.gradient_rounds) {

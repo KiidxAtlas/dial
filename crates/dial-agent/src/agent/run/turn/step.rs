@@ -326,7 +326,7 @@ impl Agent<'_> {
                 ),
             reply,
             offer,
-            &turn.names,
+            &offered_names(offer),
         )
     }
 

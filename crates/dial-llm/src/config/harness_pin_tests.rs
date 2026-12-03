@@ -27,6 +27,54 @@ fn operator_harness_pins_override_stored_harness_only_when_they_differ_from_defa
 }
 
 #[test]
+fn public_selectors_resolve_only_for_operator_tool_lists_without_rewriting_settings() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let path = &layout.config_files()[0];
+    let text = "integrations=['git']\n[harness]\ntools=['search.paths','edit','git','plan.view']\n[model_profiles.sample]\nprovider='ollama'\nmodel='test'\ntools=['plan.finish','edit.revert','shell.*','code_intel.language_server','plan.create']\n";
+    fs::write(path, text).unwrap();
+
+    let config = Config::load(&layout, None).unwrap();
+    assert_eq!(config.harness.tools, ["glob", "edit", "git", "plan.view"]);
+    assert_eq!(
+        config.model_profiles["sample"].tools.as_deref().unwrap(),
+        ["finish", "revert_edit", "bash", "lsp", "plan.create"]
+    );
+    assert_eq!(config.integrations, ["git"]);
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+
+    let candidate = Harness {
+        tools: vec!["search.paths".into()],
+        ..Harness::default()
+    };
+    assert!(config.validate_harness(&candidate).is_err());
+}
+
+#[test]
+fn unsafe_narrowing_or_duplicate_owners_fail_configuration_validation() {
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(home.path(), home.path().join(".dial")).unwrap();
+    for (text, expected) in [
+        ("[harness]\ntools=['plan.update']", "plan.update"),
+        (
+            "[model_profiles.test]\nprovider='ollama'\nmodel='test'\ntools=['git.*']",
+            "git.*",
+        ),
+        (
+            "[harness]\ntools=['search.paths','glob']",
+            "duplicate tool selection",
+        ),
+    ] {
+        let project: toml::Table = toml::from_str(text).unwrap();
+        let error =
+            Config::from_layers(&layout, &toml::Table::new(), &project, &toml::Table::new())
+                .unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
+}
+
+#[test]
 fn explicit_temperature_pin_is_recorded_from_layers_and_never_serialized() {
     let home = tempfile::tempdir().unwrap();
     let layout = Layout::with_user_dir(home.path(), home.path().join(".dial")).unwrap();

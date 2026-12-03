@@ -12,8 +12,8 @@ fn split_csv_trims_and_drops_empty() {
 
 #[test]
 fn normalize_dedupes_and_lowercases_only_known_names() {
-    let names = normalize_tool_names("READ, read, MyMcpTool, Bash", &known());
-    assert_eq!(names, vec!["read", "MyMcpTool", "bash"]);
+    let names = normalize_tool_names("READ, read, MyMcpTool, MYMCPTOOL, Bash");
+    assert_eq!(names, vec!["read", "MyMcpTool", "MYMCPTOOL", "bash"]);
 }
 
 #[test]
@@ -39,7 +39,7 @@ fn kernel_alias_resolves_to_eval_in_tools_and_integrations() {
     assert_eq!(canonical_tool_name("read"), "read");
     assert_eq!(canonical_tool_name("working_state"), "todo");
     assert_eq!(
-        normalize_tool_names("kernel, read, KERNEL", &known()),
+        normalize_tool_names("kernel, read, KERNEL"),
         vec!["eval", "read"]
     );
     let tools = vec!["kernel".to_owned(), "read".to_owned()];
@@ -53,6 +53,90 @@ fn kernel_alias_resolves_to_eval_in_tools_and_integrations() {
     assert_eq!(out.tools, Some(vec!["eval".to_owned()]));
     assert_eq!(overlay["harness"]["tools"][0].as_str(), Some("eval"));
     assert_eq!(overlay["integrations"][0].as_str(), Some("eval"));
+}
+
+#[test]
+fn public_selectors_keep_exact_owner_scope_and_integration_registration() {
+    for (csv, owners, integrations) in [
+        (
+            "SEARCH.PATHS,glob,edit,git",
+            vec!["glob", "edit", "git"],
+            vec!["git"],
+        ),
+        (
+            "plan.finish,edit.revert,shell.*",
+            vec!["finish", "revert_edit", "bash"],
+            vec![],
+        ),
+        ("edit.structural", vec!["ast_edit"], vec!["ast_edit"]),
+        ("search.image", vec!["image_search"], vec!["image_search"]),
+        (
+            "shell.run,code_intel.language_server,image_generate.generate,speech.speak,tools.report_issue",
+            vec!["bash", "lsp", "image_gen", "tts", "report_tool_issue"],
+            vec!["lsp", "image_gen", "report_tool_issue"],
+        ),
+    ] {
+        let args = ToolFlagArgs {
+            tools: Some(csv.into()),
+            ..Default::default()
+        };
+        let mut overlay = toml::Table::new();
+        let result = apply_for_launch(&args, &mut overlay, &[], &[]).unwrap();
+        let launch = crate::cli::launch::agent_launch(&result, &Default::default());
+        for name in [
+            "glob",
+            "grep",
+            "edit",
+            "git",
+            "ast_edit",
+            "revert_edit",
+            "bash",
+            "bg",
+            "monitor",
+            "todo",
+            "checkpoint",
+        ] {
+            assert_eq!(
+                launch.allows_tool(name),
+                owners.contains(&name),
+                "{csv}: {name}"
+            );
+        }
+        assert_eq!(result.tools.unwrap(), owners, "{csv}");
+        assert_eq!(
+            overlay["harness"]["tools"],
+            string_array(&owners.into_iter().map(str::to_owned).collect::<Vec<_>>())
+        );
+        assert_eq!(
+            overlay["integrations"],
+            string_array(
+                &integrations
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            )
+        );
+        assert!(result.deferred_tools.is_empty(), "{csv}");
+    }
+}
+
+#[test]
+fn public_selectors_that_cannot_be_narrowed_are_refused_before_overlay_or_discovery() {
+    for selector in ["plan.update", "search.*", "git.status", "git.*", "edit.new"] {
+        let args = ToolFlagArgs {
+            tools: Some(format!("mcp__demo__FetchItem,{selector}")),
+            ..Default::default()
+        };
+        let mut overlay = toml::Table::new();
+        let error = apply_for_launch(&args, &mut overlay, &[], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(selector) && error.contains(selectors::UNSUPPORTED),
+            "{error}"
+        );
+        assert!(overlay.is_empty());
+    }
 }
 
 #[test]
@@ -154,6 +238,12 @@ fn dynamic_tools_require_exact_discovered_names_not_server_prefixes() {
     }
     // A syntactically plausible name without discovery is not proof of registration.
     assert!(apply(&args, &mut toml::Table::new(), &[], &[]).is_err());
+    let lowercase = vec!["extension_lookup".to_owned()];
+    let wrong_case = ToolFlagArgs {
+        tools: Some("EXTENSION_LOOKUP".into()),
+        ..Default::default()
+    };
+    assert!(apply(&wrong_case, &mut toml::Table::new(), &[], &lowercase).is_err());
 }
 
 #[test]
@@ -279,4 +369,26 @@ fn unapplied_flags_are_reported_not_dropped() {
     assert!(!flags.contains(&"--append-system-prompt"));
     assert_eq!(out.notes[0].flag, "--no-title");
     assert_eq!(out.add_dirs, vec![PathBuf::from("/tmp/x")]);
+}
+
+#[test]
+fn scoped_tool_flags_preserve_action_names_instead_of_adding_native_owners() {
+    let args = ToolFlagArgs {
+        tools: Some("PLAN.VIEW,plan.create,search.text,search.structure".into()),
+        ..Default::default()
+    };
+    let mut overlay = toml::Table::new();
+    let settings = apply_for_launch(&args, &mut overlay, &[], &[]).unwrap();
+    assert_eq!(
+        settings.tools.as_ref().unwrap(),
+        &[
+            "plan.view",
+            "plan.create",
+            "search.text",
+            "search.structure"
+        ]
+    );
+    let launch = crate::cli::launch::agent_launch(&settings, &Default::default());
+    assert!(!launch.allows_tool("todo"));
+    assert!(!launch.allows_tool("finish"));
 }

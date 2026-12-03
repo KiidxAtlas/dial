@@ -270,16 +270,26 @@ fn mcp_instructions_follow_offered_server_identity_not_tool_name_prefixes() {
         ("alpha/test".into(), "second server instructions".into()),
         ("unrelated".into(), "unrelated instructions".into()),
     ];
+    use crate::tools::surface::catalog::Origin;
     for (name, server) in [
         ("mcp__alpha_test__run", "alpha.test"),
         ("mcp__alpha_test__run_2", "alpha/test"),
-        ("native", "alpha.test"),
     ] {
-        registry.register_native(Arc::new(ServerTool { name, server }));
+        registry
+            .register_as(Arc::new(ServerTool { name, server }), false, Origin::Mcp)
+            .unwrap();
     }
+    registry.register_native(Arc::new(ServerTool {
+        name: "mcp__alpha_test__native",
+        server: "alpha.test",
+    }));
+    assert_eq!(
+        registry.origin("mcp__alpha_test__native"),
+        Some(Origin::Native)
+    );
     for (offered, expected) in [
         (vec![], vec![]),
-        (vec!["native"], vec![]),
+        (vec!["mcp__alpha_test__native"], vec![]),
         (vec!["mcp__alpha_test__missing"], vec![]),
         (vec!["mcp__alpha_test__run"], vec!["alpha.test"]),
         (vec!["mcp__alpha_test__run_2"], vec!["alpha/test"]),

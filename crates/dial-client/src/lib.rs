@@ -1,9 +1,7 @@
 //! Typed client for Dial's plain `dial rpc` control protocol.
 //!
-//! A frontend (terminal, desktop or test harness) launches `dial rpc` as a child process and drives
-//! it through [`Client`]. The client owns process launch, the `ready` handshake, protocol
-//! negotiation, request correlation and disconnect reporting. It does not depend on any engine
-//! crate: everything it knows about Dial comes from the documented wire protocol
+//! A frontend drives [`Client`] through stdio. The client owns negotiation, request
+//! correlation and disconnect reporting, and knows only the wire protocol
 //! (`docs/rpc-and-acp.md`, `docs/rpc-schema.json`, `docs/client-contracts.md`).
 //!
 //! The API is blocking and toolkit-agnostic. A GUI typically sends requests with
@@ -13,19 +11,17 @@
 //!
 //! # Recovery
 //!
-//! Dial does not replay events or deduplicate retried requests. When the process exits or its
-//! output breaks, [`Message::Disconnected`] lists every request that never got a response and
-//! whether it was [`Effect::ReadOnly`] (safe to repeat on a new connection) or
-//! [`Effect::MayHaveApplied`] (its outcome is unknown and it must not be retried automatically).
-//! Reconnecting means launching a new process, negotiating again and resuming the persisted
-//! session; approval and question ids from the old connection are void.
+//! Controllers do not replay events or deduplicate retried requests. When their connection ends,
+//! [`Message::Disconnected`] lists requests that never got a response and whether it was
+//! [`Effect::ReadOnly`] (safe to repeat on a new connection) or [`Effect::MayHaveApplied`] (the
+//! outcome is unknown; never retry automatically). A launched engine can be restarted and resumed.
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -53,8 +49,8 @@ pub use dial_protocol::ErrorCode;
 /// client implements it.
 pub const CLIENT_PROTOCOL_VERSIONS: &[u32] = &[1, 2];
 
-/// Largest single frame the client accepts. A longer line ends the connection instead of growing
-/// memory without bound.
+/// Largest incoming frame the client accepts. A longer line ends the connection instead of
+/// growing memory without bound. Outgoing requests use a separate peer-advertised limit.
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 /// Frames buffered between the reader thread and the owner before the reader waits.
@@ -104,6 +100,8 @@ pub struct Launch {
     diagnostics: Diagnostics,
     interactive: bool,
     tree_events: bool,
+    draft_review: bool,
+    bootstrap: Option<Value>,
 }
 
 impl Launch {
@@ -118,7 +116,17 @@ impl Launch {
             diagnostics: Diagnostics::default(),
             interactive: false,
             tree_events: true,
+            draft_review: false,
+            bootstrap: None,
         }
+    }
+
+    /// Send a launch-only preamble to a private worker that requests one before `ready`.
+    /// Never use this with ordinary RPC or an attached service.
+    #[must_use]
+    pub fn bootstrap(mut self, value: Value) -> Self {
+        self.bootstrap = Some(value);
+        self
     }
 
     /// Add an argument after the `rpc` subcommand.
@@ -177,6 +185,15 @@ impl Launch {
     #[must_use]
     pub fn tree_events(mut self, tree_events: bool) -> Self {
         self.tree_events = tree_events;
+        self
+    }
+
+    /// Opt in to engine-owned consent questions (`request.purpose == "draft_review"`).
+    /// Requires [`Launch::interactive`] and protocol 2. Acknowledge only after showing the full draft,
+    /// and send `question_answer` only after the operator explicitly accepts or cancels.
+    #[must_use]
+    pub fn draft_review(mut self, draft_review: bool) -> Self {
+        self.draft_review = draft_review;
         self
     }
 
@@ -280,6 +297,15 @@ impl Ready {
     /// Highest protocol version both sides speak, if any.
     pub fn common_version(&self) -> Option<u32> {
         common_version(&self.supported_protocol_versions)
+    }
+
+    fn request_limit(&self, ceiling: usize) -> usize {
+        self.raw["limits"]["max_request_bytes"]
+            .as_u64()
+            .filter(|&bytes| bytes != 0)
+            .map_or(protocol::RPC_REQUEST_BYTES.min(ceiling), |bytes| {
+                bytes.min(ceiling as u64) as usize
+            })
     }
 }
 
@@ -642,7 +668,7 @@ enum Line {
     End,
 }
 
-/// A connected engine process.
+/// A controller connected to an engine over stdio.
 #[derive(Debug)]
 pub struct Client {
     child: Option<Child>,
@@ -658,6 +684,7 @@ pub struct Client {
     protocol: u32,
     /// Whether the engine sends execution-tree events on this connection.
     tree_events: bool,
+    draft_review: bool,
     closed: bool,
     /// `seq` of the last event seen, and how many sequence numbers were skipped.
     last_seq: Option<u64>,
@@ -708,32 +735,60 @@ impl Client {
                 return Err(ClientError::Handshake("child pipes unavailable".into()));
             }
         };
-        let (stdin, lines) = spawn_transport(stdin, stdout, MAX_FRAME_BYTES);
-        let mut client = Self {
-            child: Some(child),
-            drop_grace: Duration::ZERO,
-            stdin: Some(stdin),
-            lines,
-            next_id: 1,
-            pending: BTreeMap::new(),
-            buffered: VecDeque::new(),
-            ready: Ready {
-                session_id: String::new(),
-                model: String::new(),
-                engine_version: None,
-                supported_protocol_versions: Vec::new(),
-                methods: Vec::new(),
-                capabilities: Vec::new(),
-                raw: Value::Null,
-            },
-            protocol: 1,
-            tree_events: true,
-            closed: false,
-            last_seq: None,
-            lost_events: 0,
-        };
-        let deadline = Instant::now() + timeout;
-        let first = match client.lines.recv_timeout(timeout) {
+        let (stdin, lines) = spawn_transport(stdin, BufReader::new(stdout), MAX_FRAME_BYTES);
+        let mut client = Self::from_transport(stdin, lines);
+        client.child = Some(child);
+        if let Some(value) = &launch.bootstrap {
+            let line = format!("{value}\n");
+            if line.len() > MAX_FRAME_BYTES {
+                return Err(ClientError::Handshake(
+                    "launch preamble is too large".into(),
+                ));
+            }
+            client
+                .stdin
+                .as_ref()
+                .expect("new transport has an input sender")
+                .try_send(line)
+                .map_err(|_| ClientError::Handshake("cannot send launch preamble".into()))?;
+        }
+        client.handshake(
+            timeout,
+            launch.interactive,
+            launch.tree_events,
+            launch.draft_review,
+        )?;
+        client.drop_grace = DROP_GRACE;
+        Ok(client)
+    }
+
+    /// Negotiate on pipes from a caller-supervised private engine. The caller owns process
+    /// cleanup; this client owns framing, request admission, and correlation only. The `shutdown`
+    /// request can be sent explicitly; process lifecycle helpers require an owned child.
+    ///
+    /// # Errors
+    /// Fails if the first frame is not `ready`, readiness or negotiation times out, or no common
+    /// protocol exists. `Duration::MAX` waits indefinitely for readiness, but still bounds `hello`.
+    pub fn connect_stdio(
+        stdin: impl Write + Send + 'static,
+        stdout: impl Read + Send + 'static,
+        timeout: Duration,
+    ) -> Result<Self, ClientError> {
+        let (stdin, lines) = spawn_transport(stdin, BufReader::new(stdout), MAX_FRAME_BYTES);
+        let mut client = Self::from_transport(stdin, lines);
+        client.handshake(timeout, false, true, false)?;
+        Ok(client)
+    }
+
+    fn handshake(
+        &mut self,
+        timeout: Duration,
+        interactive: bool,
+        tree_events: bool,
+        draft_review: bool,
+    ) -> Result<(), ClientError> {
+        let deadline = Instant::now().checked_add(timeout);
+        let first = match self.lines.recv_timeout(timeout) {
             Ok(LineSlot(Line::Frame(frame), _)) => frame,
             Ok(LineSlot(Line::Malformed(error), _)) => {
                 return Err(ClientError::Handshake(format!(
@@ -751,25 +806,91 @@ impl Client {
                 )));
             }
         };
-        client.ready = Ready::parse(first)?;
-        client.last_seq = client.ready.raw["seq"].as_u64();
-        let version = client.ready.common_version().ok_or_else(|| {
+        if first["event"] == "fatal"
+            && let Some(message) = first["message"].as_str()
+        {
+            return Err(ClientError::Handshake(message.to_owned()));
+        }
+        self.ready = Ready::parse(first)?;
+        self.last_seq = self.ready.raw["seq"].as_u64();
+        self.negotiate(
+            interactive,
+            tree_events,
+            draft_review,
+            deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(10)),
+        )
+    }
+
+    fn from_transport(stdin: SyncSender<String>, lines: Receiver<LineSlot>) -> Self {
+        Self {
+            child: None,
+            drop_grace: Duration::ZERO,
+            stdin: Some(stdin),
+            lines,
+            next_id: 1,
+            pending: BTreeMap::new(),
+            buffered: VecDeque::new(),
+            ready: Ready {
+                session_id: String::new(),
+                model: String::new(),
+                engine_version: None,
+                supported_protocol_versions: Vec::new(),
+                methods: Vec::new(),
+                capabilities: Vec::new(),
+                raw: Value::Null,
+            },
+            protocol: 1,
+            tree_events: true,
+            draft_review: false,
+            closed: false,
+            last_seq: None,
+            lost_events: 0,
+        }
+    }
+
+    fn negotiate(
+        &mut self,
+        interactive: bool,
+        tree_events: bool,
+        draft_review: bool,
+        deadline: Instant,
+    ) -> Result<(), ClientError> {
+        let version = self.ready.common_version().ok_or_else(|| {
             ClientError::Handshake(format!(
                 "engine serves protocol {:?}; client implements {CLIENT_PROTOCOL_VERSIONS:?}",
-                client.ready.supported_protocol_versions
+                self.ready.supported_protocol_versions
             ))
         })?;
+        if draft_review && (!interactive || version < 2) {
+            return Err(ClientError::Handshake(
+                "draft review requires an interactive protocol 2 connection".into(),
+            ));
+        }
+        if draft_review && self.ready.raw["features"]["draft_review"] != true {
+            return Err(ClientError::Handshake(
+                "engine did not advertise draft review".into(),
+            ));
+        }
         if version > 1 {
             let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ClientError::Timeout {
+                    method: "hello".into(),
+                    timeout: left,
+                });
+            }
             let mut hello = json!({"protocol_version": version});
-            if launch.interactive {
+            if interactive {
                 hello["interactive"] = json!(true);
             }
-            if !launch.tree_events {
+            if !tree_events {
                 hello["tree_events"] = json!(false);
             }
-            let reply = client.call("hello", hello, left.max(Duration::from_millis(1)))?;
-            client.protocol = reply["protocol_version"]
+            if draft_review {
+                hello["draft_review"] = json!(true);
+            }
+            let reply = self.call("hello", hello, left)?;
+            self.protocol = reply["protocol_version"]
                 .as_u64()
                 .and_then(|v| u32::try_from(v).ok())
                 .filter(|v| CLIENT_PROTOCOL_VERSIONS.contains(v))
@@ -777,10 +898,19 @@ impl Client {
                     ClientError::Handshake(format!("unexpected hello reply: {reply}"))
                 })?;
             // An engine without the option leaves it out of the reply and keeps sending them.
-            client.tree_events = reply["tree_events"] != false;
+            self.tree_events = reply["tree_events"] != false;
+            if draft_review
+                && (self.protocol < 2
+                    || reply["interactive"] != true
+                    || reply["draft_review"] != true)
+            {
+                return Err(ClientError::Handshake(
+                    "engine did not negotiate draft review".into(),
+                ));
+            }
+            self.draft_review = draft_review;
         }
-        client.drop_grace = DROP_GRACE;
-        Ok(client)
+        Ok(())
     }
 
     /// The engine's `ready` frame.
@@ -799,7 +929,12 @@ impl Client {
         self.tree_events
     }
 
-    /// Whether the engine serves `method` on this connection.
+    /// Whether the client and engine negotiated per-draft interactive review.
+    pub fn draft_review(&self) -> bool {
+        self.draft_review
+    }
+
+    /// Whether the engine serves `method`.
     pub fn supports(&self, method: &str) -> bool {
         self.ready.methods.iter().any(|m| m == method)
     }
@@ -824,12 +959,13 @@ impl Client {
             .collect()
     }
 
-    /// Queue a request without waiting for pipe I/O. Its reply arrives as a [`Message::Response`].
+    /// Queue a request without waiting for transport I/O. Its reply arrives as a [`Message::Response`].
     ///
     /// # Errors
     /// [`ClientError::Unsupported`] when the engine does not serve `method`;
     /// [`ClientError::Io`] with `WouldBlock` when the bounded writer queue is full, or
-    /// `InvalidInput` when the frame exceeds [`MAX_FRAME_BYTES`]. These refusals send nothing.
+    /// `InvalidInput` when the JSON payload exceeds the engine's advertised request limit or
+    /// the client's local transport ceiling, whichever is smaller. These refusals send nothing.
     /// [`ClientError::Disconnected`] when the connection is closed. An admitted request stays
     /// outstanding until a response or disconnect; write failures are reported by [`Client::poll`]
     /// and leave mutating outcomes unknown.
@@ -846,14 +982,14 @@ impl Client {
         let id = self.next_id;
         self.next_id += 1;
         let mut line = json!({"id": id, "method": method, "params": params}).to_string();
-        line.push('\n');
-        if line.len() > MAX_FRAME_BYTES {
+        if line.len() > self.ready.request_limit(protocol::PRINT_REQUEST_BYTES) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "request frame exceeds client limit",
             )
             .into());
         }
+        line.push('\n');
         match stdin.try_send(line) {
             Ok(()) => {
                 // The writer may already have sent a prefix. Only the owner settles replies.
@@ -1274,6 +1410,12 @@ impl Client {
         launch: &Launch,
         timeout: Duration,
     ) -> Result<Restarted, RestartError> {
+        if self.child.is_none() {
+            return Err(RestartError::running(
+                self,
+                ClientError::Unsupported("restart_and_resume without an owned engine".into()),
+            ));
+        }
         if !self.pending.is_empty() {
             return Err(RestartError::running(
                 self,
@@ -1378,17 +1520,21 @@ impl Client {
             || self.buffered.iter().map(|(_, bytes)| *bytes).sum::<usize>() >= DEFERRED_BYTES
     }
 
-    /// Ask the engine to close, then wait for the process to exit; kills it when it does not exit
-    /// within `timeout`.
+    /// Ask an owned engine to close, then wait; kill it if it exceeds `timeout`.
     ///
     /// # Errors
-    /// Fails only when waiting for or killing the process fails.
+    /// Fails without an owned process or when waiting for or killing it fails.
     pub fn shutdown(mut self, timeout: Duration) -> Result<ExitStatus, ClientError> {
         self.shutdown_in_place(timeout)
     }
 
     /// Shared by [`Client::shutdown`] and [`Client::restart_and_resume`].
     fn shutdown_in_place(&mut self, timeout: Duration) -> Result<ExitStatus, ClientError> {
+        if self.child.is_none() {
+            return Err(ClientError::Unsupported(
+                "shutdown without an owned engine".into(),
+            ));
+        }
         let deadline = Instant::now() + timeout;
         if !self.closed && self.supports("shutdown") {
             let _ = self.call("shutdown", json!({}), timeout);
@@ -1398,12 +1544,18 @@ impl Client {
         Ok(self.wait_or_kill(left)?)
     }
 
-    /// Terminate the engine immediately. Pending requests are reported by the next
+    /// Terminate an owned engine immediately. Pending requests are reported by the next
     /// [`Message::Disconnected`].
     ///
     /// # Errors
     /// Fails when the process cannot be signalled.
     pub fn kill(&mut self) -> io::Result<()> {
+        if self.child.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "no owned engine to kill",
+            ));
+        }
         self.stdin = None;
         match self.child.as_mut().expect("owned child").kill() {
             Err(error) if error.kind() != io::ErrorKind::InvalidInput => Err(error),
@@ -1505,7 +1657,7 @@ fn skipped_events(last: &mut Option<u64>, frame: &Value) -> u64 {
     else {
         return 0;
     };
-    let skipped = last.map_or(0, |last| seq.saturating_sub(last + 1));
+    let skipped = last.map_or(0, |last| seq.saturating_sub(last.saturating_add(1)));
     *last = Some(seq);
     skipped
 }
@@ -1545,17 +1697,17 @@ fn classify_frame(frame: Value, pending: &mut BTreeMap<u64, String>) -> Message 
 }
 
 fn spawn_transport(
-    mut stdin: ChildStdin,
-    stdout: ChildStdout,
+    mut stdin: impl Write + Send + 'static,
+    stdout: impl BufRead + Send + 'static,
     limit: usize,
 ) -> (SyncSender<String>, Receiver<LineSlot>) {
     let (tx, rx) = transport_queue::channel(QUEUED_FRAMES, TRANSPORT_BYTES, line_bytes);
     let (requests, writes) =
         transport_queue::channel::<String>(QUEUED_REQUESTS, TRANSPORT_BYTES, String::len);
     let reader = tx.clone();
-    thread::spawn(move || read_frames(BufReader::new(stdout), limit, &reader));
-    // Only this thread owns the pipe: complete frames stay FIFO and never interleave. Blocking
-    // writes cannot trap the caller's timeout or shutdown; killing the child releases the pipe.
+    thread::spawn(move || read_frames(stdout, limit, &reader));
+    // Only this thread writes: frames stay FIFO and never interleave. Blocking writes cannot trap
+    // the caller's timeout; killing the child or shutting down the socket releases the writer.
     thread::spawn(move || {
         while let Ok(line) = writes.recv() {
             if stdin

@@ -25,13 +25,15 @@ pub(crate) use config_cmds::UsageStatus;
 pub(super) mod evidence;
 pub(crate) mod extensions;
 pub(crate) mod extensions_browser;
-mod graphify;
 mod image;
 pub(crate) mod maintenance;
 mod modes;
+pub(crate) use modes::contract_kickoff;
+pub(crate) use modes::{cleanse_args, cleanse_run};
 pub(in crate::app) mod peers;
 mod security;
 pub(in crate::app) mod session;
+pub(crate) use session::session_info_text;
 mod setup;
 pub(super) mod smithery;
 pub(in crate::app) mod workspace;
@@ -116,7 +118,6 @@ pub(super) fn run_live(
         .or_else(|| collab::run_live(shell, app, name, args))
         .or_else(|| smithery::run_live(shell, app, name, args))
         .or_else(|| extensions::run_live(shell, app, name, args))
-        .or_else(|| graphify::run_live(shell, app, name, args))
         .or_else(|| config_cmds::run_live(shell, app, name, args))
         .or_else(|| session::run_live(shell, app, name, args))
         .or_else(|| setup::run_live(shell, app, name, args))

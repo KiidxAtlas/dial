@@ -45,6 +45,7 @@ fn wait_for_slots_to_free(jobs: &ReadJobs) {
 fn saturation_refuses_past_the_bound_and_frees_a_slot_when_a_read_finishes() {
     for (lane, limit) in [
         (ReadLane::General, MAX_CONCURRENT_READS),
+        (ReadLane::Sessions, MAX_CONCURRENT_SESSION_READS),
         (ReadLane::Settings, MAX_CONCURRENT_SETTINGS_READS),
     ] {
         let jobs = ReadJobs::new();
@@ -214,7 +215,7 @@ fn an_admin_read_routed_through_a_job_delivers_the_owner_answer() {
 }
 
 #[test]
-fn saturated_background_reads_leave_settings_and_offline_model_lists_available() {
+fn saturated_background_reads_leave_session_and_settings_reads_available() {
     use super::super::Admin;
 
     let jobs = ReadJobs::new();
@@ -229,6 +230,10 @@ fn saturated_background_reads_leave_settings_and_offline_model_lists_available()
     // Collect the results before releasing the parked jobs, but assert only afterward so a
     // regression does not leave their threads parked. No provider or computer backend is used.
     let reads = [
+        ("list_sessions", json!({})),
+        ("resolve_session", json!({})),
+        ("search_sessions", json!({})),
+        ("session_messages", json!({})),
         ("computer_status", json!({})),
         ("get_settings", json!({"key": "integrations"})),
         ("list_models", json!({"purpose": "embedding"})),

@@ -12,7 +12,7 @@ const EXCERPT_CHARS: usize = 400;
 
 /// Readable form of a worker command's reply. A shape this projection does not know keeps every
 /// field as indented JSON instead of a guessed summary.
-pub(super) fn text(value: &Value) -> String {
+pub(super) fn text(value: &Value, panel: bool) -> String {
     if let Some(rows) = value["receipts"].as_array() {
         return receipts(rows);
     }
@@ -29,7 +29,7 @@ pub(super) fn text(value: &Value) -> String {
         return jobs.iter().map(headline).collect::<Vec<_>>().join("\n");
     }
     if value["status"].is_string() {
-        return status(value);
+        return status(value, panel);
     }
     if value["items"].is_array() && value["counts"].is_object() {
         return pool(value);
@@ -87,7 +87,7 @@ fn headline(job: &Value) -> String {
 }
 
 /// One worker: identity, progress, the controller's acceptance receipt, then task and result.
-fn status(job: &Value) -> String {
+fn status(job: &Value, panel: bool) -> String {
     let field = |key: &str| job[key].as_str().filter(|value| !value.is_empty());
     let mut lines = vec![headline(job)];
 
@@ -154,7 +154,9 @@ fn status(job: &Value) -> String {
     if let Some(artifact) = field("artifact") {
         lines.push(format!("Full report: {}", one_line(artifact)));
     }
-    lines.push("Open /workers for the full transcript and controls.".to_owned());
+    if panel {
+        lines.push("Open /workers for the full transcript and controls.".to_owned());
+    }
     lines.join("\n")
 }
 

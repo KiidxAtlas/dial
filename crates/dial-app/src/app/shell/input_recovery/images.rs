@@ -33,7 +33,7 @@ enum Saved {
     Inline(RecoverySnapshot),
 }
 
-fn directory(path: &Path) -> Result<PathBuf> {
+pub(super) fn directory(path: &Path) -> Result<PathBuf> {
     Ok(path
         .parent()
         .context("recovery record has no parent")?

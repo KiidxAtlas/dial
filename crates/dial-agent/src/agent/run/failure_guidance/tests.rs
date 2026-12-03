@@ -355,7 +355,7 @@ fn a_known_tool_run_as_a_shell_command_gets_tool_load_guidance() {
         .expect("a started process missing a known tool name must be coached");
     assert!(advice.contains("tool_not_shell"), "{advice}");
     assert!(
-        advice.contains("`read`") && advice.contains("tool_search"),
+        advice.contains("`read`") && advice.contains("tools action=load"),
         "{advice}"
     );
     // The second common spelling of the same controller-observed failure is also accepted.
@@ -376,7 +376,7 @@ fn a_dial_tool_name_shadowed_by_a_shell_builtin_gets_tool_load_guidance() {
     let advice = shell_tool_recovery(&shell("bg"), &mut no_job_control(1), known_bg)
         .expect("bg run through bash must be coached");
     assert!(
-        advice.contains("`bg`") && advice.contains("tool_search"),
+        advice.contains("`bg`") && advice.contains("tools action=load"),
         "{advice}"
     );
     assert!(shell_tool_recovery(&shell("bg"), &mut no_job_control(0), known_bg).is_none());
@@ -649,7 +649,7 @@ fn structured_reports_preserve_producer_values_collisions_and_controller_facts()
 fn shell_recovery_follows_capability_state_without_inventing_arguments() {
     for (state, expected, load) in [
         (Capability::Offered, "Call it directly", false),
-        (Capability::Loadable, "use tool_search", true),
+        (Capability::Loadable, "tools action=load", true),
         (Capability::Prohibited, "prohibited", false),
         (Capability::Unavailable, "unavailable", false),
     ] {
@@ -661,7 +661,7 @@ fn shell_recovery_follows_capability_state_without_inventing_arguments() {
             shell_tool_recovery(&call, &mut output, |name| (name == "read").then_some(state))
                 .unwrap();
         assert!(rendered.contains(expected), "{rendered}");
-        assert_eq!(rendered.contains("tool_search"), load, "{rendered}");
+        assert_eq!(rendered.contains("tools action=load"), load, "{rendered}");
         let record = &output.data.as_ref().unwrap()["recovery_advisory"][0];
         assert_eq!(record["category"], "tool_not_shell");
         let candidate = &record["candidates"][0];
@@ -772,7 +772,10 @@ fn command_shape_hints_name_filter_exits_async_jobs_and_absent_listeners() {
     }
     let started = ToolOutput::ok("Listening".into()).with_process(process(0));
     let job = hint("PORT=3519 node server.mjs &", &started).unwrap();
-    assert!(job.contains("async_job") && job.contains("`bg`"), "{job}");
+    assert!(
+        job.contains("async_job") && job.contains("`jobs` action=start"),
+        "{job}"
+    );
     assert!(hint("node a.js & node b.js & wait", &started).is_none());
     let detached = hint(
         "setsid nohup python3 /tmp/train.py > /tmp/t.log 2>&1 < /dev/null &",
@@ -820,14 +823,14 @@ fn command_shape_hints_name_filter_exits_async_jobs_and_absent_listeners() {
     );
     let advice = command_shape_hint(&browse, &refused).unwrap();
     assert!(
-        advice.contains("nothing_listening") && advice.contains("`bg`"),
+        advice.contains("nothing_listening") && advice.contains("`jobs` action=start"),
         "{advice}"
     );
     assert!(command_shape_hint(&browse, &ToolOutput::err("page crashed")).is_none());
 }
 
 #[test]
-fn eval_spawn_denial_points_to_bash_without_matching_other_failures() {
+fn eval_spawn_denial_points_to_shell_without_matching_other_failures() {
     let eval = ToolCall {
         name: "eval".into(),
         ..shell("")
@@ -839,7 +842,7 @@ fn eval_spawn_denial_points_to_bash_without_matching_other_failures() {
     .with_effects(Effects::Unknown);
     let advice = command_shape_hint(&eval, &python).unwrap();
     assert!(
-        advice.contains("eval_no_subprocess") && advice.contains("`bash`"),
+        advice.contains("eval_no_subprocess") && advice.contains("`shell` action=run"),
         "{advice}"
     );
     let node = ToolOutput::err("Error: spawnSync git EPERM\n    at Object.spawnSync");

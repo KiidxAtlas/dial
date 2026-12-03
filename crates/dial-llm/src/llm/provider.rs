@@ -286,6 +286,13 @@ impl Backend {
     pub fn account_id(&self) -> Option<&str> {
         self.account_id.as_deref()
     }
+
+    pub fn chatgpt_account_binding(&self) -> Option<(&Path, &str)> {
+        match &self.kind {
+            ProviderKind::ChatGpt { user_dir, .. } => Some((user_dir, self.account_id()?)),
+            _ => None,
+        }
+    }
     pub fn require_session_identity(&self) -> Result<()> {
         if let Some(error) = &self.session_identity_error {
             bail!("{error}");
@@ -2973,7 +2980,15 @@ fn anthropic_request_variant(
                         } else {
                             name.to_owned()
                         };
-                        let mut schema = json!({"name":name,"input_schema":function["parameters"]});
+                        let mut parameters = function["parameters"].clone();
+                        if let Some(root) = parameters.as_object_mut() {
+                            // Messages rejects combinators at the schema root. Keep the
+                            // property schema on the wire; dispatch still validates actions.
+                            for key in ["oneOf", "allOf", "anyOf"] {
+                                root.remove(key);
+                            }
+                        }
+                        let mut schema = json!({"name":name,"input_schema":parameters});
                         if let Some(description) = function["description"].as_str() {
                             schema["description"] = json!(description);
                         }

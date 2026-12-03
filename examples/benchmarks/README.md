@@ -9,6 +9,7 @@ This index explains ownership; existing paths remain stable for suites, CI and i
 | --- | --- | --- |
 | Offline evaluator contracts | `make test-bench-offline` | Graders, fixture acceptance, report analysis and runner contracts; no model or built Dial required. |
 | Scripted real-binary recovery | `make test-smoke DIAL=target/debug/dial` | Runs the selected existing artifact against a scripted local provider and real tools; does not measure model quality. |
+| Scripted provider offers | `python3 examples/benchmarks/profile_offer_smoke.py --dial target/debug/dial` | Requires exact `read.file` offer and admitted call trace for the candidate as well as a checked answer. Measures compact UTF-8 JSON tools on lean and hosted requests; hosted policy runs through loopback, not a hosted model. Add `--before /path/to/previous/dial` to compare with a legacy artifact. |
 | Real terminal lifecycle | `interactive_smoke.py`, `interactive_surfaces.py`, `session_contention_smoke.py`, `side_lifecycle_smoke.py` | CI/preflight probes using an existing binary and terminal prerequisites such as tmux. Captures are text, not screenshot verification. |
 | Live-model evaluation | `dial benchmark <suite.toml> --profiles <profiles.toml> --report benchmarks/report.json` | Independently graded cases with supplied model/provider configuration; can consume quota. |
 
@@ -56,4 +57,10 @@ Write reports, downloaded datasets, benchmark environments and terminal captures
 is ignored by Git and Docker (except its README); traces and derived metadata may be private.
 Compare matching suite/fixture revisions, model configuration and repetitions. Check correctness
 before latency, tokens or cost; retain failed and invalid runs. Unknown usage is not zero usage.
+
+`tool_invoked` is integration-path coverage, not a checked outcome. For grouped tools use
+`{kind="tool_invoked",tool="search",action="text"}` to require that exact admitted operation.
+A sibling operation, same-family schema, or unsuccessful trace lookup does not satisfy it.
+Reports with only legacy name counts remain readable; they cannot prove a qualified action.
+Dynamic MCP tool checks still use their exact `mcp__server__tool` owner names.
 See the owning measurement guide for exact invocation, dependencies and interpretation limits.

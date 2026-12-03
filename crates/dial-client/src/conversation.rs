@@ -128,6 +128,18 @@ impl Default for ToolOutcome {
     }
 }
 
+impl Event {
+    /// Decode a live tool result with the same outcome rules as persisted conversation history.
+    pub fn tool_outcome(&self) -> Option<ToolOutcome> {
+        (self.kind == "tool_result").then(|| {
+            tool_outcome(
+                &self.body,
+                self.body["text"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+    }
+}
+
 impl ToolOutcome {
     /// Whether the call succeeded, or `None` when legacy history omitted its outcome.
     /// This avoids presenting the conservative `is_error` fallback as a known failure.
@@ -512,7 +524,9 @@ impl Conversation {
                 }
             }
             "tool_result" => {
-                let outcome = tool_outcome(body, text("text").to_owned());
+                let Some(outcome) = event.tool_outcome() else {
+                    return false;
+                };
                 let index = self.tool_row(text("call_id"));
                 let tool = self.tool_at(index);
                 if tool.name.is_empty() {

@@ -56,7 +56,110 @@ fn rule_items(agent: &Agent<'_>) -> (usize, Vec<ChoiceItem>) {
     (saved_count, items)
 }
 
+fn pick(value: &str, detail: &str, current: bool) -> ChoiceItem {
+    ChoiceItem {
+        value: value.to_owned(),
+        label: value.to_owned(),
+        detail: detail.to_owned(),
+        current,
+    }
+}
+
+// `summary` heads the list and says what choosing does; `prompt` names what is filtered.
+fn picker(
+    title: &str,
+    command: &str,
+    verb: &'static str,
+    remove: Option<&'static str>,
+    items: Vec<ChoiceItem>,
+    (prompt, summary): (&str, String),
+) -> ChoiceSpec {
+    ChoiceSpec {
+        title: title.to_owned(),
+        command: command.to_owned(),
+        verb,
+        remove,
+        items,
+        prompt: prompt.to_owned(),
+        summary,
+        ..Default::default()
+    }
+}
+
+pub(in crate::app) fn permission_picker(
+    saved: usize,
+    mut rules: Vec<ChoiceItem>,
+    remove: bool,
+    can_add: bool,
+    can_remove: bool,
+) -> Option<ChoiceSpec> {
+    let count = rules.len();
+    if remove {
+        return (can_remove && count > 0).then(|| picker(
+            "Remove a permission rule", "permissions", "remove", None, rules,
+            ("Filter rules:", format!("{count} rule(s); Enter selects the rule to remove. {}", super::command::PERMISSION_PATH_SCOPE)),
+        ));
+    }
+    let mut items = Vec::new();
+    if can_add {
+        items.extend([
+        ChoiceItem {
+            value: "allow".into(),
+            label: "Allow for this session…".into(),
+            detail: "Fills the composer with /permissions allow bash; type the command and send it.".into(),
+            current: false,
+        },
+        ChoiceItem {
+            value: "allow --persist".into(),
+            label: "Always allow in this project…".into(),
+            detail: "Fills the composer with /permissions allow --persist bash; saved to the project when sent.".into(),
+            current: false,
+        },
+        ]);
+    }
+    items.append(&mut rules);
+    let hint = if can_remove { "Delete or x twice selects a rule for removal." } else { "Enter inspects a rule." };
+    let mut spec = picker(
+        "Permission rules", "permissions", "", can_remove.then_some("remove"), items,
+        ("Filter rules:", format!("{saved} saved · {} this session. {hint}", count - saved)),
+    );
+    // The two add rows are actions; Delete on them must not remove anything.
+    spec.fixed = &["allow", "allow --persist"];
+    Some(spec)
+}
+
 impl Shell {
+    pub(in crate::app) fn theme_picker(&self) -> ChoiceSpec {
+        let active = self.themes.current().name();
+        let items = std::iter::once(pick(
+            "auto",
+            "Follow terminal background",
+            self.ui.theme == "auto",
+        ))
+        .chain(
+            self.themes
+                .names()
+                .into_iter()
+                .filter(|entry| entry.error.is_none())
+                .map(|entry| {
+                    pick(
+                        &entry.name,
+                        "",
+                        self.ui.theme != "auto" && entry.name == active,
+                    )
+                }),
+        )
+        .collect();
+        picker(
+            "Theme",
+            "theme",
+            "",
+            None,
+            items,
+            ("Filter themes:", format!("Colors and glyphs; now {active}")),
+        )
+    }
+
     pub(in crate::app) fn side_thread_picker(&self) -> ChoiceSpec {
         let mut items: Vec<_> = self
             .side
@@ -130,28 +233,6 @@ impl Shell {
         name: &str,
         args: &str,
     ) -> Option<ChoiceSpec> {
-        let pick = |value: &str, detail: &str, current: bool| ChoiceItem {
-            value: value.to_owned(),
-            label: value.to_owned(),
-            detail: detail.to_owned(),
-            current,
-        };
-        // `summary` heads the list and says what choosing does; `prompt` names what is filtered.
-        let picker = |title: &str,
-                      command: &str,
-                      verb: &'static str,
-                      remove: Option<&'static str>,
-                      items: Vec<ChoiceItem>,
-                      (prompt, summary): (&str, String)| ChoiceSpec {
-            title: title.to_owned(),
-            command: command.to_owned(),
-            verb,
-            remove,
-            items,
-            prompt: prompt.to_owned(),
-            summary,
-            ..Default::default()
-        };
         match (name, args) {
             ("approval", "") => {
                 let current = format!("{:?}", agent.approval()).to_lowercase();
@@ -240,79 +321,10 @@ impl Shell {
                     ),
                 ))
             }
-            ("theme", "") => {
-                let active = self.themes.current().name().to_owned();
-                let items = self
-                    .themes
-                    .names()
-                    .into_iter()
-                    .filter(|entry| entry.error.is_none())
-                    .map(|entry| pick(&entry.name, "", entry.name == active))
-                    .collect();
-                Some(picker(
-                    "Theme",
-                    "theme",
-                    "",
-                    None,
-                    items,
-                    ("Filter themes:", format!("Colors and glyphs; now {active}")),
-                ))
-            }
-            ("permissions", "") => {
-                let (saved, rules) = rule_items(agent);
-                let session = rules.len() - saved;
-                let mut items = vec![
-                    ChoiceItem {
-                        value: "allow".into(),
-                        label: "Allow for this session…".into(),
-                        detail: "Fills the composer with /permissions allow bash; type the command and send it.".into(),
-                        current: false,
-                    },
-                    ChoiceItem {
-                        value: "allow --persist".into(),
-                        label: "Always allow in this project…".into(),
-                        detail: "Fills the composer with /permissions allow --persist bash; saved to the project.".into(),
-                        current: false,
-                    },
-                ];
-                items.extend(rules);
-                let mut spec = picker(
-                    "Permission rules",
-                    "permissions",
-                    "",
-                    Some("remove"),
-                    items,
-                    (
-                        "Filter rules:",
-                        format!(
-                            "{saved} saved · {session} this session. Delete or x twice removes a rule: saved rules are revoked, session rules are forgotten."
-                        ),
-                    ),
-                );
-                // The two add rows are actions; Delete on them must not remove anything.
-                spec.fixed = &["allow", "allow --persist"];
-                Some(spec)
-            }
-            ("permissions", "remove") => {
-                let (_, items) = rule_items(agent);
-                let count = items.len();
-                (!items.is_empty()).then(|| {
-                    picker(
-                        "Remove a permission rule",
-                        "permissions",
-                        "remove",
-                        None,
-                        items,
-                        (
-                            "Filter rules:",
-                            format!(
-                                "{count} saved {}; Enter removes the selected one. {}",
-                                if count == 1 { "rule" } else { "rules" },
-                                super::command::PERMISSION_PATH_SCOPE
-                            ),
-                        ),
-                    )
-                })
+            ("theme", "") => Some(self.theme_picker()),
+            ("permissions", "" | "remove") => {
+                let (saved, items) = rule_items(agent);
+                permission_picker(saved, items, args == "remove", true, true)
             }
             _ => None,
         }

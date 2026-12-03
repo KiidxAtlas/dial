@@ -1603,6 +1603,42 @@ impl Driver for Semantic {
         }))
     }
 
+    fn search_project(
+        &mut self,
+        op: &Operation,
+        query: &str,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<Value> {
+        op.check()?;
+        let (project, _) = cached_ranked(
+            &mut self.project_cache,
+            &self.store,
+            Request {
+                query,
+                vector: None,
+                generation: 0,
+                embedding_error: None,
+                limit,
+                token_budget: self.token_budget,
+            },
+            now(),
+        )?;
+        let mut bytes = 64;
+        let mut truncated = project.truncated;
+        let mut items = Vec::new();
+        for fact in &project.facts {
+            let item = fact_json(fact, "project");
+            bytes += serde_json::to_vec(&item)?.len() + 1;
+            if bytes > max_bytes {
+                truncated = true;
+                break;
+            }
+            items.push(item);
+        }
+        Ok(json!({"backend":"semantic", "mode":project.mode, "items":items, "truncated":truncated}))
+    }
+
     fn save(
         &mut self,
         op: &Operation,

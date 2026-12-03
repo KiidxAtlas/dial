@@ -83,6 +83,63 @@ fn records_round_trip_redacted_and_bounded() {
 }
 
 #[test]
+fn controller_pages_replace_pending_prose_and_exclude_private_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = ChildTranscript::create(
+        &layout(dir.path()),
+        "s",
+        "task-1",
+        json!({"resume_contract":"header-private"}),
+    )
+    .unwrap();
+    let reader = sink.reader();
+    sink.record(&json!({"role":"system","content":"system-private"}))
+        .unwrap();
+    sink.record(&json!({"role":"assistant","content":[{"type":"thinking","thinking":"reasoning-private"},{"type":"text","text":"visible"}]})).unwrap();
+    let secret = format!("sk-ant-{}", "a1".repeat(20));
+    sink.assistant_stream(Some(&format!("working {secret}")))
+        .unwrap();
+    let first = reader.page(0).unwrap();
+    assert_eq!(
+        first["messages"],
+        json!([{"role":"assistant","content":"visible"}])
+    );
+    assert!(
+        first["pending"]
+            .as_str()
+            .unwrap()
+            .starts_with("working [REDACTED:")
+    );
+    for hidden in [
+        "header-private",
+        "system-private",
+        "reasoning-private",
+        secret.as_str(),
+    ] {
+        assert!(!first.to_string().contains(hidden));
+    }
+    let offset = first["next"].as_u64().unwrap();
+    assert!(reader.page(1).is_err());
+    sink.record(&json!({"role":"assistant","content":"settled"}))
+        .unwrap();
+    let second = reader.page(offset).unwrap();
+    assert_eq!(
+        second["messages"],
+        json!([{"role":"assistant","content":"settled"}])
+    );
+    assert_eq!(second["pending"], "");
+    assert_eq!(
+        reader.page(second["next"].as_u64().unwrap()).unwrap()["messages"],
+        json!([])
+    );
+    let path = sink.path.clone();
+    drop(sink);
+    fs::rename(&path, path.with_extension("old")).unwrap();
+    fs::write(&path, b"replacement\n").unwrap();
+    assert!(reader.page(0).is_err());
+}
+
+#[test]
 fn components_are_kept_inside_the_state_dir() {
     let dir = tempfile::tempdir().unwrap();
     let layout = layout(dir.path());
@@ -382,8 +439,13 @@ fn status_is_found_when_the_tail_window_starts_inside_a_character() {
         tail.push(' ');
     }
     // Two-byte characters with an odd tail length put the 4 KiB window on a continuation byte.
-    fs::write(&path, format!("{}\n{tail}\n", "é".repeat(3000))).unwrap();
-    assert_eq!(read_status(&path).unwrap()["status"], "done");
+    for (end, status) in [("\n", Some("done")), ("", None)] {
+        fs::write(&path, format!("{}\n{tail}{end}", "é".repeat(3000))).unwrap();
+        let mut file = File::open(&path).unwrap();
+        let len = file.metadata().unwrap().len();
+        let record = read_status(&mut file, len);
+        assert_eq!(record.as_ref().and_then(|r| r["status"].as_str()), status);
+    }
 }
 
 #[test]

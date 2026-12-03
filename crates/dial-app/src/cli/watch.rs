@@ -29,6 +29,9 @@ pub struct WatchArgs {
     /// Print the recorded feed and exit instead of following it.
     #[arg(long)]
     pub once: bool,
+    /// Follow only the private event feed; do not read dashboard state or queue requests.
+    #[arg(long)]
+    pub feed_only: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -74,7 +77,51 @@ fn image_name(file: &str) -> bool {
 }
 
 pub(crate) fn enabled(layout: &Layout, session: &str) -> bool {
-    directory(layout, session).is_ok_and(|dir| dir.join("events.jsonl").is_file())
+    directory(layout, session).is_ok_and(|dir| {
+        dir.join("events.jsonl")
+            .symlink_metadata()
+            .is_ok_and(|entry| entry.is_file())
+    })
+}
+
+/// Explicit opt-in. Other publishers must never create a feed implicitly.
+pub(crate) fn enable(layout: &Layout, session: &str) -> Result<()> {
+    append(layout, session, true, Event::Text {
+        title: "Dial live feed".into(),
+        body: "Edits, reviews, screenshots and turn results appear here. Language-server advisories are not verification.".into(),
+    })
+}
+
+pub(crate) fn turn_outcome(
+    layout: &Layout,
+    session: &str,
+    outcome: crate::agent::TurnOutcome,
+) -> Result<()> {
+    text_event(
+        layout,
+        session,
+        if outcome == crate::agent::TurnOutcome::Answered {
+            "Reply delivered"
+        } else {
+            "Turn finished"
+        },
+        outcome.label().to_owned(),
+    )
+}
+
+pub(crate) fn text_event(layout: &Layout, session: &str, title: &str, body: String) -> Result<()> {
+    if !enabled(layout, session) {
+        return Ok(());
+    }
+    append(
+        layout,
+        session,
+        false,
+        Event::Text {
+            title: title.into(),
+            body,
+        },
+    )
 }
 
 /// Human-readable preview only: changed paths come from execution facts, never prose.
@@ -105,16 +152,14 @@ pub(crate) fn tool_result(
             lines.join("\n")
         ));
     }
-    append(
+    text_event(
         layout,
         session,
-        Event::Text {
-            title: format!(
-                "{name} · {} changed path(s)",
-                output.execution.changed_paths.len()
-            ),
-            body,
-        },
+        &format!(
+            "{name} · {} changed path(s)",
+            output.execution.changed_paths.len()
+        ),
+        body,
     )
 }
 
@@ -129,16 +174,21 @@ fn bounded(value: &str, max: usize) -> String {
     format!("{}\n[preview truncated]", &value[..end])
 }
 
-pub(crate) fn append(layout: &Layout, session: &str, event: Event) -> Result<()> {
+fn append(layout: &Layout, session: &str, enable: bool, event: Event) -> Result<()> {
     let dir = directory(layout, session)?;
-    atomic::private_dir(&dir)?;
+    if enable {
+        atomic::private_dir(&dir)?;
+    } else {
+        atomic::validate_private_path(&dir)?;
+    }
     let path = dir.join("events.jsonl");
     let file = match platform_fs::open_nofollow_nonblocking(OpenOptions::new().append(true), &path)
     {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && enable => {
             platform_fs::open_owner_only(OpenOptions::new().append(true).create_new(true), &path)?
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
     atomic::check_file(&file)?;
@@ -180,6 +230,9 @@ pub(crate) fn attached(layout: &Layout, session: &str) -> bool {
 }
 
 pub(crate) fn image(layout: &Layout, session: &str, reference: &serde_json::Value) -> Result<()> {
+    if !enabled(layout, session) {
+        return Ok(());
+    }
     let (bytes, _) = crate::llm::images::verified_bytes(reference)?;
     let sha = reference["sha256"]
         .as_str()
@@ -189,7 +242,7 @@ pub(crate) fn image(layout: &Layout, session: &str, reference: &serde_json::Valu
         "invalid image identity"
     );
     let dir = directory(layout, session)?;
-    atomic::private_dir(&dir)?;
+    atomic::validate_private_path(&dir)?;
     let used = std::fs::read_dir(&dir)?.try_fold(0_u64, |total, entry| -> Result<u64> {
         let entry = entry?;
         Ok(total
@@ -208,6 +261,7 @@ pub(crate) fn image(layout: &Layout, session: &str, reference: &serde_json::Valu
     append(
         layout,
         session,
+        false,
         Event::Image {
             label: reference["path"].as_str().unwrap_or("Screenshot").into(),
             file,
@@ -255,12 +309,9 @@ pub(crate) fn preview_image(
     }
     Ok((Some(thumbnail), warning))
 }
+
 /// Attach to a running session by an unambiguous project-local ID prefix.
 pub fn attach(layout: &Layout, prefix: &str) -> Result<i32> {
-    attach_with_prompt(layout, prefix, "")
-}
-
-pub fn attach_with_prompt(layout: &Layout, prefix: &str, initial: &str) -> Result<i32> {
     use crate::storage::session::Session;
     ensure!(!prefix.is_empty(), "a session ID is required");
     let found = Session::find_prefix(layout, prefix)?;
@@ -279,15 +330,13 @@ pub fn attach_with_prompt(layout: &Layout, prefix: &str, initial: &str) -> Resul
         "Session attachment requires a terminal"
     );
     let endpoint = attachment::Endpoint::lookup(layout, &info.id)?;
-    if !initial.trim().is_empty() {
-        endpoint.send(layout, &info.id, initial)?;
-    }
     pane::run(
         layout,
         &info.id,
         &directory(layout, &info.id)?,
         &mut std::io::empty(),
         Some((info, endpoint)),
+        pane::View::Legacy,
     )
 }
 
@@ -301,14 +350,19 @@ pub fn run(layout: &Layout, args: WatchArgs) -> Result<i32> {
     .map_err(|error| missing_feed(layout, &args.session, error))?;
     atomic::check_file(&file)?;
     let terminal = std::io::stdout().is_terminal();
-    if !args.once && terminal {
+    let view = if args.feed_only {
+        pane::View::Feed
+    } else {
+        pane::View::Legacy
+    };
+    if !args.once && terminal && matches!(view, pane::View::Legacy) {
         let id = ProcId::current().context("cannot identify watcher process")?;
         atomic::write_private(&dir.join("viewer.json"), &serde_json::to_vec(&id)?)?;
     }
     let protocol = terminal.then(ImageProtocol::detect).flatten();
     let mut reader = BufReader::new(file);
     if !args.once && terminal {
-        return pane::run(layout, &args.session, &dir, &mut reader, None);
+        return pane::run(layout, &args.session, &dir, &mut reader, None, view);
     }
     let mut pending = Vec::new();
     let mut out = std::io::stdout().lock();

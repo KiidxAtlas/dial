@@ -1,4 +1,4 @@
-//! `/review-file`: review checkpointed changes by writer group (main or a worker) and by file.
+//! `/review files`: review checkpointed changes by writer group (main or a worker) and by file.
 //! Reverts are token-checked per file and get their own checkpoint for `/undo files`; they are not
 //! transactions (see `Checkpoints::restore_files`). Overlap with
 //! another writer or a later turn is shown as a risk signal and needs explicit confirmation; its

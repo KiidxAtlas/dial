@@ -37,6 +37,8 @@ pub(crate) struct Change {
     pub report: Option<String>,
     pub seen_after: Option<Vec<bool>>,
     pub authored_whole: bool,
+    /// The captured original was revision-pinned by the caller; do not rebase this proposal.
+    pub require_exact_before: bool,
     pub projection: Option<crate::tools::edit::edit_source::Projection>,
     permissions: Option<Permissions>,
 }
@@ -93,6 +95,7 @@ impl Change {
             report: None,
             seen_after: None,
             authored_whole: false,
+            require_exact_before: false,
             projection: None,
             permissions,
         }
@@ -291,7 +294,7 @@ pub(crate) fn commit(ws: &Workspace, changes: &[Change]) -> Result<Vec<String>, 
     commit_as(ws, changes, lsp::WriteOrigin::Edit)
 }
 
-fn ensure_current(ws: &Workspace, change: &Change) -> Result<(), String> {
+pub(crate) fn ensure_current(ws: &Workspace, change: &Change) -> Result<(), String> {
     if ws.resolve(&ws.rel(&change.path))? != change.path {
         return Err("edit target physical alias changed".into());
     }

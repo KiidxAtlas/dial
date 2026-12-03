@@ -24,6 +24,39 @@
   use the transitive, hashed `scripts/requirements-ci.lock`. The Nix input is pinned to an immutable
   revision, but still needs a genuine resolver-generated `flake.lock` and native Nix acceptance.
 
+### Native terminal and saved-journal qualification
+
+Use the exact candidate for each supported release OS, with `DIAL_CANDIDATE_BIN` set to the
+absolute executable path and `DIAL_CANDIDATE_SHA256` to its verified lowercase executable SHA-256
+(not the archive hash). Run the applicable command from the engine checkout on a matching native
+runner and require one executed, passing test per command:
+
+| Platform | Command |
+| --- | --- |
+| Linux and macOS | `cargo test --locked --test integration terminal_lifecycle::exact_candidate_terminal_approval -- --ignored --exact --nocapture` |
+| Windows x64 and Arm64 (ConPTY) | `cargo test --locked --test integration terminal_windows::candidate_private_interactive_conpty -- --ignored --exact --nocapture` |
+
+The fixtures use disposable state and a scripted loopback provider. They check denial without a
+file write; the ConPTY test also checks typed input, streaming and reopening without replay. Record
+the executable digest, native OS/build, architecture and result. A source-built CI pass or
+cross-check is not exact-candidate evidence, and these tests do not qualify native Desktop or
+package installation.
+
+For saved-journal rollback on each release OS, also set `DIAL_ROLLBACK_BIN` and
+`DIAL_ROLLBACK_SHA256` to the signature-verified prior executable and its lowercase executable
+SHA-256. Run each exact ignored fixture and require one passing test:
+
+```sh
+cargo test --locked --test integration cli_print::release_rollback::legacy_binary_continues_candidate_journal_and_candidate_recovers_original_receipt -- --ignored --exact --nocapture
+cargo test --locked --test integration cli_print::release_rollback::prior_binary_refuses_future_journal_without_repair_or_fallback -- --ignored --exact
+```
+
+The first fixture refuses identical executable bytes, verifies the executable pair before and
+after recovery, and checks continuation and receipt recovery after an idle shutdown. The second
+checks that the prior CLI refuses a future-schema journal without truncating even a torn tail,
+creating another journal, or sending a prompt. Both use disposable state; neither tests package
+installation or downgrade.
+
 ### Windows publisher signing
 
 CI candidates remain unsigned. On release tags one job in the protected `windows-signing`

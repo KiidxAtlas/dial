@@ -1,4 +1,23 @@
 use super::*;
+
+#[test]
+fn upload_destination_never_invents_an_unreviewed_host() {
+    let url = "https://share.example.invalid";
+    assert_eq!(Destination::selected(false, None), None);
+    assert_eq!(Destination::selected(false, Some("")), None);
+    assert_eq!(
+        Destination::selected(false, Some(url)),
+        Some(Destination::Server(url))
+    );
+    assert_eq!(
+        Destination::selected(true, Some(url)),
+        Some(Destination::Gist)
+    );
+    assert_eq!(Destination::selected(true, None), Some(Destination::Gist));
+    assert_eq!(server_url(Some(url), "saved").as_deref(), Some(url));
+    assert_eq!(server_url(Some(""), "saved").as_deref(), Some("saved"));
+}
+
 #[test]
 fn encryption_roundtrip_redacts_secrets() {
     let source = br#"{"messages":[{"text":"token sk-ant-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH1234567890"}]}"#;

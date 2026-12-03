@@ -61,7 +61,7 @@ Learning stores and adapters are additionally isolated under
 `~/.dial/projects/<name>-<hash>/models/<identity>/`, so switching providers/models does not reuse an
 incompatible adapter. Sessions, skills, memory and prompt history remain project-scoped.
 
-Service options are settings too. `fast_mode`, `slow_mode` and `extended_context` are the flags behind `/fast`, `/slow` and `/extended-context`; `/settings` → Model → Requests shows and toggles the same rows, and `service_tier` sets an explicit tier that takes precedence over them. Session-only modes (`/vibe`, `/skillful`, `/advisor`, `/external-thinking`) are not stored in config. `/controls` and the composer control strip expose their existing session owners rather than saving a second configuration.
+Service options are settings too. `fast_mode`, `slow_mode` and `extended_context` are the flags behind `/fast`, `/slow` and `/extended-context`; `/settings` → Model → Requests shows and toggles the same rows, and `service_tier` sets an explicit tier that takes precedence over them. Session-only modes (`/mode read-only-tools`, `/mode skillful`, `/advisor`, `/external-thinking`) are not stored in config. `/controls` and the composer control strip expose their existing session owners rather than saving a second configuration.
 
 ## Interactive management and coverage
 
@@ -322,6 +322,44 @@ Values set for another API are kept but not sent. A LoRA `path` is absolute, or 
 ## Stream rules (`[portable_rules]`)
 
 `enabled` loads portable rule files; `max_regenerations` (1–64, default 8) bounds interrupting regenerations per turn; `repeat_after_turns` (0–1000, default 0) lets a fired rule fire again after that many user turns, where 0 means once per session; `judge` (`auto`, `on`, `off`) decides when judged `question` rules are asked, where `auto` requires an explicitly assigned `decision` role. See [Stream rules](stream-rules.md).
+
+## Tool selections
+
+`--tools`, `[harness].tools`, and `[model_profiles.<name>].tools` accept existing backend
+names and these public selectors with equivalent backend scopes:
+
+| Selector | Backend scope |
+| --- | --- |
+| `search.paths` | `glob` (workspace paths only) |
+| `search.image` | `image_search` (requires the configured image capability) |
+| `plan.finish` | `finish` (the existing turn-completion gate) |
+| `edit.structural` | `ast_edit` |
+| `edit.revert` | `revert_edit` |
+| `shell.run`, `shell.*` | `bash` (not job or watch controls) |
+| `code_intel.language_server` | `lsp` |
+| `image_generate.generate` | `image_gen` |
+| `speech.speak` | `tts` |
+| `tools.report_issue` | `report_tool_issue` (local draft only) |
+
+For example, `dial --tools 'search.paths,read,shell.*'` selects the same scopes as
+`dial --tools glob,read,bash`. Quote a selector containing `*` to prevent shell expansion.
+Bare names such as `edit` and `git` still select their original backends, not every action in
+the model-facing family. A family wildcard is an explicit opt-in, not a general glob pattern.
+`plan.view`, `plan.create`, `search.text`, and `search.structure` are action-only selections.
+They do not add sibling operations unless those are explicitly selected. A native `todo` or
+`grep` entry still selects the entire legacy backend. Selectors that cannot yet be isolated,
+such as `plan.update` and `git.status`, are rejected rather than granting sibling operations. The
+model's discovery catalog may describe callable actions that aren't separately selectable here.
+
+These selections constrain Dial-owned tools; they do not configure tools owned by an external provider.
+Selectors do not change policy matching, approvals, sandbox rules, or existing integration
+prerequisites. In TOML, keep `integrations` entries in their original backend spelling; a
+tool selection does not enable an integration there. Dial resolves these aliases for use at
+runtime without rewriting the settings file. Operator and discovered provider names are exact,
+not server/extension prefixes. `--tools` retains the legacy turn-completion control exception for owner-only lists. With
+scoped planning selectors, `plan.finish` must be explicitly selected; ordinary final replies
+still go through the completion gate.
+`--no-tools` still clears the optional allowlist when no `--tools` is supplied.
 
 ## Example configuration
 

@@ -18,6 +18,7 @@ import threading
 import time
 
 from interactive_smoke import Handler as BaseHandler, Terminal, fixture, unsupported_probe
+from smoke import offered_actions, wire_action
 
 
 class Provider(http.server.ThreadingHTTPServer):
@@ -48,23 +49,29 @@ class Handler(BaseHandler):
                          and messages[i].get("content") in self.server.plans)
             case = messages[start]["content"]
             tail = messages[start + 1:]
-            calls = [call for message in tail for call in message.get("tool_calls", [])
-                     if call["function"]["name"] != "tool_search"]
-            tools = {tool["function"]["name"] for tool in request.get("tools", [])}
+            calls = [call for message in tail for call in (message.get("tool_calls") or ())]
+            loads = [call for call in calls if wire_action(call["function"]) == "tools.load"]
+            calls = [call for call in calls if wire_action(call["function"]) != "tools.load"]
+            tools = offered_actions(request)
             plan = self.server.plans[case]
             if len(calls) < len(plan):
                 name, arguments, _ = plan[len(calls)]
-                message = self.call(self.server.requests, name, arguments) if name in tools else self.call(
-                    self.server.requests, "tool_search", {"query": name})
+                if name in tools:
+                    message = self.call(self.server.requests, name, arguments)
+                else:
+                    assert not any(name in json.loads(load["function"]["arguments"])["names"] for load in loads), (
+                        f"{case}: {name} unavailable after explicit load"
+                    )
+                    message = self.load(self.server.requests, name, request.get("tools", []))
             else:
                 results = {message["tool_call_id"]: json.dumps(message.get("content", ""))
                            for message in tail if message["role"] == "tool"}
                 observed = []
                 for call, (name, arguments, expected) in zip(calls, plan):
-                    assert call["function"]["name"] == name, (case, call)
+                    assert wire_action(call["function"]) == name, (case, call)
                     result = results[call["id"]]
                     assert expected.lower() in result.lower(), f"{case} {name}: expected {expected!r}, got {result}"
-                    if name == "read" and "denied" in expected:
+                    if name == "read.file" and "denied" in expected:
                         assert "DIRECTORY-SEED-" not in result, f"denied read leaked fixture data: {result}"
                     observed.append({"tool": name, "arguments": arguments, "result": result})
                 self.server.results[case] = observed
@@ -120,15 +127,15 @@ def main():
             normal_read = {"path": str(normal / "seed.txt")}
             private_read = {"path": str(private / "seed.txt")}
             server.plans = {
-                "DIRECTORY-DENY": [("read", normal_read, "directory access denied")],
-                "DIRECTORY-ALLOW": [("read", normal_read, "DIRECTORY-SEED-added"),
+                "DIRECTORY-DENY": [("read.file", normal_read, "directory access denied")],
+                "DIRECTORY-ALLOW": [("read.file", normal_read, "DIRECTORY-SEED-added"),
                     ("write", {"path": str(normal / "native.txt"), "content": "native-write"}, ""),
-                    ("bash", {"cwd": str(normal), "command": "cat seed.txt; mkdir -p nested; printf shell-write > nested/shell.txt"}, "DIRECTORY-SEED-added")],
-                "DIRECTORY-SENSITIVE-DENY": [("read", private_read, "sensitive directory access denied")],
-                "DIRECTORY-SENSITIVE-ALLOW": [("read", private_read, "DIRECTORY-SEED-fixture-private"),
+                    ("shell.run", {"cwd": str(normal), "command": "cat seed.txt; mkdir -p nested; printf shell-write > nested/shell.txt"}, "DIRECTORY-SEED-added")],
+                "DIRECTORY-SENSITIVE-DENY": [("read.file", private_read, "sensitive directory access denied")],
+                "DIRECTORY-SENSITIVE-ALLOW": [("read.file", private_read, "DIRECTORY-SEED-fixture-private"),
                     ("write", {"path": str(private / "native.txt"), "content": "sensitive-native-write"}, ""),
-                    ("bash", {"cwd": str(project), "command": "cat " + shlex.quote(str(private / "seed.txt"))}, ""),
-                    ("read", {"path": str(sibling / "seed.txt")}, "directory access denied")],
+                    ("shell.run", {"cwd": str(project), "command": "cat " + shlex.quote(str(private / "seed.txt"))}, ""),
+                    ("read.file", {"path": str(sibling / "seed.txt")}, "directory access denied")],
             }
             # Never inherit an optional shared authentication store from the operator.
             shared_auth = os.environ.pop("DIAL_SUBSCRIPTION_AUTH_HOME", None)

@@ -35,7 +35,7 @@ pub(super) fn commit(ws: &Workspace, changes: &[Change]) -> Result<Vec<String>, 
             != Some(change.original.as_str())
         {
             return Err(format!(
-                "{} changed after AST planning; re-run ast_edit",
+                "{} changed after AST planning; rerun the structural edit dry run",
                 change.rel
             ));
         }
@@ -44,7 +44,7 @@ pub(super) fn commit(ws: &Workspace, changes: &[Change]) -> Result<Vec<String>, 
             .permissions();
         if now != change.perms {
             return Err(format!(
-                "{} changed after AST planning; re-run ast_edit",
+                "{} changed after AST planning; rerun the structural edit dry run",
                 change.rel
             ));
         }

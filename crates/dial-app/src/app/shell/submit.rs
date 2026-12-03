@@ -249,7 +249,7 @@ impl Shell {
     }
 
     /// Esc while idle suspends an enabled loop.
-    pub(super) fn pause_loop(&mut self) {
+    pub(in crate::app) fn pause_loop(&mut self) {
         if self.loop_mode.is_enabled() {
             self.loop_mode.pause();
             self.note("Loop", "Loop paused. Send a prompt to resume.");
@@ -259,7 +259,7 @@ impl Shell {
     /// A session change ends the loop: its prompt and budget belong to the old session.
     /// `disable` (not `pause`) so the next prompt typed in the new session is not captured as the loop prompt.
     pub(crate) fn stop_loop_for_session_change(&mut self) {
-        // /undo and /outcome score the last turn of the session that ran it, never a session we left.
+        // Feedback belongs to the session that ran the turn, never a session we left.
         self.last_trajectory = None;
         if self.loop_mode.disable() {
             self.note(

@@ -145,10 +145,10 @@ impl Job<'_> {
             .iter()
             .any(|name| name == "codebase_memory" || name == "memory")
         {
-            out.push_str("Use saved codebase context, when offered (`codebase_memory`, or `memory` with store=codebase), to locate the affected area without rediscovering the whole repository. Reuse current source evidence; inspect only missing or stale context. Recall only; do not save findings with remember: the parent records reusable findings after it integrates your result, so report them in your answer instead.\n");
+            out.push_str("Use saved codebase context, when offered (memory action=codebase, operation=recall), to locate the affected area without rediscovering the whole repository. Reuse current source evidence; inspect only missing or stale context. Recall only; the parent records reusable findings after it integrates your result, so report them in your answer instead.\n");
             out.push_str("Before proposing or making nontrivial changes, identify the owning module, relevant architecture documents, and existing helpers or analogous implementations to reuse. Cite source locations; justify any new abstraction. Review changes for duplicated logic and boundary violations. Distinguish documented intent from observed code and surface conflicts. Keep investigation task-local.\n");
         }
-        out.push_str(&format!("Tools available: {}.\n", tools.join(", ")));
+        out.push_str("Only actions in the current tool schemas are callable.\n");
         if !self.spec.mutates {
             // State the read-only limits up front so the first call does not discover them.
             out.push_str("READ-ONLY: you cannot change files or project state, and a call that would need approval is refused without asking anyone.");

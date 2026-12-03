@@ -40,7 +40,7 @@ const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const HEADER_LIMIT: u64 = 64 * 1024;
 
 /// Arguments for `dial gc [flags]`.
-#[derive(Debug, Clone, clap::Args)]
+#[derive(Debug, Clone, Default, clap::Args)]
 pub struct GcArgs {
     /// Perform the sweeps. Without this flag gc only reports what it would do.
     #[arg(long)]
@@ -97,6 +97,16 @@ pub struct AppliedSettings {
     pub stale_retain_newest: usize,
     pub stale_retain_days: u64,
     pub prune_after_days: u64,
+}
+
+impl AppliedSettings {
+    fn archive_policy(&self) -> RetentionPolicy {
+        RetentionPolicy {
+            cold_archive_after_days: self.cold_archive_after_days,
+            retain_newest_global: self.retain_newest_global,
+            retain_newest_per_cwd: self.retain_newest_per_cwd,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -295,11 +305,7 @@ pub fn run(layout: &Layout, args: GcArgs) -> Result<i32> {
 pub fn execute(layout: &Layout, args: &GcArgs, now_ms: i64) -> Result<GcReport> {
     let selection = select(args);
     let settings = applied_settings(args);
-    let policy = RetentionPolicy {
-        cold_archive_after_days: settings.cold_archive_after_days,
-        retain_newest_global: settings.retain_newest_global,
-        retain_newest_per_cwd: settings.retain_newest_per_cwd,
-    };
+    let policy = settings.archive_policy();
     let db_path = crate::config::paths::gc_db_file(&layout.user_dir);
     let lock_path = db_path.with_extension("sqlite3.lock");
     let _lock = if args.apply {
@@ -687,22 +693,14 @@ fn header_cwd(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn sweep_archive(
-    layout: &Layout,
+/// Classify the project journals without claiming, moving or recording any of them.
+fn archive_plan(
+    sessions_dir: &Path,
     policy: &RetentionPolicy,
-    settings: &AppliedSettings,
-    apply: bool,
     now_ms: i64,
-) -> ArchiveResult {
+) -> Result<(ArchiveResult, Vec<Candidate>)> {
     let mut result = ArchiveResult::default();
-    let sessions_dir = layout.sessions_dir();
-    let candidates = match session_candidates(&sessions_dir) {
-        Ok(c) => c,
-        Err(e) => {
-            result.errors.push(format!("{e:#}"));
-            return result;
-        }
-    };
+    let candidates = session_candidates(sessions_dir)?;
     result.scanned = candidates.len();
     let mut to_archive = Vec::new();
     for (candidate, verdict) in retention::classify(candidates, policy, now_ms) {
@@ -713,10 +711,30 @@ fn sweep_archive(
             Verdict::Young => result.not_cold += 1,
             Verdict::Archive => {
                 result.would_archive += 1;
-                to_archive.push((candidate, verdict));
+                to_archive.push(candidate);
             }
         }
     }
+    Ok((result, to_archive))
+}
+
+fn sweep_archive(
+    layout: &Layout,
+    policy: &RetentionPolicy,
+    settings: &AppliedSettings,
+    apply: bool,
+    now_ms: i64,
+) -> ArchiveResult {
+    let sessions_dir = layout.sessions_dir();
+    let (mut result, to_archive) = match archive_plan(&sessions_dir, policy, now_ms) {
+        Ok(plan) => plan,
+        Err(e) => {
+            return ArchiveResult {
+                errors: vec![format!("{e:#}")],
+                ..Default::default()
+            };
+        }
+    };
     if !apply || to_archive.is_empty() {
         return result;
     }
@@ -729,7 +747,7 @@ fn sweep_archive(
         }
     };
     let (store, run_id) = store;
-    for (candidate, _) in to_archive {
+    for candidate in to_archive {
         let Some(name) = candidate.path.file_name() else {
             continue;
         };

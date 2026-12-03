@@ -46,7 +46,7 @@ fn completed_edit_is_short_and_omits_empty_sections() {
         "Changed: src/a.rs\n\
          Checks: current · passed — cargo test passed\n\
          Evidence: no retained log for cargo test\n\
-         Next: /review-file · /undo (checkpointed edits only)"
+         Next: /review files · /undo (checkpointed edits only)"
     );
     let receipt = outcome(&summary, &no_timing()).receipt.unwrap();
     assert_eq!(receipt.paths, ["src/a.rs"]);
@@ -230,11 +230,11 @@ fn next_steps_follow_turn_outcome_without_suggesting_unavailable_undo() {
     for (summary, expected) in [
         (
             json!({"outcome":"completed", "changed_files":["a.rs"]}),
-            "Next: /review-file · /undo (checkpointed edits only)",
+            "Next: /review files · /undo (checkpointed edits only)",
         ),
         (
             json!({"outcome":"failed", "changed_files":["a.rs"]}),
-            "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn · /review-file · /undo (checkpointed edits only)",
+            "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn · /review files · /undo (checkpointed edits only)",
         ),
         (
             json!({"outcome":"failed", "changed_files":[]}),

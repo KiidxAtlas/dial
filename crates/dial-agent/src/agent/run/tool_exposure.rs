@@ -5,6 +5,7 @@ use crate::agent::*;
 use crate::config::types::{LEAN_AUTO_MAX_WINDOW, LeanLocal};
 use std::collections::BTreeSet;
 
+pub(in crate::agent::run) mod public_discovery;
 mod task_context;
 mod task_routing;
 pub(in crate::agent) use task_routing::ToolRouting;
@@ -25,8 +26,9 @@ impl<'a> Agent<'a> {
     const CORE_SCHEMA_BYTES: usize = 12 * 1024;
     /// Hosted routes ([`Self::hosted_route`]) have room for delegation, job control and repository
     /// `git` up front. Raised from 27 KiB to 30 KiB so auto-offered repository `git` fits alongside
-    /// `task`+`message` without crowding them out.
-    const HOSTED_CORE_SCHEMA_BYTES: usize = 30 * 1024;
+    /// `task`+`message` without crowding them out, then to 31 KiB for the `acceptance` check on
+    /// `edit` and `write` (about 245 bytes each).
+    const HOSTED_CORE_SCHEMA_BYTES: usize = 31 * 1024;
     /// The stable first-request offer, in priority order: each tool joins while it fits the route's
     /// budget. `bg` is the only way to wait for or stop a command that became a background job.
     /// Basic workspace operations precede questions, which precede optional execution helpers.
@@ -230,9 +232,21 @@ impl<'a> Agent<'a> {
     pub(in crate::agent) fn tool_eligible(&self, name: &str) -> bool {
         self.plan_tool_available(name)
             && self.modes.vibe_allows(name)
+            && self.scoped_offer_candidate(name)
             && (self.modes.launch.allows_tool(name)
+                || (!self.hermetic
+                    && self
+                        .modes
+                        .launch
+                        .tools
+                        .iter()
+                        .flatten()
+                        .filter_map(|name| config::tools::selectors::scoped(name))
+                        .any(|scope| scope.owner == name))
                 || crate::tools::surface::facade::successor_of(name)
                     .is_some_and(|successor| self.modes.launch.allows_tool(successor))
+                || (name == crate::agent::run::public_tools::memory::SEARCH_OWNER
+                    && self.modes.launch.allows_tool("memory"))
                 || [
                     "tool_load",
                     "skill_manage",
@@ -272,7 +286,7 @@ impl<'a> Agent<'a> {
         if self.stable_tool_offer() {
             anyhow::ensure!(
                 names.is_empty(),
-                "Specialist schemas are loaded only by tool_search names; a tool_search query describes them without changing the offer"
+                "Use `tools` action=load with eligible names to offer specialist schemas; use action=discover to find them first"
             );
             return Ok(());
         }
@@ -352,7 +366,8 @@ impl<'a> Agent<'a> {
                 .any(|name| !catalog.contains(name))
         {
             return Err(
-                "tool_search names contains an unavailable tool; search with a query first".into(),
+                "`tools` action=load contains an unavailable tool; discover it with a query first"
+                    .into(),
             );
         }
         if let Some(name) = requested.iter().find(|name| !self.tool_eligible(name)) {
@@ -389,6 +404,33 @@ impl<'a> Agent<'a> {
             .filter(|name| self.tool_eligible(name))
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Discovery/UI also describe eligible mode controls and the companion messaging action.
+    /// Keep these out of the native selection inventory: a catalog lookup cannot pin either.
+    pub(in crate::agent) fn public_catalog_candidates(&self) -> Vec<String> {
+        let mut names = self.catalog();
+        if !self.hermetic {
+            names.extend(
+                self.mode_tools()
+                    .into_iter()
+                    .filter(|owner| match owner.as_str() {
+                        "exit_plan" => self.plan_mode,
+                        "goal" => self.modes.goal.tool_offered(),
+                        _ => false,
+                    }),
+            );
+            if names.iter().any(|owner| owner == "task")
+                && self.controller_operation_available("task")
+                && self.tool_eligible("message")
+            {
+                names.push("message".into());
+            }
+        }
+        names.sort();
+        names.dedup();
+        names.retain(|owner| self.tool_eligible(owner));
+        names
     }
 
     /// Remember that the result of `call_id` made `names` callable, so a route that defers
@@ -591,6 +633,32 @@ impl<'a> Agent<'a> {
         self.offered_with(false)
     }
 
+    /// Loadable inventory shown to the model. The interceptor still uses backend keys.
+    pub(in crate::agent) fn public_discoverable_tools(
+        &self,
+        offered: &[String],
+    ) -> Vec<(String, String)> {
+        self.public_discovery(false)
+            .into_iter()
+            .filter(|(_, entry)| {
+                !offered.contains(&entry.owner)
+                    && !matches!(entry.owner.as_str(), "tool_search" | "tool_load")
+                    && self.tool_readiness(&entry.owner).automatic_candidate()
+            })
+            .map(|(name, entry)| {
+                let first = entry
+                    .description
+                    .split(['.', '\n'])
+                    .next()
+                    .unwrap_or_default();
+                (
+                    name,
+                    crate::agent::window::prompt::truncate_chars(first, 110),
+                )
+            })
+            .collect()
+    }
+
     /// Catalog tools not in the current offer, with the first sentence of each description, for
     /// the system prompt's loadable-tools list.
     pub(in crate::agent) fn discoverable_tools(&self, offered: &[String]) -> Vec<(String, String)> {
@@ -700,6 +768,8 @@ impl<'a> Agent<'a> {
                 }
             }
         }
+        // Workers receive native owner names, not a narrowed public action contract.
+        out.retain(|owner| !self.scoped_owner(owner));
         out
     }
 
@@ -768,7 +838,7 @@ impl<'a> Agent<'a> {
             .chain(self.enabled_tools.iter())
             .chain(discovered.iter())
             .chain(request_tools.iter())
-            .map(|name| controller_name(name).to_owned())
+            .map(|name| controller_name(config::tools::selectors::schema_owner(name)).to_owned())
             .filter(|name| catalog.contains(name))
             .collect();
         // The selected backend's memory tools are core: offered up front (including `reflect`
@@ -1028,7 +1098,7 @@ impl<'a> Agent<'a> {
             // With questions disabled (`ask.enabled`, e.g. print mode), `ask` carries only the
             // folded directory action; it stays loadable through `tool_search` instead of
             // advertising a question action up front that would only be refused.
-            if name == "ask" && !self.config.ask.enabled {
+            if name == "ask" && (!self.config.ask.enabled || self.modes.launch.unattended) {
                 continue;
             }
             // Delegation is a hosted-route default. An unattended run defers the long-session
@@ -1262,16 +1332,24 @@ impl<'a> Agent<'a> {
                 "request_directory" => crate::agent::run::directory_access::schema(),
                 "context_notes" | "new_context" => crate::agent::window::context_notes::schema(name).expect("known context tool"),
                 "checkpoint" | "rewind" => crate::agent::workflow::exploration::schema(name).expect("known exploration tool"),
-                "session_search" if self.config.compaction.snapcompact.overlay
-                    || crate::agent::compact::snapcompact::views::available_in(&self.session) =>
-                    crate::agent::compact::snapcompact::views::schema(
-                        if self.experimental_context_owner() || self.exploration_owner() {
+                "session_search" => {
+                    use crate::agent::compact::snapcompact::views;
+                    let raw = self.experimental_context_owner() || self.exploration_owner();
+                    let layered = self.config.compaction.snapcompact.overlay
+                        || views::available_in(&self.session);
+                    if layered && !raw && self.layout.is_none() {
+                        views::layer_only_schema()
+                    } else {
+                        let base = if raw {
                             session::session_search_tool::schema_owned()
                         } else {
                             session::session_search_tool::schema()
-                        }
-                    ),
-                "session_search" if self.experimental_context_owner() || self.exploration_owner() => session::session_search_tool::schema_owned(),
+                        };
+                        if layered { views::schema(base) } else { base }
+                    }
+                }
+                crate::agent::run::public_tools::memory::SEARCH_OWNER =>
+                    crate::agent::run::public_tools::memory::search_schema(),
                 crate::storage::memory_backend::TOOL_NAME if self.memory_runtime.is_some()
                     && crate::storage::memory_backend::schema(&self.config.memory).is_some() =>
                     {
@@ -1300,7 +1378,6 @@ impl<'a> Agent<'a> {
                 "escalate" => crate::agent::workflow::solve::escalation_schema(),
                 "skill" => skills::skill_tool::schema(),
                 "skill_manage" => skills::manage_tool::schema(),
-                "session_search" => session::session_search_tool::schema(),
                 "tool_search" => json!({"type":"function","function":{"name":"tool_search","description":"Find and load more tools. query: search by task or exact name (`select:a,b` for several, `*` to browse the catalog by page). load:true loads the matches; names:[...] loads exact names; unload:[...] removes loaded tools. Loaded tools are callable from your next request, not in this batch. Loading grants no permissions. Returns each tool's readiness; a miss shows the first catalog page.","parameters":{"type":"object","properties":{"query":{"type":"string"},"load":{"type":"boolean"},"names":{"type":"array","maxItems":32,"items":{"type":"string"}},"unload":{"type":"array","maxItems":32,"items":{"type":"string"}}},"additionalProperties":false}}}),
                 "tool_load" => json!({"type":"function","function":{"name":"tool_load","description":"Explicitly enable or unload exact eligible tool names. Changes take effect next round, never in this batch, and grant no permissions.","parameters":{"type":"object","properties":{"names":{"type":"array","maxItems":32,"items":{"type":"string"}},"unload":{"type":"array","maxItems":32,"items":{"type":"string"}}},"additionalProperties":false}}}),
                 "exit_plan" => json!({"type":"function","function":{"name":"exit_plan","description":"Ask the user to approve this plan and leave plan mode.","parameters":{"type":"object","properties":{"plan":{"type":"string","minLength":1}},"required":["plan"],"additionalProperties":false}}}),
@@ -1330,7 +1407,7 @@ impl<'a> Agent<'a> {
                         "Write complete files using path + content/source, or files for a local UTF-8 batch (1 MiB/file, 8 MiB total). Existing files must be read first; use edit for small changes. Artifact sources require SHA-256. Optional destination preconditions, idempotent retries and compact receipts; normal approvals apply.".to_owned(),
                     ),
                     "bash" => Some(format!(
-                        "Run a shell command in the project root; set relative `cwd` instead of prefixing `cd`. {} Normal approvals apply; inspect exit status. A foreground command returns when it finishes or reaches `timeout` (seconds); `background: true` starts a server, watcher or long job as a `bg` job.",
+                        "Run a shell command in the project root; set relative `cwd` instead of prefixing `cd`. {} Normal approvals apply; inspect exit status. Foreground calls end at completion or `timeout` (seconds); `background:true` starts a managed job.",
                         if cfg!(windows) {
                             "Windows `dev` sandbox runs commands at Low integrity (writes confined to the project); `strict` or no-network policies use an AppContainer (reads confined, no network, no loopback)."
                         } else {
@@ -1349,8 +1426,7 @@ impl<'a> Agent<'a> {
                     schemas.last_mut().unwrap()["function"]["description"] = json!(description);
                 }
             }
-            // The shell text names `bg` for background jobs; when the offer does not include it,
-            // say it is a Dial tool to load, so `bg` is not mistaken for the shell builtin.
+            // A job control action may need its own tool load even when shell.run is offered.
             if name == "bash" && bg_note.unwrap_or_else(|| self.bg_loadable()) {
                 let schema = schemas.last_mut().expect("schema was just inserted");
                 let description = schema["function"]["description"]
@@ -1358,7 +1434,7 @@ impl<'a> Agent<'a> {
                     .unwrap_or_default()
                     .to_owned();
                 schema["function"]["description"] = json!(format!(
-                    "{description} `bg` is a Dial tool, not a shell command, and is not offered yet: Dial loads it for the next request when a command becomes a background job, or load it with `tool_search`."
+                    "{description} Job control is not offered yet. Dial offers it after backgrounding, or use `tools` action=load names:[\"bg\"] for all job controls."
                 ));
             }
             // An offered `eval` may have only one runtime installed (a Node-only or Python-only
@@ -1536,20 +1612,17 @@ impl Agent<'_> {
     /// Every eligible catalog tool with its description and search-index text, in catalog order.
     /// This is the candidate set `tool_search` ranks, so dispatch and gap routing share one boundary.
     pub(in crate::agent) fn eligible_candidates(&self) -> Vec<(String, String, String)> {
-        self.discovery_candidates(false)
+        self.discovery_schemas(false)
+            .into_iter()
+            .map(|(name, _, description, indexed)| (name, description, indexed))
+            .collect()
     }
 
     /// Explicit discovery can index parameter help without expanding the model's offer or
     /// changing the inputs to automatic routing.
-    pub(in crate::agent::run) fn discovery_candidates(
-        &self,
-        full_help: bool,
-    ) -> Vec<(String, String, String)> {
+    fn discovery_schemas(&self, full_help: bool) -> Vec<(String, Value, String, String)> {
         let mut out = Vec::new();
-        for name in self.catalog() {
-            if !self.tool_eligible(&name) {
-                continue;
-            }
+        for name in self.public_catalog_candidates() {
             let names = std::slice::from_ref(&name);
             let schemas = if full_help {
                 self.full_schemas(names)
@@ -1566,7 +1639,7 @@ impl Agent<'_> {
                 .unwrap_or(description)
                 .to_owned();
             let indexed = super::dispatch::search_index::text(&schema);
-            out.push((name, description, indexed));
+            out.push((name, schema, description, indexed));
         }
         out
     }

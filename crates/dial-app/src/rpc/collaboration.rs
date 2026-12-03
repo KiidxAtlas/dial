@@ -18,7 +18,7 @@ pub(super) fn status(layout: &Layout) -> Result<Value> {
     Ok(json!({"room": room::status(), "local_hosts": registry::list_live(&layout.user_dir)?}))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Join {
     link: String,
@@ -32,8 +32,12 @@ fn guest_name() -> String {
 }
 
 fn request(params: &Value, relay: &str) -> Result<Join> {
-    let request: Join = serde_json::from_value(params.clone())
-        .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+    let request: Join = serde_json::from_value(params.clone()).map_err(|_| {
+        coded(
+            ErrorCode::InvalidParams,
+            "expected link, optional name, and confirm",
+        )
+    })?;
     if !request.confirm {
         return Err(coded(
             ErrorCode::InvalidParams,
@@ -136,6 +140,12 @@ pub(super) fn answer(params: &Value) -> Result<Value> {
         Some(Ok(())) => Ok(json!({"routed": "collaboration_host", "option": option})),
         Some(Err(reason)) => Err(coded(ErrorCode::Refused, reason)),
     }
+}
+
+pub(super) fn disconnect() {
+    // Invalidate any join still being installed before closing actor input.
+    let _ = room::leave();
+    hosting::disconnect();
 }
 
 fn refusal(error: anyhow::Error) -> anyhow::Error {

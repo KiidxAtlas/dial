@@ -1,7 +1,7 @@
 //! In-session access to features that were reachable only from the command line.
 //!
-//! - Launch-scoped modes: `/advisor`, `/external-thinking` and `/plan-yolo` toggle the same
-//!   per-process switches as `--advisor`, `--external-thinking` and `--plan-yolo[-into]`.
+//! - Launch-scoped modes: `/advisor` and `/external-thinking` toggle the same
+//!   per-process switches as `--advisor` and `--external-thinking`.
 //! - Maintenance subcommands: `/gc`, `/anonymize`, `/images`, `/update`, `/benchmark` and
 //!   `/schedule run` run the matching `dial <subcommand>` as a background job. Its output streams
 //!   into the transcript instead of the terminal the TUI owns, and Esc-style cancellation kills it.
@@ -41,7 +41,6 @@ pub(super) fn run(
     let result = match name {
         "advisor" => advisor(shell, agent, args),
         "external-thinking" => external_thinking(shell, agent, args),
-        "plan-yolo" => plan_yolo(shell, agent, args),
         "anonymize" => anonymize(shell, app, agent, args),
         "benchmark" => benchmark(shell, app, args),
         "weights" if matches!(args.split_whitespace().next(), Some("promote" | "revert")) => {
@@ -100,15 +99,7 @@ fn watch(shell: &mut Shell, app: &App, args: &str) -> Result<()> {
         shell.note("Watch", "Usage: /watch");
         return Ok(());
     }
-    crate::cli::watch::append(
-        &app.layout,
-        &shell.session_id,
-        crate::cli::watch::Event::Text {
-            title: "Dial live feed".into(),
-            body: "Edits, reviews, screenshots and turn results appear here; the other tabs show the plan, jobs, workers, side threads and peers. Language-server advisories are not verification."
-                .into(),
-        },
-    )?;
+    crate::cli::watch::enable(&app.layout, &shell.session_id)?;
     let argv = vec![
         std::env::current_exe()?.to_string_lossy().into_owned(),
         "-C".to_owned(),
@@ -216,56 +207,6 @@ fn external_thinking(shell: &mut Shell, agent: &mut Agent<'_>, args: &str) -> Re
     Ok(())
 }
 
-fn plan_yolo(shell: &mut Shell, agent: &mut Agent<'_>, args: &str) -> Result<()> {
-    const TITLE: &str = "Plan-yolo";
-    match args {
-        "status" => shell.note(
-            TITLE,
-            match agent.plan_yolo_target() {
-                Some(target) => format!(
-                    "armed: the next plan is approved without asking and handed to {target}."
-                ),
-                None => "not armed. /plan-yolo [MODEL] arms it (default: the small role, or the main model when none is assigned).".to_owned(),
-            },
-        ),
-        "off" => {
-            let was = agent.plan_yolo_disarm()?;
-            shell.note(
-                TITLE,
-                if was {
-                    "disarmed: the next plan asks for approval again. Plan mode is unchanged; /plan toggles it."
-                } else {
-                    "was not armed."
-                },
-            );
-        }
-        spec => {
-            // Bare `/plan-yolo` prefers the `small` role and falls back to the main model.
-            let fallback = spec.is_empty() && agent.prewalk_resolve("@small").is_err();
-            let spec = match (spec.is_empty(), fallback) {
-                (true, true) => "@main",
-                (true, false) => "@small",
-                (false, _) => spec,
-            };
-            match agent.plan_yolo_arm(spec) {
-                Ok(target) => shell.note(
-                    TITLE,
-                    format!(
-                        "armed: plan mode is on, and the next plan submitted is approved without asking and handed to {target}.{}",
-                        if fallback {
-                            "\nNo small role is assigned, so execution stays on the main model. Assign one in /models → Roles."
-                        } else {
-                            ""
-                        }
-                    ),
-                ),
-                Err(error) => shell.note(TITLE, format!("{error:#}")),
-            }
-        }
-    }
-    Ok(())
-}
-
 fn schedule(shell: &mut Shell, app: &App, args: &str) -> Result<()> {
     use crate::schedule::{self, Store};
     const TITLE: &str = "Schedule";
@@ -341,7 +282,7 @@ fn schedule_log(store: &crate::schedule::Store, id: &str) -> Result<String> {
     }
 }
 
-fn parse_schedule_add(args: &str) -> Result<crate::schedule::Entry> {
+pub(crate) fn parse_schedule_add(args: &str) -> Result<crate::schedule::Entry> {
     let words = shlex::split(args).context("unbalanced quotes in /schedule add")?;
     let mut every = None;
     let mut watch = Vec::new();

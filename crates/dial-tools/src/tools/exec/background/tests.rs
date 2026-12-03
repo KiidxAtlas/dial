@@ -233,6 +233,36 @@ fn pty_start_observes_initial_screen_and_keeps_the_running_job() {
 }
 
 #[test]
+fn pinned_pty_input_does_not_follow_reused_job_name() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let start = || {
+        let out = bg(&tool, &ws, json!({"action":"start","name":"echo-pty","pty":true,
+            "command":"printf 'waiting-marker\\n'; while IFS= read -r x; do printf 'received:[%s]\\n' \"$x\"; done","ready":{"log":"waiting-marker","timeout":5}}));
+        assert!(!out.is_error, "{}", out.text);
+        tool.job_pty_view("echo-pty", None).unwrap()
+    };
+    let first = start();
+    assert!(first.text.contains("waiting-marker"));
+    let first_stop = tool.jobs_view(None).jobs[0].instance;
+    tool.kill_reviewed_job("echo-pty", first_stop).unwrap();
+    let current = start();
+    assert!(tool.kill_reviewed_job("echo-pty", first_stop).is_err());
+    assert_ne!(first.instance, current.instance);
+    assert!(tool.job_pty_view("echo-pty", Some(&first.instance)).is_err());
+    assert!(tool.job_pty_input("echo-pty", &first.instance, b"stale\r").is_err());
+    assert_eq!(tool.job_pty_input("echo-pty", &current.instance, b"current\r").unwrap(), 8);
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let view = tool.job_pty_view("echo-pty", Some(&current.instance)).unwrap();
+        assert!(!view.text.contains("stale"), "{}", view.text);
+        if view.text.contains("received:[current]") { break; }
+        assert!(Instant::now() < end, "{}", view.text);
+        wake::wait_past(wake::generation(), Some((Instant::now() + Duration::from_millis(20)).min(end)));
+    }
+}
+
+#[test]
 fn pty_start_reports_early_exit_with_output_and_retains_its_handle() {
     for (command, code) in [
         ("printf 'startup-exit-marker\\n'; exit 0", 0),

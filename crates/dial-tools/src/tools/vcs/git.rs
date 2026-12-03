@@ -9,6 +9,9 @@
 //! is deliberately no force-push, reset, clean, rebase or checkout of paths: those stay with
 //! `bash`.
 use super::gh_common::clip_with_hint;
+pub mod reviewed;
+mod worktree_carry;
+pub use worktree_carry::worktree_add_guarded_carry;
 use crate::config::types::Config;
 use crate::tools::integrations::ext::{Tool, ToolContext, ToolEvent};
 use crate::tools::{ToolOutput, Workspace, opt_bool, opt_str, opt_u64, req_str, tool_schema};
@@ -210,6 +213,8 @@ fn one_path(ws: &Workspace, root: &Path, input: &str) -> Result<String, String> 
 #[derive(Clone, Copy, PartialEq)]
 enum Hooks {
     Off,
+    // Shared controller worktree writes never grant execution of repository programs.
+    Guarded,
     Repository,
 }
 
@@ -263,25 +268,13 @@ struct Invocation<'a> {
     may_mutate: bool,
 }
 
-/// A read-only Git operation can still execute clean/process filters or text-conversion
-/// drivers. Query effective configuration using Git itself (includes and worktree config
-/// apply), but never run configured programs on this host-side read path. Object-only reads
-/// still refuse textconv drivers as a second guard behind `--no-textconv`.
-///
-/// Worktree reads do not refuse filter drivers (a global git-lfs install configures one for
-/// every repository); they return the driver names so the read can disable them with
-/// command-line overrides. Text-conversion drivers are still refused.
-fn read_filter_drivers(
-    root: &Path,
-    cancel: &AtomicBool,
-    object_only: bool,
-) -> Result<Vec<String>, String> {
-    let pattern = if object_only {
-        TEXTCONV_CONFIG
-    } else {
-        FILTER_OR_TEXTCONV_CONFIG
-    };
-    let active = inspect_filter_config(filter_config_query(root, pattern), cancel)?;
+/// Query effective configuration using Git itself (including includes and worktree config).
+/// Do not assume a read subcommand avoids worktree conversion: even history queries can depend
+/// on configuration or formatting. Disable clean/smudge/process filters on every read; keep
+/// refusing text-conversion drivers, in addition to explicit `--no-textconv` on patch-capable reads.
+fn read_filter_drivers(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, String> {
+    let active =
+        inspect_filter_config(filter_config_query(root, FILTER_OR_TEXTCONV_CONFIG), cancel)?;
     let mut drivers = Vec::new();
     let mut refused = Vec::new();
     for key in active {
@@ -297,7 +290,7 @@ fn read_filter_drivers(
     if !refused.is_empty() {
         // Name the keys (never their commands) so the refusal is actionable.
         return Err(format!(
-            "host-side Git inspection refused because executable text-conversion or filter configuration Dial cannot disable is present ({}); Dial never runs those programs on this read path. log, reflog, show and branches still work here; run reads that need it with approved sandboxed bash instead",
+            "host-side Git inspection refused because executable text-conversion or filter configuration Dial cannot disable is present ({}); Dial never runs those programs on this read path. Use approved sandboxed bash when the converted view matters",
             refused.join(", ")
         ));
     }
@@ -361,22 +354,6 @@ const FILTER_CONFIG: &str = r"^filter\..*\.(clean|smudge|process)$";
 
 const FILTER_OR_TEXTCONV_CONFIG: &str =
     r"^(filter\..*\.(clean|smudge|process)|diff\..*\.textconv)$";
-const TEXTCONV_CONFIG: &str = r"^diff\..*\.textconv$";
-
-/// Read subcommands that only load commits, trees and refs from the object database. Git runs
-/// clean/smudge filters only when converting working-tree files, so configured filter drivers
-/// (for example git-lfs) cannot execute for them.
-const OBJECT_ONLY_READS: &[&str] = &[
-    "log",
-    "reflog",
-    "show",
-    "branch",
-    "rev-parse",
-    "merge-base",
-    "stash",
-    "tag",
-    "remote",
-];
 
 fn filter_config_query(root: &Path, pattern: &str) -> Command {
     let mut query = Command::new("git");
@@ -450,6 +427,22 @@ fn inspect_filter_config(query: Command, cancel: &AtomicBool) -> Result<Vec<Stri
 /// Run `program` with a bounded time. Returns (success, stdout, stderr), each complete up to
 /// `MAX_CAPTURE`; callers clip for display.
 fn run_streams(inv: Invocation<'_>) -> Result<(bool, String, String), String> {
+    run_streams_impl(inv, false)
+}
+
+fn run_streams_impl(
+    inv: Invocation<'_>,
+    require_complete: bool,
+) -> Result<(bool, String, String), String> {
+    let (out, err) = capture_streams(inv, require_complete, None)?;
+    Ok((out.success(), out.stdout_text(), err))
+}
+
+fn capture_streams(
+    inv: Invocation<'_>,
+    require_complete: bool,
+    stdin: Option<Vec<u8>>,
+) -> Result<(crate::runtime::process::Finished, String), String> {
     let Invocation {
         program,
         args,
@@ -462,17 +455,21 @@ fn run_streams(inv: Invocation<'_>) -> Result<(bool, String, String), String> {
     } = inv;
     let mut command = Command::new(program);
     let mut disabled_drivers = Vec::new();
-    if program == "git" && !may_mutate {
-        let object_only = args
-            .first()
-            .is_some_and(|arg| OBJECT_ONLY_READS.contains(&arg.as_str()));
-        disabled_drivers = read_filter_drivers(root, cancel, object_only)?;
+    if program == "git" && (!may_mutate || hooks == Hooks::Guarded) {
+        disabled_drivers = read_filter_drivers(root, cancel)?;
         crate::tools::exec::sandbox::inherit_allowed_env(&mut command);
     }
     if program == "git" {
         // Repository config is untrusted. Read-specific driver flags are added below.
-        if hooks == Hooks::Off {
+        if hooks != Hooks::Repository {
             command.args(hooks_off_args());
+        }
+        if hooks == Hooks::Guarded {
+            require_no_worktree_filters(&disabled_drivers)?;
+            command.args(["-c", "submodule.recurse=false"]);
+            command
+                .env("GIT_ALLOW_PROTOCOL", "")
+                .env("GIT_NO_LAZY_FETCH", "1");
         }
         command.args(SAFE_GIT_ARGS);
         if args.first().is_some_and(|arg| arg == "status") {
@@ -511,9 +508,13 @@ fn run_streams(inv: Invocation<'_>) -> Result<(bool, String, String), String> {
     let mut policy = crate::runtime::process::Policy::bounded(timeout, MAX_CAPTURE);
     policy.stderr_cap = MAX_CAPTURE;
     policy.may_mutate = may_mutate;
+    policy.fail_on_output_limit = require_complete;
     let output =
-        crate::runtime::process::run_with_policy(command, None, policy, cancel, &mut |_, _| {})?;
+        crate::runtime::process::run_with_policy(command, stdin, policy, cancel, &mut |_, _| {})?;
     if output.cancelled || output.timed_out || output.io_error.is_some() {
+        return Err(output.failure(program, timeout));
+    }
+    if require_complete && (output.output_incomplete || output.output_limited) {
         return Err(output.failure(program, timeout));
     }
     if args.first().is_some_and(|arg| arg == "status")
@@ -530,7 +531,7 @@ fn run_streams(inv: Invocation<'_>) -> Result<(bool, String, String), String> {
         }
         stderr.push_str(&disabled_filter_note(&disabled_drivers));
     }
-    Ok((output.success(), output.stdout_text(), stderr))
+    Ok((output, stderr))
 }
 
 /// Run `program` with a bounded time. Returns (success, stdout+stderr combined), complete up to
@@ -721,11 +722,27 @@ fn carry_changes(root: &Path, path: &Path) -> Result<bool, String> {
 /// Copies one untracked entry. A symlink stays a symlink: following it would copy content from
 /// outside the repository, and a directory link cannot be copied as a file.
 fn copy_untracked(from: &Path, to: &Path) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(from)?.file_type().is_symlink() {
+    let kind = std::fs::symlink_metadata(from)?.file_type();
+    if kind.is_symlink() {
         #[cfg(unix)]
         return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
-        #[cfg(not(unix))]
-        return Ok(());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+            let target = std::fs::read_link(from)?;
+            // Use the recorded link kind even if the target does not exist. If Windows denies
+            // link creation, propagate the error so the worktree is rolled back before cleanup.
+            return if kind.is_symlink_dir() {
+                symlink_dir(target, to)
+            } else {
+                symlink_file(target, to)
+            };
+        }
+        #[cfg(not(any(unix, windows)))]
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "cannot preserve a symbolic link on this platform",
+        ));
     }
     std::fs::copy(from, to).map(drop)
 }
@@ -738,6 +755,134 @@ pub fn worktree_remove(root: &Path, path: &Path, force: bool) -> Result<(), Stri
     }
     args.push(path.to_string_lossy().into_owned());
     git_checked(root, &args, true).map(drop)
+}
+
+/// Default branch for interactive worktree creation. Git still checks for collisions.
+pub fn default_worktree_branch() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("wt-{secs}")
+}
+
+/// Create a worktree from HEAD without copying or cleaning source edits or running hooks.
+/// The caller supplies an exclusively allocated empty directory.
+pub fn worktree_add_clean(root: &Path, path: &Path, branch: &str) -> Result<(), String> {
+    worktree_add_guarded(root, path, branch, "HEAD")
+}
+
+fn worktree_add_guarded(root: &Path, path: &Path, branch: &str, base: &str) -> Result<(), String> {
+    if branch.is_empty() || branch.starts_with('-') || !path.is_absolute() {
+        return Err("invalid worktree branch or checkout path".into());
+    }
+    let text = path.to_str().ok_or("worktree path must be UTF-8")?;
+    run_checked(
+        root,
+        &["check-ref-format", &format!("refs/heads/{branch}")],
+        false,
+    )?;
+    worktree_mutation(
+        root,
+        &[
+            "worktree",
+            "add",
+            "--no-checkout",
+            "-b",
+            branch,
+            "--",
+            text,
+            base,
+        ],
+    )?;
+    // The destination may activate additional config via includeIf or worktree config.
+    // Inspect it before any checkout can run smudge filters. On failure, preserve the
+    // explicit branch and report the partially created worktree instead of force-removing it.
+    worktree_mutation(path, &["checkout", "--no-overwrite-ignore", branch, "--"]).map_err(|error| {
+        format!("worktree registered at {text}, but checkout did not complete: {error}")
+    })
+}
+
+/// Remove only an unchanged linked worktree. Preserve ignored files too, which Git's
+/// non-force deletion does not promise to retain. Git remains the final dirty/lock gate.
+pub fn worktree_remove_clean(root: &Path, path: &Path) -> Result<(), String> {
+    // Git's removal gate also runs a status in the target itself.
+    require_no_worktree_filters(&read_filter_drivers(path, &NEVER_CANCELLED)?)?;
+    let status = run_checked(
+        path,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignored",
+            "--ignore-submodules=none",
+        ],
+        false,
+    )?;
+    if !status.is_empty() {
+        return Err(
+            "worktree has tracked, untracked, or ignored files; nothing was removed".into(),
+        );
+    }
+    let path = path.to_str().ok_or("worktree path must be UTF-8")?;
+    worktree_mutation(root, &["worktree", "remove", "--", path])
+}
+
+fn require_no_worktree_filters(drivers: &[String]) -> Result<(), String> {
+    if drivers.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "shared worktree mutation refused because Git conversion filters are configured ({})",
+            drivers.join(", ")
+        ))
+    }
+}
+
+fn worktree_mutation(root: &Path, args: &[&str]) -> Result<(), String> {
+    worktree_git(root, args, true).map(drop)
+}
+
+fn worktree_git(root: &Path, args: &[&str], may_mutate: bool) -> Result<Vec<u8>, String> {
+    worktree_git_input(root, args, may_mutate, None)
+}
+
+fn worktree_git_input(
+    root: &Path,
+    args: &[&str],
+    may_mutate: bool,
+    stdin: Option<Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    guarded_checkout_git(root, args, may_mutate, stdin, &NEVER_CANCELLED)
+}
+
+/// Guard native checkout operations against hooks, conversion filters and submodule recursion.
+pub(crate) fn guarded_checkout_git(
+    root: &Path,
+    args: &[&str],
+    may_mutate: bool,
+    stdin: Option<Vec<u8>>,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    let (out, err) = capture_streams(
+        Invocation {
+            program: "git",
+            args: &strings(args),
+            root,
+            timeout: LOCAL_TIMEOUT,
+            hooks: Hooks::Guarded,
+            envs: &[],
+            cancel,
+            may_mutate,
+        },
+        true,
+        stdin,
+    )?;
+    if out.success() {
+        Ok(out.stdout)
+    } else {
+        Err(combine(out.stdout_text(), err).trim().to_owned())
+    }
 }
 
 /// Worktree location for `branch`: `~/.dial/wt/<hash of root>/<branch with / as ->`.
@@ -855,7 +1000,7 @@ pub fn initialize_private_snapshot(root: &Path) -> Result<(), String> {
 
 /// The repository's top-level directory. Patch paths and untracked paths are relative to it, so
 /// `/wt` must run its diff and clean from there, not from a launch subdirectory.
-fn repo_toplevel(root: &Path) -> Result<PathBuf, String> {
+pub fn repo_toplevel(root: &Path) -> Result<PathBuf, String> {
     run_checked(root, &["rev-parse", "--show-toplevel"], false)
         .map(|top| PathBuf::from(top.trim_end_matches(['\n', '\r'])))
 }

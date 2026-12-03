@@ -125,7 +125,7 @@ impl TurnState<'_> {
             *capability_search = Default::default();
             *pending = None;
             // Shell command identities remain valid until the context or workspace changes.
-            pace.observe_round(&[]);
+            pace.observe_round(&[], true);
             *rejected_edit_previews = 0;
             *recovering_output = false;
             *repair = Default::default();

@@ -864,6 +864,60 @@ fn a_long_run_of_single_lookups_is_told_each_streak_interval_to_batch() {
 }
 
 #[test]
+fn a_lone_edit_followed_again_by_a_lone_edit_or_check_is_told_to_send_them_together() {
+    let edit = [call("edit", json!({"path": "a"}))];
+    let check = [call("bash", json!({"command": "cargo test"}))];
+    let lookup = [call("read", json!({"path": "a"}))];
+    let mut pace = PaceGuard::default();
+    // One fix and its check is not a habit; the second such pair is.
+    for round in [&edit, &check, &edit] {
+        pace.observe_round(round, true);
+        assert!(pace.split_advice(false).is_none());
+    }
+    pace.observe_round(&check, true);
+    let advice = pace.split_advice(false).unwrap();
+    assert!(advice.starts_with("[2 single edits"), "{advice}");
+    assert!(advice.contains(crate::agent::prompts::recovery::SPLIT_EDITS));
+    // A route limited to one call cannot act on it, and it is not repeated on later requests.
+    assert!(pace.split_advice(true).is_none());
+    pace.observe_round(&lookup, true);
+    assert!(pace.split_advice(false).is_none());
+    // Consecutive lone edits count the same way; a check after a lookup does not.
+    let mut pace = PaceGuard::default();
+    for round in [&edit, &edit, &lookup, &check] {
+        pace.observe_round(round, true);
+        assert!(pace.split_advice(false).is_none());
+    }
+    pace.observe_round(&edit, true);
+    pace.observe_round(&edit, true);
+    assert!(pace.split_advice(false).is_some());
+    // A failed edit's follow-on needed the failure, a batch shows the habit is not fixed, and
+    // an empty round starts over.
+    for reset in [&[edit[0].clone(), check[0].clone()][..], &[][..]] {
+        let mut pace = PaceGuard::default();
+        pace.observe_round(&edit, true);
+        pace.observe_round(&check, true);
+        pace.observe_round(reset, true);
+        pace.observe_round(&edit, true);
+        pace.observe_round(&check, true);
+        assert!(pace.split_advice(false).is_none());
+    }
+    let mut pace = PaceGuard::default();
+    pace.observe_round(&edit, true);
+    pace.observe_round(&check, true);
+    pace.observe_round(&edit, false);
+    pace.observe_round(&edit, true);
+    assert!(pace.split_advice(false).is_none());
+    // Bookkeeping beside the lone call does not make it a batch.
+    let mut pace = PaceGuard::default();
+    let with_todo = [call("todo", json!({"op": "done"})), check[0].clone()];
+    for round in [&edit[..], &check, &edit, &with_todo] {
+        pace.observe_round(round, true);
+    }
+    assert!(pace.split_advice(false).is_some());
+}
+
+#[test]
 fn repeated_edits_to_one_file_without_a_passing_check_are_flagged_and_reset_by_one() {
     let mut guard = EditChurnGuard::default();
     let lib = vec!["src/lib.rs".to_owned()];

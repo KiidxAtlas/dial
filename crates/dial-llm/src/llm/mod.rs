@@ -10,10 +10,10 @@
 //! that a server returned as plain text (`<tool_call>…</tool_call>`) into structured
 //! [`ToolCall`]s when the request offered tools.
 
+pub mod agy;
 pub mod anthropic;
 mod anthropic_cache;
 pub mod anthropic_oauth;
-pub mod agy;
 pub mod apple;
 pub mod auth;
 mod aws_credentials;
@@ -24,7 +24,6 @@ pub mod cache_warmer;
 mod cancel;
 pub mod catalog;
 pub mod chatgpt;
-mod cloud_code_assist;
 pub mod codex_ws;
 mod connect;
 mod copilot;
@@ -503,6 +502,8 @@ pub enum StreamEvent {
     /// Validated provider activity without displayable content (e.g. signed thinking or block
     /// transitions). Not a keepalive, token estimate, or evidence that generation has started.
     Activity,
+    /// Displayable provider workflow activity, not generated answer or thought text.
+    ProviderStatus(String),
     /// Generated text withheld from the visible callback while tool syntax is being collected.
     /// Counts as output and liveness, but is neither prose nor an executable tool call.
     HiddenText(String),
@@ -1212,6 +1213,9 @@ fn request_body(
         "max_tokens": req.max_tokens,
         "stream": streaming,
     });
+    for tool in body["tools"].as_array_mut().into_iter().flatten() {
+        tool_offer::strip_bookkeeping(tool);
+    }
     for message in body["messages"].as_array_mut().into_iter().flatten() {
         messages::canonicalize(message);
         if let Some(object) = message.as_object_mut() {

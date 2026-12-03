@@ -1,6 +1,6 @@
 # Subagents
 
-The `task` tool delegates a self-contained assignment to an independent agent conversation. Use `tasks` for independent work; each task has its own prompt, tool permissions, step budget, and optional JSON Schema result contract. A task is not a continuation of the parent's conversation and sees only its assignment and permitted project context.
+The `agent` tool delegates a self-contained assignment to an independent conversation (`action:"run"` or `"start"`). A single `start` requires `role`, `task`, `scope`, and `deliverable`; it returns a worker ID rather than blocking for the result. The scope and deliverable are instructions for the worker, not new permissions or acceptance evidence. Use `tasks` for a batch; each assignment has its own prompt, tool permissions, step budget and optional JSON Schema result contract. A child sees only its assignment and permitted project context, not the parent's conversation. The `action` also selects lifecycle controls, worker messaging, or (where project coordination is enabled) independent session peers.
 
 Workers receive the admitted `AGENTS.md` and `CLAUDE.md` instructions, in project order, even when a custom template renders them inline for the parent. Other ambient files (including `AGENTS.local.md`), parent memory and conversation are not inherited through this channel. Inheritance does not grant tool access.
 
@@ -24,7 +24,7 @@ The compact view retains the reported flag even when empty/null values are omitt
 Untargeted task status/wait and pool polling retain lifecycle state and report artifacts but do not
 repeat a successful narrative already delivered for that exact execution. New results, failures,
 blockers, acceptance/audit details and isolation/merge warnings remain visible. Targeted
-`task status` with an `id` recovers the full existing preview; `read` on its `artifact://` URI retrieves the complete
+`agent(action:"status", id:...)` recovers the full existing preview; `read` on its `artifact://` URI retrieves the complete
 canonical report. Polling never labels a running worker complete or counts a report as verification.
 
 A task wait keeps pumping completion bookkeeping until the finished worker is joined, unless
@@ -34,21 +34,21 @@ normal wait completion permits immediate retained-output verification without an
 When the foreground agent has no independent work left, it can state what is pending and yield
 without tools. The harness suspends inference until owned workers or side questions settle, a
 worker message arrives, or user input/cancellation/turn limits require attention. Results retain
-their ordinary exactly-once delivery; a wait is not verification. Explicit `task wait` and
-`task action=question_wait` (side questions) use the platform wake channel and keep their existing timeout meanings.
+their ordinary exactly-once delivery; a wait is not verification. `agent(action:"wait")` and
+`agent(action:"question_wait")` (side questions) use the platform wake channel and keep their existing timeout meanings.
 See [event-driven continuation](agent-loop.md#event-driven-continuation).
 
 ### Tool-free side questions
 
-`side_request` lets the main agent ask a reasoning question while a command or independent task
-runs. `action="start"` takes `question` and immediately returns an id; the answer uses an immutable
-snapshot of the conversation at start time, with no tools. Unlike a `task` worker, it cannot inspect
+`agent(action:"question")` lets the main agent ask a reasoning question while a command or independent worker
+runs. It takes `question` and immediately returns an id; the answer uses an immutable
+snapshot of the conversation at start time, with no tools. Unlike a delegated worker, it cannot inspect
 new files, edit the workspace, run checks, or start nested workers. Answers are untrusted reasoning,
 not verification evidence. Use a scout when the question needs new source investigation.
 
 Completed answers are delivered to the main conversation at its next request boundary and survive
-there as ordinary session history. `status` lists requests (or takes `id`); `wait` requires `id`
-and waits up to `timeout` seconds (default 5, range 0–30; 0 is a nonblocking check); `cancel` requests
+there as ordinary session history. `question_status` lists requests (or takes `id`); `question_wait` requires `id`
+and waits up to `timeout` seconds (default 5, range 0–30; 0 is a nonblocking check); `question_cancel` requests
 cooperative cancellation by id. Completion is blocked while a side question still runs or a completed
 answer has not been delivered. At most two may run concurrently and eight recent results are retained
 for status queries. Session exit and main-turn interruption request cancellation; unfinished side
@@ -80,7 +80,7 @@ prefer_subagents = true # default false
 ```
 
 This is an advisory preference, not an automatic launcher or a permission grant. It does not
-enable a withheld `task` tool, override explicit user instructions, change worker limits, or
+enable a withheld `agent` capability, override explicit user instructions, change worker limits, or
 disable completion checks. Small coupled checks may still run inline when enabled; independent
 verification and parallel workers remain available when disabled. Custom prompts can replace
 the built-in guidance. Existing configurations without this key use selective delegation.
@@ -326,7 +326,7 @@ start. For example, a scout can publish a reproduction while still investigating
 can start as soon as that reproduction exists. This avoids keeping a worker slot busy just to wait
 for a message. It does not verify that the draft is correct.
 
-1. Start the producer with the `task` tool, setting `action: "start"` and `inputs: []` alongside
+1. Start the producer with `agent`, setting `action: "start"` and `inputs: []` alongside
    its ordinary assignment. The empty array opts in without requiring inputs. If the start returns
    `task-1`, tell that worker which output to publish (`repro` in this example).
 2. Start one consumer with `action: "start"` and `inputs: ["task-1/repro"]`. Use actual job IDs,
@@ -336,10 +336,10 @@ for a message. It does not verify that the draft is correct.
    current (for example a producer ends without publishing it), the consumer ends incomplete
    without starting. A plan-mode change before launch also requires a fresh start. Queued
    workers do not count as stalled.
-3. The producer calls `message` with `{"output":{"publish":"repro","data":{"fixture":"fixtures/parser.txt"}}}`.
+3. The producer calls `agent` with `{"action":"message","output":{"publish":"repro","data":{"fixture":"fixtures/parser.txt"}}}`.
    Dial attributes the draft to the live publishing worker; neither a parent nor a different
    worker can publish under its identity. An output call is separate from a text message.
-4. The consumer calls `message` with `{"output":{"consume":"task-1/repro"}}` to read and pin
+4. The consumer calls `agent` with `{"action":"message","output":{"consume":"task-1/repro"}}` to read and pin
    the latest current revision of a declared input. Declaring the input only gates launch; it
    does not pin a revision. The consume receipt includes `ref`, `data`, upstream `inputs`, and
    `historical`; it supplies `prior_ref` if a successful reconsume replaces a pin. The parent
@@ -468,7 +468,7 @@ Runtime telemetry records `ok`, `error`, `blocked`, `skipped`, `timeout`, and `a
 
 ## Model roles
 
-An unspecified task agent is read-only and uses the main model. Choose an explicit scout for bounded routine lookups and reviewer/planner/worker for the corresponding substantive assignment. Subagents use the effective project and global model-role assignments. Scouts prefer `small`, reviewers and test runners prefer `tester`, planners prefer `coach`, and implementation workers prefer `task`. TOML custom agents inherit the role of their declared `base`. File definitions use `small` for read-only agents and `task` for writers unless a model selector names another role. Both foreground and background launches load file definitions.
+Set `role` (on a single assignment or each item in `tasks`) to a built-in agent type or an operator-configured preset. This is not an arbitrary provider, model or permission override. An unspecified role is read-only and uses the main model. Choose scout for bounded routine lookups and reviewer/planner/worker for the corresponding substantive assignment. Subagents use the effective project and global model-role assignments. Scouts prefer `small`, reviewers and test runners prefer `tester`, planners prefer `coach`, and implementation workers prefer `task`. TOML custom agents inherit the role of their declared `base`. File definitions use `small` for read-only agents and `task` for writers unless a model selector names another role. Both foreground and background launches load file definitions.
 
 When the preferred role is unassigned, delegation chooses the first configured role in these chains, then the conversation model (`main`): worker `task → coach → main`; scout `small → task → main`; reviewer/test-runner `tester → coach → task → main`; planner `coach → task → main`. These are delegation-only defaults, not provider-error retries or general chat-role fallback rules. An explicit model selector overrides these defaults; an architecture-only setting does not change ordinary scout routing.
 
@@ -486,9 +486,9 @@ Unsupported effort settings are refused. A failed backend switch retains the pri
 
 ## Delegation and model roles
 
-The `task` tool runs typed subagents (`scout`, `reviewer`, `planner`, `worker`, `test-runner`, or a configured agent) in parallel batches. Each batch takes one shared `context` and per-item `task`, `solution_space` and optional `skills`. Both synchronous `run` and fresh live `start` receive the same bounded parent goal, open todos and working state, alongside the unchanged explicit context and assignment, role prompt and preloaded skill bodies. Resume restores the saved conversation rather than replacing its brief with current parent state. Built-in roles cannot spawn children by default; configured definitions may permit synchronous descendants within their spawn policy and depth limit. Model-role preferences and fallback chains are listed above; results report each child's selected role and model.
+`agent(action:"run")` returns a report id for each child; these `inline-*` ids are not resumable live jobs. `agent(action:"start")` returns live task ids for `status`, `wait`, `message`, `cancel` and `resume`. Reports include the resolved model, model role and routing explanation; a post-error alternate is marked `model_fallback`. Fresh runs and starts both receive bounded parent goal, open todos and working state alongside the explicit assignment, role prompt and preloaded skills. A child request cannot exceed its own or its parent's effective context cap; resume restores saved history rather than replacing its brief. Built-in roles cannot spawn children by default; configured definitions can allow synchronous descendants within their spawn policy and depth limit. Descendants inherit the immediate worker's effective context ceiling.
 
-On hosted routes `task` is in the default core offer (with `message`); on lean and local routes, and for `skill`, load them with `tool_load` or `tool_search` `load: true`. A user message that shares words with a skill's name or description gets a one-line hint to load that skill.
+On hosted routes `agent` is in the default core offer; on lean and local routes use capability discovery to load it. Worker requests may expose only `run` (when a nested spawn is permitted) and/or `message` (when connected to their owner); unrelated main-agent actions are not enabled. Peer claims and messages are scoped to the same checkout. Claims are advisory and messages grant no permission.
 
 Open the worker hub with Alt+A or F6 (`app.subagents.hub`), Left twice on an empty composer, or `/workers` (`/agents` opens it too; `/jobs` and `/hub` are hidden aliases). It opens as the Workers tab of Activity, whose title row lists Attention, Workers, Processes, Compute, Schedule and Queue; Left/Right (or Tab/Shift+Tab) switch those tabs and never leave Activity. `/bg` and `/processes` open the background process panel instead. The `subagent-hub:activity` action opens the hub directly on its Events view. Before any worker exists the hub shows how to start one (`/worker <task>`, asking Dial to delegate, `r` for worker models) instead of an empty roster. Each child's conversation is saved as JSONL under the state directory (`subagents/<session>/<job>-<millis>.jsonl`), outside the workspace.
 

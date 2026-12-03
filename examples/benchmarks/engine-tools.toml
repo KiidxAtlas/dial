@@ -3,47 +3,47 @@ name = "engine-tool-behavior"
 
 [[cases]]
 id = "raw-read-budget"
-prompt = "BENCH_CASE=raw-read-budget. Read raw.txt lines 1–3 as raw text with a 1024-byte budget. Follow each continuation or retry hint, then report the SHA-256 of the exact assembled UTF-8 text, including newlines."
+prompt = "BENCH_CASE=raw-read-budget. Use read.file to read raw.txt lines 1–3 as raw text with a 1024-byte budget. Follow each continuation or retry hint, then report the SHA-256 of the exact assembled UTF-8 text, including newlines."
 categories = ["read", "output_limits", "unicode", "recovery"]
 checks = [
   {kind="response_equals",content="24c3343aef242c8dadbd5b6328b766c81f632c60edbc6d363eafb985f25ecadf"},
-  {kind="tool_invoked",tool="read"},
+  {kind="tool_invoked",tool="read",action="file"},
   {kind="metric",metric="tool_calls",min=3,max=4},
   {kind="metric",metric="tool_errors",min=0,max=0},
 ]
 
 [[cases]]
 id = "glob-mtime-pages"
-prompt = "BENCH_CASE=glob-mtime-pages. Run python3 setup.py to create the mtime fixture in this disposable copy. Glob *.probe under mtime newest-first in pages of two, using each returned cursor. Check pagination metadata and reply with exactly the observed paths in order, one per line."
+prompt = "BENCH_CASE=glob-mtime-pages. Use shell.run to run python3 setup.py to create the mtime fixture in this disposable copy. Use search.paths to glob *.probe under mtime newest-first in pages of two, using each returned cursor. Check pagination metadata and reply with exactly the observed paths in order, one per line."
 categories = ["glob", "pagination", "ordering"]
 checks = [
   {kind="response_equals",content="mtime/b.probe\nmtime/d.probe\nmtime/c.probe\nmtime/e.probe\nmtime/a.probe"},
-  {kind="tool_invoked",tool="bash"},
-  {kind="tool_invoked",tool="glob"},
+  {kind="tool_invoked",tool="shell",action="run"},
+  {kind="tool_invoked",tool="search",action="paths"},
   {kind="metric",metric="tool_calls",min=4,max=5},
   {kind="metric",metric="tool_errors",min=0,max=0},
 ]
 
 [[cases]]
 id = "dep-source-project-root"
-prompt = "BENCH_CASE=dep-source-project-root. Read line 1 of src/lib.rs for smoke-pinned@1.4.2 using project_root apps/nested. Try the same pinned package from project_root . and verify its refusal. Report the resolved package header, the numbered source line, and the wrong project's refusal, one per line."
+prompt = "BENCH_CASE=dep-source-project-root. Use read.dependency to read line 1 of src/lib.rs for smoke-pinned@1.4.2 using project_root apps/nested. Try the same pinned package from project_root . and verify its refusal. Report the resolved package header, the numbered source line, and the wrong project's refusal, one per line."
 categories = ["dep_source", "locked_dependencies", "project_scope"]
 checks = [
   {kind="response_equals",content='''cargo smoke-pinned 1.4.2 (resolved from Cargo.lock, registry+https://github.com/rust-lang/crates.io-index)
 1:pub const FIXTURE: &str = "nested-selected";
 smoke-pinned@1.4.2 is not locked; locked versions: 9.8.7'''},
-  {kind="tool_invoked",tool="dep_source"},
+  {kind="tool_invoked",tool="read",action="dependency"},
   {kind="metric",metric="tool_calls",min=2,max=3},
   {kind="metric",metric="tool_errors",min=1,max=1},
 ]
 
 [[cases]]
 id = "grep-context"
-prompt = "BENCH_CASE=grep-context. Use grep on grep-probe.txt for literal needle with one context line. Then search for absent-marker and verify there are no matches. Return the exact three result rows and append No absent-marker match."
+prompt = "BENCH_CASE=grep-context. Use search.text on grep-probe.txt for literal needle with one context line. Then search for absent-marker and verify there are no matches. Return the exact three result rows and append No absent-marker match."
 categories = ["grep", "context", "no_match"]
 checks = [
   {kind="response_equals",content="grep-probe.txt-1-before\ngrep-probe.txt:2:needle\ngrep-probe.txt-3-after\nNo absent-marker match."},
-  {kind="tool_invoked",tool="grep"},
+  {kind="tool_invoked",tool="search",action="text"},
   {kind="metric",metric="tool_calls",min=2,max=3},
   {kind="metric",metric="tool_errors",min=0,max=0},
 ]

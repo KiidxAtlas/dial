@@ -1,7 +1,10 @@
-//! Shared candidate reconciliation against observed work, with one durable recovery allowance.
+//! Shared candidate reconciliation against observed work, with bounded durable recovery.
 use serde_json::{Value, json};
 
 pub use crate::runtime::Phase as TurnOutcome;
+
+// Progress can earn another nudge, but cannot turn repeated finish attempts into an unbounded loop.
+const MAX_COMPLETION_NUDGES: u64 = 8;
 
 pub struct Finish {
     pub outcome: TurnOutcome,
@@ -98,7 +101,7 @@ impl Finish {
 pub fn schema() -> Value {
     json!({"type":"function","function":{
         "name":"finish",
-        "description":"End the request; call last. Give the answer or result in summary. A plain final reply works the same. completed: current work done, jobs finished, checks passing. answered: information only. blocked: name the missing prerequisite in reason. needs_input: ask the unresolved question in reason; optionally give 1–8 options.",
+        "description":"End the request; call last. Give the result in summary. A plain final reply works the same. completed: work done, jobs settled, required evidence observed. answered: information only. blocked: name the missing prerequisite. needs_input: ask the unresolved question in reason; optionally give 1–8 options.",
         "parameters":{"type":"object","properties":{
             "outcome":{"type":"string","enum":["completed","answered","blocked","needs_input"]},
             "summary":{"type":"string","minLength":1,"maxLength":8192,"description":"The user-facing reply itself: give the answer, or the result and how it was checked. Keep routine reports to a sentence or two, not a step recap."},
@@ -184,8 +187,8 @@ impl crate::agent::Agent<'_> {
         self.lean_local() || self.local_escalated()
     }
 
-    /// One instruction-scoped nudge for missing work or observations. Wording never grants
-    /// completion, and rebuilding an inner loop cannot replenish this allowance.
+    /// One nudge by default; a smaller set of outstanding work can earn another.
+    /// Wording never grants completion, and rebuilding an inner loop cannot reset the budget.
     pub(in crate::agent) fn completion_decision(
         &mut self,
         requested: TurnOutcome,
@@ -205,14 +208,23 @@ impl crate::agent::Agent<'_> {
         let lean = self.lean_completion_route();
         let control = self.session.control_state();
         let instruction = control["current_instruction_entry_id"].clone();
-        let nudged = control["completion_gate"]["instruction"] == instruction
-            && control["completion_gate"]["nudged"] == true;
+        let gate = &control["completion_gate"];
+        let nudged = gate["instruction"] == instruction && gate["nudged"] == true;
+        let nudges = if nudged {
+            gate["nudges"].as_u64().unwrap_or(1)
+        } else {
+            0
+        };
         let delivery = matches!(requested, TurnOutcome::Completed | TurnOutcome::Answered);
         let obligations =
             crate::agent::workflow::task_ledger::TaskLedger::obligations(&self.todo, &control);
         let has_open_steps = obligations.has_open_steps();
         let has_open_deliverables = obligations.has_open_deliverables();
         let externally_blocked = obligations.has_external_blocker();
+        let remaining_work = obligations.remaining_work() as u64;
+        let actionable = obligations.has_actionable_work();
+        let premature_blocked =
+            requested == TurnOutcome::Blocked && externally_blocked && actionable;
         // Reconcile binding acceptance before softer advice and before consuming any reminders.
         let validation = if delivery {
             self.validate_completion(ui).err()
@@ -223,13 +235,16 @@ impl crate::agent::Agent<'_> {
         let mut blocker = validation.map(ValidationBlocker::into_reason);
         let hard_blocker =
             blocker.is_some() && !has_open_steps && !has_open_deliverables && !unstarted_run;
-        let mut current_check_blocker = false;
+        if premature_blocked {
+            blocker = Some("A prerequisite is blocked, but required plan work is still open. Continue the independent work; record the concrete prerequisite for any step that also cannot proceed.".into());
+        }
+        let mut outstanding_checks = None;
         if delivery && blocker.is_none() {
             let gate = self.gate_unverified_edits(!nudged, ui);
             // `blocking` is only ever set together with an unverified check, so the unverified set
             // alone decides whether the gate holds.
             if gate.unverified.is_some() {
-                current_check_blocker = true;
+                outstanding_checks = gate.unverified;
                 let checks = gate.unverified_details.join(", ");
                 let lead = match (gate.has_pass, gate.blocking) {
                     (true, true) => format!(
@@ -289,8 +304,31 @@ impl crate::agent::Agent<'_> {
         // an explicit finish decision never inspects the summary to invent or clear a blocker.
         let unfinished = matches!(channel, ReplyChannel::Plain { signals: Some(s), .. } if s.unfinished_closing());
         let stopped = self.stop_boundary().is_some();
+        let progress = gate["remaining_work"]
+            .as_u64()
+            .is_some_and(|previous| remaining_work < previous)
+            || outstanding_checks.as_ref().is_some_and(|current| {
+                gate["outstanding_checks"]
+                    .as_array()
+                    .is_some_and(|previous| {
+                        current.len() < previous.len()
+                            && current.iter().all(|name| {
+                                previous
+                                    .iter()
+                                    .any(|item| item.as_str() == Some(name.as_str()))
+                            })
+                    })
+            });
+        let earned_retry = nudged
+            && nudges < MAX_COMPLETION_NUDGES
+            && progress
+            && !self.step_checks.effects_unknown
+            && !investigation_only;
         if let Some(reason) = &missing
-            && (nudged || hard_blocker || externally_blocked || stopped)
+            && ((nudged && !earned_retry)
+                || hard_blocker
+                || (externally_blocked && !actionable)
+                || stopped)
         {
             // Ambiguous work gets advice, not a hard tool requirement. For a direct workspace
             // investigation, neither prose nor a typed finish replaces the missing observation.
@@ -306,7 +344,11 @@ impl crate::agent::Agent<'_> {
             let reminded = control["completion_gate"]["reason"]
                 .as_str()
                 .filter(|earlier| {
-                    !current_check_blocker && nudged && !earlier.is_empty() && *earlier != reason
+                    outstanding_checks.is_none()
+                        && !progress
+                        && nudged
+                        && !earlier.is_empty()
+                        && *earlier != reason
                 });
             return Decision::Incomplete(match reminded {
                 Some(earlier) => format!("{reason}\nEarlier completion reminder: {earlier}"),
@@ -326,8 +368,11 @@ impl crate::agent::Agent<'_> {
         let shared_gap = missing.is_some();
         if let Some(reason) = &missing {
             let mut control = self.session.control_state();
-            control["completion_gate"] =
-                json!({"instruction":instruction,"nudged":true,"reason":reason});
+            control["completion_gate"] = json!({
+                "instruction": instruction, "nudged": true, "reason": reason,
+                "nudges": nudges + 1, "remaining_work": remaining_work,
+                "outstanding_checks": outstanding_checks,
+            });
             if let Err(error) = self.session.set_control_state(control) {
                 return Decision::Incomplete(format!(
                     "Completion recovery could not be recorded: {error:#}"
@@ -346,7 +391,7 @@ impl crate::agent::Agent<'_> {
         } else {
             ""
         };
-        let next = if shared_gap && !unstarted_run {
+        let next = if shared_gap && !unstarted_run && !premature_blocked {
             "\nContinue permitted work or report a concrete blocker."
         } else {
             ""
@@ -362,7 +407,7 @@ impl crate::agent::Agent<'_> {
             && let Some(command) = self.step_checks.stopped_shell_job.take()
         {
             reasons.push(format!(
-                "Dial stopped the background process (`{command}`) when `bash` returned. If it must outlive this run, start it with `bg` action=start persist=true name=<name> (without `ready`) and confirm it serves."
+                "Dial stopped the background process (`{command}`) when the foreground shell call returned. If it must outlive this run, use `jobs` action=start persist=true name=<name> (without ready) and confirm it serves."
             ));
         }
         if self.modes.launch.unattended
@@ -390,6 +435,12 @@ impl crate::agent::Agent<'_> {
             && let Some(reason) = self.reference_tool_gap()
         {
             self.step_checks.reference_tool_noted = true;
+            reasons.push(reason);
+        }
+        if !self.step_checks.unread_input_noted
+            && let Some(reason) = self.unread_input_gap()
+        {
+            self.step_checks.unread_input_noted = true;
             reasons.push(reason);
         }
         let revision = self.step_checks.revision();
@@ -455,7 +506,7 @@ impl CapabilitySearch {
 }
 
 /// The reminder `CapabilitySearch::remind` sends back with the rejected answer.
-pub(in crate::agent) const CAPABILITY_SEARCH_REMINDER: &str = "Your answer says something is not possible or not available, but you have not searched the tool catalog this turn. Tools you were not offered may provide it (an interactive terminal, a browser, a debugger and more are loadable). Call `tool_search` with the capability you need and load:true, or names:[exact match], then use it; if nothing fits, give the same answer again and name what you searched for.";
+pub(in crate::agent) const CAPABILITY_SEARCH_REMINDER: &str = "Your answer says a capability is unavailable, but you have not searched the tool catalog this turn. Use `tools` action=discover with a query for the capability you need. If eligible, use `tools` action=load with its exact label in names before calling it. If nothing fits, report what you searched for and why it still cannot be done.";
 
 /// Preserve a candidate as unaccepted work alongside the controller's missing prerequisite.
 /// This is a terminal report for the user, never feedback injected into another model request,

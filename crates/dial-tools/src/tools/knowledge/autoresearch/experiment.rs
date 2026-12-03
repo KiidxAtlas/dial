@@ -202,6 +202,96 @@ pub fn current(state: &Path) -> Result<Option<Experiment>> {
     })
     .optional()?)
 }
+
+pub enum Inspection {
+    Status,
+    Log,
+    Notes,
+}
+
+/// Read only the checked-out branch's experiment. Unlike the legacy project-wide latest
+/// lookup, this never opens a writer, performs a schema migration or runs a benchmark.
+pub fn inspect_branch(root: &Path, state: &Path, view: Inspection) -> Result<String> {
+    let Some(conn) = existing_db(state, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)? else {
+        return Ok("No stored autoresearch experiments.".into());
+    };
+    let branch = current_branch(root)?;
+    let tx = conn.unchecked_transaction()?;
+    let experiment = tx
+        .query_row(
+            "SELECT name,substr(name,1,256),substr(metric,1,256),maximize,substr(notes,1,8192)
+         FROM experiment WHERE branch=?1 ORDER BY rowid DESC LIMIT 1",
+            [&branch],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, bool>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let text = match experiment {
+        None => format!("No stored experiment for branch {branch}."),
+        Some((name, label, metric, maximize, notes)) => match view {
+            Inspection::Status => format!(
+                "{label} · {metric} ({}) · {branch}",
+                if maximize { "max" } else { "min" }
+            ),
+            Inspection::Notes => {
+                if notes.trim().is_empty() {
+                    "No saved experiment notes.".into()
+                } else {
+                    notes
+                }
+            }
+            Inspection::Log => {
+                let mut rows = tx.prepare(
+                    "SELECT id,metric,substr(commit_id,1,64),kept FROM runs WHERE experiment=?1 ORDER BY id DESC LIMIT 50",
+                )?;
+                let lines = rows
+                    .query_map([name], |row| {
+                        let (id, score, commit, kept) = (
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, f64>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, bool>(3)?,
+                        );
+                        Ok(format!(
+                            "#{id} {score} · {commit}{}",
+                            if kept { " · best" } else { "" }
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                if lines.is_empty() {
+                    "No saved experiment runs.".into()
+                } else {
+                    lines.join("\n")
+                }
+            }
+        },
+    };
+    anyhow::ensure!(
+        current_branch(root)? == branch,
+        "the checked-out branch changed while reading its experiment"
+    );
+    Ok(text)
+}
+fn existing_db(state: &Path, flags: rusqlite::OpenFlags) -> Result<Option<Connection>> {
+    let path = state.join("runs.sqlite");
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => anyhow::ensure!(metadata.is_file(), "autoresearch database must be a regular file"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    Ok(Some(Connection::open_with_flags(path, flags)?))
+}
+
+mod reviewed;
+pub use reviewed::{Change as ReviewedChange, NOTES_MAX_BYTES, Plan as ReviewedPlan};
+
 /// Returns to the branch checked out before `init`. The experiment branch and its runs are kept, so
 /// `init` with the same name resumes it.
 pub fn exit(root: &Path, state: &Path) -> Result<String> {

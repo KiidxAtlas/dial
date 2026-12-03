@@ -65,7 +65,10 @@ impl GgufLoader {
         Self::for_engines(engines, engine)
     }
 
-    pub(crate) fn for_engines(engines: GgufEngines, engine: super::LocalEngine) -> anyhow::Result<Self> {
+    pub(crate) fn for_engines(
+        engines: GgufEngines,
+        engine: super::LocalEngine,
+    ) -> anyhow::Result<Self> {
         use super::LocalEngine;
         use crate::llm::local_format::LocalFormat;
         let choices = LocalEngine::choices(LocalFormat::Gguf, engines);

@@ -142,7 +142,7 @@ pub(super) fn actions(stats: &TurnStats, recap: &Recap) -> Vec<RecapAction> {
         out.push(RecapAction::command("plan", "/todo"));
     }
     if changed_count(outcome, recap) > 0 {
-        out.push(RecapAction::command("review", "/review-file"));
+        out.push(RecapAction::command("review", "/review files"));
         out.push(RecapAction::command("undo", "/undo"));
     }
     // An answer that lists steps can become tracked work; the request is drafted for review.
@@ -236,7 +236,8 @@ pub(super) fn handoff_rows(outcome: &TurnOutcome, width: usize, ctx: &Transcript
                     "Open tasks:",
                     "Cost:",
                     "Model time:",
-                    "Next: /review-file",
+                    "Next: /review files",
+                    "Next: /review-file", // Previously retained handoffs.
                 ]
                 .iter()
                 .any(|prefix| line.starts_with(prefix))

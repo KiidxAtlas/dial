@@ -37,6 +37,21 @@ fn tier_plan(note: impl Into<String>, changes: Vec<Change>) -> TierPlan {
     }
 }
 
+/// Plan a project-layer profile change; `off` removes only the project's override.
+pub fn profile_change(config: &Config, name: &str) -> Result<Change> {
+    if name == "off" {
+        Ok(Change::Remove {
+            path: "model_profile".into(),
+        })
+    } else if config.model_profiles.contains_key(name) {
+        Ok(set_value("model_profile", toml::Value::String(name.into())))
+    } else {
+        bail!(
+            "Unknown profile `{name}`. Define it under [model_profiles] or run /profile to list them."
+        )
+    }
+}
+
 /// `/fast` owns `fast_mode` and the explicit `service_tier` fast values; it never touches `slow_mode`.
 pub fn fast_plan(config: &Config, provider: &str, args: &str) -> Result<TierPlan> {
     let tier = config.service_tier.as_str();

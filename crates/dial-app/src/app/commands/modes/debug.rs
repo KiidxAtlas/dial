@@ -134,10 +134,10 @@ pub(super) fn run(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &st
     let text = match &item.action {
         Action::Artifacts => artifacts_text(session),
         Action::Dump => dump_text(&app.layout, session),
-        Action::System => system_text(&app.layout.project_root),
+        Action::System => Ok(system_text(&app.layout.project_root)),
         Action::Transcript => transcript_text(&app.layout, session),
         Action::Performance => Ok(shell.frame_pacing.report()),
-        Action::Terminal => Ok(terminal_text(shell)),
+        Action::Terminal => Ok(crate::app::shell::frame_pacing::terminal_report(shell)),
         Action::Memory => memory_text(agent),
         Action::Unavailable(reason) => Ok(format!("unavailable: {reason}")),
     };
@@ -146,17 +146,6 @@ pub(super) fn run(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &st
         Err(error) => shell.note(item.label, format!("failed: {error:#}")),
     }
     Ok(Step::Done)
-}
-
-/// The terminal's write state, the history waiting for scrollback, and the reveal and pacing state.
-fn terminal_text(shell: &Shell) -> String {
-    format!(
-        "output backlogged: {}\nsettled history waiting for scrollback: {} block(s)\nsmooth reveal holding text back: {}\nrepaint interval: {} ms",
-        shell.term.output_backlogged(),
-        shell.transcript.settled_backlog(),
-        shell.transcript.has_pending_reveal(),
-        shell.frame_pacing.interval().as_millis(),
-    )
 }
 
 /// The memory backend's status and its read-only `diagnose` report, read without a UI so
@@ -257,18 +246,18 @@ fn transcript_text(layout: &Layout, session: &Session) -> Result<String> {
     Ok(format!("Transcript: {}", path.display()))
 }
 
-fn system_text(project_root: &Path) -> Result<String> {
+pub(in crate::app) fn system_text(project_root: &Path) -> String {
     let shell = env::var("SHELL").unwrap_or_else(|_| "n/a".to_owned());
     let terminal = env::var("TERM_PROGRAM")
         .or_else(|_| env::var("TERM"))
         .unwrap_or_else(|_| "n/a".to_owned());
-    Ok(format!(
+    format!(
         "OS: {} {}\nDial: {}\nProject root: {}\nShell: {shell}\nTerminal: {terminal}\nCPU model and memory: not collected (no hardware probe in Dial)",
         env::consts::OS,
         env::consts::ARCH,
         env!("CARGO_PKG_VERSION"),
         project_root.display(),
-    ))
+    )
 }
 
 /// A unique temp path for one debug artifact.

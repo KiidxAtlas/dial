@@ -16,12 +16,12 @@ const CANCELLED: &str = "Cleanse cancelled.";
 const NO_CHECKER: &str = "No supported checker with an available executable was found.";
 
 #[derive(Debug, PartialEq, Eq)]
-struct CleanseArgs {
-    request: Option<String>,
-    all: bool,
-    include_tests: bool,
-    max_agents: usize,
-    model: Option<String>,
+pub(crate) struct CleanseArgs {
+    pub(crate) request: Option<String>,
+    pub(crate) all: bool,
+    pub(crate) include_tests: bool,
+    pub(crate) max_agents: usize,
+    pub(crate) model: Option<String>,
 }
 
 pub(super) fn run(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
@@ -58,7 +58,8 @@ pub(super) fn run(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &st
 }
 
 /// Resolves the checker suite (request, picker, or `--all`), then runs the repair loop.
-fn cleanse(
+/// Shared by the terminal command and the `cleanse` RPC method.
+pub(crate) fn cleanse(
     agent: &mut Agent<'_>,
     ui: &mut dyn Ui,
     interrupt: &Arc<AtomicBool>,
@@ -161,7 +162,7 @@ fn pick(ui: &mut dyn Ui, mut suite: Suite) -> Pick {
 
 /// Parses `/cleanse` arguments: `-n`/`-m` take the next token,
 /// unknown flags are rejected, and remaining words form the request.
-fn parse_args(args: &str) -> Result<CleanseArgs, &'static str> {
+pub(crate) fn parse_args(args: &str) -> Result<CleanseArgs, &'static str> {
     let mut parsed = CleanseArgs {
         request: None,
         all: false,

@@ -471,3 +471,46 @@ fn calls_that_run_without_a_prompt_start_no_reads_beside_them() {
         assert_eq!(agent.efficiency_metrics.scheduling.early_reads_started, 0);
     });
 }
+
+#[test]
+fn a_refused_read_never_enters_the_group_or_shifts_a_siblings_result() {
+    #[derive(Default)]
+    struct Results(Vec<(String, String)>);
+    impl Ui for Results {
+        fn tool_result_with_id(&mut self, id: &str, _: &str, output: &ToolOutput) {
+            self.0.push((id.to_owned(), output.text.clone()));
+        }
+    }
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
+        calls(&[
+            ("read", json!({"path":"left.txt"})),
+            ("read", json!({"path":"@f9999"})),
+            ("read", json!({"path":"right.txt"})),
+        ]),
+        response("Done.", None),
+    ]);
+    with_agent(
+        "[compaction]\nenabled=false\n[experimental]\ndependency_dispatch=false\ntool_speculation=false\n",
+        |agent| {
+            connect(agent, &server.url);
+            let root = agent.workspace.root();
+            std::fs::write(root.join("left.txt"), "left marker\n").unwrap();
+            std::fs::write(root.join("right.txt"), "right marker\n").unwrap();
+            let mut ui = Results::default();
+            agent.turn("Read both notes.", &mut ui).unwrap();
+            for (id, expected) in [
+                ("call-0", "left marker"),
+                ("call-1", "File reference refused"),
+                ("call-2", "right marker"),
+            ] {
+                let matching: Vec<_> = ui.0.iter().filter(|(seen, _)| seen == id).collect();
+                assert_eq!(matching.len(), 1, "{id}: {matching:?}");
+                assert!(matching[0].1.contains(expected), "{id}: {matching:?}");
+            }
+        },
+    );
+    let requests = completion_requests(&server);
+    let followup = &requests[1];
+    assert!(tool_result(followup, "call-1").contains("File reference refused"));
+    assert!(tool_result(followup, "call-2").contains("right marker"));
+}

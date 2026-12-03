@@ -196,7 +196,9 @@ pub(super) fn restore_hunk(
     let hunk_index = params["hunk_index"]
         .as_u64()
         .and_then(|v| usize::try_from(v).ok())
-        .ok_or_else(|| invalid("restore_checkpoint_hunk requires non-negative integer params.hunk_index"))?;
+        .ok_or_else(|| {
+            invalid("restore_checkpoint_hunk requires non-negative integer params.hunk_index")
+        })?;
     let overlap_confirmed = match params.get("overlap_confirmed").filter(|v| !v.is_null()) {
         Some(value) => value
             .as_bool()

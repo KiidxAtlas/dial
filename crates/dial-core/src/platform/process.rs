@@ -56,6 +56,23 @@ pub fn spawn_group(command: &mut Command) -> io::Result<Child> {
     super::imp::process::spawn_group(command)
 }
 
+/// Spawn a local authority independently of the launching console. On Unix this uses
+/// `setsid` before `exec`; on Windows the child starts without inheriting the console.
+/// Dropping the returned handle does not stop the authority.
+#[cfg(any(unix, windows))]
+pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    #[cfg(unix)]
+    return super::imp::process::spawn_detached(command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+        command
+            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+            .spawn()
+    }
+}
+
 /// Like [`spawn_group`], also installing any configured OS resource limits before child execution.
 pub fn spawn_group_limited(command: &mut Command, limits: ResourceLimits) -> io::Result<Child> {
     if limits.is_empty() {

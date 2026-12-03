@@ -17,6 +17,18 @@ use std::borrow::Cow;
 /// Per-tool mark on an OpenAI-shaped function schema (`{"type":"function","function":{..}}`).
 /// Absent means callable and not deferred. Harness bookkeeping: never sent as such.
 pub const MARK: &str = "dial_tool_offer";
+/// Engine-private grouped action metadata. Never part of the provider or callback contract.
+pub const PUBLIC_ROUTES: &str = "dial_public_routes";
+pub const PUBLIC_LEGACY: &str = "dial_public_legacy";
+
+/// Remove tool-offer bookkeeping from a serialized function wrapper.
+pub fn strip_bookkeeping(tool: &mut Value) {
+    if let Some(tool) = tool.as_object_mut() {
+        for key in [MARK, PUBLIC_ROUTES, PUBLIC_LEGACY] {
+            tool.remove(key);
+        }
+    }
+}
 /// On a tool-result message: the tool names this result makes visible by reference. Only a wire
 /// that defers tools ([`Exposure::Deferred`]) reads it; every other wire sends the result text.
 pub const REFERENCES: &str = "dial_tool_references";

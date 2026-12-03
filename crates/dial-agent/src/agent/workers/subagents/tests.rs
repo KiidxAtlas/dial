@@ -244,7 +244,8 @@ fn read_only_children_are_told_their_limits_before_the_first_call() {
     // Workers recall saved codebase context; the parent saves findings after integration.
     let memory = worker.jobs[0].system(root, &["read".into(), "codebase_memory".into()]);
     assert!(
-        memory.contains("do not save findings with remember"),
+        memory.contains("memory action=codebase, operation=recall")
+            && memory.contains("Recall only; the parent records reusable findings"),
         "{memory}"
     );
     assert!(!memory.contains("Save reusable architectural findings"));
@@ -277,7 +278,7 @@ fn synchronous_previews_retain_complete_single_and_batch_reports() {
                 Some(outcome)
             })
             .collect();
-        let output = render(&request, outcomes, &BTreeMap::new(), Some(&workspace));
+        let output = render(&request, outcomes, Some(&workspace));
         assert!(!output.is_error);
         assert!(
             output
@@ -333,7 +334,6 @@ fn synchronous_retention_failure_and_absence_preserve_full_typed_report() {
         let output = render(
             &request,
             vec![Some(Outcome::failed(2, report.clone()))],
-            &BTreeMap::new(),
             workspace,
         );
         assert!(output.is_error);
@@ -367,10 +367,19 @@ fn synchronous_structured_results_remain_intact() {
     let mut outcome = Outcome::failed(2, "");
     outcome.status = Status::done(text.clone());
     outcome.data = Some(value.clone());
-    let output = render(&request, vec![Some(outcome)], &BTreeMap::new(), None);
+    let output = render(&request, vec![Some(outcome)], None);
     assert!(!output.is_error);
     assert_eq!(output.text, text);
-    assert_eq!(output.data.unwrap()["jobs"][0]["result"], value);
+    let data = output.data.unwrap();
+    assert_eq!(data["jobs"][0]["result"], value);
+    assert!(
+        data["jobs"][0]["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("inline-")
+    );
+    assert_eq!(data["jobs"][0]["model"], config.selection().display_name());
+    assert_eq!(data["jobs"][0]["model_fallback"], false);
 }
 
 #[test]
@@ -383,7 +392,7 @@ fn completed_candidate_without_controller_observations_remains_unverified() {
     .unwrap();
     let mut outcome = Outcome::failed(2, "");
     outcome.status = Status::done("All checks passed, according to the worker".into());
-    let output = render(&request, vec![Some(outcome)], &BTreeMap::new(), None);
+    let output = render(&request, vec![Some(outcome)], None);
     let data = output.data.unwrap();
     assert_eq!(data["jobs"][0]["candidate"]["completion"], "done");
     assert_eq!(
@@ -484,6 +493,13 @@ fn batches_are_validated_whole_and_capped() {
         bad(json!({"tasks":(0..MAX_BATCH+1).map(|_| json!({"task":"x","solution_space":"s"})).collect::<Vec<_>>()}))
             .contains(&format!("1 to {MAX_BATCH}"))
     );
+    for (key, size) in [("context", 16 * 1024), ("solution_space", 16 * 1024)] {
+        let mut args = json!({"task":"a","solution_space":"s"});
+        args[key] = json!("é".repeat(size / 2));
+        assert!(parse(&args, &config).is_ok(), "{key} at the limit");
+        args[key] = json!("é".repeat(size / 2 + 1));
+        assert!(bad(args).contains(&format!("`{key}` exceeds {size} bytes")));
+    }
     assert!(bad(json!({"task":"a","solution_space":"s","tasks":[]})).contains("not both"));
     assert!(bad(json!({})).contains("`task` or a `tasks`"));
 }
@@ -765,6 +781,44 @@ fn task_history_survives_profile_and_optional_field_changes() {
     let mut changed = schema(&after);
     changed["function"]["parameters"]["properties"]["timeout"]["type"] = json!("string");
     assert!(validate_history(&recorded, &[changed], &Registry::new()).is_err());
+}
+
+#[test]
+fn task_history_before_start_scope_and_deliverable_resumes() {
+    use crate::tools::integrations::ext::Registry;
+    use crate::tools::surface::contracts::{assistant_message, project_history};
+
+    let current = schema(&config(&[]));
+    let mut previous = current.clone();
+    let properties = previous["function"]["parameters"]["properties"]
+        .as_object_mut()
+        .unwrap();
+    assert!(properties.remove("scope").is_some());
+    assert!(properties.remove("deliverable").is_some());
+
+    let registry = Registry::new();
+    let reply = crate::llm::Reply {
+        tool_calls: vec![crate::llm::ToolCall {
+            id: "c1".into(),
+            name: "task".into(),
+            arguments: json!({"action":"status"}),
+            malformed_arguments: false,
+        }],
+        ..Default::default()
+    };
+    let history = [
+        assistant_message(&reply, std::slice::from_ref(&previous), &registry),
+        json!({"role":"tool","tool_call_id":"c1","content":"no jobs"}),
+    ];
+    assert!(
+        project_history(&history, std::slice::from_ref(&current), &registry)
+            .unwrap()
+            .is_none()
+    );
+
+    previous["function"]["parameters"]["properties"]["timeout"]["type"] = json!("string");
+    let incompatible = history_with(&history, &previous);
+    assert!(project_history(&incompatible, &[current], &registry).is_err());
 }
 
 /// `recorded` with its `task` identity replaced by the identity of `schema`.
@@ -1082,13 +1136,13 @@ fn read_only_agents_get_dependency_source() {
         .into();
     let mut ext = Registry::new();
     for tool in crate::tools::knowledge::deps::tools(&crate::config::Config::default()) {
-        ext.register(tool);
+        ext.register_native(tool);
     }
     for tool in crate::tools::vcs::git::tools(&crate::config::Config::default()) {
-        ext.register(tool);
+        ext.register_native(tool);
     }
     for tool in crate::tools::edit::ast::tools(&crate::config::Config::default()) {
-        ext.register(tool);
+        ext.register_native(tool);
     }
     let tools = toolset(builtin("scout").unwrap(), &enabled, &ext);
     assert!(tools.contains(&"read".to_owned()));

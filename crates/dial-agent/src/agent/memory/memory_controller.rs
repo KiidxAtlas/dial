@@ -681,6 +681,26 @@ impl Agent<'_> {
         }
         self.memory_controller.compaction_advice = None;
     }
+    /// A bounded project-only view of the already-open provenance store. Never invokes the
+    /// selected backend's command runner, which can schedule maintenance, inference, and writes.
+    pub fn project_memory_view(&self, query: &str) -> Result<Value> {
+        use crate::tools::knowledge::provenance::Scope;
+        let Some(memory) = self.memory.as_ref().filter(|_| self.config.memory.enabled) else {
+            return Ok(json!({"available": false}));
+        };
+        let call = memory_call("recall", json!({"query": query, "scope": "project"}));
+        ensure!(
+            !approval::denied_by_rule(&self.always, &call, self.workspace.root()),
+            "memory search denied by recall policy"
+        );
+        let found = memory.recall(query, Some(Scope::Project), 20, 24_000)?;
+        Ok(
+            json!({"available": true, "truncated": found.truncated, "facts": found.entries.iter()
+            .map(|entry| crate::storage::redact::redact_text(&entry.content))
+            .collect::<Vec<_>>() }),
+        )
+    }
+
     pub fn selected_memory_command(&mut self, input: &str, ui: &mut dyn Ui) -> Result<Value> {
         if let Some(memory) = self.memory.clone() {
             if input.trim() == "help" {

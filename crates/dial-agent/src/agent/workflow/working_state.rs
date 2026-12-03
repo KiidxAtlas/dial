@@ -541,7 +541,7 @@ pub(in crate::agent) fn completion_blocker(state: &Value) -> Option<String> {
         Some(Value::Array(items)) => items,
         Some(_) => {
             return Some(
-                "Working-state deliverables are unreadable; restore them with todo state_update before completing.".into(),
+                "Working-state deliverables are unreadable; restore them with plan.update op=state_update before completing.".into(),
             );
         }
     };

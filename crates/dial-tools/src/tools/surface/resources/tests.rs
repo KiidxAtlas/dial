@@ -441,7 +441,7 @@ fn vcs_and_dependency_reads_declare_footprints_and_mutations_stay_unknown() {
         .chain(crate::tools::vcs::glab::tools(&config))
         .chain(crate::tools::knowledge::deps::tools(&config))
     {
-        registry.try_register(tool).unwrap();
+        registry.register_native(tool);
     }
     let get = |name, args: Value| resolve(&ws, EditMode::default(), &registry, name, &args);
     let write_a = get("write", json!({"path":"src/a.rs"})).unwrap();

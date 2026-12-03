@@ -616,7 +616,7 @@ impl Tool for Monitor {
                 Ok(Poll::Pending) => return true,
                 Ok(Poll::Closed) if matches!(watch.source, Source::Pid { .. }) => "process exited (or its PID now names a different process); its exit status is not available to Dial.".to_owned(),
                 Ok(Poll::Closed) if !watch.on_exit => return false,
-                Ok(Poll::Closed) => "source output closed without a pattern match (the process likely finished; use bg list/output for its exit status).".to_owned(),
+                Ok(Poll::Closed) => "source output closed without a pattern match (the process likely finished; use jobs.list or jobs.output for its exit status).".to_owned(),
                 Ok(Poll::Elapsed) => "timer elapsed.".to_owned(),
                 Ok(Poll::Matched(context)) => {
                     let citation = match watch.retain_match(&context) {

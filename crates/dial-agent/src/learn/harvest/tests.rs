@@ -239,6 +239,30 @@ fn request_snapshots_keep_heldout_and_size_checks() {
 }
 
 #[test]
+fn snapshots_harvest_prose_with_null_calls_but_reject_invalid_call_shapes() {
+    let f = Fixture::new();
+    let id = f.record(
+        "live",
+        100.0,
+        vec![system(), user("fixture"), say("legacy")],
+    );
+    let prior = json!({"role":"assistant","content":"prior answer","tool_calls":null});
+    let target = json!({"role":"assistant","content":"final answer","tool_calls":null});
+    let snapshots = json!({"examples":[
+        {"messages":[system(),user("fixture"),prior,user("continue"),target],"tools":schemas()},
+        {"messages":[system(),user("wrong shape"),{"role":"assistant","content":"answer","tool_calls":{}}],"tools":schemas()},
+        {"messages":[system(),user("missing answer"),{"role":"assistant","content":" ","tool_calls":null}],"tools":schemas()}
+    ]});
+    f.store.save_messages(id, &snapshots).unwrap();
+    let report = f.run();
+    assert_eq!((report.from_successes, report.skipped_invalid), (1, 2));
+    let records = f.records();
+    assert_eq!(records[0]["messages"][2], say("prior answer"));
+    assert_eq!(records[0]["messages"][4], say("final answer"));
+    assert_eq!(f.store.trajectory_messages(id).unwrap().unwrap(), snapshots);
+}
+
+#[test]
 fn clean_success_yields_one_record_per_assistant_turn_with_loss_last() {
     let f = Fixture::new();
     let id = f.record(

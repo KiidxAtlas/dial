@@ -258,6 +258,37 @@ impl ArtifactStore {
         use base64::Engine;
         Ok(json!({"uri":uri,"offset":offset,"next_offset":offset+bytes.len() as u64,"total_bytes":total,"encoding":"base64","data":base64::engine::general_purpose::STANDARD.encode(bytes)}).to_string())
     }
+    /// Return the last retained lines using the usual numbered page and its byte limit.
+    pub fn retrieve_tail(&self, uri: &str, count: usize) -> Result<String> {
+        ensure!((1..=500).contains(&count), "count must be 1..500");
+        let file = self.open(uri)?;
+        ensure!(
+            file.metadata()?.is_file(),
+            "artifact must be a regular file"
+        );
+        let mut reader = BufReader::new(file);
+        let mut lines = 0usize;
+        let mut last = None;
+        loop {
+            let bytes = reader.fill_buf()?;
+            if bytes.is_empty() {
+                break;
+            }
+            lines += bytes.iter().filter(|&&byte| byte == b'\n').count();
+            last = bytes.last().copied();
+            let len = bytes.len();
+            reader.consume(len);
+        }
+        if last.is_some_and(|byte| byte != b'\n') {
+            lines += 1;
+        }
+        self.retrieve(
+            uri,
+            lines.saturating_sub(count).saturating_add(1),
+            count.min(lines.max(1)),
+        )
+    }
+
     pub fn retrieve(&self, uri: &str, start: usize, count: usize) -> Result<String> {
         ensure!(
             start >= 1 && (1..=500).contains(&count),
@@ -599,14 +630,15 @@ impl Drop for ArtifactSpool {
         let _ = fs::remove_file(&self.path);
     }
 }
-/// Convert a tool's encoded image (PNG, JPEG, GIF or WebP) to compact immutable evidence before
-/// context clipping. The declared media type must match the decoded bytes.
+/// Retain a tool's encoded image as immutable attachment data before context clipping.
+/// Oversized images use the same bounded preview encoder as other model inputs.
 pub fn capture_image(
     store: Option<&ArtifactStore>,
     output: &mut ToolOutput,
 ) -> Result<Option<Value>> {
     // Only the structured `data` channel: text is model-visible content (a file body, for
     // example) and must never be parsed as an image envelope.
+    use crate::llm::images;
     let Some(mut value) = output.data.clone() else {
         return Ok(None);
     };
@@ -617,25 +649,32 @@ pub fn capture_image(
         value["artifact"]["encoding"] == "base64",
         "unsupported image encoding"
     );
+    ensure!(
+        data.len() as u64 <= images::MAX_IMAGE_SOURCE_BYTES.div_ceil(3) * 4,
+        "encoded image exceeds the 64 MiB source limit"
+    );
     let declared = value["artifact"]["media_type"].as_str().unwrap_or_default();
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .context("decoding image")?;
-    let media_type = crate::llm::images::sniff_mime(&bytes);
+    let media_type = images::sniff_mime(&bytes);
     ensure!(
         media_type == Some(declared),
         "image must be PNG, JPEG, GIF or WebP data matching its declared media type ({declared})"
     );
-    ensure!(
-        bytes.len() as u64 <= crate::llm::images::MAX_IMAGE_BYTES,
-        "image is larger than the image input limit"
-    );
     let store = store.context("image artifact storage is unavailable")?;
-    let mut spool = store.spool()?;
-    spool.write_all(&bytes)?;
-    let uri = spool.finish()?;
-    value["artifact"] = json!({"uri":uri,"media_type":declared,"bytes":bytes.len()});
+    let scaled = bytes.len() as u64 > images::MAX_IMAGE_BYTES;
+    let (bytes, media_type) = if scaled {
+        images::resize_for_model(&bytes, declared).context("preparing bounded image preview")?
+    } else {
+        (bytes, declared.to_owned())
+    };
+    let uri = store.retain_exact_bytes(&bytes)?;
+    value["artifact"] = json!({"uri":uri,"media_type":media_type,"bytes":bytes.len()});
+    if scaled {
+        value["artifact"]["preview"] = json!(true);
+    }
     output.text = value.to_string();
     output.data = Some(value);
     Ok(Some(store.image_reference(&uri)?))

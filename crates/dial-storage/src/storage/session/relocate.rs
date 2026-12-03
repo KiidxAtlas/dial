@@ -182,7 +182,7 @@ impl Session {
     }
 
     /// The journal path, once this session is confirmed to hold the live writer of that file.
-    fn checked_removal_path(&self) -> Result<PathBuf> {
+    pub(super) fn checked_removal_path(&self) -> Result<PathBuf> {
         let path = self
             .path
             .clone()
@@ -289,12 +289,18 @@ impl Session {
             .path
             .as_ref()
             .context("ephemeral session cannot be moved")?;
+        let writer = self
+            .file
+            .as_ref()
+            .context("read-only session snapshot cannot be moved")?;
+        let input = platform_fs::open_nofollow_nonblocking(OpenOptions::new().read(true), src)
+            .with_context(|| format!("reading {}", src.display()))?;
         ensure!(
-            self.file.is_some(),
-            "read-only session snapshot cannot be moved"
+            input.metadata()?.is_file()
+                && platform_fs::identity(writer)? == platform_fs::identity(&input)?,
+            "source session path changed before relocation"
         );
-        let mut src_reader =
-            BufReader::new(File::open(src).with_context(|| format!("reading {}", src.display()))?);
+        let mut src_reader = BufReader::new(input);
         let mut first = Vec::new();
         src_reader
             .read_until(b'\n', &mut first)

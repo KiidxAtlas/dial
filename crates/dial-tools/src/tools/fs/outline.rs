@@ -361,7 +361,7 @@ pub(in crate::tools) fn resolve_symbols(
     let rel = display_path(ws.rel(&path));
     if SupportLang::from_path(&path).is_none() {
         return Err(format!(
-            "`:sym=` needs a source file with a syntax parser; {rel:?} has none. Use `grep` for the name, then a line range"
+            "`:sym=` needs a source file with a syntax parser; {rel:?} has none. Use `search` action=text for the name, then a line range"
         ));
     }
     let text = hashline::load_text(ws, &path, &rel)?;

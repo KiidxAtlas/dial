@@ -602,10 +602,12 @@ impl Agent<'_> {
                     .as_str()
                     .map(bounded_summary)
                     .unwrap_or_else(|| state.summary.clone());
+                // Read the advisory overlap snapshot before committing, so a later roster
+                // failure cannot turn a successful publication into an error receipt.
+                let peers = if scopes.is_empty() { Vec::new() } else { participant.peers()? };
                 participant.publish(&summary, &state.phase, &scopes)?;
                 state.summary = summary;
                 state.scopes = scopes;
-                let peers = participant.peers()?;
                 let overlaps: Vec<_> = peers
                     .iter()
                     .filter(|peer| {

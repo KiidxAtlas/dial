@@ -274,6 +274,74 @@ pub(in crate::agent) fn requested_paths(workspace: &Workspace, text: &str) -> Ve
     targets
 }
 
+/// File types that hold records a deliverable is computed from, as opposed to source or prose.
+const INPUT_EXTENSIONS: &[&str] = &[
+    "csv", "tsv", "json", "jsonl", "ndjson", "log", "txt", "xml", "dat", "db", "sqlite", "parquet",
+];
+/// Script types a check may delegate to; their text is searched like the command's own.
+const SCRIPT_EXTENSIONS: &[&str] = &[
+    "py", "sh", "bash", "js", "mjs", "ts", "rb", "pl", "php", "lua", "r",
+];
+const MAX_SCRIPTS: usize = 4;
+const MAX_SCRIPT_BYTES: u64 = 64 * 1024;
+
+fn has_extension(path: &str, known: &[&str]) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| known.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+/// Request-named inputs a check of the deliverable should read: existing directories and data
+/// files that this turn's edits (`changed`, workspace-relative) did not touch. Source and prose
+/// files stay with ordinary tests.
+pub(in crate::agent) fn requested_inputs(
+    workspace: &Workspace,
+    text: &str,
+    changed: &[String],
+) -> Vec<Target> {
+    requested_paths(workspace, text)
+        .into_iter()
+        .filter(|target| {
+            if target.directory {
+                let prefix = format!("{}/", target.path);
+                !changed.iter().any(|path| path.starts_with(&prefix))
+            } else {
+                !changed.contains(&target.path) && has_extension(&target.path, INPUT_EXTENSIONS)
+            }
+        })
+        .collect()
+}
+
+impl Target {
+    /// Whether `command`, or a small workspace script it names, mentions this path by its final
+    /// component. The match is lexical: it cannot show that the path was actually read, and a
+    /// script reached through `cd` or a variable is not followed.
+    pub(in crate::agent) fn named_by(&self, workspace: &Workspace, command: &str) -> bool {
+        let Some(name) = Path::new(&self.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+        else {
+            return false;
+        };
+        if super::checks::names_word(command, name) {
+            return true;
+        }
+        command
+            .split(|c: char| c.is_whitespace() || TRIM.contains(&c))
+            .filter(|word| has_extension(word, SCRIPT_EXTENSIONS))
+            .take(MAX_SCRIPTS)
+            .filter_map(|word| workspace.resolve(word).ok())
+            .filter(|script| {
+                script
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SCRIPT_BYTES)
+            })
+            .filter_map(|script| std::fs::read_to_string(script).ok())
+            .any(|body| super::checks::names_word(&body, name))
+    }
+}
+
 fn resolve_span(workspace: &Workspace, span: &str) -> Option<Target> {
     let candidate = span
         .trim_start_matches(TRIM)

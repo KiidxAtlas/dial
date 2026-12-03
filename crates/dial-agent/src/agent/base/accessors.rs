@@ -3,6 +3,18 @@ use crate::config;
 
 use crate::agent::*;
 
+fn projected_names(schemas: Vec<Value>) -> Vec<String> {
+    schemas
+        .iter()
+        .filter_map(|schema| {
+            schema
+                .pointer("/function/name")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 /// Validated incoming directory capabilities and checkpoint observer, prepared before teardown.
 pub struct SessionWorkspace {
     session_id: String,
@@ -22,6 +34,7 @@ impl<'a> Agent<'a> {
     pub fn session(&self) -> &Session {
         &self.session
     }
+
     /// Record an explicit user verdict on this session's finished turns in the stats ledger.
     pub fn record_feedback(&self, kind: crate::telemetry::FeedbackKind, turns: u64) {
         crate::telemetry::feedback(self.config, self.hermetic, self.session.id(), kind, turns);
@@ -38,21 +51,90 @@ impl<'a> Agent<'a> {
         self.reset_context_lifecycle();
         &mut self.session
     }
-    /// Rebind the live backend to the session's provider identity after a session-scoped pin.
-    pub fn rebind_session(&mut self) -> Result<()> {
-        let Some(backend) = &mut self.backend else {
-            return Ok(());
+
+    /// Admit an operator shell command outside a provider tool round, without changing the
+    /// provider's conversation. Authorization still belongs to the calling controller.
+    pub fn begin_user_shell_intent(&mut self, condition: bool) -> Result<Option<String>> {
+        let owner = if condition {
+            "loop_condition"
+        } else {
+            "user_shell"
         };
-        if let Err(error) = backend.bind_session(self.config, &mut self.session) {
-            let message = format!("{error:#}");
-            backend.remember_session_error(error);
-            anyhow::bail!(message);
+        self.session.begin_nested_tool(owner, "bash")
+    }
+
+    pub fn settle_user_shell_intent(
+        &mut self,
+        intent: Option<String>,
+        output: &ToolOutput,
+    ) -> Result<()> {
+        self.session.settle_nested_tool(
+            intent,
+            crate::tools::ToolStatus::from_output(output),
+            output.execution.effects,
+        )
+    }
+
+    /// The exact live subscription store and account used by this session, not the
+    /// saved default or a project-supplied endpoint. Used only by local pin owners.
+    pub fn chatgpt_pin_context(&self) -> Result<(&Path, &str)> {
+        let config = self.effective_config();
+        let (dir, account) = self
+            .backend
+            .as_ref()
+            .and_then(Backend::chatgpt_account_binding)
+            .context("The session has no live ChatGPT subscription binding")?;
+        anyhow::ensure!(
+            config.selection().provider == crate::llm::chatgpt::PROVIDER
+                && config::paths::subscription_auth_dir(&config.user_dir)? == dir
+                && self.session.control_state()["provider_identity"]["selection"]["account_id"] == account,
+            "Cannot prove the active ChatGPT subscription store"
+        );
+        Ok((dir, account))
+    }
+
+    /// Stage the complete replacement before committing one private journal change.
+    /// Runtime model overrides and the existing private operator policy still apply.
+    pub fn pin_chatgpt_account(&mut self, account: &str) -> Result<bool> {
+        anyhow::ensure!(!self.maintenance_has_live_work(), "Wait for session work to finish before pinning an account");
+        let (dir, current) = self.chatgpt_pin_context()?;
+        let config = self.effective_config();
+        anyhow::ensure!(
+            config.chatgpt_allowed_accounts.as_ref().is_none_or(|ids| ids.contains(account)),
+            "ChatGPT account is restricted by private global policy"
+        );
+        if current == account {
+            crate::llm::chatgpt::resolve_account(dir, Some(account))?;
+            return Ok(false);
         }
-        self.auth_config = session_auth_config(self.config, backend, &mut self.session)?;
+        anyhow::ensure!(
+            !self.session.messages().iter().any(|message| message["dial_provider_content"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["type"] == "dial_response_item"))),
+            "ChatGPT account changed with native replay history; start a clean chat"
+        );
+        let mut scoped = config.with_account_id(account);
+        scoped.chatgpt_pinned_accounts.insert(account.to_owned());
+        let mut backend = make_backend(&scoped)?;
+        anyhow::ensure!(backend.chatgpt_account_binding() == Some((dir, account)), "Could not isolate the requested ChatGPT account");
+        if self.hermetic {
+            backend = backend.without_steering();
+        }
+        let mut state = self.session.control_state();
+        if !state["provider_identity"]["selection"].is_object() {
+            anyhow::bail!("The current session has no validated provider identity");
+        }
+        state["provider_identity"]["selection"]["account_id"] = json!(account);
+        backend.bind_session_control(&scoped, &self.session, &mut state)?;
+        let auth = session_auth_control(&scoped, &backend, self.session.id(), &mut state)?;
+        self.session.set_control_state(state)?;
+        self.backend = Some(backend);
+        self.auth_config = auth;
+        self.route.reset();
         self.cache_warm = None;
         self.role_backends.clear();
         self.subagent_backend = None;
-        Ok(())
+        Ok(true)
     }
     pub fn version(&self) -> &Version {
         &self.version
@@ -391,16 +473,18 @@ impl<'a> Agent<'a> {
             backend.remember_session_error(error);
         }
         if let Some(memory) = &self.memory {
-            self.ext.register(crate::tools::knowledge::provenance::tool(
-                memory.clone(),
-                self.session.id().to_owned(),
-            ));
+            self.ext
+                .register_native(crate::tools::knowledge::provenance::tool(
+                    memory.clone(),
+                    self.session.id().to_owned(),
+                ));
         }
         if let Some(cache) = &self.codebase {
-            self.ext.register(crate::tools::knowledge::codebase::tool(
-                cache.clone(),
-                self.session.id().to_owned(),
-            ));
+            self.ext
+                .register_native(crate::tools::knowledge::codebase::tool(
+                    cache.clone(),
+                    self.session.id().to_owned(),
+                ));
         }
         self.rebuild_system();
         previous
@@ -462,17 +546,44 @@ impl<'a> Agent<'a> {
             .as_ref()
             .and_then(|runtime| runtime.take_reachability_notice())
     }
+    /// Exact session harness selectors, including learned and profile overrides. These are not
+    /// an execution grant; launch constraints and runtime eligibility still apply.
+    pub fn session_harness_tools(&self) -> &[String] {
+        &self.version.harness.tools
+    }
+
+    /// Whether the current mode and launch permit the native read owner.
+    pub fn permits_read_tool(&self) -> bool {
+        self.tool_eligible("read")
+    }
+
+    /// Names published to clients and the model, never owner keys for admission.
     pub fn tool_names(&self) -> Vec<String> {
-        self.offered()
+        self.public_tool_schemas(&self.offered())
+            .map(projected_names)
+            .unwrap_or_default()
     }
     pub fn available_tool_names(&self) -> Vec<String> {
-        self.catalog()
+        let names = self.public_catalog_candidates();
+        self.public_tool_schemas(&names)
+            .map(projected_names)
+            .unwrap_or_default()
     }
-    /// Authoritative schemas and identities for this owner's directly offered and deferred tools.
+    fn public_tool_schemas(&self, names: &[String]) -> Result<Vec<Value>> {
+        let mut schemas = self.schemas(names)?;
+        use crate::agent::run::public_tools;
+        public_tools::project_with(
+            &mut schemas,
+            |route| public_tools::route_eligible(self, route),
+            Some(&self.ext),
+        );
+        Ok(schemas)
+    }
+    /// Authoritative model schemas for this owner's directly offered and deferred tools.
     /// Reading metadata does not register tools or grant execution authority.
     pub fn tool_catalog(&self) -> Result<crate::tools::surface::catalog::Catalog> {
-        let names = self.catalog();
-        let schemas = self.schemas(&names)?;
+        let names = self.public_catalog_candidates();
+        let schemas = self.public_tool_schemas(&names)?;
         let mut catalog =
             crate::tools::surface::catalog::Catalog::from_schemas(&schemas, &self.ext)?;
         catalog.refresh_readiness_at(self.workspace.root(), self.config, &self.ext);
@@ -598,6 +709,9 @@ impl<'a> Agent<'a> {
     ) -> Result<()> {
         crate::tools::surface::catalog::validate_tool(tool)?;
         let name = tool.name();
+        if let Some(reason) = config::tools::selectors::public_name_collision(name) {
+            bail!("{reason}");
+        }
         ensure!(
             !config::tools::BUILTIN.contains(&name)
                 && !config::tools::EXTRA_TOOLS.contains(&name)
@@ -660,7 +774,7 @@ impl<'a> Agent<'a> {
             backend.remember_session_error(anyhow::anyhow!("todo list not restored: {error}"));
         }
         // Mode state belongs to the session: a swapped-in session must not inherit the previous session's
-        // goal, vibe, prewalk or plan-yolo state. CLI launch overrides belong to the process and are kept.
+        // goal or vibe state. CLI launch overrides belong to the process and are kept.
         let launch = std::mem::take(&mut self.modes.launch);
         self.modes = modes::State::restore(&state);
         self.modes.launch = launch;
@@ -721,7 +835,13 @@ impl<'a> Agent<'a> {
             .harness
             .tools
             .iter()
-            .cloned()
+            .map(|name| {
+                if self.hermetic {
+                    name.clone()
+                } else {
+                    config::tools::selectors::schema_owner(name).to_owned()
+                }
+            })
             .chain(config::tools::EXTRA_TOOLS.iter().map(|s| s.to_string()))
             .chain(self.ext.names().map(str::to_owned))
             .chain(self.config.tools.keys().cloned())
@@ -821,12 +941,23 @@ impl<'a> Agent<'a> {
             // below still apply; compaction refuses if recovery is withheld.
             names.push("session_search".into());
         }
+        use crate::agent::run::public_tools::memory::SEARCH_OWNER;
+        // A configured synthetic owner is reserved; extensions cannot supply this operation.
+        names.retain(|name| name != SEARCH_OWNER);
+        if self.supports_project_memory_search() {
+            names.push(SEARCH_OWNER.into());
+        }
         if let Some(allowed) = self
             .config
             .active_model_profile()
             .and_then(|p| p.tools.as_ref())
         {
-            names.retain(|name| allowed.contains(name));
+            names.retain(|name| {
+                allowed
+                    .iter()
+                    .any(|selection| config::tools::selectors::schema_owner(selection) == name)
+                    || (name == SEARCH_OWNER && allowed.iter().any(|name| name == "memory"))
+            });
             if self.exploration_owner()
                 && crate::agent::workflow::exploration::TOOL_NAMES
                     .iter()
@@ -881,7 +1012,6 @@ impl<'a> Agent<'a> {
                 self.record_main_model_route(
                     "Plan mode ended; the pre-plan main selection was restored",
                 );
-                self.prewalk_resume()?;
             }
             return Ok(());
         }
@@ -997,21 +1127,41 @@ impl<'a> Agent<'a> {
     /// Removes the session rule at `index`. With `persist`, only the matching rule is removed from
     /// the saved project file; other saved rules, including deny rules, stay as they are.
     pub fn remove_permission_rule(&mut self, index: usize, persist: bool) -> Result<()> {
-        ensure!(
-            index < self.always.len(),
-            "permission rule index out of range"
-        );
-        if persist {
-            let rule = &self.always[index];
-            self.edit_project_permissions(|saved| {
-                if let Some(position) = saved.iter().position(|saved| saved == rule) {
-                    saved.remove(position);
-                }
-            })?;
-        }
-        self.always.remove(index);
+        self.remove_permission_rule_inner(index, persist, false)?;
         Ok(())
     }
+
+    /// Revokes a reviewed saved rule only if it still exists in the project store under its lock.
+    /// On a stale review, leave both the project and the live rule unchanged.
+    pub fn revoke_reviewed_permission_rule(&mut self, index: usize) -> Result<bool> {
+        self.remove_permission_rule_inner(index, true, true)
+    }
+
+    fn remove_permission_rule_inner(
+        &mut self,
+        index: usize,
+        persist: bool,
+        require_saved: bool,
+    ) -> Result<bool> {
+        let rule = self.always.get(index).context("permission rule index out of range")?;
+        if persist {
+            let path = self.project_permissions_path()?;
+            let committed = crate::agent::safety::approval::try_update(&path, |saved| {
+                if let Some(position) = saved.iter().position(|saved| saved == rule) {
+                    saved.remove(position);
+                    true
+                } else {
+                    !require_saved
+                }
+            })?;
+            if !committed {
+                return Ok(false);
+            }
+        }
+        self.always.remove(index);
+        Ok(true)
+    }
+
     /// Applies `edit` to the saved project rules under the permissions lock, so concurrent
     /// sessions' edits are not lost. Nothing is written when loading or the edit fails, so a bad
     /// file never widens permissions.
@@ -1019,12 +1169,14 @@ impl<'a> Agent<'a> {
         &self,
         edit: impl FnOnce(&mut Vec<crate::agent::safety::approval::PermissionRule>),
     ) -> Result<()> {
-        let layout = self
-            .layout
-            .as_ref()
-            .context("persistent permissions unavailable here")?;
+        let path = self.project_permissions_path()?;
+        crate::agent::safety::approval::update(&path, edit)
+    }
+
+    fn project_permissions_path(&self) -> Result<std::path::PathBuf> {
+        let layout = self.layout.as_ref().context("persistent permissions unavailable here")?;
         layout.ensure_project_outside_storage()?;
-        crate::agent::safety::approval::update(&layout.state_dir.join("permissions.toml"), edit)
+        Ok(layout.state_dir.join("permissions.toml"))
     }
     pub fn approve_user_shell(&mut self, command: &str, ui: &mut dyn Ui) -> bool {
         let call = ToolCall {

@@ -10,8 +10,14 @@ pub(crate) fn with_default_agent<T>(overlay: &str, f: impl FnOnce(&mut Agent<'_>
     std::fs::create_dir(&project).unwrap();
     let layout =
         crate::config::paths::Layout::with_user_dir(&project, temp.path().join("home")).unwrap();
-    let mut overlay: toml::Table =
-        toml::from_str(&format!("{overlay}\n[improve]\nenabled=false")).unwrap();
+    let mut overlay: toml::Table = toml::from_str(overlay).unwrap();
+    overlay
+        .entry("improve")
+        .or_insert_with(|| toml::Value::Table(Default::default()))
+        .as_table_mut()
+        .unwrap()
+        .entry("enabled")
+        .or_insert(toml::Value::Boolean(false));
     overlay.entry("model").or_insert_with(|| "test".into());
     // Unscripted requests are fixture failures, not transport-retry experiments. Retry-owner
     // tests set their own explicit limits and retain those values.
@@ -269,27 +275,37 @@ fn message_is_offered_with_task_whether_or_not_a_worker_is_live() {
 
 #[test]
 fn colored_snapcompact_offers_recovery_even_in_a_lean_request() {
+    use crate::agent::run::public_tools::{decode, project};
     with_agent(
         "[compaction.snapcompact]\noverlay=true\n[assistance]\nlean_local=true",
         |agent| {
-            let offered = agent.offered();
+            agent.modes.launch.tools = Some(["session_search".to_owned()].into());
+            let mut open = agent.schemas(&agent.offered()).unwrap();
+            project(&mut open);
             assert!(
-                offered.iter().any(|name| name == "session_search"),
-                "{offered:?}"
+                open.iter()
+                    .all(|schema| schema["function"]["name"] != "session_search")
             );
-            let schemas = agent.schemas(&offered).unwrap();
-            let search = schemas
-                .iter()
-                .find(|schema| schema["function"]["name"] == "session_search")
-                .unwrap();
-            assert_eq!(
-                search["function"]["parameters"]["properties"]["view"]["enum"],
-                json!(["layers"])
-            );
-            assert_eq!(
-                search["function"]["parameters"]["properties"]["format"]["enum"],
-                json!(["text", "image"])
-            );
+            for (args, permitted) in [
+                (
+                    json!({"action":"session","view":"layers","query":"","format":"image"}),
+                    true,
+                ),
+                (json!({"action":"session","query":"","history":true}), false),
+                (json!({"action":"history","query":""}), false),
+                (json!({"action":"recall","query":""}), false),
+            ] {
+                let mut call = crate::llm::ToolCall {
+                    id: "recovery".into(),
+                    name: "memory".into(),
+                    arguments: args,
+                    malformed_arguments: false,
+                };
+                assert_eq!(decode(&mut call, &open).is_ok(), permitted, "{call:?}");
+            }
+
+            agent.modes.launch.tools = Some(["read".to_owned()].into());
+            assert!(!agent.tool_names().iter().any(|name| name == "memory"));
         },
     );
 }
@@ -338,7 +354,7 @@ fn default_offer_defers_overlapping_specialists_but_lists_them_as_loadable() {
         }
         let discoverable = agent.discoverable_tools(&offered);
         let prompt = serde_json::to_string(&agent.system_messages()).unwrap();
-        assert!(prompt.contains("Loadable tools, not in the schema yet"));
+        assert!(prompt.contains("Loadable tools and operations, not in the schema yet"));
         for deferred in tools::DEFERRED_BY_DEFAULT {
             assert!(catalog.iter().any(|name| name == deferred), "{deferred}");
             if *deferred == "git" && offered.iter().any(|name| name == "git") {
@@ -362,7 +378,15 @@ fn default_offer_defers_overlapping_specialists_but_lists_them_as_loadable() {
                 .nth(1)
                 .and_then(|rest| rest.split("\\n").next())
                 .unwrap_or_default();
-            assert!(names.split(", ").any(|name| name == *deferred), "{prompt}");
+            let public = match *deferred {
+                "lsp" => "code_intel.language_server",
+                "git" => "git.native",
+                "mcp_servers" => "mcp.list",
+                "session_search" => "memory.session",
+                "peers" => "agent.peer_list",
+                other => other,
+            };
+            assert!(names.split(", ").any(|name| name == public), "{prompt}");
         }
         // Serialized default schema size, before (deferred tools offered) and after.
         let mut before = offered.clone();
@@ -523,7 +547,19 @@ fn tool_load_offers_a_deferred_tool_next_round_and_unload_defers_it_again() {
         assert!(!out.is_error, "{}", out.text);
         let receipt = out.data.as_ref().unwrap();
         assert_eq!(receipt["selection_persisted"], true);
-        assert_eq!(receipt["tools"].as_array().unwrap().len(), names.len());
+        let entries = receipt["tools"].as_array().unwrap();
+        for label in [
+            "code_intel.language_server",
+            "git.native",
+            "mcp.list",
+            "memory.session",
+            "agent.peer_list",
+        ] {
+            assert!(
+                entries.iter().any(|entry| entry["name"] == label),
+                "{label}: {receipt}"
+            );
+        }
         for entry in receipt["tools"].as_array().unwrap() {
             assert_eq!(entry["action"], "load");
             assert_eq!(entry["status"], "loaded_next_request");
@@ -535,17 +571,25 @@ fn tool_load_offers_a_deferred_tool_next_round_and_unload_defers_it_again() {
             assert!(offered.iter().any(|name| name == deferred), "{offered:?}");
         }
         let prompt = serde_json::to_string(&agent.system_messages()).unwrap();
-        assert!(!prompt.contains("  - lsp: "), "{prompt}");
+        assert!(
+            !prompt.contains("  - code_intel.language_server: "),
+            "{prompt}"
+        );
         let out = load_tools(agent, json!({"unload": ["lsp"]}));
         assert!(!out.is_error, "{}", out.text);
         let entry = &out.data.as_ref().unwrap()["tools"][0];
-        assert_eq!(entry["name"], "lsp");
+        assert_eq!(entry["name"], "code_intel.language_server");
         assert_eq!(entry["action"], "unload");
         assert_eq!(entry["enabled_next_round"], false);
         assert_eq!(entry["status"], "not_loaded");
         assert_eq!(entry["retained_by_policy"], false);
-        assert!(entry["next"].as_str().unwrap().contains("tool_search"));
-        assert!(out.text.contains("not offered [lsp]"), "{}", out.text);
+        assert!(entry["next"].as_str().unwrap().contains("action:load"));
+        assert!(
+            out.text
+                .contains("not offered [code_intel.language_server]"),
+            "{}",
+            out.text
+        );
         let offered = agent.offered();
         assert!(!offered.iter().any(|name| name == "lsp"));
         assert!(offered.iter().any(|name| name == "grep"));
@@ -569,14 +613,16 @@ fn tool_load_reports_core_retention_and_deduplicates_selection_receipts() {
             assert!(!output.is_error, "{}", output.text);
             let entries = output.data.as_ref().unwrap()["tools"].as_array().unwrap();
             assert_eq!(entries.len(), 2);
-            assert_eq!(entries[0]["name"], "lsp");
+            assert_eq!(entries[0]["name"], "code_intel.language_server");
             assert_eq!(entries[0]["enabled_next_round"], false);
-            assert_eq!(entries[1]["name"], "read");
+            assert_eq!(entries[1]["name"], "read.file");
             assert_eq!(entries[1]["status"], "already_offered");
             assert_eq!(entries[1]["enabled_next_round"], true);
             assert_eq!(entries[1]["retained_by_policy"], true);
             assert!(
-                output.text.contains("offered [read]; not offered [lsp]"),
+                output
+                    .text
+                    .contains("offered [read.file]; not offered [code_intel.language_server]"),
                 "{}",
                 output.text
             );

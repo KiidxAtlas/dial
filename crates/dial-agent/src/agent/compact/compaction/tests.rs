@@ -590,6 +590,68 @@ fn compaction_backend() -> Backend {
     )
 }
 
+#[test]
+fn layered_snapcompact_refuses_when_the_backend_offer_withholds_layer_recovery() {
+    let user_dir = tempfile::tempdir().unwrap();
+    let mut policy = CompactionConfig::default();
+    policy.snapcompact.overlay = true;
+    for tools in [
+        vec![],
+        vec![crate::storage::session::session_search_tool::schema_owned()],
+    ] {
+        let request = Chat {
+            messages: vec![
+                json!({"role":"user","content":"earlier details".repeat(1024)}),
+                json!({"role":"assistant","content":"prior answer"}),
+                json!({"role":"user","content":"latest request"}),
+            ],
+            tools,
+            temperature: 0.0,
+            max_tokens: 64,
+            seed: None,
+        };
+        let result = compact_history(
+            &mut compaction_backend(),
+            HistoryCompaction {
+                request: &request,
+                policy: &policy,
+                context: CompactionContext {
+                    identity: CompactionIdentity {
+                        provider: "endpoint",
+                        model: "summarizer",
+                        agent: None,
+                    },
+                    window: 32_768,
+                    summary_window: 32_768,
+                    summary_output_limit: None,
+                    timeout_secs: 5,
+                    user_dir: user_dir.path(),
+                    native_request: None,
+                    retained_overhead_tokens: 0,
+                    supplemental_context: None,
+                },
+                options: &CompactionOptions {
+                    method: Some(CompactionMethod::Snapcompact),
+                    require_method: true,
+                    keep_recent_tokens: Some(32),
+                    ..Default::default()
+                },
+            },
+            Arc::new(AtomicBool::new(false)),
+            &mut crate::agent::NullUi,
+            &mut |_, _, _| {
+                panic!("an explicitly required Snapcompact must not call a summary model")
+            },
+            None,
+        );
+        let error = result.err().expect("refuse inaccessible layers");
+        assert!(
+            format!("{error:#}").contains("memory action=session with view=layers"),
+            "{error:#}"
+        );
+    }
+}
+
 fn png_header(width: u32, height: u32) -> String {
     use base64::Engine;
     let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();

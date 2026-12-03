@@ -296,6 +296,7 @@ pub(crate) fn share(
     whole_journal: bool,
     json: bool,
 ) -> Result<()> {
+    use dial::storage::share::{self, Destination};
     let config = Config::load(layout, Some(overlay(cli)?))?;
     let selected = if let Some(id) = id {
         resolve_prefix(layout, false, id)?
@@ -311,44 +312,22 @@ pub(crate) fn share(
     } else {
         dial::storage::share::Scope::ActiveBranch
     };
-    let transcript = dial::storage::share::transcript(&selected.path, scope)?;
-    let fitted =
-        dial::storage::share::fit_to_cap(&transcript, dial::storage::share::SHARE_CAP_BYTES)?;
-    let mut notes = Vec::new();
-    for trim in &fitted.trims {
-        let note = format!("Trimmed to fit the size cap: {trim}.");
-        if !json {
+    let fitted = share::prepare(&selected.path, scope)?;
+    if !json {
+        for trim in &fitted.trims {
             eprintln!("share trimmed to fit the size cap: {trim}");
         }
-        notes.push(note);
     }
-    let encrypted = fitted.share;
-    let server = endpoint
-        .clone()
-        .filter(|s| !s.is_empty())
-        .or_else(|| (!config.share.server_url.is_empty()).then(|| config.share.server_url.clone()))
-        .or_else(|| {
-            std::env::var("DIAL_SHARE_SERVER")
-                .ok()
-                .filter(|s| !s.is_empty())
-        });
-    // A configured server is the default host. Without one, or with --gist, the share becomes a
-    // secret gist created through `gh`, which reports an actionable error when it is unavailable.
-    let link = match server {
-        Some(server) if !gist => dial::storage::share::upload(&encrypted, &server)?,
-        _ => dial::storage::share::upload_gist(&encrypted)?,
-    };
+    let server = share::server_url(endpoint.as_deref(), &config.share.server_url);
+    let link = Destination::selected(gist, server.as_deref())
+        .unwrap_or(Destination::Gist)
+        .upload(&fitted.share)?;
     if json {
-        let mut all_notes = vec![
-            "the key is only in the URL fragment; anyone with the full link can read the session."
-                .to_owned(),
-        ];
-        all_notes.extend(notes);
         println!(
             "{}",
             serde_json::json!({
                 "url": link,
-                "notes": all_notes,
+                "notes": fitted.link_notes(),
             })
         );
     } else {

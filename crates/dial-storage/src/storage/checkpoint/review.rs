@@ -374,8 +374,12 @@ impl Checkpoints {
         );
         let (target, _) = self.target_of(entry)?;
         let before_bytes = if entry.existed {
-            fs::read(turn_dir(&self.dir, turn).join("files").join(index.to_string()))
-                .with_context(|| format!("could not read checkpoint pre-image for {path}"))?
+            fs::read(
+                turn_dir(&self.dir, turn)
+                    .join("files")
+                    .join(index.to_string()),
+            )
+            .with_context(|| format!("could not read checkpoint pre-image for {path}"))?
         } else {
             Vec::new()
         };
@@ -384,10 +388,16 @@ impl Checkpoints {
         } else {
             Vec::new()
         };
-        let before = std::str::from_utf8(&before_bytes)
-            .map_err(|_| anyhow::anyhow!("per-hunk revert is supported only for UTF-8 text files; use file restore instead"))?;
-        let after = std::str::from_utf8(&after_bytes)
-            .map_err(|_| anyhow::anyhow!("per-hunk revert is supported only for UTF-8 text files; use file restore instead"))?;
+        let before = std::str::from_utf8(&before_bytes).map_err(|_| {
+            anyhow::anyhow!(
+                "per-hunk revert is supported only for UTF-8 text files; use file restore instead"
+            )
+        })?;
+        let after = std::str::from_utf8(&after_bytes).map_err(|_| {
+            anyhow::anyhow!(
+                "per-hunk revert is supported only for UTF-8 text files; use file restore instead"
+            )
+        })?;
         let diff = similar::TextDiff::from_lines(before, after);
         let groups = diff.grouped_ops(3);
         let group = groups.get(hunk_index).with_context(|| {
@@ -421,7 +431,10 @@ impl Checkpoints {
         inner.journal.reset(&self.dir, None);
         inner.current = Some(Manifest {
             turn: revert,
-            label: one_line(&format!("Selective hunk revert: {path} #{}", hunk_index + 1)),
+            label: one_line(&format!(
+                "Selective hunk revert: {path} #{}",
+                hunk_index + 1
+            )),
             ..Manifest::default()
         });
         let abandon = |inner: &mut Inner| {

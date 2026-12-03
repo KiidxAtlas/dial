@@ -222,69 +222,25 @@ fn pin_current(shell: &mut Shell, app: &App, agent: &Agent<'_>) -> Result<Step> 
 }
 
 /// Pin a stored ChatGPT OAuth account to this session (`/session pin [account]`). With no
-/// selector, lists stored accounts. The choice is written to the session's provider identity, so
-/// it survives resume, and the live backend is rebound at once. A rebind refusal (for example a
-/// different account over native replay history) restores the previous identity.
-fn pin_account(
-    shell: &mut Shell,
-    app: &App,
-    agent: &mut Agent<'_>,
-    selector: &str,
-) -> Result<Step> {
+/// selector, lists stored accounts. The owner commits the validated binding for later resume.
+fn pin_account(shell: &mut Shell, agent: &mut Agent<'_>, selector: &str) -> Result<Step> {
     if shell.status.phase != crate::ui::status::Phase::Idle {
-        shell.note(
-            "Pin",
-            "Cannot pin an account while the session is streaming.",
-        );
+        shell.note("Pin", "Cannot pin an account while the session is streaming.");
         return Ok(Step::Done);
     }
-    let provider = app.config.selection().provider;
+    let provider = agent.effective_config().selection().provider;
     if provider != chatgpt::PROVIDER {
-        shell.note(
-            "Pin",
-            format!(
-                "No pinnable OAuth accounts for {provider}; only ChatGPT keeps several stored accounts."
-            ),
-        );
+        shell.note("Pin", "Only the ChatGPT subscription route supports account pinning.");
         return Ok(Step::Done);
     }
-    let accounts = chatgpt::accounts(&app.layout.user_dir)?;
+    let (dir, _) = agent.chatgpt_pin_context()?;
+    let accounts = chatgpt::accounts(dir)?;
     if selector.is_empty() {
         shell.note("Pin", account_list(&accounts));
         return Ok(Step::Done);
     }
     let account = match_account(&accounts, selector)?;
-    if !account.signed_in {
-        bail!(
-            "{} is not signed in; sign in to it with /login before pinning",
-            account.label
-        );
-    }
-    let previous = agent.session().control_state();
-    let mut state = if previous.is_object() {
-        previous.clone()
-    } else {
-        serde_json::json!({})
-    };
-    let mut identity = state
-        .get("provider_identity")
-        .cloned()
-        .filter(Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    let mut selection = identity
-        .get("selection")
-        .cloned()
-        .filter(Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    selection["account_id"] = Value::String(account.client_id.clone());
-    identity["selection"] = selection;
-    state["provider_identity"] = identity;
-    agent.session_mut().set_control_state(state)?;
-    if let Err(error) = agent.rebind_session() {
-        agent.session_mut().set_control_state(previous)?;
-        let _ = agent.rebind_session();
-        return Err(error.context("account pin not applied; previous account kept"));
-    }
+    agent.pin_chatgpt_account(&account.client_id)?;
     shell.note(
         "Pin",
         format!("Pinned {} to this session for {provider}.", account.label),
@@ -748,37 +704,38 @@ fn retry(shell: &mut Shell, app: &App, agent: &mut Agent<'_>) -> Result<Step> {
     shell.run_turn(app, agent, &prompt.into_text())
 }
 
+/// `/session info`: the session's id, title and journal path. Shared with the `session_panel` RPC.
+pub(crate) fn session_info_text(agent: &Agent<'_>) -> String {
+    let session = agent.session();
+    let path = session.path().map_or_else(
+        || "not saved (in-memory session)".to_owned(),
+        |path| {
+            let home = crate::config::paths::home_dir().map(|home| home.to_string_lossy().into_owned());
+            crate::ui::statusline::tilde(&path.display().to_string(), home.as_deref())
+        },
+    );
+    let title = session.title();
+    let title = if title.trim().is_empty() {
+        "untitled (name it with /rename <title>)".to_owned()
+    } else {
+        title
+    };
+    format!(
+        "id: {} · title: {title}\nfile: {path}\n/rename names it · /tree browses branches · /label bookmarks a message · /session delete removes it",
+        session.id(),
+    )
+}
+
 fn session(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
     let (sub, rest) = args
         .split_once(char::is_whitespace)
         .map_or((args, ""), |(sub, rest)| (sub, rest.trim()));
     match sub {
         "" | "info" => {
-            let session = agent.session();
-            let path = session.path().map_or_else(
-                || "not saved (in-memory session)".to_owned(),
-                |path| {
-                    let home = crate::config::paths::home_dir()
-                        .map(|home| home.to_string_lossy().into_owned());
-                    crate::ui::statusline::tilde(&path.display().to_string(), home.as_deref())
-                },
-            );
-            let title = session.title();
-            let title = if title.trim().is_empty() {
-                "untitled (name it with /rename <title>)".to_owned()
-            } else {
-                title
-            };
-            shell.note(
-                "Session",
-                format!(
-                    "id: {} · title: {title}\nfile: {path}\n/rename names it · /tree browses branches · /label bookmarks a message · /session delete removes it",
-                    session.id(),
-                ),
-            );
+            shell.note("Session", session_info_text(agent));
         }
         "delete" => return delete_current(shell, app, agent),
-        "pin" => return pin_account(shell, app, agent, rest),
+        "pin" => return pin_account(shell, agent, rest),
         other => shell.note(
             "Session",
             format!("Unknown subcommand '{other}'. Usage: /session [info|delete|pin]"),

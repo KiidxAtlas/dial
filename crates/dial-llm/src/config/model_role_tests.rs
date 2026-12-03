@@ -22,33 +22,57 @@ fn resolve(text: &str) -> Result<Config> {
 }
 
 #[test]
-fn antigravity_pro_repairs_only_the_legacy_generated_effort_profile() {
-    use crate::llm::profiles::{ReasoningApi, ReasoningEffort};
-    for (name, expected) in [
-        ("reasoning_3d11abc2a71adcb1", ReasoningApi::GeminiLevel),
-        ("my_profile", ReasoningApi::OpenaiEffort),
-    ] {
-        let config = resolve(&format!(
-            r#"
-            provider = "google-antigravity"
-            model = "gemini-3.1-pro"
-            model_profile = "{name}"
-            [model_profiles.{name}]
-            provider = "google-antigravity"
-            model = "gemini-3.1-pro"
-            reasoning_effort = "low"
-            thinking = true
-            [model_profiles.{name}.capabilities]
-            reasoning = "openai-effort"
-            reasoning_efforts = ["low", "high"]
-        "#
-        ))
-        .unwrap();
-        let profile = config.active_model_profile().unwrap();
-        assert_eq!(profile.capabilities.reasoning, expected, "{name}");
-        assert_eq!(profile.reasoning_effort, Some(ReasoningEffort::Low));
-        profile.validate().unwrap();
-    }
+fn removed_google_providers_are_dropped_so_saved_configuration_still_loads() {
+    let mut table: toml::Table = toml::from_str(
+        r#"
+        provider = "anthropic"
+        model = "claude-sonnet-4-6"
+        model_profile = "variant"
+        [[model_favorites]]
+        provider = "google-antigravity"
+        model = "gemini-4-neon"
+        [[model_favorites]]
+        provider = "antigravity-cli"
+        model = "gemini-3-pro"
+        [model_roles.small]
+        provider = "google-gemini-cli"
+        model = "gemini-2.5-flash"
+        [model_profiles.variant]
+        provider = "anthropic"
+        model = "claude-sonnet-4-6"
+        [model_profiles.variant.capabilities]
+        reasoning = "antigravity-model-variant"
+        [model_profiles.kept]
+        provider = "anthropic"
+        model = "claude-sonnet-4-6"
+        [providers.google-antigravity]
+        enabled = false
+        protocol = "antigravity"
+        [providers.google-gemini-cli]
+        enabled = false
+        [providers.custom-code-assist]
+        base_url = "https://example.test"
+        protocol = "cloud-code-assist"
+        [providers.antigravity-cli]
+        enabled = true
+        base_url = "https://antigravity.google"
+    "#,
+    )
+    .unwrap();
+    assert!(migrate_removed_settings(&mut table));
+    assert!(!migrate_removed_settings(&mut table), "idempotent");
+    let providers = table["providers"].as_table().unwrap();
+    assert_eq!(providers.keys().collect::<Vec<_>>(), ["antigravity-cli"]);
+    let favorites = table["model_favorites"].as_array().unwrap();
+    assert_eq!(favorites.len(), 1);
+    assert_eq!(favorites[0]["provider"].as_str(), Some("antigravity-cli"));
+    assert!(role_table(&table).get("small").is_none());
+    let profiles = table["model_profiles"].as_table().unwrap();
+    assert_eq!(profiles.keys().collect::<Vec<_>>(), ["kept"]);
+    assert!(!table.contains_key("model_profile"), "dangling profile reference cleared");
+    // What remains deserializes and validates.
+    let text = toml::to_string(&table).unwrap();
+    resolve(&text).unwrap();
 }
 
 #[test]

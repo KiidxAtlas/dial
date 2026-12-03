@@ -12,7 +12,7 @@ User objective (subject to later user amendments, replacement or cancellation):
 
 Remaining tokens: {{remainingTokens}}.
 
-Keep the full active scope. Before `goal({op:"complete"})`, match every deliverable and required check to current evidence at the scope claimed. Reuse unchanged evidence; recheck stale or missing evidence. Tool success, memory and todo state don't prove completion. If activity closed no concrete gap, change approach.
+Keep the full active scope. Before `plan({action:"goal_complete"})`, match every deliverable and required check to current evidence at the scope claimed. Reuse unchanged evidence; recheck stale or missing evidence. Tool success, memory and todo state don't prove completion. If activity closed no concrete gap, change approach.
 
 Continue actionable work. If budget, permission, input or another prerequisite blocks progress, record blocked steps when possible, report the blocker and next step, and leave the goal active.
 </dial-notice>"#;
@@ -41,16 +41,16 @@ Budget:
 - Tokens remaining: {{remainingTokens}}
 - Time used: {{timeUsedSeconds}} seconds
 
-`goal` tool:
-- `goal({op:"get"})`: current goal and budget state.
-- `goal({op:"complete"})`: only verified completion.
+Goal actions on `plan`:
+- `plan({action:"goal_get"})`: current goal and budget state.
+- `plan({action:"goal_complete"})`: only verified completion.
 
 Keep the full objective across turns rather than redefining success as a smaller, easier or already-completed subset.
-Interpret later user messages before continuing: distinguish refinement from replacement, cancellation or a separate task. Preserve compatible constraints; do not let the historical objective override explicit current user intent. Clarify only material ambiguity. For substantial work, connect concrete deliverables and evidence with todo state ops when available; tool success and todo step changes alone do not prove progress or completion.
+Interpret later user messages before continuing: distinguish refinement from replacement, cancellation or a separate task. Preserve compatible constraints; do not let the historical objective override explicit current user intent. Clarify only material ambiguity. For substantial work, record deliverables and evidence in `plan` action=update when offered; tool success and plan step changes alone do not prove progress or completion.
 
-Before `goal({op:"complete"})`, audit current state against every concrete deliverable and match verification scope to claim scope. Reuse observed evidence while its supporting state is unchanged; inspect or rerun only where evidence is missing, stale, or invalidated by relevant changes. If any deliverable lacks direct current-state evidence, it is not yet verified.
+Before `plan({action:"goal_complete"})`, audit current state against every concrete deliverable and match verification scope to claim scope. Reuse observed evidence while its supporting state is unchanged; inspect or rerun only where evidence is missing, stale, or invalidated by relevant changes. If any deliverable lacks direct current-state evidence, it is not yet verified.
 
-Continue actionable work within the objective. If blocked on user input, approval, unavailable prerequisites, or an objective stop condition, use `todo`'s `block` operation with a concrete reason for each remaining task that cannot proceed, if the tool is available. Report the blocker and next step, then stop without completing or dropping the goal.
+Continue actionable work within the objective. If blocked on user input, approval, unavailable prerequisites, or an objective stop condition, use `plan` action=update op=block with a concrete reason for each remaining task that cannot proceed, if offered. Report the blocker and next step, then stop without completing or dropping the goal.
 
 Budget exhaustion ≠ completion. If work unfinished, leave goal active.
 </goal_context>"#;
@@ -71,7 +71,7 @@ Objective ready only when all 5 pinned down; probe missing/weak fields:
 
 Re-ask until fixed: vague “done” without checkable signal; uncapped iteration (“until CI is green”, “keep going until it works”); self-graded success without verification command.
 
-After all 5 settled: call `goal` with `op: "create"`, final objective, and `token_budget` if user gave one. Objective MUST use this exact ordered markdown structure:
+After all 5 settled: call `plan` with `action: "goal_create"`, final objective, and `token_budget` if user gave one. Objective MUST use this exact ordered markdown structure:
 
 ## Objective
 ## Success criteria

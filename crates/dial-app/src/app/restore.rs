@@ -37,19 +37,29 @@ fn interrupted(entry: &TranscriptSummary) -> bool {
 
 /// Interrupted workers of `parent_session`, from each id's most recent transcript.
 pub(crate) fn interrupted_workers(layout: &Layout, parent_session: &str) -> Vec<String> {
+    interrupted_candidates(layout, parent_session)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+pub(crate) fn interrupted_candidates(
+    layout: &Layout,
+    parent_session: &str,
+) -> Vec<(String, TranscriptSummary)> {
     let mut decided = HashSet::new();
     child_transcript::scan(layout, parent_session)
         .into_iter()
         .filter_map(|entry| {
             let id = entry.header["id"].as_str()?.to_owned();
             // `scan` is newest first: only the most recent transcript of an id decides.
-            (decided.insert(id.clone()) && interrupted(&entry)).then_some(id)
+            (decided.insert(id.clone()) && interrupted(&entry)).then_some((id, entry))
         })
         .collect()
 }
 
 /// Review only existing interrupted workers; cancellation never invokes the resume path.
-pub(crate) fn reviewed_restore(
+pub(super) fn reviewed_restore(
     app: &App,
     shell: &mut Shell,
     agent: &mut Agent<'_>,
@@ -59,22 +69,7 @@ pub(crate) fn reviewed_restore(
         shell.note("Resume interrupted workers", "No interrupted workers in this session. Completed, failed and cancelled workers are not eligible.");
         return Ok(Report::default());
     }
-    let todos = agent
-        .todo()
-        .tasks()
-        .iter()
-        .enumerate()
-        .map(|(index, task)| format!("{:?}: {}", task.status, task.label(index + 1)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let state = agent.session().control_state();
-    let body = format!(
-        "Candidate worker IDs: {}\n\nRetained todos:\n{}\n\nRecorded checks:\n{}\n\nResume revalidates each worker's saved contract, workspace, history and lease; candidates may be rejected. No completed-tool replay is requested. External effects and incomplete history remain uncertain: inspect before repeating work. The main prompt is never submitted.\n\nFile undo (/undo) restores checkpointed files; conversation rewind changes conversation context, not external effects. Settings are changed in /settings; this is not a settings-history restore.",
-        ids.join(", "),
-        if todos.is_empty() { "None" } else { &todos },
-        crate::app::commands::evidence::check_list(&state["turn_summary"]),
-    );
-    let body = crate::storage::redact::redact_text(&body).into_owned();
+    let body = review_body(agent, &ids);
     let choice = shell.ask(
         "Resume interrupted workers",
         &body,
@@ -94,6 +89,25 @@ pub(crate) fn reviewed_restore(
             ids.into_iter().filter(|id| eligible.contains(id)).collect(),
         )
     })
+}
+
+pub(crate) fn review_body(agent: &Agent<'_>, ids: &[String]) -> String {
+    let todos = agent
+        .todo()
+        .tasks()
+        .iter()
+        .enumerate()
+        .map(|(index, task)| format!("{:?}: {}", task.status, task.label(index + 1)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let state = agent.session().control_state();
+    let body = format!(
+        "Candidate worker IDs: {}\n\nRetained todos:\n{}\n\nRecorded checks:\n{}\n\nResume revalidates each worker's saved contract, workspace, history and lease; candidates may be rejected. No completed-tool replay is requested. External effects and incomplete history remain uncertain: inspect before repeating work. The main prompt is never submitted.\n\nFile undo (/undo) restores checkpointed files; conversation rewind changes conversation context, not external effects. Settings are changed in /settings; this is not a settings-history restore.",
+        ids.join(", "),
+        if todos.is_empty() { "None" } else { &todos },
+        crate::app::commands::evidence::check_list(&state["turn_summary"]),
+    );
+    crate::storage::redact::redact_text(&body).into_owned()
 }
 
 fn reviewed_action(
@@ -124,26 +138,31 @@ fn restore_ids(
     agent: &mut Agent<'_>,
     ids: Vec<String>,
 ) -> Result<Report> {
+    let report = restore_with(ids, |args| {
+        let mut bridge = Bridge::new(app, &mut *shell);
+        let result = agent.start_subagents(args, &mut bridge);
+        if bridge.failed {
+            bail!("terminal draw failed");
+        }
+        Ok(result)
+    })?;
+    announce(shell, &report);
+    Ok(report)
+}
+
+/// The caller supplies its own UI bridge, but candidate arguments and receipt rules are shared.
+pub(crate) fn restore_with(
+    ids: Vec<String>,
+    mut start: impl FnMut(&serde_json::Value) -> Result<Result<serde_json::Value>>,
+) -> Result<Report> {
     let mut report = Report::default();
     for id in ids {
         let args = json!({"action": "resume", "id": id, "message": CONTINUE});
-        let (result, failed) = {
-            let mut bridge = Bridge::new(app, &mut *shell);
-            let result = agent.start_subagents(&args, &mut bridge);
-            (result, bridge.failed)
-        };
-        if failed {
-            bail!("terminal draw failed");
-        }
-        match result {
-            Ok(value) => match check_started(&value, &id) {
-                Ok(()) => report.restored.push(id),
-                Err(error) => report.rejected.push((id, error.to_string())),
-            },
+        match start(&args)?.and_then(|value| check_started(&value, &id)) {
+            Ok(()) => report.restored.push(id),
             Err(error) => report.rejected.push((id, format!("{error:#}"))),
         }
     }
-    announce(shell, &report);
     Ok(report)
 }
 

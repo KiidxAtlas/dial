@@ -219,10 +219,12 @@ fn backend_memory_does_not_intercept_its_codebase_facade_member() {
                 .is_some_and(|runtime| runtime.offers_tool())
         );
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        agent.ext.register(Arc::new(NativeMemoryProbe(
+        agent.ext.register_native(Arc::new(NativeMemoryProbe(
             crate::storage::memory_backend::schema(&agent.config.memory).unwrap(),
         )));
-        agent.ext.register(Arc::new(CodebaseProbe(calls.clone())));
+        agent
+            .ext
+            .register_native(Arc::new(CodebaseProbe(calls.clone())));
         assert!(agent.ext.is_folded("codebase_memory"));
         let schema = agent.full_schemas(&["memory".into()]).unwrap().remove(0);
         let args = json!({"store":"codebase","action":"recall","member_only":"kept"});

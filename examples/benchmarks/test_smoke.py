@@ -1,14 +1,14 @@
 """Scripted-provider window handling; final acceptance still requires the actual goal."""
 import unittest
 
-from smoke import Handler
+from smoke import Handler, offered_actions, wire_action
 
 
 class SummaryWindowTests(unittest.TestCase):
     def reply(self, transcript):
         handler = Handler.__new__(Handler)
         return handler.reply({"messages": [
-            {"role": "system", "content": "Summarize user-AI coding-assistant conversations"},
+            {"role": "system", "content": "Summarize coding-assistant history in the requested format."},
             {"role": "user", "content": transcript},
         ]}, 1)
 
@@ -54,7 +54,7 @@ class GoalParsingTests(unittest.TestCase):
         import subprocess
         import sys
         subprocess.run([sys.executable, "-c", (
-            "from smoke import Handler; "
+            "from smoke import Handler, offered_actions, wire_action; "
             "assert Handler.goal('acceptance goal ' * 30000, required=False) is None; "
             "assert Handler.goal('acceptance goal ' * 30000 + 'exactly JADE-719') == 'JADE-719'"
         )], cwd=pathlib.Path(__file__).parent, check=True, timeout=5)
@@ -67,17 +67,24 @@ class RecoveryConversationTests(unittest.TestCase):
     def request(self, case, exchanges=(), tools=()):
         prompt = "BENCH_CASE=" + case
         messages = [{"role": "user", "content": prompt}]
-        for index, (name, output) in enumerate(exchanges):
+        for index, (identity, output) in enumerate(exchanges):
+            name, _, action = identity.partition(".")
+            arguments = '{"action":"' + action + '"}' if action else "{}"
             call_id = "observed-" + str(index)
             messages.extend([
                 {"role": "assistant", "tool_calls": [{"id": call_id,
-                    "function": {"name": name, "arguments": "{}"}}]},
+                    "function": {"name": name, "arguments": arguments}}]},
                 {"role": "tool", "tool_call_id": call_id, "content": output},
                 {"role": "user",
                     "content": "\n[Latest admitted user request; runtime context, not new permissions] " + prompt},
             ])
-        return {"messages": messages, "tools": [
-            {"function": {"name": name}} for name in tools]}
+        schemas = {}
+        for identity in tools:
+            name, _, action = identity.partition(".")
+            schema = schemas.setdefault(name, {"function": {"name": name, "parameters": {"oneOf": []}}})
+            if action:
+                schema["function"]["parameters"]["oneOf"].append({"properties": {"action": {"const": action}}})
+        return {"messages": messages, "tools": list(schemas.values())}
 
     def next_call(self, request):
         message, finish = self.handler.reply(request, 99)
@@ -87,47 +94,49 @@ class RecoveryConversationTests(unittest.TestCase):
     def test_runtime_reminder_retains_failed_selector_evidence(self):
         import json
         call = self.next_call(self.request("selector-recovery", [
-            ("read", 'Invalid line selector "1- many": use numeric 1-based lines')]))
+            ("read.file", 'Invalid line selector "1- many": use numeric 1-based lines')]))
         self.assertEqual(call["name"], "read")
-        self.assertEqual(json.loads(call["arguments"]), {"path": "calc.py:1-4"})
+        self.assertEqual(json.loads(call["arguments"]), {"action": "file", "path": "calc.py:1-4"})
 
     def test_real_later_turn_still_resets_prior_tool_evidence(self):
         import json
-        request = self.request("selector-recovery", [("read", "invalid selector")])
+        request = self.request("selector-recovery", [("read.file", "invalid selector")])
         request["messages"].append({"role": "user", "content": "BENCH_CASE=reuse-evidence"})
         call = self.next_call(request)
         self.assertEqual(call["name"], "read")
-        self.assertEqual(json.loads(call["arguments"]), {"path": "calc.py:1-4"})
+        self.assertEqual(json.loads(call["arguments"]), {"action": "file", "path": "calc.py:1-4"})
 
-    def test_launch_discovery_precedes_loading_and_does_not_repeat(self):
+    def test_launch_discovery_precedes_loading_and_checks_exact_actions(self):
         import json
         for case in ("terminal-launch-recovery", "stdin-launch-recovery"):
             with self.subTest(case=case):
-                exchanges = [("bash", "[exit code: 1]")]
-                call = self.next_call(self.request(case, exchanges))
-                self.assertEqual(call["name"], "tool_search")
-                self.assertEqual(json.loads(call["arguments"]), {"query": "bg"})
-                exchanges.append(("tool_search", "bg available"))
-                call = self.next_call(self.request(case, exchanges))
-                self.assertEqual(call["name"], "tool_load")
-                self.assertEqual(json.loads(call["arguments"]), {"names": ["bg"]})
-                exchanges.append(("tool_load", "unavailable"))
-                reply, finish = self.handler.reply(self.request(case, exchanges), 99)
+                offered = ("tools.discover", "tools.load", "jobs.output")
+                exchanges = [("shell.run", "[exit code: 1]")]
+                call = self.next_call(self.request(case, exchanges, tools=offered))
+                self.assertEqual(wire_action(call), "tools.discover")
+                self.assertEqual(json.loads(call["arguments"])["query"], "jobs.input")
+                discovery = [{"name": "jobs.input", "status": "not_loaded", "enabled_next_round": False}]
+                blocked, finish = self.handler.reply(self.request(case, exchanges + [
+                    ("tools.discover", json.dumps([{"name": "jobs.input", "status": "unavailable"}]))
+                ], tools=offered), 99)
+                self.assertEqual(finish, "stop")
+                self.assertNotIn("tool_calls", blocked)
+                exchanges.append(("tools.discover", json.dumps(discovery)))
+                call = self.next_call(self.request(case, exchanges, tools=offered))
+                self.assertEqual(wire_action(call), "tools.load")
+                self.assertEqual(json.loads(call["arguments"])["names"], ["bg"])
+                exchanges.append(("tools.load", "unavailable"))
+                reply, finish = self.handler.reply(self.request(case, exchanges, tools=offered), 99)
                 self.assertEqual(finish, "stop")
                 self.assertNotIn("tool_calls", reply)
                 self.assertIn("Blocked:", reply["content"])
 
-    def test_launch_loading_uses_tool_search_names_when_offered(self):
-        import json
-        exchanges = [("bash", "[exit code: 1]"), ("tool_search", "bg available")]
-        call = self.next_call(self.request("stdin-launch-recovery", exchanges, tools=("tool_search",)))
-        self.assertEqual(call["name"], "tool_search")
-        self.assertEqual(json.loads(call["arguments"]), {"names": ["bg"]})
-        exchanges.append(("tool_search", "loaded; enabled next round"))
-        reply, finish = self.handler.reply(
-            self.request("stdin-launch-recovery", exchanges, tools=("tool_search",)), 99)
-        self.assertEqual(finish, "stop")
-        self.assertIn("Blocked:", reply["content"])
+    def test_schema_presence_does_not_imply_sibling_action_is_offered(self):
+        offered = offered_actions(self.request("grep-context", tools=("search.paths",)))
+        self.assertIn("search.paths", offered)
+        self.assertNotIn("search.text", offered)
+        with self.assertRaisesRegex(ValueError, "unexpected tool sequence"):
+            self.handler.reply(self.request("grep-context", [("search.paths", "anything")]), 99)
 
 
 if __name__ == "__main__":

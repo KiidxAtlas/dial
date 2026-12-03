@@ -513,6 +513,55 @@ fn grouped_verification_runs_once_after_all_source_epochs_and_bookkeeping_settle
     );
 }
 
+/// A shell `acceptance` check closes the wave the same way: it runs once, after the earlier
+/// mutations and bookkeeping in the wave have settled, and nothing is admitted past it.
+#[test]
+fn grouped_acceptance_closes_the_wave_and_runs_once_after_it_settles() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.task.max_concurrency = 4;
+    let command = "test -f a && test -f b && printf 'checked\\n' >> checks";
+    let mut agent = agent(&config, root.path());
+    agent.hermetic = false;
+    let checked = |path: &str| {
+        let mut write = call("write", path);
+        write.arguments["acceptance"] = json!({"name":"both","command":command});
+        write
+    };
+    assert_eq!(
+        agent
+            .dependency_wave(&[checked("a"), call("write", "b")])
+            .calls
+            .len(),
+        1,
+        "no call is admitted past a mutation carrying a check"
+    );
+    let mut todo = call("todo", "todo");
+    todo.arguments = json!({"op":"view"});
+    let calls = [call("write", "a"), todo, checked("b")];
+    agent.verify_batch.begin(&calls);
+    assert_eq!(agent.dependency_wave(&calls).calls.len(), 3);
+    let results = agent.dispatch_dependency_wave(&mut backend(), &calls, &mut NullUi, None);
+    for (call, (out, _)) in calls.iter().zip(&results) {
+        assert!(!out.is_error, "{}: {}", call.name, out.text);
+    }
+    let verification = crate::agent::verify::verify_tool::post_mutation_verify(&results[2].0)
+        .unwrap_or_else(|| panic!("missing acceptance result: {results:?}"));
+    assert_eq!(verification["is_error"], false, "{verification}");
+    assert_eq!(
+        verification["data"]["results"][0]["name"],
+        "acceptance: both"
+    );
+    assert!(
+        crate::agent::verify::verify_tool::post_mutation_verify(&results[0].0).is_none(),
+        "only the closing mutation carries the result"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("checks")).unwrap(),
+        "checked\n"
+    );
+}
+
 fn plan(
     workspace: &Workspace,
     registry: &crate::tools::integrations::ext::Registry,
@@ -615,7 +664,7 @@ fn read_only_shell_commands_and_vcs_reads_join_waves_by_footprint() {
     let workspace = Workspace::new(root.path()).unwrap();
     let mut registry = crate::tools::integrations::ext::Registry::new();
     for tool in crate::tools::vcs::git::tools(&Config::default()) {
-        registry.try_register(tool).unwrap();
+        registry.register_native(tool);
     }
     let tool = |name: &str, arguments: Value| ToolCall {
         id: name.into(),

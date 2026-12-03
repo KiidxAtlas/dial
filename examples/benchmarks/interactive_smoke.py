@@ -23,6 +23,8 @@ import threading
 import time
 import tomllib
 
+from smoke import offered_actions, wire_action, wire_arguments
+
 PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY4cAAAAASUVORK5CYII="
 
 
@@ -177,14 +179,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if last_user == "PTY-OS-JOB":
             results = [m for m in messages if m["role"] == "tool"]
-            calls = [call["function"]["name"] for m in messages for call in m.get("tool_calls", [])]
-            offered = any(tool.get("function", {}).get("name") == "bg" for tool in request.get("tools", []))
-            if "bg" not in calls and not offered:
+            calls = [wire_action(call["function"]) for m in messages for call in (m.get("tool_calls") or ())]
+            offered = "jobs.start" in offered_actions(request)
+            if "jobs.start" not in calls and not offered:
                 # Like a real provider, load job control when the budgeted core offer omits it.
-                message = self.load(index, "bg", request.get("tools", []))
-            elif "bg" not in calls:
+                message = self.load(index, "jobs.start", request.get("tools", []))
+            elif "jobs.start" not in calls:
                 self.server.job_starts += 1
-                message = self.call(index, "bg", {"action": "start", "name": "pty-os-job",
+                message = self.call(index, "jobs.start", {"name": "pty-os-job",
                                     "command": "printf 'OS-JOB-OUTPUT-KEPT\\n'; exec sleep 120",
                                     "ready": {"log": "OS-JOB-OUTPUT-KEPT", "timeout": 5}})
             else:
@@ -227,15 +229,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         user_index = next(i for i in range(len(messages) - 1, -1, -1)
                           if messages[i]["role"] == "user" and messages[i].get("content") in ("PTY-INPUT", "PTY-DRAFT-INPUT", "PTY-BLOCK", "PTY-REVIEW", "PTY-STREAM", "PTY-IMAGE", "PTY-IMAGE-RECHECK", "PTY-CRASH", "PTY-AFTER-RESUME"))
         prompt = messages[user_index]["content"]
-        names = [call["function"]["name"] for message in messages[user_index + 1:] for call in message.get("tool_calls", [])]
+        names = [wire_action(call["function"]) for message in messages[user_index + 1:] for call in (message.get("tool_calls") or ())]
         if prompt == "PTY-STREAM":
             with self.server.lock:
                 self.server.stream_requests += 1
             self.stream(index)
             return
         if prompt in ("PTY-IMAGE", "PTY-IMAGE-RECHECK"):
-            if prompt == "PTY-IMAGE" and "read" not in names:
-                message = self.call(index, "read", {"path": "pixel.png"})
+            if prompt == "PTY-IMAGE" and "read.file" not in names:
+                message = self.call(index, "read.file", {"path": "pixel.png"})
             else:
                 if "data:image/png;base64," + PIXEL not in json.dumps(messages):
                     self.server.fixture_errors.append("historical pixels missing from actual provider request")
@@ -255,43 +257,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.server.fixture_errors.append("crash fixture release deadline")
                 return  # The real client has been killed; never complete this response.
         elif prompt == "PTY-AFTER-RESUME":
-            writes = [call for message in messages for call in message.get("tool_calls", [])
+            writes = [call for message in messages for call in (message.get("tool_calls") or ())
                       if call["function"]["name"] == "write" and "crash-marker.txt" in call["function"]["arguments"]]
             if len(writes) != 1:
                 self.server.fixture_errors.append(f"crash resume must retain one original write, saw {len(writes)}")
             self.server.crash_checks += 1
             message = {"role": "assistant", "content": "Crash-history-resumed-without-replay."}
         elif prompt in ("PTY-INPUT", "PTY-DRAFT-INPUT"):
-            if "finish" in names:
+            if "plan.finish" in names:
                 message = {"role": "assistant", "content": "Draft-focus-recovered." if prompt == "PTY-DRAFT-INPUT" else "Cancelled-input-recovered."}
             else:
                 if prompt == "PTY-DRAFT-INPUT":
                     self.server.draft_requested.set()
                     if not self.server.draft_release.wait(15):
                         self.server.fixture_errors.append("draft fixture release deadline")
-                message = self.call(index, "finish", {"outcome": "needs_input", "summary": "Choose destination", "reason": "Which destination should I use?", "options": ["Left", "Right"]})
+                message = self.call(index, "plan.finish", {"outcome": "needs_input", "summary": "Choose destination", "reason": "Which destination should I use?", "options": ["Left", "Right"]})
         elif prompt == "PTY-REVIEW":
-            if names.count("read") == 0:
-                message = self.call(index, "read", {"path": "a.txt"})
-                message["tool_calls"].extend(self.call(index + 100000, "read", {"path": "b.txt"})["tool_calls"])
+            if names.count("read.file") == 0:
+                message = self.call(index, "read.file", {"path": "a.txt"})
+                message["tool_calls"].extend(self.call(index + 100000, "read.file", {"path": "b.txt"})["tool_calls"])
             elif names.count("write") == 0:
                 message = self.call(index, "write", {"path": "a.txt", "content": "edited-a"})
             elif names.count("write") == 1:
                 message = self.call(index, "write", {"path": "b.txt", "content": "edited-b"})
-            elif "finish" not in names:
-                message = self.call(index, "finish", {"outcome": "completed", "summary": "Review-fixture-ready."})
+            elif "plan.finish" not in names:
+                message = self.call(index, "plan.finish", {"outcome": "completed", "summary": "Review-fixture-ready."})
             else:
                 message = {"role": "assistant", "content": "Review-fixture-ready."}
-        elif "todo" not in names and not any(tool.get("function", {}).get("name") == "todo" for tool in request.get("tools", [])):
+        elif "plan.create" not in names and "plan.create" not in offered_actions(request):
             # Like a real provider, load a tool the route's budgeted core offer omits.
-            message = self.load(index, "todo", request.get("tools", []))
-        elif names.count("todo") == 0:
-            message = self.call(index, "todo", {"op": "set", "tasks": [{"content": "Inspect the isolated fixture"}]})
-        elif names.count("todo") == 1:
+            message = self.load(index, "plan.create", request.get("tools", []))
+        elif "plan.create" not in names:
+            message = self.call(index, "plan.create", {"tasks": [{"content": "Inspect the isolated fixture"}]})
+        elif "plan.update" not in names:
             reason = "The fixture deliberately lacks an operator choice. " + "Keep the code and request the missing prerequisite. " * 8 + "BLOCKER-END-MARKER"
-            message = self.call(index, "todo", {"op": "block", "reason": reason})
+            message = self.call(index, "plan.update", {"op": "block", "reason": reason})
         else:
-            message = self.call(index, "finish", {"outcome": "blocked", "summary": "Fixture work is preserved.", "reason": "The fixture needs an operator choice."})
+            message = self.call(index, "plan.finish", {"outcome": "blocked", "summary": "Fixture work is preserved.", "reason": "The fixture needs an operator choice."})
         finish = "tool_calls" if message.get("tool_calls") else "stop"
         self.respond({"id": "pty-" + str(index), "object": "chat.completion", "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": {"prompt_tokens": 128, "completion_tokens": 32}})
 
@@ -359,30 +361,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return {"role": "assistant", "content": receipt}
 
     @staticmethod
-    def call(index, name, arguments):
+    def call(index, action, arguments):
+        name, arguments = wire_arguments(action, arguments)
         return {"role": "assistant", "content": "", "tool_calls": [{"id": "pty-call-" + str(index), "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}
 
     def load(self, index, name, tools):
-        offered = {tool.get("function", {}).get("name") for tool in tools}
-        if "tool_search" in offered:
-            return self.call(index, "tool_search", {"names": [name]})
-        if "tool_load" in offered:
-            return self.call(index, "tool_load", {"names": [name]})
+        offered = offered_actions({"tools": tools})
+        if "tools.load" in offered:
+            return self.call(index, "tools.load", {"names": [name]})
         raise AssertionError(f"no offered loader for {name}: {sorted(offered)}")
 
     def workers(self, index, messages, tools):
         if any(m["role"] == "user" and m.get("content") == "PTY-WORKERS" for m in messages):
             with self.server.lock:
                 self.server.worker_parent_requests += 1
-            # Respect lazy exposure: the offered loader enables task for the next request,
+            # Respect lazy exposure: the offered loader enables agent.start for the next request,
             # rather than mistaking an unexecuted call for started workers.
-            if not any(tool.get("function", {}).get("name") == "task" for tool in tools):
-                return self.load(index, "task", tools)
-            names = [call["function"]["name"] for message in messages for call in message.get("tool_calls", [])]
-            if "task" not in names:
-                return self.call(index, "task", {"action": "start", "tasks": [
-                    {"agent": "scout", "task": "PTY-WORKER-ALPHA summarize the fixture", "solution_space": "read-only"},
-                    {"agent": "scout", "task": "PTY-WORKER-BETA hold until cancelled", "solution_space": "read-only"},
+            if "agent.start" not in offered_actions({"tools": tools}):
+                return self.load(index, "agent.start", tools)
+            names = [wire_action(call["function"]) for message in messages for call in (message.get("tool_calls") or ())]
+            if "agent.start" not in names:
+                return self.call(index, "agent.start", {"tasks": [
+                    {"role": "scout", "task": "PTY-WORKER-ALPHA summarize the fixture", "solution_space": "read-only"},
+                    {"role": "scout", "task": "PTY-WORKER-BETA hold until cancelled", "solution_space": "read-only"},
                 ]})
             return {"role": "assistant", "content": "Workers-started."}
         if "PTY-WORKER-BETA" in json.dumps(messages):
@@ -397,14 +398,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return {"role": "assistant", "content": "Alpha-summary-ready."}
     def pool(self, index, messages, tools):
         if any(m["role"] == "user" and m.get("content") == "PTY-POOL" for m in messages):
-            if not any(tool.get("function", {}).get("name") == "task" for tool in tools):
-                return self.load(index, "task", tools)
-            calls = [json.loads(call["function"]["arguments"]) for message in messages
-                     for call in message.get("tool_calls", []) if call["function"]["name"] == "task"]
-            actions = [call.get("action") for call in calls]
-            if not actions:
-                return self.call(index, "task", {"action": "create", "concurrency": 1, "tasks": [
-                    {"agent": "scout", "task": "PTY-POOL-FIRST complete the first item", "solution_space": "read-only"},
+            offered = offered_actions({"tools": tools})
+            actions = {wire_action(call["function"]) for message in messages for call in (message.get("tool_calls") or ())}
+            required = ("agent.create", "agent.push", "agent.wait", "agent.peek", "agent.close")
+            next_action = next((action for action in required if action not in actions), None)
+            if next_action and next_action not in offered:
+                return self.load(index, next_action, tools)
+            if next_action == "agent.create":
+                return self.call(index, next_action, {"concurrency": 1, "tasks": [
+                    {"role": "scout", "task": "PTY-POOL-FIRST complete the first item", "solution_space": "read-only"},
                 ]})
             # The model sees the readable pool summary ("Worker pool pool-1: running; ..."), not the
             # typed report, which observers keep in the tool output's data.
@@ -413,13 +415,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         for match in [re.match(r"Worker pool (pool-\d+):", message["content"])] if match]
             assert pool_ids, "pool creation did not expose its usable id"
             pool_id = pool_ids[-1]
-            if "push" not in actions:
-                return self.call(index, "task", {"action": "push", "id": pool_id, "tasks": [
-                    {"agent": "scout", "task": "PTY-POOL-SECOND continue on the retained worker", "solution_space": "read-only"},
+            if next_action == "agent.push":
+                return self.call(index, next_action, {"id": pool_id, "tasks": [
+                    {"role": "scout", "task": "PTY-POOL-SECOND continue on the retained worker", "solution_space": "read-only"},
                 ]})
-            for action in ("wait", "peek", "close"):
-                if action not in actions:
-                    return self.call(index, "task", {"action": action, "id": pool_id})
+            if next_action:
+                return self.call(index, next_action, {"id": pool_id})
             return {"role": "assistant", "content": "POOL-API-CYCLE-COMPLETE"}
         second = "PTY-POOL-SECOND" in json.dumps(messages)
         if second and not any(
@@ -1169,7 +1170,7 @@ def main():
             assert (project / "b.txt").read_text() == "edited-b", review_text
             manifests = [json.loads(path.read_text()) for path in home.rglob("manifest.json")]
             turn = next(item["turn"] for item in manifests if any(entry["rel"] == "a.txt" for entry in item.get("entries", [])))
-            terminal.command(f"/review-file {turn} a.txt")
+            terminal.command(f"/review files {turn} a.txt")
             terminal.wait("Review file")
             terminal.capture("selective-review-dialog")
             terminal.answer("r")

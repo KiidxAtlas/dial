@@ -44,8 +44,6 @@ pub(super) fn is_extended(protocol: ApiProtocol) -> bool {
             | ApiProtocol::VertexAnthropic
             | ApiProtocol::AzureResponses
             | ApiProtocol::Copilot
-            | ApiProtocol::CloudCodeAssist
-            | ApiProtocol::Antigravity
             | ApiProtocol::GitlabDuo
             | ApiProtocol::FactoryDroid
             | ApiProtocol::DevinAgent
@@ -111,17 +109,6 @@ pub(super) fn exchange(
             profile,
             on_event,
         ),
-        ApiProtocol::CloudCodeAssist | ApiProtocol::Antigravity => {
-            super::cloud_code_assist::exchange(
-                route,
-                req,
-                timeout_secs,
-                on_text,
-                interrupt,
-                profile,
-                on_event,
-            )
-        }
         ApiProtocol::GitlabDuo => super::gitlab_duo::exchange(
             route,
             req,

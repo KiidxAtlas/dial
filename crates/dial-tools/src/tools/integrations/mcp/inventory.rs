@@ -122,7 +122,7 @@ impl Inventory {
         json!({"servers": servers,
             "client_capabilities": super::client::client_capabilities(),
             "unsupported_client_requests": ["sampling/createMessage", "elicitation/create"],
-            "note": "A not_started server offers cached tools; first use connects and validates the live catalog before dispatch. Listed tool names are not permission grants; model/profile eligibility and approvals still apply. Use tool_search or tool_load for next-round schemas. Failed/disabled servers have no callable tools. Use /mcp for operator diagnostics and configuration; disconnected sessions reconnect on demand. Client callbacks support ping and roots/list only; servers requiring sampling or elicitation are not compatible with those workflows."})
+            "note": "A not_started server offers cached tools; first use connects and validates the live catalog before dispatch. Listed tool names are not permission grants; model/profile eligibility and approvals still apply. Use tools action=load with exact names for next-request schemas. Failed/disabled servers have no callable tools. Use /mcp for operator diagnostics and configuration; disconnected sessions reconnect on demand. Client callbacks support ping and roots/list only; servers requiring sampling or elicitation are not compatible with those workflows."})
     }
 }
 
@@ -257,7 +257,7 @@ impl Tool for Inventory {
     fn schema(&self) -> Value {
         json!({"type":"function","function":{
             "name":self.name(),
-            "description":"Inspect and find MCP servers. action `list` (default): configured servers with runtime connection status (connected, disconnected, failed or disabled), negotiated capabilities and registered tool names; starts nothing. action `search` with optional `query`: find servers in the official MCP registry, Smithery, npm, GitHub and the curated list (read-only). action `install` with `id` from a search result: needs the user's approval, starts the server once to check it, then saves it to the global config; it takes effect in the next session. A remote server that asks for an OAuth sign-in is saved with status needs_sign_in: the user completes it with `/mcp login <name>`. Servers that need environment values are not installed; the result names them for the user to enter in /extensions. Discover exact listed tools with tool_search or tool_load to use them next round.",
+            "description":"Inspect and find MCP servers. action `list` (default): configured servers with runtime connection status (connected, disconnected, failed or disabled), negotiated capabilities and registered tool names; starts nothing. action `search` with optional `query`: find servers in the official MCP registry, Smithery, npm, GitHub and the curated list (read-only). action `install` with `id` from a search result: needs the user's approval, starts the server once to check it, then saves it to the global config; it takes effect in the next session. A remote server that asks for an OAuth sign-in is saved with status needs_sign_in: the user completes it with `/mcp login <name>`. Servers that need environment values are not installed; the result names them for the user to enter in /extensions. Use tools action=load with exact eligible names for next-request schemas.",
             "parameters":{"type":"object","properties":{
                 "action":{"type":"string","enum":["list","search","install"]},
                 "query":{"type":"string","description":"Search text for action search; empty lists the catalog"},

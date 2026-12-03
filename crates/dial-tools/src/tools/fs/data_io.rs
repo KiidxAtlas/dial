@@ -269,7 +269,10 @@ pub(in crate::tools) fn write(
     args: &Value,
     cancel: &AtomicBool,
 ) -> Result<ToolOutput, String> {
-    if crate::tools::present(args, "verify") || crate::tools::present(args, "allow_syntax_errors") {
+    if ["verify", "acceptance", "allow_syntax_errors"]
+        .iter()
+        .any(|option| crate::tools::present(args, option))
+    {
         return Err("binary writes do not accept text-edit verification or syntax options".into());
     }
     super::write::entries(args)?;

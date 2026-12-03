@@ -161,14 +161,63 @@ pub(super) fn requested_repro(args: &Value) -> Option<Result<FocusedCheck, Strin
     )
 }
 
-/// `verify` entries of the `edit`/`write` calls in one assistant batch. They run once, after the
-/// batch's last mutation, so a test written earlier in the same response is on disk first.
+/// The check option `call` carries, if any: a non-empty `verify` list, or the `acceptance` shell
+/// check of an `edit`/`write`. Such a call runs checks after it settles, so it closes its
+/// dispatch wave and is never run ahead of the response.
+pub(in crate::agent) fn check_option(call: &ToolCall) -> Option<&'static str> {
+    if call.arguments["verify"]
+        .as_array()
+        .is_some_and(|entries| !entries.is_empty())
+    {
+        Some("verify")
+    } else if matches!(call.name.as_str(), "edit" | "write")
+        && call
+            .arguments
+            .get("acceptance")
+            .is_some_and(|check| !check.is_null())
+    {
+        Some("acceptance")
+    } else {
+        None
+    }
+}
+
+/// Why the `acceptance` check of an `edit`/`write` is malformed, by the rules a `verify`
+/// acceptance registration applies. Checked before the mutation so a bad option changes nothing.
+pub(in crate::agent) fn acceptance_error(args: &Value) -> Option<String> {
+    let check = match crate::tools::edit::editing::acceptance_check(args) {
+        Ok(check) => check?,
+        Err(error) => return Some(error),
+    };
+    requested_repro(&json!({ "repro": check }))?
+        .err()
+        .map(|error| error.replace("repro", "acceptance"))
+}
+
+/// Checks the `edit`/`write` calls of one assistant batch asked for.
+#[derive(Default)]
+pub(in crate::agent) struct Requested {
+    /// `verify` entries: test targets and check names.
+    pub(in crate::agent) targets: Vec<String>,
+    /// `acceptance` checks: model-authored `{name, command}` shell text, still unauthorized.
+    pub(in crate::agent) acceptance: Vec<Value>,
+}
+
+impl Requested {
+    fn len(&self) -> usize {
+        self.targets.len() + self.acceptance.len()
+    }
+}
+
+/// `verify` entries and `acceptance` checks of the `edit`/`write` calls in one assistant batch.
+/// They run once, after the batch's last mutation, so a test written earlier in the same
+/// response is on disk first.
 #[derive(Default)]
 pub(in crate::agent) struct VerifyBatch {
     /// Ids of the batch's `edit`/`write` calls, in order. A mutation outside them (a direct or
     /// callback dispatch) is its own batch.
     mutations: Vec<String>,
-    pending: Vec<String>,
+    pending: Requested,
     /// Exists for the assistant batch, including a batch containing only eval callbacks.
     /// Outside a batch the returned execution receipt owns its settlement lifetime.
     settled: Option<std::collections::HashSet<u64>>,
@@ -180,8 +229,8 @@ pub(in crate::agent) enum VerifyStep {
     Nothing,
     /// Requested entries wait for the batch's last mutation.
     Deferred,
-    /// The batch's last mutation succeeded: run these entries now.
-    Run(Vec<String>),
+    /// The batch's last mutation succeeded: run these checks now.
+    Run(Requested),
     /// The batch's last mutation failed: the requested entries are not run.
     Skipped(usize),
 }
@@ -193,7 +242,7 @@ impl VerifyBatch {
             .filter(|call| matches!(call.name.as_str(), "edit" | "write"))
             .map(|call| call.id.clone())
             .collect();
-        self.pending.clear();
+        self.pending = Requested::default();
         self.settled = Some(Default::default());
     }
 
@@ -224,33 +273,42 @@ impl VerifyBatch {
         call: &ToolCall,
         succeeded: bool,
     ) -> VerifyStep {
-        let requested =
+        let targets =
             crate::tools::edit::editing::verify_targets(&call.arguments).unwrap_or_default();
+        let acceptance = crate::tools::edit::editing::acceptance_check(&call.arguments)
+            .ok()
+            .flatten();
+        let requested = targets.len() + usize::from(acceptance.is_some());
         let in_batch = self.mutations.contains(&call.id);
         let mut pending = if in_batch {
             std::mem::take(&mut self.pending)
         } else {
-            Vec::new()
+            Requested::default()
         };
         if succeeded {
-            for entry in &requested {
-                if !pending.contains(entry) {
-                    pending.push(entry.clone());
+            for entry in targets {
+                if !pending.targets.contains(&entry) {
+                    pending.targets.push(entry);
                 }
+            }
+            if let Some(check) = acceptance
+                && !pending.acceptance.contains(check)
+            {
+                pending.acceptance.push(check.clone());
             }
         }
         if in_batch && self.mutations.last() != Some(&call.id) {
             self.pending = pending;
-            return if succeeded && !requested.is_empty() {
+            return if succeeded && requested > 0 {
                 VerifyStep::Deferred
             } else {
                 VerifyStep::Nothing
             };
         }
-        match (succeeded, pending.is_empty()) {
-            (true, false) => VerifyStep::Run(pending),
-            (false, false) => VerifyStep::Skipped(pending.len()),
-            (false, true) if !requested.is_empty() => VerifyStep::Skipped(requested.len()),
+        match (succeeded, pending.len()) {
+            (true, 1..) => VerifyStep::Run(pending),
+            (false, count @ 1..) => VerifyStep::Skipped(count),
+            (false, 0) if requested > 0 => VerifyStep::Skipped(requested),
             _ => VerifyStep::Nothing,
         }
     }
@@ -306,6 +364,44 @@ pub(in crate::agent) fn post_mutation_verify(output: &ToolOutput) -> Option<&Val
 }
 
 impl Agent<'_> {
+    /// Run a settled batch's requested checks through the `verify` owner, so approvals, the
+    /// sandbox and the evidence ledger are those of a `verify` call. Shell checks run first: an
+    /// opaque command advances the effect revision, and the test passes reported after it stay
+    /// current at the revision of this receipt.
+    pub(in crate::agent) fn run_requested_checks(
+        &mut self,
+        requested: Requested,
+        ui: &mut dyn Ui,
+    ) -> ToolOutput {
+        let mut outputs: Vec<ToolOutput> = requested
+            .acceptance
+            .iter()
+            .map(|check| self.verify_tool(&json!({ "acceptance": check }), ui))
+            .collect();
+        if !requested.targets.is_empty() {
+            outputs.push(self.verify_tool(&json!({ "targets": requested.targets }), ui));
+        }
+        if outputs.len() == 1 {
+            return outputs.remove(0);
+        }
+        let results: Vec<Value> = outputs
+            .iter()
+            .filter_map(|output| output.data.as_ref()?["results"].as_array())
+            .flatten()
+            .cloned()
+            .collect();
+        ToolOutput {
+            text: outputs
+                .iter()
+                .map(|output| output.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            is_error: outputs.iter().any(|output| output.is_error),
+            data: Some(json!({"revision":self.step_checks.revision(),"results":results})),
+            execution: Default::default(),
+        }
+    }
+
     pub(in crate::agent) fn verify_tool(&mut self, args: &Value, ui: &mut dyn Ui) -> ToolOutput {
         if let Some(plan) = args.get("plan") {
             match plan.as_bool() {

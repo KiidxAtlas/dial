@@ -4,7 +4,7 @@
 //! `shell.undo_snapshot` the agent copies the project's source files once per turn, before the
 //! first shell command that may change files, and compares after each command. A file the command
 //! changed, created or deleted becomes an ordinary entry of the turn's manifest, attributed to
-//! [`SHELL_WRITER`], so `/undo`, `/rollback` and review handle it like a tool edit.
+//! [`SHELL_WRITER`], so `/undo`, `/undo files` and `/review files` handle it like a tool edit.
 //!
 //! Only the project root is covered. Ignored files, dependency and build directories,
 //! credential-like files and symlinks are left out, as are effects outside the project.

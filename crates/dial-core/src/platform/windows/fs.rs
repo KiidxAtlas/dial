@@ -192,6 +192,20 @@ pub(in crate::platform) fn create_new_beneath(
     relative: &Path,
     owner_only: bool,
 ) -> io::Result<File> {
+    let security = owner_only.then(private_security_descriptor).transpose()?;
+    let file = create_file_beneath(root, relative, security.as_ref(), owner_only)?;
+    if owner_only {
+        install_private_acl(&file)?;
+    }
+    Ok(file)
+}
+
+fn create_file_beneath(
+    root: &File,
+    relative: &Path,
+    security: Option<&Allocation>,
+    write_dac: bool,
+) -> io::Result<File> {
     use std::os::windows::ffi::OsStrExt;
     let parts: Vec<_> = relative.components().collect();
     if parts.len() != 1 {
@@ -217,11 +231,6 @@ pub(in crate::platform) fn create_new_beneath(
             "invalid creation name",
         ));
     }
-    let security = if owner_only {
-        Some(private_security_descriptor()?)
-    } else {
-        None
-    };
     let text = UNICODE_STRING {
         Length: (wide.len() * 2) as u16,
         MaximumLength: (wide.len() * 2) as u16,
@@ -232,14 +241,14 @@ pub(in crate::platform) fn create_new_beneath(
         RootDirectory: root.as_raw_handle() as HANDLE,
         ObjectName: &text,
         Attributes: 0x40,
-        SecurityDescriptor: security.as_ref().map_or(ptr::null(), |sd| {
+        SecurityDescriptor: security.map_or(ptr::null(), |sd| {
             sd.0 as *const windows_sys::Win32::Security::SECURITY_DESCRIPTOR
         }),
         SecurityQualityOfService: ptr::null(),
     };
     let mut handle = ptr::null_mut();
     let mut status = IO_STATUS_BLOCK::default();
-    let access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | if owner_only { WRITE_DAC } else { 0 };
+    let access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | if write_dac { WRITE_DAC } else { 0 };
     // SAFETY: root, counted wide name and optional security descriptor all remain live;
     // handle/status are writable, the name's byte length fits u16, and synchronous creation
     // retains no Rust pointers. FILE_CREATE returns a new handle only on success.
@@ -267,9 +276,26 @@ pub(in crate::platform) fn create_new_beneath(
     // SAFETY: successful NtCreateFile returned a fresh handle, uniquely adopted here.
     let file = unsafe { File::from_raw_handle(handle.cast()) };
     reject_reparse(&file)?;
-    if owner_only {
-        install_private_acl(&file)?;
-    }
+    Ok(file)
+}
+
+/// Create a new credential with a protected exact-user ACL from the moment it exists.
+pub fn create_private_credential_beneath(root: &File, relative: &Path) -> io::Result<File> {
+    let security = exact_user_security_descriptor()?;
+    let file = create_file_beneath(root, relative, Some(&security), false)?;
+    check_private_credential(&file)?;
+    Ok(file)
+}
+
+/// Open a credential under a pinned directory, rejecting reparse points and insecure ACLs.
+pub fn open_private_credential_beneath(
+    root: &File,
+    relative: &Path,
+    writable: bool,
+) -> io::Result<File> {
+    let access = FILE_GENERIC_READ | if writable { FILE_GENERIC_WRITE } else { 0 };
+    let file = relative_name(root, relative, access, 1, 0x40)?;
+    check_private_credential(&file)?;
     Ok(file)
 }
 pub(in crate::platform) fn open_beneath_handle(root: &File, relative: &Path) -> io::Result<File> {
@@ -667,7 +693,7 @@ pub(in crate::platform) fn read_dir_beneath(root: &File) -> io::Result<Vec<std::
     Ok(entries)
 }
 
-struct Allocation(*mut std::ffi::c_void);
+pub(super) struct Allocation(pub(super) *mut std::ffi::c_void);
 impl Drop for Allocation {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -688,6 +714,13 @@ fn token_information(class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<usize>> {
     }
     // SAFETY: successful OpenProcessToken transferred one fresh owned token handle.
     let token = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(token.cast()) };
+    token_information_for(&token, class)
+}
+
+fn token_information_for(
+    token: &std::os::windows::io::OwnedHandle,
+    class: TOKEN_INFORMATION_CLASS,
+) -> io::Result<Vec<usize>> {
     let mut length = 0;
     // SAFETY: the owned token remains live; a null zero-length buffer requests only the
     // required size, written to length, without accessing any token-information buffer.
@@ -723,8 +756,14 @@ fn token_information(class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<usize>> {
 fn current_user() -> io::Result<Vec<usize>> {
     token_information(TokenUser)
 }
+pub(super) fn token_is_current_user(token: &std::os::windows::io::OwnedHandle) -> io::Result<bool> {
+    let owner = current_user()?;
+    let peer = token_information_for(token, TokenUser)?;
+    // SAFETY: both buffers hold aligned TokenUser records and stay alive through EqualSid.
+    Ok(unsafe { EqualSid(user_sid(&owner), user_sid(&peer)) } != 0)
+}
 fn user_sid(bytes: &[usize]) -> PSID {
-    // SAFETY: callers pass the successful TokenUser result from current_user; its heap
+    // SAFETY: callers pass a successful TokenUser result; its heap
     // allocation is aligned for TOKEN_USER and retains both the structure and pointed-to SID.
     unsafe { (*(bytes.as_ptr().cast::<TOKEN_USER>())).User.Sid }
 }
@@ -903,7 +942,56 @@ pub(in crate::platform) fn is_owner_only(file: &File) -> io::Result<bool> {
     }
     Ok(true)
 }
+fn check_private_credential(file: &File) -> io::Result<()> {
+    let (descriptor, owner, acl) = security(file)?;
+    let user = current_user()?;
+    let sid = user_sid(&user);
+    let mut control = 0;
+    let mut revision = 0;
+    // SAFETY: the descriptor and token retain their returned pointers. Outputs are writable.
+    let valid = unsafe {
+        !owner.is_null()
+            && EqualSid(owner, sid) != 0
+            && GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) != 0
+            && control & SE_DACL_PROTECTED != 0
+            && !acl.is_null()
+            && (*acl).AceCount == 1
+    };
+    if valid && file.metadata()?.is_file() && link_count(file)? == 1 {
+        let mut raw = ptr::null_mut();
+        // SAFETY: the retained ACL has exactly one ACE and raw is writable.
+        if unsafe { GetAce(acl, 0, &mut raw) } != 0 {
+            // SAFETY: GetAce returned an aligned ACE header in the retained descriptor.
+            let header = unsafe { &*raw.cast::<ACE_HEADER>() };
+            if header.AceType == 0 && header.AceFlags == 0 {
+                // SAFETY: an access-allowed ACE contains a valid inline SID after its header.
+                let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
+                let principal = (&ace.SidStart as *const u32).cast_mut().cast();
+                // SAFETY: the two SID allocations remain live throughout the comparison.
+                if unsafe { EqualSid(sid, principal) } != 0 {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "private credential must be a single-link file owned and accessible only by this user",
+    ))
+}
+
 fn private_security_descriptor() -> io::Result<Allocation> {
+    let sid = current_user_sid_string()?;
+    parse_security_descriptor(&format!("D:P(A;OICI;FA;;;{sid})"))
+}
+
+pub(super) fn exact_user_security_descriptor() -> io::Result<Allocation> {
+    let sid = current_user_sid_string()?;
+    // Require exact user ownership even when the token defaults to Administrators.
+    parse_security_descriptor(&format!("O:{sid}D:P(A;;FA;;;{sid})"))
+}
+
+fn current_user_sid_string() -> io::Result<String> {
     let token = current_user()?;
     let sid = user_sid(&token);
     let mut text = ptr::null_mut();
@@ -921,8 +1009,9 @@ fn private_security_descriptor() -> io::Result<Allocation> {
     }
     // SAFETY: the preceding scan bounded length to the returned live UTF-16 string;
     // _text_owner still owns its aligned allocation and conversion copies these units.
-    let sid_text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) });
-    parse_security_descriptor(&format!("D:P(A;OICI;FA;;;{sid_text})"))
+    Ok(String::from_utf16_lossy(unsafe {
+        std::slice::from_raw_parts(text, length)
+    }))
 }
 fn parse_security_descriptor(sddl: &str) -> io::Result<Allocation> {
     let sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();

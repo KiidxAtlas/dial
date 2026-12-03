@@ -128,6 +128,17 @@ fn failed_reopen_keeps_source_artifacts_and_metadata() {
     let store = ArtifactStore::new(&artifact_root(session.path().unwrap()).unwrap()).unwrap();
     let uri = store.retain("still available").unwrap();
     session.append(user(&uri)).unwrap();
+    let key = RunSubmission::new("before-move", &json!({"text":"saved work"})).unwrap();
+    let run = session
+        .begin_run_with_submission(Some(&key))
+        .unwrap()
+        .unwrap();
+    session
+        .settle_run(json!({"run_id":run,"outcome":"completed",
+        "effects_unknown":false,"step_limit":false}))
+        .unwrap();
+    let path = session.path().unwrap().to_owned();
+    let bytes = fs::read(&path).unwrap();
     let before = store.info(&uri).unwrap();
     let project = tempfile::tempdir().unwrap();
     let target = target(&e, project.path());
@@ -144,6 +155,16 @@ fn failed_reopen_keeps_source_artifacts_and_metadata() {
             .contains("still available")
     );
     assert_eq!(store.info(&uri).unwrap(), before);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        session
+            .submission_status("before-move")
+            .unwrap()
+            .unwrap()
+            .run_id,
+        run
+    );
+    assert_eq!(session.run_outbox(&run, 0).unwrap().len(), 2);
 }
 
 #[test]

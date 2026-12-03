@@ -148,22 +148,41 @@ pub(super) fn set(layout: &Layout, params: &Value) -> Result<Value> {
 
 fn setting_value(key: &str, raw: &Value) -> Result<toml::Value> {
     toml_value(raw).ok_or_else(|| {
-        coded(ErrorCode::InvalidParams, format!("{key}: value cannot be represented in TOML"))
+        coded(
+            ErrorCode::InvalidParams,
+            format!("{key}: value cannot be represented in TOML"),
+        )
     })
 }
 
 /// Saves related keys atomically in a single layer. Never echo their values.
 pub(super) fn set_many(layout: &Layout, params: &Value) -> Result<Value> {
     let scope = scope(params)?;
-    let values = params["values"].as_object().filter(|map| !map.is_empty())
-        .ok_or_else(|| coded(ErrorCode::InvalidParams, "set_settings requires a non-empty params.values object"))?;
+    let values = params["values"]
+        .as_object()
+        .filter(|map| !map.is_empty())
+        .ok_or_else(|| {
+            coded(
+                ErrorCode::InvalidParams,
+                "set_settings requires a non-empty params.values object",
+            )
+        })?;
     let mut entries = Vec::with_capacity(values.len());
     for (key, value) in values {
         if key.split('.').any(|part| part.trim().is_empty()) {
-            return Err(coded(ErrorCode::InvalidParams, "setting path must not have empty parts"));
+            return Err(coded(
+                ErrorCode::InvalidParams,
+                "setting path must not have empty parts",
+            ));
         }
-        if key.match_indices('.').any(|(i, _)| values.contains_key(&key[..i])) {
-            return Err(coded(ErrorCode::InvalidParams, "setting paths must not overlap"));
+        if key
+            .match_indices('.')
+            .any(|(i, _)| values.contains_key(&key[..i]))
+        {
+            return Err(coded(
+                ErrorCode::InvalidParams,
+                "setting paths must not overlap",
+            ));
         }
         entries.push((key.clone(), setting_value(key, value)?));
     }

@@ -186,12 +186,63 @@ impl Shell {
         self.composer.handle_paste(text);
     }
 
+    /// Display-only shortcuts can run identically without an engine or an agent borrow.
+    pub(in crate::app) fn display_action(&mut self, action: Action) -> bool {
+        match action {
+            Action::ToolsExpand => {
+                self.tools_expanded = !self.tools_expanded;
+                self.display_reset();
+            }
+            Action::ToolsToggle => {
+                self.ui.show_tools = !self.ui.show_tools;
+                self.note(
+                    "Tools",
+                    if self.ui.show_tools {
+                        "tool activity shown"
+                    } else {
+                        "tool activity hidden (errors still show)"
+                    },
+                );
+            }
+            Action::ThinkingToggle => {
+                self.ui.show_thinking = !self.ui.show_thinking;
+                self.note(
+                    "Reasoning",
+                    if self.ui.show_thinking {
+                        "reasoning text shown"
+                    } else {
+                        "reasoning text collapsed"
+                    },
+                );
+            }
+            Action::StatusExpand => {
+                self.status.toggle_status_expanded();
+            }
+            Action::WorkTab => {
+                self.work_tab = self.work_tab.next();
+            }
+            Action::DisplayReset => {
+                self.display_reset();
+            }
+            Action::PasteImage => {
+                if let Err(error) = self.composer.start_clipboard_image() {
+                    self.note("Image", format!("clipboard image unavailable: {error:#}"));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn on_action(
         &mut self,
         action: Action,
         app: &App,
         agent: &mut Agent<'_>,
     ) -> Result<Step> {
+        if self.display_action(action) {
+            return Ok(Step::Done);
+        }
         match action {
             Action::CommandPalette => self.open(app, agent, Which::Palette),
             Action::StatusFocus => self.open(app, agent, Which::Controls),
@@ -206,59 +257,12 @@ impl Shell {
             }
             Action::ProviderSetup => self.open(app, agent, Which::Providers),
             Action::Settings => self.open(app, agent, Which::Settings),
-            Action::ToolsExpand => {
-                self.tools_expanded = !self.tools_expanded;
-                self.display_reset();
-                Ok(Step::Done)
-            }
-            Action::ToolsToggle => {
-                self.ui.show_tools = !self.ui.show_tools;
-                self.note(
-                    "Tools",
-                    if self.ui.show_tools {
-                        "tool activity shown"
-                    } else {
-                        "tool activity hidden (errors still show)"
-                    },
-                );
-                Ok(Step::Done)
-            }
-            Action::ThinkingToggle => {
-                self.ui.show_thinking = !self.ui.show_thinking;
-                self.note(
-                    "Reasoning",
-                    if self.ui.show_thinking {
-                        "reasoning text shown"
-                    } else {
-                        "reasoning text collapsed"
-                    },
-                );
-                Ok(Step::Done)
-            }
-            Action::StatusExpand => {
-                self.status.toggle_status_expanded();
-                Ok(Step::Done)
-            }
-            Action::WorkTab => {
-                self.work_tab = self.work_tab.next();
-                Ok(Step::Done)
-            }
             Action::ApprovalCycle => {
                 self.cycle_approval(agent);
                 Ok(Step::Done)
             }
-            Action::DisplayReset => {
-                self.display_reset();
-                Ok(Step::Done)
-            }
             Action::EditExternal => {
                 self.edit_externally();
-                Ok(Step::Done)
-            }
-            Action::PasteImage => {
-                if let Err(error) = self.composer.start_clipboard_image() {
-                    self.note("Image", format!("clipboard image unavailable: {error:#}"));
-                }
                 Ok(Step::Done)
             }
             Action::VoiceInput => {

@@ -2,7 +2,6 @@
 //! Model transport, result recovery and native execution are shared with worker controllers.
 //!
 //! [`Agent::run_round`] drives one [`Agent::turn_step`] per engine tick over a [`TurnState`].
-use crate::agent::modes::lifecycle::Lifecycle;
 use crate::agent::*;
 
 mod begin;
@@ -32,14 +31,14 @@ struct Round {
     temperature: f64,
     max_tokens: u32,
     seed: Option<u64>,
-    /// Tools loaded for compatibility this round; calls to them are retried next request.
-    compatibility_loaded: HashSet<String>,
-    /// Offered calls refused for arguments another catalog tool declares, by call id: the
+    /// Native schemas for individual calls resolved without changing the wire offer.
+    deferred_calls: std::collections::HashMap<usize, Value>,
+    /// Offered calls refused for arguments another catalog tool declares, by reply position: the
     /// rejected keys and the tools loaded for the next round that accept them.
-    argument_routes: std::collections::HashMap<String, (Vec<String>, Vec<String>)>,
-    /// File-handle expansion failures recorded at admission, by call id, so dispatch reports
-    /// the real handle error instead of masking it as malformed JSON arguments.
-    file_handle_errors: std::collections::HashMap<String, String>,
+    argument_routes: std::collections::HashMap<usize, (Vec<String>, Vec<String>)>,
+    /// Public route refusals and file-handle expansion failures, keyed by reply position.
+    argument_errors:
+        std::collections::HashMap<usize, crate::agent::run::public_tools::DecodeRefusal>,
     repeat_streak: Option<crate::agent::safety::guard::RepeatedToolCall>,
     streamed: Option<crate::agent::run::streaming_dispatch::StreamingDispatch>,
     outcome: ToolOutcome,
@@ -127,7 +126,7 @@ pub(in crate::agent) struct TurnState<'a> {
     solo_todo_noted: bool,
     /// The most recent `edit`/`write` this turn failed, so nothing from it landed.
     last_edit_refused: bool,
-    /// Calls whose name or arguments `tool_compat` repaired this step, by call id, so stats can
+    /// Calls whose name or arguments `tool_compat` repaired this step, by reply position, so stats can
     /// count repaired calls. Taken when the call's result is recorded.
     repaired_calls: HashSet<String>,
     notices: crate::agent::run::notice_bus::NoticeBus,
@@ -584,6 +583,9 @@ mod completion_tests;
 
 #[cfg(test)]
 mod reliability_tests;
+
+#[cfg(test)]
+mod roster_tests;
 
 #[cfg(test)]
 mod thinking_tests;

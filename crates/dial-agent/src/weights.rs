@@ -172,6 +172,15 @@ pub fn target(config: &Config) -> Result<PathBuf> {
     Ok(resolved)
 }
 
+/// Validate the target and enable the tool in this session's runtime settings only.
+pub fn enable_improvement(config: &mut Config) -> Result<()> {
+    target(config)?;
+    if !config.integrations.iter().any(|name| name == "model_weights") {
+        config.integrations.push("model_weights".into());
+    }
+    Ok(())
+}
+
 /// A name for an experiment, direction or edit; it names a file under `<state>/weights/`.
 fn valid_name(name: &str, what: &str) -> Result<String> {
     ensure!(

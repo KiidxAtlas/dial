@@ -46,7 +46,7 @@ fn malformed_session_controls_keep_work_running_and_do_not_change_session() {
         "/clear drafts",
         "/q later",
         "/undo files typo",
-        "/rollback 0",
+        "/undo files 0",
     ] {
         let (_home, _project, app, mut shell) = shell();
         let mut agent = permission_agent(&app);
@@ -67,6 +67,26 @@ fn malformed_session_controls_keep_work_running_and_do_not_change_session() {
         assert_eq!(agent.session().id(), id, "{line}");
         assert_eq!(shell.composer.draft(), "unfinished thought", "{line}");
         assert!(transcript_text(&shell).contains("Usage:"), "{line}");
+    }
+}
+
+#[test]
+fn review_files_waits_for_the_turn_and_runs_checkpoint_review() {
+    let (_home, _project, app, mut shell) = shell();
+    let mut agent = permission_agent(&app);
+    for (line, expected) in [
+        ("/review files", "No checkpoint changes to review"),
+        ("/review files typo", "Expected a checkpoint turn number"),
+    ] {
+        assert!(!shell.route_busy_command(&app, line.into()), "{line}");
+        assert!(shell.startup.is_none(), "{line}");
+        let deferred = shell.deferred.pop_front().unwrap();
+        assert_eq!(deferred, line);
+        assert!(matches!(
+            shell.command(&app, &mut agent, &deferred).unwrap(),
+            Step::Done
+        ));
+        assert!(transcript_text(&shell).contains(expected), "{line}");
     }
 }
 
@@ -231,7 +251,7 @@ fn permission_agent(app: &App) -> Agent<'_> {
 
 #[test]
 fn undo_keeps_conversation_on_partial_restore_and_both_commands_show_warnings() {
-    for command in ["/undo 1", "/rollback"] {
+    for command in ["/undo 1", "/undo files"] {
         let (_home, _project, app, mut shell) = shell();
         let mut agent = permission_agent(&app);
         let cp = agent.checkpoints().unwrap().clone();
@@ -257,8 +277,8 @@ fn undo_keeps_conversation_on_partial_restore_and_both_commands_show_warnings() 
 /// A file too large to checkpoint cannot come back; both commands name it and finish instead
 /// of stopping at it forever.
 #[test]
-fn oversized_files_are_named_without_blocking_undo_or_rollback() {
-    for command in ["/undo 1", "/rollback"] {
+fn oversized_files_are_named_without_blocking_conversation_or_file_undo() {
+    for command in ["/undo 1", "/undo files"] {
         let (_home, _project, app, mut shell) = shell();
         let mut agent = permission_agent(&app);
         let cp = agent.checkpoints().unwrap().clone();
@@ -525,13 +545,15 @@ fn permissions_why_lists_recent_policy_decisions_newest_first() {
     };
     shell.command(&app, &mut agent, "/permissions why").unwrap();
     assert!(shown(&mut shell).contains("No tool call has passed the approval policy"));
-    shell.policy_log.push_back("read: first".into());
-    shell.policy_log.push_back("bash: second".into());
+    use crate::agent::safety::approval::{PolicyExplanation, PolicyReason};
+    let explanation = PolicyExplanation { reason: PolicyReason::SafeCall, rule_scope: None };
+    shell.policy_log.record("read", &explanation);
+    shell.policy_log.record("bash", &explanation);
     shell.command(&app, &mut agent, "/permissions why").unwrap();
     let text = shown(&mut shell);
     let (second, first) = (
-        text.find("bash: second").unwrap(),
-        text.find("read: first").unwrap(),
+        text.find("bash: Policy:").unwrap(),
+        text.find("read: Policy:").unwrap(),
     );
     assert!(second < first, "{text}");
 }
@@ -604,11 +626,58 @@ fn well_formed_closed_grammar_commands_still_run() {
     assert_eq!(shell.deferred.len(), 1);
 }
 
+#[test]
+fn mode_tool_offer_commands_leave_approval_policy_unchanged() {
+    let (_home, _project, app, mut shell) = shell();
+    let mut agent = permission_agent(&app);
+    shell
+        .command(&app, &mut agent, "/approval readonly")
+        .unwrap();
+    for (line, read_only, skills) in [
+        ("/mode read-only-tools status", false, None),
+        ("/mode read-only-tools on", true, None),
+        ("/mode read-only-tools toggle", true, None),
+        ("/mode read-only-tools status", true, None),
+        ("/mode skillful off", true, Some(false)),
+        ("/mode skillful status", true, Some(false)),
+        ("/mode skillful on", true, Some(true)),
+        ("/mode read-only-tools off", false, Some(true)),
+    ] {
+        assert!(matches!(
+            shell.command(&app, &mut agent, line).unwrap(),
+            Step::Done
+        ));
+        assert_eq!(agent.modes().vibe, read_only, "{line}");
+        assert_eq!(agent.modes().skillful, skills, "{line}");
+        assert_eq!(agent.approval(), Approval::Readonly, "{line}");
+        assert!(!agent.plan_mode(), "{line}");
+    }
+    let text = transcript_text(&shell);
+    assert!(text.to_ascii_lowercase().contains("read-only tools"), "{text}");
+}
+
+#[test]
+fn consolidated_goal_and_mode_commands_wait_for_an_active_turn() {
+    let (_home, _project, app, mut shell) = shell();
+    for line in [
+        "/goal guided fix startup",
+        "/goal contract fix startup",
+        "/mode read-only-tools on",
+        "/mode read-only-tools status",
+        "/mode skillful off",
+        "/mode skillful status",
+    ] {
+        assert!(!shell.route_busy_command(&app, line.into()), "{line}");
+        assert!(shell.startup.is_none(), "{line}");
+        assert_eq!(shell.deferred.pop_front().as_deref(), Some(line));
+    }
+}
+
 /// `/undo` and `/undo files` describe a file restore the same way, naming the files instead of
 /// printing counts in one command and a debug list in the other.
 #[test]
 fn file_restore_reads_the_same_for_undo_and_undo_files() {
-    for command in ["/undo 1", "/undo files"] {
+    for command in ["/undo 1", "/undo files 1"] {
         let (_home, _project, app, mut shell) = shell();
         let mut agent = permission_agent(&app);
         let cp = agent.checkpoints().unwrap().clone();
@@ -622,7 +691,18 @@ fn file_restore_reads_the_same_for_undo_and_undo_files() {
         cp.before_write(&created).unwrap();
         std::fs::write(&created, "new").unwrap();
         agent.session_mut().append(serde_json::json!({"role":"user","content":"change files", "dial_checkpoint":{"session":session,"turn":turn}})).unwrap();
+        // Both undo modes are stop-first and preserve the literal invocation.
+        assert!(shell.route_busy_command(&app, command.into()), "{command}");
+        assert_eq!(shell.startup.take().as_deref(), Some(command));
+        assert!(shell.deferred.is_empty(), "{command}");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "changed");
+        let before = agent.session().messages();
         shell.command(&app, &mut agent, command).unwrap();
+        if command == "/undo 1" {
+            assert!(agent.session().messages().is_empty());
+        } else {
+            assert_eq!(agent.session().messages(), before, "{command}");
+        }
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "original");
         assert!(!created.exists(), "{command}");
         let text = transcript_text(&shell);

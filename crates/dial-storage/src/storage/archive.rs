@@ -552,6 +552,26 @@ pub struct ArchiveSessionDetail {
     pub failures_total: usize,
 }
 
+#[derive(Debug, Serialize)]
+pub struct RecentFailures {
+    pub sessions: Vec<FailureSession>,
+    pub failures_total: usize,
+    pub failures: Vec<ProjectFailure>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FailureSession {
+    pub id: String,
+    pub failures_total: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProjectFailure {
+    pub session: String,
+    #[serde(flatten)]
+    pub failure: ArchiveFailure,
+}
+
 /// One failure recorded in a session transcript: a tool call that returned an error (including
 /// harness refusals), or a turn that ended failed or interrupted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -679,14 +699,18 @@ fn failure_text(text: &str) -> String {
                 && !line.starts_with("[Complete tool evidence")
         })
         .collect();
-    clip(&one_line(&kept.join("\n")), FAILURE_TEXT)
+    let text = kept.join("\n");
+    clip(&one_line(&super::redact::redact_text(&text)), FAILURE_TEXT)
 }
 
 /// Whether a transcript line can hold a failure or the tool call a failure refers to; lets the
 /// scan skip parsing the bulk of a large transcript.
 fn may_hold_failure(line: &[u8]) -> bool {
     let has = |needle: &[u8]| line.windows(needle.len()).any(|window| window == needle);
-    has(b"\"tool_calls\"") || has(b"\"is_error\":true") || has(b"\"completion\"")
+    has(b"\"tool_calls\"")
+        || has(b"\"is_error\"")
+        || has(b"\"tool_call_id\"")
+        || has(b"\"completion\"")
 }
 
 /// Failed tool results and failed or interrupted turns in a session transcript, streamed one line
@@ -696,7 +720,15 @@ fn scan_failures(
     reader: impl BufRead,
     limit: usize,
 ) -> std::io::Result<(Vec<ArchiveFailure>, usize)> {
-    let mut calls: HashMap<String, (String, String)> = HashMap::new();
+    scan_failures_with_arguments(reader, limit, true)
+}
+
+fn scan_failures_with_arguments(
+    reader: impl BufRead,
+    limit: usize,
+    include_arguments: bool,
+) -> std::io::Result<(Vec<ArchiveFailure>, usize)> {
+    let mut calls: HashMap<String, (String, Option<String>)> = HashMap::new();
     let mut found = std::collections::VecDeque::with_capacity(limit);
     let mut total = 0;
     let mut push = |failure: ArchiveFailure| {
@@ -724,30 +756,29 @@ fn scan_failures(
                     else {
                         continue;
                     };
-                    let arguments = match &call["function"]["arguments"] {
-                        Value::String(text) => text.clone(),
-                        other => other.to_string(),
-                    };
-                    calls.insert(
-                        id.to_owned(),
-                        (name.to_owned(), clip(&one_line(&arguments), FAILURE_ARGS)),
-                    );
+                    let arguments = include_arguments.then(|| {
+                        let arguments = match &call["function"]["arguments"] {
+                            Value::String(text) => text.clone(),
+                            other => other.to_string(),
+                        };
+                        clip(&one_line(&arguments), FAILURE_ARGS)
+                    });
+                    calls.insert(id.to_owned(), (name.to_owned(), arguments));
                 }
-                if message["role"] == "tool" && message["is_error"] == true {
+                if message["role"] == "tool" {
                     let call = message["tool_call_id"]
                         .as_str()
                         .and_then(|id| calls.remove(id));
-                    let (name, arguments) = match call {
-                        Some((name, arguments)) => (name, Some(arguments)),
-                        None => ("tool".to_owned(), None),
-                    };
-                    push(ArchiveFailure {
-                        at,
-                        kind: "tool",
-                        name,
-                        arguments,
-                        text: failure_text(&content_text(message)),
-                    });
+                    if message["is_error"] == true {
+                        let (name, arguments) = call.unwrap_or_else(|| ("tool".to_owned(), None));
+                        push(ArchiveFailure {
+                            at,
+                            kind: "tool",
+                            name,
+                            arguments,
+                            text: failure_text(&content_text(message)),
+                        });
+                    }
                 }
             }
             Some("runtime") if record["node"]["kind"] == "completion" => {
@@ -892,7 +923,12 @@ impl ScanState {
 
 /// Scan one session file reading at most [`HEAD_BYTES`] + [`TAIL_BYTES`].
 fn scan_session(path: &Path) -> Option<ArchiveSession> {
-    let mut file = File::open(path).ok()?;
+    let file =
+        platform_fs::open_nofollow_nonblocking(fs::OpenOptions::new().read(true), path).ok()?;
+    scan_session_file(path, file)
+}
+
+fn scan_session_file(path: &Path, mut file: File) -> Option<ArchiveSession> {
     let meta = file.metadata().ok()?;
     if !meta.is_file() {
         return None;
@@ -903,7 +939,7 @@ fn scan_session(path: &Path) -> Option<ArchiveSession> {
     let exact = size <= HEAD_BYTES + TAIL_BYTES;
     let terminal_observed = if exact {
         let mut bytes = Vec::with_capacity(size as usize);
-        file.read_to_end(&mut bytes).ok()?;
+        (&mut file).take(size).read_to_end(&mut bytes).ok()?;
         state.absorb(&lines(&bytes, false, false), true);
         terminal_record_parses(&bytes, true)
     } else {
@@ -914,7 +950,10 @@ fn scan_session(path: &Path) -> Option<ArchiveSession> {
         let start = size - TAIL_BYTES;
         file.seek(SeekFrom::Start(start - 1)).ok()?;
         let mut window = Vec::with_capacity(TAIL_BYTES as usize + 1);
-        file.read_to_end(&mut window).ok()?;
+        (&mut file)
+            .take(TAIL_BYTES + 1)
+            .read_to_end(&mut window)
+            .ok()?;
         let line_start = window.first() == Some(&b'\n');
         let tail = &window[1..];
         let messages_before = state.messages;
@@ -1127,6 +1166,12 @@ impl Archive {
         limit: usize,
     ) -> Result<View<Vec<ArchiveSession>>> {
         let limit = limit.clamp(1, MAX_LIMIT);
+        let mut records = self.recent_sessions(project, limit);
+        self.attach_recaps(&mut records)?;
+        Ok(self.render_sessions(project, records))
+    }
+
+    fn recent_sessions(&self, project: Option<&Path>, limit: usize) -> Vec<ArchiveSession> {
         let mut files: Vec<SessionFile> = match project {
             Some(project) => self
                 .project_sessions_dir(project)
@@ -1139,20 +1184,133 @@ impl Archive {
                 .collect(),
         };
         files.sort_by_key(|f| std::cmp::Reverse(f.modified));
-        let mut records: Vec<ArchiveSession> = files
+        files
             .iter()
             .take(limit.saturating_mul(SCAN_FACTOR))
             .filter_map(|f| scan_session(&f.path))
             .filter(|s| s.messages > 0)
             .take(limit)
+            .collect()
+    }
+
+    /// Newest failures from up to ten recent non-empty sessions, without prompts or call arguments.
+    pub fn failures(&self, project: Option<&Path>, limit: usize) -> Result<View<RecentFailures>> {
+        const SESSION_LIMIT: usize = 10;
+        let limit = limit.clamp(1, MAX_LIMIT);
+        let mut records = RecentFailures {
+            sessions: Vec::new(),
+            failures_total: 0,
+            failures: Vec::new(),
+        };
+        for session in self.recent_sessions(project, SESSION_LIMIT) {
+            let (failures, total) = File::open(&session.file)
+                .and_then(|file| scan_failures_with_arguments(BufReader::new(file), limit, false))
+                .with_context(|| format!("reading failures for session {}", session.id))?;
+            records.failures_total += total;
+            records.sessions.push(FailureSession {
+                id: session.id.clone(),
+                failures_total: total,
+            });
+            records
+                .failures
+                .extend(failures.into_iter().map(|failure| ProjectFailure {
+                    session: session.id.clone(),
+                    failure,
+                }));
+        }
+        records
+            .failures
+            .sort_by(|a, b| b.failure.at.cmp(&a.failure.at));
+        records.failures.truncate(limit);
+        let mut lines = vec![format!(
+            "Failures: showing {} of {} across {} recent sessions (up to {SESSION_LIMIT}), newest first.",
+            records.failures.len(),
+            records.failures_total,
+            records.sessions.len(),
+        )];
+        for session in &records.sessions {
+            lines.push(format!(
+                "Session {}: {}",
+                session.id,
+                count(session.failures_total, "failure")
+            ));
+        }
+        for row in &records.failures {
+            let failure = &row.failure;
+            lines.push(format!(
+                "- {} session {} {} {} -> {}",
+                failure.at, row.session, failure.kind, failure.name, failure.text
+            ));
+        }
+        Ok(View {
+            text: lines.join("\n"),
+            records,
+        })
+    }
+
+    /// Read bounded previews in the attached project's storage only. Do not open the user-wide
+    /// prompts/recap database or fall back to scanning other projects when this layout is missing.
+    pub fn attached_sessions(
+        layout: &crate::config::paths::Layout,
+        limit: usize,
+    ) -> Result<View<Vec<ArchiveSession>>> {
+        let archive = Self::new(&layout.user_dir);
+        let project = Some(layout.project_root.as_path());
+        let dir = layout.sessions_dir();
+        let anchor = dir
+            .ancestors()
+            .last()
+            .filter(|p| p.has_root())
+            .context("session storage requires an absolute path")?;
+        let handle = match platform_fs::open_beneath(anchor, dir.strip_prefix(anchor)?, true) {
+            Ok(handle) => handle,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(archive.render_sessions(project, Vec::new()));
+            }
+            Err(error) => return Err(error).context("opening attached project session directory"),
+        };
+        let mut candidates = Vec::new();
+        for name in platform_fs::read_dir_beneath(&handle)? {
+            if name.to_str().and_then(file_id).is_none() {
+                continue;
+            }
+            let path = Path::new(&name);
+            if let Ok(file) = platform_fs::open_beneath_handle(&handle, path)
+                && let Ok(meta) = file.metadata()
+                && meta.is_file()
+                && platform_fs::link_count(&file).ok() == Some(1)
+                && let Ok(modified) = meta.modified()
+            {
+                candidates.push((modified, name));
+            }
+        }
+        candidates.sort_unstable_by(|a, b| b.cmp(a));
+        let limit = limit.clamp(1, MAX_LIMIT);
+        let records = candidates
+            .into_iter()
+            .take(limit * SCAN_FACTOR)
+            .filter_map(|(_, name)| {
+                let file = platform_fs::open_beneath_handle(&handle, Path::new(&name)).ok()?;
+                (platform_fs::link_count(&file).ok()? == 1).then_some(())?;
+                scan_session_file(&dir.join(name), file)
+            })
+            .filter(|s| s.messages > 0 && Path::new(&s.project) == layout.project_root)
+            .take(limit)
             .collect();
-        self.attach_recaps(&mut records)?;
+        Ok(archive.render_sessions(project, records))
+    }
+
+    fn render_sessions(
+        &self,
+        project: Option<&Path>,
+        records: Vec<ArchiveSession>,
+    ) -> View<Vec<ArchiveSession>> {
         let scope = scope_label(project);
         if records.is_empty() {
-            return Ok(View {
+            return View {
                 text: format!("No sessions {scope}."),
                 records,
-            });
+            };
         }
         let mut lines = vec![format!("Sessions {scope}, newest first:")];
         for session in &records {
@@ -1176,10 +1334,10 @@ impl Archive {
                 ));
             }
         }
-        Ok(View {
+        View {
             text: lines.join("\n"),
             records,
-        })
+        }
     }
 
     /// Resolve a session id prefix, or a `.jsonl` path inside the archive, to its file.

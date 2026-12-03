@@ -43,8 +43,8 @@ impl Candidate {
         }
     }
 
-    /// Exact native arguments only; an oversized or invalid proposal is omitted, never repaired
-    /// by guessing. Shell tool mistakes deliberately carry no reconstructed call arguments.
+    /// Validate exact owner arguments first, then suggest the public call. An oversized or
+    /// invalid proposal is omitted, never repaired by guessing.
     fn native(tool: &str, availability: Capability, arguments: Value) -> Self {
         let schema = match tool {
             "bash" => crate::tools::schemas(&["bash"], crate::config::types::EditMode::default())
@@ -61,22 +61,29 @@ impl Candidate {
             && schema.as_ref().is_some_and(|schema| {
                 crate::tools::surface::catalog::validate_arguments(schema, &arguments).is_ok()
             });
-        Self {
-            tool: tool.into(),
-            availability,
-            arguments: valid.then_some(arguments),
+        if valid {
+            let mut call = ToolCall {
+                id: String::new(),
+                name: tool.to_owned(),
+                arguments,
+                malformed_arguments: false,
+            };
+            crate::agent::run::public_tools::encode(&mut call);
+            Self {
+                tool: call.name,
+                availability,
+                arguments: Some(call.arguments),
+            }
+        } else {
+            Self::new(tool, availability)
         }
     }
 
-    fn load_guidance(&self) -> String {
+    fn load_guidance(&self) -> &'static str {
         if self.availability == Capability::Loadable {
-            format!(
-                "`{}` not offered; use tool_search with {}, then follow its schema. ",
-                self.tool,
-                json!({"names":[self.tool]})
-            )
+            "Use tools action=discover to find the eligible operation, then tools action=load with its exact name before calling it. "
         } else {
-            String::new()
+            ""
         }
     }
 }
@@ -388,7 +395,7 @@ pub(in crate::agent) fn shell_tool_recovery(
         Capability::Offered => {
             "Call it directly using its schema; don't guess arguments from shell words.".to_owned()
         }
-        Capability::Loadable => candidate.load_guidance(),
+        Capability::Loadable => candidate.load_guidance().to_owned(),
         Capability::Prohibited => {
             "This tool is prohibited; report the limit, don't load or bypass it.".to_owned()
         }

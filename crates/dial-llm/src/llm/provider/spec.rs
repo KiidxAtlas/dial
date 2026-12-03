@@ -177,8 +177,6 @@ impl Wire {
             | ApiProtocol::VertexAnthropic
             | ApiProtocol::AzureResponses
             | ApiProtocol::Copilot
-            | ApiProtocol::CloudCodeAssist
-            | ApiProtocol::Antigravity
             | ApiProtocol::GitlabDuo
             | ApiProtocol::FactoryDroid
             | ApiProtocol::DevinAgent

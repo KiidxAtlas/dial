@@ -80,6 +80,7 @@ impl Repair {
         reply
             .tool_calls
             .iter()
+            .filter(|call| names.contains(&call.name))
             .find_map(|call| match call_form_error(call, schemas, names) {
                 Some((kind @ ("malformed_arguments" | "schema"), _)) => Some(kind),
                 _ => None,

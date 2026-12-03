@@ -51,6 +51,26 @@ pub(super) fn list(
     params: &Value,
 ) -> Result<Value> {
     let words = list_words(params)?;
+    if params["status_only"] == true {
+        if !matches!(words[0].as_str(), "list" | "installed") {
+            return Err(coded(
+                ErrorCode::Refused,
+                "shared skill inventory is local only",
+            ));
+        }
+        if words[0] == "installed" {
+            let packages: Vec<_> = crate::storage::skills::packages::list_packages(layout)?
+                .into_iter()
+                .map(|package| json!({"name": package.name}))
+                .collect();
+            return Ok(json!({"packages": packages}));
+        }
+        let skills: Vec<_> = management::installed(layout)?
+            .into_iter()
+            .map(|(skill, enabled)| json!({"name": skill.name, "enabled": enabled}))
+            .collect();
+        return Ok(json!({"skills": skills}));
+    }
     let text = management::command(
         layout,
         registries,

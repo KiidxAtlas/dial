@@ -23,7 +23,7 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   files, then `+N more`) and any recorded handoff. Follow-up actions carry their keys: **rerun
   check** first when the turn's last test or build failed (puts `!<command>` in the draft; Enter
   runs it), **retry** (`/retry`) after a failed turn, **plan** (`/todo`) when a blocked,
-  needs-input or incomplete turn left open tasks, **review** (`/review-file`) and **undo**
+  needs-input or incomplete turn left open tasks, **review** (`/review files`) and **undo**
   (`/undo`) when files changed, and **plan steps** when the answer lists three or more numbered
   steps (drafts a request to turn them into a plan; nothing runs until Enter).
   With an empty, idle composer, use `Shift+F1`…`Shift+F9` on macOS or `Alt+1`…`Alt+9` on Linux and Windows. Both sets work wherever the terminal forwards them. On a Mac keyboard you may need `Fn` for the function keys. A plain digit always types into the composer.

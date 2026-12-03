@@ -172,12 +172,12 @@ pub(crate) fn outcome(summary: &Value, latency: &Value) -> TurnOutcome {
     } else if shell + extension > 0 {
         "inspect shell/extension effects; /undo does not cover them"
     } else if !paths.is_empty() {
-        "/review-file · /undo (checkpointed edits only)"
+        "/review files · /undo (checkpointed edits only)"
     } else {
         "send a follow-up message"
     };
     let review = if stopped && !effects_unknown && !paths.is_empty() {
-        " · /review-file · /undo (checkpointed edits only)"
+        " · /review files · /undo (checkpointed edits only)"
     } else {
         ""
     };

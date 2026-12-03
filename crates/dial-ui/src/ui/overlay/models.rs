@@ -7,7 +7,7 @@
 //! status. It only reports what the user chose; the controller saves it and answers with
 //! [`ModelOverlay::set_roles`]. Ctrl+D on a downloaded local model, in any list or in Get models,
 //! opens one confirmation and deletes it through the shared [`ModelDownloads`] manager.
-use super::model_download::Step;
+pub use super::model_download::Step;
 pub use super::model_download::{DownloadFailure, ModelDownloads, SharedModelDownloads};
 use super::{
     DrawCtx, OverlayEvent, PresetAction,
@@ -1447,9 +1447,8 @@ impl ModelOverlay {
                 .all(|(role, _)| same(preset.roles.get(*role), self.role_selection(role)))
     }
 
-    /// Thinking levels to offer for `selection` in `role`. A model group (`ModelVariant`) offers
-    /// only the efforts its listing declares; other models offer the catalog's documented levels,
-    /// else the levels a listing declares. Empty when neither gives any. `default` leads; `auto` is
+    /// Thinking levels to offer for `selection` in `role`: the catalog's documented levels, else
+    /// the levels a listing declares. Empty when neither gives any. `default` leads; `auto` is
     /// main-only.
     fn thinking_levels(
         role: &str,
@@ -1458,11 +1457,7 @@ impl ModelOverlay {
     ) -> Vec<&'static str> {
         let main = role == "main";
         let documented = documented_thinking_levels(&selection.provider, &selection.model, !main);
-        // A model group's listed efforts are the levels its wire IDs accept, so they win over a
-        // bundled row for the same model id; other models keep the documented levels first.
-        let grouped =
-            declared.is_some_and(|d| d.mode == crate::llm::catalog::ThinkingMode::ModelVariant);
-        let mut levels: Vec<&'static str> = if grouped || documented.is_empty() {
+        let mut levels: Vec<&'static str> = if documented.is_empty() {
             declared
                 .map(|reasoning| reasoning.thinking_levels(role))
                 .unwrap_or_default()

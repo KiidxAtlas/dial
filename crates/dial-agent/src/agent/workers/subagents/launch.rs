@@ -16,7 +16,6 @@ use crate::llm::provider::Backend;
 use crate::runtime::tool_output::ToolOutput;
 use serde_json::Value;
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -198,17 +197,7 @@ pub(in crate::agent) fn run(
         );
     }
     ui.role("main", &main_model);
-    let models: std::collections::BTreeMap<usize, String> = request
-        .jobs
-        .iter()
-        .map(|job| {
-            (
-                job.index,
-                job.model_routes[0].config.selection().display_name(),
-            )
-        })
-        .collect();
-    render(&request, outcomes, &models, Some(env.workspace))
+    render(&request, outcomes, Some(env.workspace))
 }
 
 /// Only explicit spawn permissions expose delegation to a child.
@@ -271,13 +260,8 @@ pub(in crate::agent) fn nested(
         return ToolOutput::err(error);
     }
     let mut outcomes = Vec::new();
-    let mut models = BTreeMap::new();
     for job in &mut request.jobs {
         job.depth = parent.depth + 1;
-        models.insert(
-            job.index,
-            job.model_routes[0].config.selection().display_name(),
-        );
         let role = &job.model_routes[0].config;
         let mut role_harness = match role.effective_harness(&harness) {
             Ok(value) => value,
@@ -301,7 +285,7 @@ pub(in crate::agent) fn nested(
             &mut descendant,
         )));
     }
-    render(&request, outcomes, &models, Some(env.workspace))
+    render(&request, outcomes, Some(env.workspace))
 }
 
 /// Loads each job's autoloaded skills through the same `skill` body loader the model uses, so a
@@ -396,13 +380,18 @@ pub(super) fn worker_body(
         .bodies("tool")
         .into_iter()
         .rev()
-        .find(|b| b.read(|n| n.label == "task" && n.result.phase == crate::runtime::Phase::Running))
+        .find(|b| {
+            b.read(|n| {
+                matches!(n.label.as_str(), "task" | "agent")
+                    && n.result.phase == crate::runtime::Phase::Running
+            })
+        })
         .map(|b| b.read(|n| n.id.clone()));
     let body = tree.start("worker", &job.label, parent);
     let started_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    body.settle(String::new(),Some(json!({"name":job.label,"agent":job.kind,"role":job.role,"model":role.selection().display_name(),"model_source":job.model_routes[0].source,"model_explanation":job.model_routes[0].explanation,"status":"running","phase":"starting","steps":0,"tools":0,"started_ms":started_ms,"task":prompt::truncate_chars(&job.prompt, 120)})),crate::runtime::Phase::Running);
+    body.settle(String::new(),Some(json!({"id":job.report_id,"name":job.label,"agent":job.kind,"role":job.role,"model":role.selection().display_name(),"model_source":job.model_routes[0].source,"model_explanation":job.model_routes[0].explanation,"status":"running","phase":"starting","steps":0,"tools":0,"started_ms":started_ms,"task":prompt::truncate_chars(&job.prompt, 120)})),crate::runtime::Phase::Running);
     ui.result_node(&body);
     Some(body)
 }
@@ -462,6 +451,7 @@ pub(in crate::agent) fn run_child(
             }
         };
         let mut metadata = route.metadata();
+        metadata["model_fallback"] = json!(true);
         if route.source != "fallback" {
             metadata["model_explanation"] = json!(format!(
                 "Provider-error alternate route selected (before worker progress): {}",

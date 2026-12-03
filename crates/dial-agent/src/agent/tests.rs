@@ -1541,6 +1541,7 @@ fn plan_model_serves_plan_turns_and_the_default_model_resumes_after() {
         if explicit {
             config.plan_model = Some(selection("plan-model"));
         }
+        let retired_target = selection("retired-handoff-model");
         let backend = Backend::new(
             ProviderKind::Endpoint {
                 base_url,
@@ -1561,6 +1562,10 @@ fn plan_model_serves_plan_turns_and_the_default_model_resumes_after() {
         };
         let mut agent =
             Agent::hermetic(&config, backend, &version, workspace.path(), None, None).unwrap();
+        // A completed legacy handoff can remain on disk without taking over either turn.
+        let state = json!({"modes": {"prewalk": {"started": true, "handoff": retired_target}}});
+        agent.session.set_control_state(state).unwrap();
+        agent.modes = modes::State::restore(&agent.session.control_state());
         agent.plan_mode = true;
         agent.turn("plan it", &mut NullUi).unwrap();
         agent.plan_mode = false;

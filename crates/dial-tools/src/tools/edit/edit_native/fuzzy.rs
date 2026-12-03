@@ -1410,6 +1410,13 @@ fn normalization_note(old: &str, matched: &FuzzyMatch) -> Option<String> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReplaceScope {
+    Single,
+    All,
+    ExactAll,
+}
+
 /// Find and replace text using the same exact/fuzzy behavior as `replaceText`.
 ///
 /// `content` is the edit pipeline's editable text, in which only `\r\n` pairs were collapsed; it
@@ -1421,7 +1428,7 @@ pub fn replace_text(
     old_text: &str,
     new_text: &str,
     fuzzy: bool,
-    all: bool,
+    scope: ReplaceScope,
     threshold: Option<f64>,
     witness: &dyn Fn(usize, usize) -> Result<(), EditError>,
 ) -> Result<ReplaceOutcome, EditError> {
@@ -1432,7 +1439,7 @@ pub fn replace_text(
     let normalized_content = std::borrow::Cow::Borrowed(content);
     let normalized_old = crate::tools::edit::hashline::normalize_body(old_text);
     let normalized_new = crate::tools::edit::hashline::normalize_body(new_text);
-    if all {
+    if scope != ReplaceScope::Single {
         let exact_count = normalized_content
             .match_indices(normalized_old.as_ref())
             .count();
@@ -1446,12 +1453,21 @@ pub fn replace_text(
             if normalized_old == normalized_new {
                 return Ok(ReplaceOutcome::NoChange);
             }
+            let remaining = content.len() - exact_count * normalized_old.len();
+            if remaining.saturating_add(exact_count.saturating_mul(normalized_new.len()))
+                > crate::tools::edit::edit_transaction::MAX_FILE
+            {
+                return Err(EditError::apply("edited file exceeds 4 MiB"));
+            }
             return Ok(ReplaceOutcome::Replaced(ReplaceResult {
                 content: normalized_content
                     .replace(normalized_old.as_ref(), normalized_new.as_ref()),
                 count: exact_count,
                 notes: Vec::new(),
             }));
+        }
+        if scope == ReplaceScope::ExactAll {
+            return Ok(ReplaceOutcome::Missed(MatchOutcome::default()));
         }
         let mut replacements: Vec<Replacement> = Vec::new();
         let mut notes = Vec::new();

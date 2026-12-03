@@ -512,12 +512,22 @@ fn clipboard_run(write: bool, stdin: Option<&str>) -> ComputerResult<String> {
     )))
 }
 
+/// Bounded direct clipboard access for a caller that already owns user consent.
+pub fn read_clipboard_text() -> ComputerResult<String> {
+    clipboard_run(false, None)
+}
+
+/// Write through the local clipboard provider; never emit a terminal escape sequence.
+pub fn write_clipboard_text(text: &str) -> ComputerResult<()> {
+    clipboard_run(true, Some(text)).map(|_| ())
+}
+
 fn clipboard_read() -> ComputerResult<Value> {
-    out(clipboard_run(false, None)?)
+    out(read_clipboard_text()?)
 }
 
 fn clipboard_write(text: &str) -> ComputerResult<Value> {
-    clipboard_run(true, Some(text))?;
+    write_clipboard_text(text)?;
     Ok(Value::Null)
 }
 

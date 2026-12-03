@@ -26,9 +26,10 @@ use cache::{cached, persist_cache, probe_cache_key, same_model};
 pub use cache::{saved_listing_models, saved_subscription_models};
 pub(crate) use credentials::origin;
 pub use credentials::{
-    EndpointSettings, credential_token, fill_endpoint_template, known_key_env, remove_credential,
-    remove_provider_credentials, resolve_credential, save_credential, saved_credential_urls,
-    set_cli_api_key, stored_credential_urls,
+    EndpointSettings, KeyEndpoint, configured_key_endpoints, credential_token,
+    fill_endpoint_template, known_key_env, remove_credential, remove_provider_credentials,
+    resolve_credential, save_credential, saved_credential_urls, set_cli_api_key,
+    stored_credential_urls,
 };
 use credentials::{bundled_endpoints, validated_url};
 pub use local_models::{
@@ -65,23 +66,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 use subscription::{anthropic_subscription_catalog, oauth_catalog};
-pub use subscription::{antigravity_effort_model, antigravity_family};
-
-/// Test fixture entry point: groups `listing` and saves it under the active grant's account and
-/// project, the same path a live fetch takes, so tests can exercise save, reload and backend use.
-#[cfg(any(test, feature = "test-support"))]
-pub fn test_antigravity_listing(
-    user_dir: &Path,
-    listing: &serde_json::Value,
-) -> anyhow::Result<Vec<ModelEntry>> {
-    use anyhow::Context;
-    const ID: &str = "google-antigravity";
-    let base = crate::llm::oauth::grant_route(user_dir, ID)
-        .or_else(|| builtin_provider(ID).map(|provider| provider.base_url.clone()))
-        .context("Antigravity has no route")?;
-    let identity = crate::llm::oauth::active_listing_identity(user_dir, ID);
-    subscription::save_antigravity_listing(user_dir, &base, identity, listing)
-}
 
 pub(super) const MAX_RESPONSE: u64 = 2 * 1024 * 1024;
 const MAX_MODELS: usize = 512;

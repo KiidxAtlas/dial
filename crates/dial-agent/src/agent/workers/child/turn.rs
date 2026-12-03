@@ -15,6 +15,8 @@ pub(super) struct ChildTurn<'a> {
     children: &'a ChildBackends,
     names: Vec<String>,
     schemas: Vec<Value>,
+    /// Exact model-facing offer for reply admission, separate from native worker authority.
+    sent_tools: Vec<Value>,
     messages: Vec<Value>,
     steps: u32,
     budget: u32,
@@ -62,6 +64,7 @@ struct AdmittedRound {
 struct DispatchRound {
     reply: llm::Reply,
     narration_warning: Option<String>,
+    public_refusals: std::collections::BTreeMap<usize, String>,
 }
 struct RoundSettlement {
     narration_warning: Option<String>,
@@ -204,6 +207,15 @@ impl<'a> ChildTurn<'a> {
                 !crate::agent::workflow::exploration::TOOL_NAMES.contains(&name.as_str())
             });
         }
+        if env
+            .config
+            .active_model_profile()
+            .is_some_and(|profile| profile.capabilities.tools == Some(false))
+            || (!env.config.compaction.snapcompact.overlay
+                && !private_history_available(env, &names))
+        {
+            names.retain(|name| name != "session_search");
+        }
         drop_root_bound(&mut names, env.ext, env.workspace.root());
         names.sort();
         names.dedup();
@@ -220,6 +232,14 @@ impl<'a> ChildTurn<'a> {
         if let Some(allowed) = &job.resume_tools {
             names.retain(|name| allowed.contains(name));
         }
+        // A worker without an action contract must not inherit the entire native backend.
+        names.retain(|name| {
+            ![&env.config.harness.tools, &env.harness.tools]
+                .into_iter()
+                .any(|tools| {
+                    crate::agent::modes::restricts_owner(tools.iter().map(String::as_str), name)
+                })
+        });
         if let Some(sink) = &children.transcript
             && let Err(error) =
                 sink.execution_contract(&names, &env.config.selection().display_name())
@@ -322,6 +342,7 @@ impl<'a> ChildTurn<'a> {
             children,
             names,
             schemas,
+            sent_tools: Vec::new(),
             messages,
             steps,
             budget,
@@ -714,7 +735,7 @@ impl<'a> ChildTurn<'a> {
             return Ok(ControlFlow::Break(
                 crate::agent::run::engine::Tick::Finished(Outcome::failed(
                     self.steps,
-                    "Private child context maintenance requires all permitted notebook, new_context and raw session_search controls; no ordinary summary was substituted.",
+                    "Private child context maintenance requires all permitted notebook, new_context and raw memory session controls; no ordinary summary was substituted.",
                 )),
             ));
         }
@@ -837,6 +858,7 @@ impl<'a> ChildTurn<'a> {
         prepared: &PreparedStep,
     ) -> Result<ControlFlow<Tick<Outcome>, GeneratedReply>> {
         let env = self.env;
+        let job = self.job;
         let backend = &mut *self.backend;
         let adapter = self.adapter;
         let approver = &mut *self.approver;
@@ -961,6 +983,38 @@ impl<'a> ChildTurn<'a> {
                 },
             ));
         }
+        use crate::agent::run::public_tools;
+        let mut wire_request = if let Some(mut rewritten) = provider_rewrite {
+            public_tools::limit_to_offer(&mut rewritten.tools, &model_request.tools);
+            rewritten
+        } else {
+            model_request
+        };
+        public_tools::project_with(&mut wire_request.tools, |_| true, Some(env.ext));
+        crate::agent::run::public_tools::project_history(&mut wire_request.messages);
+        let actual_size = crate::agent::compact::compaction::request_tokens_with_policy(
+            &wire_request,
+            &env.config.compaction,
+            crate::config::compaction::CompactionIdentity {
+                provider: &selection.provider,
+                model: &selection.model,
+                agent: Some(job.kind),
+            },
+        );
+        if actual_size
+            > crate::agent::compact::compaction::prompt_budget(
+                &env.config.compaction,
+                window,
+                backend.output_budget(wire_request.max_tokens),
+            )
+        {
+            return Ok(ControlFlow::Break(Tick::Finished(Outcome::failed(
+                self.steps,
+                "The final child request exceeds its bounded context window; it was not sent.",
+            ))));
+        }
+        let provider_request = &wire_request;
+        self.sent_tools.clone_from(&wire_request.tools);
         // Hold the provider slot only for inference, never tools or nested work.
         // Coordination cancels this scope only, not the task or hook/tool interrupt.
         self.steps += 1;
@@ -970,7 +1024,6 @@ impl<'a> ChildTurn<'a> {
         let mut rule_monitor = self
             .rule_catalog
             .monitor(rule_root, rule_state, &self.rule_agent);
-        let provider_request = provider_rewrite.as_ref().unwrap_or(&model_request);
         let prefix = self
             .request_prefix
             .observe(&env.config.selection().display_name(), provider_request);
@@ -1034,7 +1087,7 @@ impl<'a> ChildTurn<'a> {
                 crate::agent::run::streaming_dispatch::Admission {
                     hooks: config.hooks.clone(),
                     always: Vec::new(),
-                    schemas: provider_request.tools.clone(),
+                    schemas: request.tools.clone(),
                     names: self.names.clone(),
                     failed_calls: engine.failed_calls(),
                 },
@@ -1047,6 +1100,7 @@ impl<'a> ChildTurn<'a> {
                             && message["dial_execution"]["output"]["presentation"] != "partial"
                     })
             }))
+            .with_wire_tools(provider_request.tools.clone())
         });
         let mut authorize = |call: &llm::ToolCall| {
             observer
@@ -1640,7 +1694,7 @@ impl<'a> ChildTurn<'a> {
                 ));
             }
             if children.journal.borrow().exploration.busy() {
-                self.messages.push(json!({"role":"user","content":"Finish the active investigation with checkpoint action=rewind and report before a final answer. Actual effects and the request budget are not rolled back."}));
+                self.messages.push(json!({"role":"user","content":"Finish the active investigation with plan action=checkpoint, operation=rewind and report before a final answer. Actual effects and the request budget are not rolled back."}));
                 return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
             }
             match finish(job, &reply.text) {
@@ -1800,8 +1854,20 @@ impl<'a> ChildTurn<'a> {
         } = admitted;
         // Children get the same argument compatibility, but never discover capabilities outside
         // their assigned tool subset or widen read-only permissions.
-        for call in &mut reply.tool_calls {
+        let public_names: Vec<_> = self
+            .sent_tools
+            .iter()
+            .filter_map(|schema| schema["function"]["name"].as_str().map(str::to_owned))
+            .collect();
+        let mut public_refusals = std::collections::BTreeMap::new();
+        for (index, call) in reply.tool_calls.iter_mut().enumerate() {
             if call.malformed_arguments {
+                continue;
+            }
+            call.name = crate::agent::run::tool_compat::canonical_name(&call.name, &public_names)
+                .into_owned();
+            if let Err(reason) = crate::agent::run::public_tools::decode(call, &self.sent_tools) {
+                public_refusals.insert(index, reason);
                 continue;
             }
             call.name = crate::agent::run::tool_compat::canonical_name(&call.name, &self.names)
@@ -1817,9 +1883,17 @@ impl<'a> ChildTurn<'a> {
                     parameters,
                     &mut call.arguments,
                 );
+                if let Err(reason) =
+                    crate::agent::run::public_tools::verify_native_offer(call, &self.sent_tools)
+                {
+                    public_refusals.insert(index, reason);
+                    continue;
+                }
                 if let Err(error) = crate::agent::window::file_handles::expand(env.workspace, call)
                 {
-                    approver.notice(&format!("File reference refused: {error}"));
+                    let reason = format!("File reference refused: {error}");
+                    approver.notice(&reason);
+                    public_refusals.insert(index, reason);
                 }
             }
         }
@@ -1928,6 +2002,7 @@ impl<'a> ChildTurn<'a> {
         Ok(ControlFlow::Continue(DispatchRound {
             reply,
             narration_warning,
+            public_refusals,
         }))
     }
     fn dispatch_round(
@@ -1945,9 +2020,10 @@ impl<'a> ChildTurn<'a> {
         let DispatchRound {
             reply,
             narration_warning,
+            mut public_refusals,
         } = admitted;
         let _speculative_batch = env.workspace.speculation.batch();
-        let mut parallel = std::collections::VecDeque::new();
+        let mut parallel = std::collections::BTreeMap::new();
         let mut prerequisites =
             crate::agent::run::dependency_dispatch::BatchPrerequisites::default();
         let mut investigation_stop = None;
@@ -2057,8 +2133,10 @@ impl<'a> ChildTurn<'a> {
                 continue;
             }
             if !reply.text_calls_lifted && env.config.experimental.tool_speculation {
-                for later in reply.tool_calls.iter().skip(index + 1).take(2) {
-                    if call_form_error(later, &self.schemas, &self.names).is_some()
+                for (position, later) in reply.tool_calls.iter().enumerate().skip(index + 1).take(2)
+                {
+                    if public_refusals.contains_key(&position)
+                        || call_form_error(later, &self.schemas, &self.names).is_some()
                         || engine.rejection_at(env.workspace, later).is_some()
                     {
                         continue;
@@ -2087,6 +2165,7 @@ impl<'a> ChildTurn<'a> {
                 && !reply.text_calls_lifted
             {
                 use crate::agent::run::dependency_dispatch::{WavePolicy, WaveScope, plan_wave};
+                let mut position = index..;
                 let plan = plan_wave(
                     &reply.tool_calls[index..],
                     WaveScope {
@@ -2098,8 +2177,18 @@ impl<'a> ChildTurn<'a> {
                     },
                     WavePolicy::CHILD,
                     |candidate| {
-                        if call_form_error(candidate, &self.schemas, &self.names).is_some()
+                        let position = position.next().expect("unbounded reply positions");
+                        if public_refusals.contains_key(&position)
+                            || call_form_error(candidate, &self.schemas, &self.names).is_some()
                             || engine.rejection_at(env.workspace, candidate).is_some()
+                            || prerequisites
+                                .rejection(
+                                    env.workspace,
+                                    env.workspace.edit_mode(),
+                                    env.ext,
+                                    candidate,
+                                )
+                                .is_some()
                             || child_speculation_key(env, job, candidate, &children.namespace)
                                 .is_some_and(|key| {
                                     env.workspace
@@ -2161,7 +2250,7 @@ impl<'a> ChildTurn<'a> {
                         started.elapsed(),
                         outputs.iter().map(|(_, seconds)| *seconds),
                     );
-                    parallel = outputs.into();
+                    parallel.extend((index..).zip(outputs));
                 }
             }
             if parallel.is_empty()
@@ -2172,8 +2261,13 @@ impl<'a> ChildTurn<'a> {
                 let count = reply.tool_calls[index..]
                     .iter()
                     .take(crate::agent::run::dispatch::MAX_BATCH_ENTRIES)
-                    .take_while(|call| {
-                        approval::parallel_read(env.ext, &call.name, &call.arguments)
+                    .enumerate()
+                    .take_while(|(offset, call)| {
+                        !public_refusals.contains_key(&(index + offset))
+                            && prerequisites
+                                .rejection(env.workspace, env.workspace.edit_mode(), env.ext, call)
+                                .is_none()
+                            && approval::parallel_read(env.ext, &call.name, &call.arguments)
                             && call_form_error(call, &self.schemas, &self.names).is_none()
                             && !child_speculation_key(env, job, call, &children.namespace)
                                 .is_some_and(|key| {
@@ -2228,19 +2322,25 @@ impl<'a> ChildTurn<'a> {
                         started.elapsed(),
                         outputs.iter().map(|(_, seconds)| *seconds),
                     );
-                    parallel = outputs.into();
+                    parallel.extend((index..).zip(outputs));
                 }
             }
             let rejection = engine.rejection_at(env.workspace, call);
-            let blocked = rejection.is_some() && parallel.is_empty();
+            let blocked = rejection.is_some() && !parallel.contains_key(&index);
+            let offer_refused = public_refusals.contains_key(&index);
             let started = std::time::Instant::now();
             let mut seconds = None;
-            let mut output = match parallel.pop_front() {
+            let mut output = match parallel.remove(&index) {
                 Some((output, elapsed)) => {
                     seconds = Some(elapsed);
                     output
                 }
                 None if rejection.is_some() => rejection.unwrap(),
+                None if public_refusals.contains_key(&index) => {
+                    ToolOutput::err(public_refusals.remove(&index).expect("known refusal"))
+                        .with_status(tools::ToolStatus::Blocked)
+                        .with_effects(tools::surface::outcome::Effects::None)
+                }
                 None => {
                     if let Some(stream) = self.streamed.as_mut() {
                         stream.invalidate();
@@ -2259,26 +2359,31 @@ impl<'a> ChildTurn<'a> {
                     if let Some(stream) = &live {
                         stream.tool_started(&call.id, &call.name);
                     }
-                    let output = call_tool(
-                        env,
-                        job,
-                        ToolSurface {
-                            schemas: &self.schemas,
-                            names: &self.names,
-                            provenance: approval::CallProvenance::from_reply(&reply),
+                    let output = crate::agent::run::public_tools::with_callback_offer(
+                        &self.sent_tools,
+                        || {
+                            call_tool(
+                                env,
+                                job,
+                                ToolSurface {
+                                    schemas: &self.schemas,
+                                    names: &self.names,
+                                    provenance: approval::CallProvenance::from_reply(&reply),
+                                },
+                                call,
+                                approver,
+                                Some(RerankContext {
+                                    backend: &mut *backend,
+                                    adapter,
+                                    steps: &mut self.steps,
+                                    budget: self.budget,
+                                    children,
+                                    preview_abort: &preview_abort,
+                                    capture: false,
+                                }),
+                                Some(&callback_gate),
+                            )
                         },
-                        call,
-                        approver,
-                        Some(RerankContext {
-                            backend: &mut *backend,
-                            adapter,
-                            steps: &mut self.steps,
-                            budget: self.budget,
-                            children,
-                            preview_abort: &preview_abort,
-                            capture: false,
-                        }),
-                        Some(&callback_gate),
                     );
                     if let Some(stream) = &live {
                         stream.tool_finished(&call.id);
@@ -2287,7 +2392,7 @@ impl<'a> ChildTurn<'a> {
                 }
             };
             // A controller retry/loop refusal did not attempt a native mutation.
-            if !blocked {
+            if !blocked && !offer_refused {
                 prerequisites.observe(
                     env.workspace,
                     env.workspace.edit_mode(),
@@ -2356,7 +2461,8 @@ impl<'a> ChildTurn<'a> {
                 crate::agent::run::engine::Settlement {
                     // `call_tool` refuses the same form error before execution.
                     contract_failed: !blocked
-                        && call_form_error(call, &self.schemas, &self.names).is_some(),
+                        && (offer_refused
+                            || call_form_error(call, &self.schemas, &self.names).is_some()),
                     tool: env.ext.get(&call.name).map(|tool| tool.as_ref()),
                     ..Default::default()
                 },
@@ -2443,7 +2549,7 @@ impl<'a> ChildTurn<'a> {
             // Results the current group already produced share the reply's budget.
             let pending = crate::agent::run::dispatch::result_budget::pending_sizes(
                 &reply.tool_calls[index + 1..],
-                parallel.iter().map(|(output, _)| output),
+                (index + 1..).map_while(|later| parallel.get(&later).map(|(output, _)| output)),
                 crate::tools::model_output_limit(child_window(env, backend)),
             );
             let limit = result_budget.limit(
@@ -2746,7 +2852,7 @@ impl<'a> ChildTurn<'a> {
                         )),
                     ));
                 }
-                approver.notice("Private child exploration rewound to its real report branch. Actual workspace effects and usage remain; full abandoned source is recoverable with session_search history/all_branches during this task.");
+                approver.notice("Private child exploration rewound to its real report branch. Actual workspace effects and usage remain; recover the full abandoned source during this task with memory action=session, history:true and all_branches:true.");
             }
             Ok(false) => {}
             Err(error) => {

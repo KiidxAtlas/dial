@@ -115,7 +115,7 @@ const EVIDENCE_CONTRACTS: &[crate::tools::surface::action_contract::ActionContra
         action: "inspect",
         required: &["reference"],
         optional: &[],
-        note: "",
+        note: "reference is a retained evidence manifest citation, not a raw artifact URI",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "context",
@@ -307,7 +307,10 @@ struct Region {
 }
 
 fn record(store: &ArtifactStore, args: &Args) -> Result<StoredEvidence> {
-    store.evidence_record(args.reference.as_deref().context("reference is required")?)
+    let reference = args.reference.as_deref().context("reference is required")?;
+    store.evidence_record(reference).context(
+        "expected a retained evidence manifest citation; use read on a plain artifact URI (`:bytes=0+N` for binary data)",
+    )
 }
 fn output(data: Value) -> Result<ToolOutput> {
     let mut out = ToolOutput::structured(data);

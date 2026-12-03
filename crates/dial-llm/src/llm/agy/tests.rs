@@ -55,9 +55,13 @@ fn native_auto_can_be_revoked_even_if_agy_started_in_auto() {
     }
     assert_eq!(selected, ["default", "auto"]);
 
-    let mut auto_only = super::client::SessionMode::from_session(&advertised(json!([{"id":"auto"}])))
-        .unwrap();
-    assert!(auto_only.sync(false, |_| panic!("no supported manual mode")).is_err());
+    let mut auto_only =
+        super::client::SessionMode::from_session(&advertised(json!([{"id":"auto"}]))).unwrap();
+    assert!(
+        auto_only
+            .sync(false, |_| panic!("no supported manual mode"))
+            .is_err()
+    );
 }
 
 #[test]
@@ -178,6 +182,29 @@ fn permission_question_lists_agys_options_and_details() {
     let text = question["question"].as_str().unwrap();
     assert!(text.starts_with("Antigravity wants to: File hello.txt"));
     assert!(text.contains("/w/hello.txt") && text.contains("hi"));
+}
+
+#[test]
+fn acp_progress_is_not_model_reasoning() {
+    let mut turn = super::Turn::default();
+    let mut events = Vec::new();
+    for update in [
+        json!({"sessionUpdate":"agent_thought_chunk","content":{"text":"Considering options"}}),
+        json!({"sessionUpdate":"tool_call","toolCallId":"1","title":"Inspect file"}),
+        json!({"sessionUpdate":"plan","entries":[{"content":"Inspect file"}]}),
+        json!({"sessionUpdate":"agent_message_chunk","content":{"text":"Done"}}),
+    ] {
+        super::apply_update(&mut turn, &update, &mut None, &mut |event| {
+            events.push(event.clone());
+            true
+        })
+        .unwrap();
+    }
+    assert_eq!(turn.reasoning, "Considering options");
+    assert_eq!(turn.text, "Done");
+    assert!(
+        matches!(events.as_slice(), [super::StreamEvent::Reasoning(thought), super::StreamEvent::ProviderStatus(tool), super::StreamEvent::ProviderStatus(plan)] if thought == "Considering options" && tool.contains("Inspect file") && plan.contains("[agy] plan:"))
+    );
 }
 
 #[test]

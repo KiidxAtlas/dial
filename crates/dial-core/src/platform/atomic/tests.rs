@@ -149,3 +149,44 @@ fn private_parent_symlinks_and_failed_publication_leave_targets_intact() {
     assert!(real.is_dir());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn protected_credential_publication_refuses_extended_acls_without_replacing_bytes() {
+    let parent = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = parent.path().join("home");
+    let home = prepare_protected_dir(&dir).unwrap();
+    let name = Path::new("credential");
+    let path = dir.join(name);
+    write_protected_private_volatile_at(&home, name, b"first").unwrap();
+    write_protected_private_volatile_at(&home, name, b"second").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"second");
+    for (target, acl) in [
+        (path.as_path(), "everyone allow read"),
+        (dir.as_path(), "everyone allow list,search"),
+    ] {
+        let before = platform_fs::mode(&fs::metadata(target).unwrap());
+        let output = std::process::Command::new("/bin/chmod")
+            .args(["+a", acl])
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(platform_fs::mode(&fs::metadata(target).unwrap()), before);
+        assert!(write_protected_private_volatile_at(&home, name, b"never published").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(
+            std::process::Command::new("/bin/chmod")
+                .arg("-N")
+                .arg(target)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}

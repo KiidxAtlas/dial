@@ -219,6 +219,24 @@ fn typed_notice_adds_lane_and_keeps_plain_text_and_tokens() {
 }
 
 #[test]
+fn tool_result_event_retains_enough_context_for_a_smaller_render_budget() {
+    use crate::agent::safety::guard::{clip_middle, clip_middle_with_source_len};
+
+    let output = ToolOutput::ok(format!("open\n{}\nclose", "🙂é€".repeat(3000)));
+    for call_id in [None, Some("call-1")] {
+        let event = tool_result_event(call_id, "read", &output);
+        assert_eq!(event.get("call_id").and_then(Value::as_str), call_id);
+        let wire_text = event["text"].as_str().unwrap();
+        let wire_source_len = event["text_bytes"].as_u64().unwrap() as usize;
+        assert!(wire_text.len() < output.text.len());
+        assert_eq!(
+            clip_middle_with_source_len(wire_text, 16_384, wire_source_len),
+            clip_middle(&output.text, 16_384)
+        );
+    }
+}
+
+#[test]
 fn retry_boundary_and_call_correlated_tool_events_have_wire_shape() {
     use crate::agent::ui::ui_event::{EventKind, UiEvent};
     let retry = typed_notice(&UiEvent::new(EventKind::Retry, "partial discarded"));
@@ -339,8 +357,15 @@ fn dispatched_methods() -> std::collections::BTreeSet<String> {
     let mut found = std::collections::BTreeSet::new();
     for source in [
         include_str!("../rpc.rs"),
+        include_str!("framing.rs"),
+        include_str!("ui.rs"),
         include_str!("actor.rs"),
-        include_str!("jobs.rs"),
+        include_str!("actor/session.rs"),
+        // Only the registry method dispatcher, not its payload decoders.
+        include_str!("jobs.rs")
+            .split_once("\nfn list(")
+            .expect("jobs dispatcher boundary")
+            .0,
     ] {
         for line in source.lines() {
             let Some((pattern, _)) = line.trim().split_once(" => ") else {
@@ -353,6 +378,10 @@ fn dispatched_methods() -> std::collections::BTreeSet<String> {
             let pattern = pattern
                 .strip_suffix(" if !acp")
                 .or_else(|| pattern.strip_suffix(" if !self.acp"))
+                .unwrap_or(pattern);
+            let pattern = pattern
+                .strip_prefix("method @ (")
+                .and_then(|arm| arm.strip_suffix(')'))
                 .unwrap_or(pattern);
             let quoted: Option<Vec<&str>> = pattern
                 .split(" | ")
@@ -371,15 +400,27 @@ fn emitted_events() -> std::collections::BTreeSet<String> {
     let mut found = std::collections::BTreeSet::new();
     for source in [
         include_str!("../rpc.rs"),
+        include_str!("framing.rs"),
+        include_str!("ui.rs"),
         include_str!("actor.rs"),
+        include_str!("actor/session.rs"),
         include_str!("host_tools.rs"),
         include_str!("host_uris.rs"),
         include_str!("auth.rs"),
         include_str!("extensions.rs"),
         include_str!("side_control.rs"),
     ] {
-        for piece in source.split("\"event\":\"").skip(1) {
-            found.insert(piece.split('"').next().unwrap().to_owned());
+        for field in source.split("\"event\"").skip(1) {
+            let Some(value) = field.trim_start().strip_prefix(':') else {
+                continue;
+            };
+            if let Some((name, _)) = value
+                .trim_start()
+                .strip_prefix('"')
+                .and_then(|s| s.split_once('"'))
+            {
+                found.insert(name.to_owned());
+            }
         }
     }
     found
@@ -406,14 +447,15 @@ fn delete_session_schema_allows_optional_missing_ok() {
 #[test]
 fn schema_requests_match_the_method_table_and_the_dispatchers() {
     let schema = schema();
-    let in_schema = schema_consts(&schema["$defs"]["request"]["oneOf"], "method");
+    let requests = &schema["$defs"]["request"]["oneOf"];
+    let in_schema = schema_consts(requests, "method");
     let table = names(METHODS.iter().map(|method| method.name.to_owned()));
     assert_eq!(in_schema, table, "docs/rpc-schema.json and METHODS differ");
-    let dispatched = dispatched_methods()
+    let dispatched: std::collections::BTreeSet<_> = dispatched_methods()
         .into_iter()
         .filter(|name| !name.starts_with('_'))
         .collect();
-    assert_eq!(table, dispatched, "METHODS and the dispatch arms differ");
+    assert_eq!(dispatched, table, "METHODS and the dispatch arms differ");
 }
 
 #[test]
@@ -486,7 +528,13 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
             .contains(&json!(name))
     };
     assert!(capability(&rpc, "questions") && capability(&rpc, "live_voice"));
-    assert_eq!(rpc["methods"].as_array().unwrap().len(), METHODS.len());
+    let methods = rpc["methods"].as_array().unwrap();
+    assert_eq!(methods.len(), METHODS.len());
+    // Names of the removed shared transport stay unknown on the private endpoint.
+    for method in ["abort_request", "steer_request", "worker_request", "job_pty", "tan", "record_outcome"] {
+        assert!(!methods.contains(&json!(method)), "{method}");
+        assert!(!known_method(method), "{method}");
+    }
     // A client negotiates the structured Type context on this flag, not on the engine version.
     assert_eq!(rpc["features"]["type_context"], json!(true));
     assert_eq!(rpc["features"]["client_context"], json!(true));
@@ -505,6 +553,7 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
         "diagnostics",
         "skills",
         "peer_coordination",
+        "schedules",
     ] {
         assert!(!capability(&acp, capability_name), "{capability_name}");
         assert!(capability(&rpc, capability_name), "{capability_name}");
@@ -524,7 +573,10 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
         "live_speak",
         "list_peers",
         "send_peer_message",
+        "claim_peer_paths",
+        "clear_peer_claims",
         "set_model_selection",
+        "schedule_log",
     ] {
         assert!(!acp_methods.contains(&json!(method)), "{method}");
         assert!(
@@ -821,7 +873,7 @@ fn list_extensions_reports_configured_and_curated_rows() {
             ..Default::default()
         },
     );
-    let listed = extensions::list(&layout, &config);
+    let listed = extensions::list(&layout, &config, false);
     let mcp = listed["mcp"].as_array().unwrap();
     let mine = mcp.iter().find(|row| row["id"] == "mine").unwrap();
     assert_eq!(

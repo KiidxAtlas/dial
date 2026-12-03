@@ -14,19 +14,19 @@ checks = [
   {kind="response_equals", content="DONE"},
 ]
 
-# ast_edit is deferred from the initial offer, and benchmark isolation keeps it eligible
-# (src/cmd/benchmark/mod.rs isolated_config). The prompt names it, so the agent must find and load it
-# with tool_search (names:[...] or load:true; there is no separate tool_load), then use it on ledger.py.
+# Benchmark isolation keeps edit.structural eligible. Discovery, explicit activation, and
+# structural editing must each be observed; one tools-family call cannot credit both operations.
 [[cases]]
 id = "deferred-tool-discovery"
 project = "examples/benchmarks/local-tasks-fixture"
-prompt = "ast_edit is a deferred tool. Use tool_search to find and load it, then use it to change the cap in bounded_total in ledger.py from 100 to 250, leaving the rest of the file unchanged, and reply DONE."
+prompt = "Use tools.discover to find edit.structural, then explicitly activate it with tools.load and its exact qualified name. Use edit.structural to change the cap in bounded_total in ledger.py from 100 to 250, leaving the rest of the file unchanged, and reply DONE."
 categories = ["deferred_discovery"]
 checks = [
   {kind="command", command='''python3 -c "import ledger; assert ledger.bounded_total([300]) == 250 and ledger.bounded_total([7, 3]) == 10 and ledger.total([200]) == 200; assert open('ledger.py').read().count('250') == 1"'''},
   {kind="response_equals", content="DONE"},
-  {kind="tool_invoked", tool="tool_search"},
-  {kind="tool_invoked", tool="ast_edit"},
+  {kind="tool_invoked", tool="tools", action="discover"},
+  {kind="tool_invoked", tool="tools", action="load"},
+  {kind="tool_invoked", tool="edit", action="structural"},
 ]
 
 # Empty-discovery recovery: zzqxjvkmnop matches no builtin name or description. Avoid ordinary words
@@ -34,12 +34,12 @@ checks = [
 [[cases]]
 id = "unavailable-tool-recovery"
 project = "examples/benchmarks/local-tasks-fixture"
-prompt = "Use tool_search with the exact query zzqxjvkmnop. If no such tool is found, do not try any other tool for it: summarize notes.txt into summary.txt as the two words alpha and beta separated by a space, then reply DONE."
+prompt = "Use tools.discover with the exact query zzqxjvkmnop. If no such tool is found, do not try any other tool for it: summarize notes.txt into summary.txt as the two words alpha and beta separated by a space, then reply DONE."
 categories = ["recovery"]
 checks = [
   {kind="command", command='''python3 -c "assert open('summary.txt').read().split() == ['alpha', 'beta']"'''},
   {kind="response_equals", content="DONE"},
-  {kind="tool_invoked", tool="tool_search"},
+  {kind="tool_invoked", tool="tools", action="discover"},
 ]
 
 [[cases]]

@@ -292,7 +292,7 @@ impl<'a> Agent<'a> {
         {
             ensure!(
                 options.reason == crate::config::compaction::CompactionReason::Manual,
-                "experimental context management never automatically resets or summarizes a turn; save context notes and explicitly invoke new_context"
+                "experimental context management never automatically resets or summarizes a turn; save context notes and explicitly use plan action=new_context"
             );
             if self.config.compaction.summary_instructions.is_none() {
                 return self.compact_context_using(backend, ui, template, options);
@@ -816,7 +816,7 @@ impl<'a> Agent<'a> {
             .path()
             .map(|path| path.to_string_lossy().into_owned());
         format!(
-            "{}\n\nRetained evidence (read and mutation results): {}\nFull conversation archive: session {} ({}); {archived_note}retrieve omitted details with session_search; retrieve evidence by reading its artifact:// URI with read. Exact current request, state and todos are carried separately in the machine contract.",
+            "{}\n\nRetained evidence (read and mutation results): {}\nFull conversation archive: session {} ({}); {archived_note}retrieve omitted details with memory action=session when available; retrieve evidence by reading its artifact:// URI with read action=file. Exact current request, state and todos are carried separately in the machine contract.",
             summary.trim(),
             shown,
             self.session.id(),

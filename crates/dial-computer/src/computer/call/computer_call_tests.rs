@@ -69,6 +69,20 @@ fn computer_call_rejects_invalid_chains() {
 }
 
 #[test]
+fn apps_namespace_error_explains_the_direct_call_shape() {
+    let error = validate_chain(&[step("apps", vec![])]).unwrap_err();
+    assert!(error.contains(r#""method":"apps.list""#), "{error}");
+    assert_eq!(
+        is_read_only_computer_call(&[step("apps.list", vec![])]),
+        Ok(true)
+    );
+    assert_eq!(
+        is_read_only_computer_call(&[step("apps.open", vec![])]),
+        Ok(false)
+    );
+}
+
+#[test]
 fn computer_call_renders_literals() {
     let rendered =
         render_computer_call(&[step("click", vec![json!(10), json!({"button": "left"})])]).unwrap();

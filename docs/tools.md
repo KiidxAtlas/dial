@@ -6,8 +6,37 @@ summaries and arbitrary shell output do not prove exact source. Unchanged witnes
 across versions, including when a previously retained version is restored. Read only missing
 target ranges; complete source rows returned in an edit refusal already count for the next edit.
 
-For programmatic reads, `read` accepts `format: "text"` or `"base64"`: one literal local file,
-at most 1 MiB, exact payload in `data.content`, and a compact SHA-256/byte-count receipt in text.
+The supplied schemas define the tools callable on a given request. A dotted name such as
+`search.text` is an operation label: call `search` with `{"action":"text", "pattern":"..."}`.
+`search.paths` matches file names and paths; `search.text` uses literal text or regex;
+`search.structure` uses AST-grep code patterns (`$VAR` matches a syntax node, `$$$ARGS` a node
+sequence) and returns captures with source observations. Structural search accepts `pattern`,
+`lang`, `path`, and `limit`; it does not accept text-search flags or cursors. All three keep
+their native scopes and coverage and do not search memory. Legacy `grep` still uses `ast: true`
+to select structural matching.
+
+`search.image` is a separate explicit action, available only when the configured image embedding
+owner is callable. It supports `mode: "text"` (rank images against a query), `"similar"` (rank
+against a reference image), and `"score"` (score named images against a query). It never runs
+as a fallback for `search.ranked`, text, paths, or structural search.
+
+`search.ranked` searches workspace behavior and permitted project memory by default. Pass
+`sources: ["workspace"]` or `["project_memory"]` to narrow it. Ranked workspace results use the
+existing `find` limits and evidence; a `path` filter only narrows the workspace source. Saved
+facts have their own local lexical ranking and are capped at eight items and 4 KiB; they are
+untrusted data, not current code, edit witnesses, instructions or verification. Memory is only
+searched when a local semantic or provenance bank is active, memory is offered on that request,
+and its own permission rules allow a noninteractive read. Unavailable, refused and failed
+sources are reported separately; one successful source can still return results. Global memory,
+chat/history, web and MCP are never searched. Legacy `find` without `sources` remains
+workspace-only.
+
+To finish, call `plan` with `action: "finish"` and the requested outcome. A successful tool
+result means the engine processed the request; the terminal turn can still be `incomplete`.
+Clients must report completion from the terminal reply, not the tool status.
+
+For programmatic reads, `read` with `action: "file"` accepts `format: "text"` or `"base64"`:
+one literal local file, at most 1 MiB, exact payload in `data.content`, and a compact SHA-256/byte-count receipt in text.
 `retain: true` additionally preserves the exact source in the artifact store. Omitting these
 fields retains normal document conversion, selectors and line reads. `write` with
 `encoding: "base64"` creates a new binary file through native transaction admission; it never
@@ -67,11 +96,11 @@ The built-in tool roster, specialist integrations, safety model, context sources
 ## Repository and execution trust boundaries
 
 Native file mutations refuse Git metadata, including linked-worktree metadata and resolved
-aliases. Host-side Git inspection fails closed when effective repository/global configuration
-contains executable clean, smudge, process or text-conversion drivers; configuration-query failure
-is not treated as absence of drivers. History reads disable signature-verifier execution and
-patch reads disable external diff/text conversion. These guards also cover Git-panel AI and
-CLI commit-generation reads; approved staging, hooks and signing retain their explicit mutation
+aliases. Host-side Git inspection disables configured clean, smudge and process filters on every
+read. Reads fail closed when a driver cannot be disabled, a text-conversion driver is configured,
+or effective Git configuration cannot be inspected. History reads disable signature-verifier
+execution and patch reads disable external diff/text conversion. These guards also cover Git-panel
+AI and CLI commit-generation reads; approved staging, hooks and signing retain their explicit mutation
 policy. Ordinary shell inspection exemptions reject unquoted glob/tilde expansion instead of
 classifying the unexpanded command as safe.
 
@@ -134,57 +163,78 @@ usage and task success must be measured on real workloads.
 
 ## Tool roster, safety and context sources
 
-**Consolidated tools.** Related specialists are offered as one tool each, so the catalog is
-smaller while every capability, bound and approval rule stays with its original owner. A call
-names the member with a selector (or a merged action) and otherwise uses that member's own
-arguments. An invalid call returns the member's full contract; when the refused `action` belongs to
-another member, the refusal names that selector (for example `history action=show` →
-`source=changes`).
+**Consolidated tools.** Each action reaches an existing owner, retaining its bounds and approval
+rules. The supplied action schema is authoritative; not every family or action is available in
+every request. Backend names below describe configuration, approval and recorded-call identity,
+not additional model-callable tools.
 
-| Offered tool | Selects | Member (still the owner, config name and permission-rule name) |
+Public family names are reserved even when they are not offered. If an extension or an
+operator-configured tool uses one of those names, rename that tool and update its callers and
+configuration. A request hook that removes a tool or action also removes it from that
+request's legacy aliases and code callbacks.
+
+| Model family | Actions or selectors | Existing owners |
 | --- | --- | --- |
-| `dap` | `adapter=<id>` (omit for automatic selection) | Every built-in or configured `dap_<id>` adapter; pinned adapter owners keep independent debugger state |
-| `inspect` | `kind=document`, `data`, `database`, `visual`, `audio`, `video`, `trace`, `har` | `document`, `data`, `database`, `visual`, `audio`, `video`, `runtime_inspect`, `network_inspect` |
-| `history` | `source=sessions`, `changes` | `archive`, `code_history`; `session_search` stays separate because compaction recovery and checkpoint reports name it |
-| `bg` | `action=watch`, `watches`, `unwatch` | `monitor` `start`, `list`, `stop` |
-| `evidence` | `action=research_create`/`_update`/`_resume`; `experiment_init`/`_run`/`_log`/`_notes`/`_status` | `research`; `autoresearch` |
-| `memory` | `store=codebase` | `codebase_memory` |
-| `git` | `forge=github`, `gitlab`, `gitea` | `github`, `glab_mr`, `gitea_pr` |
-| `read` | `fetch=true`, `path=<http(s) URL>`; optional `raw`, `max_chars` | `web_fetch`; ordinary URL/file reading stays unchanged |
-| `grep` | `ast=true`, `pattern=<code>`, optional `lang`, `path`, `limit` | `ast_search`; captures and source observations are retained |
-| `tool_search` | `names=[...]`, `unload=[...]`; discovery still uses `query`/`load` | `tool_load` |
+| `search` | `paths`, `text`, `structure` (AST patterns), `ranked`, optional `image` | `glob`, `grep` / AST search, `find`, configured image search; only ranked search can include authorized project facts |
+| `read` | `file` (including `fetch=true` for an explicit URL), `inspect`, `dependency`, `evidence`, optional `notebook` and `database` | File, offline inspect, dependencies, evidence, notebook reads, separately approved live database queries |
+| `memory` | `recall`, `save`, `search`, `session`, `changes`, `history`, `codebase`; optional `experience` and maintenance | Configured fact backend, session search, history, codebase memory and experience assistance |
+| `plan` | `create`, `update`, `view`, `finish`; mode-specific checkpoint, context, goal, plan approval, research and experiment actions | Todo, completion and the individually enabled workflow owners |
+| `edit` | `modify`, optional `structural`, `revert`, `preview`, `notebook` | Native edit, AST, revert, preview and notebook mutation owners; write approvals still apply |
+| `agent` | Worker lifecycle, advisory questions, messaging and peer coordination; optional `solve` and `consult`. Single `start` requires `role`, `task`, `scope`, `deliverable`; batches use `tasks`. | `task`, `side_request`, `message`, `peers`, `solve`, `escalate` |
+| `tools` | `discover` (exact action lookup also describes its contract), `load`, `unload`, optional `report_issue` | `tool_search`, `tool_load`, `report_tool_issue` |
+| `shell`, `jobs` | `shell.run`; job and watch actions on `jobs` | `bash`, `bg`, `monitor` |
+| `git` | `native`, `github`, `gitlab`, `gitea`; use `operation` for the chosen owner | `git`, `github`, `glab_mr`, `gitea_pr` |
+| `mcp` | `list`, `search`, `install` | `mcp_servers` (server-specific functions remain namespaced) |
+| `code_intel`, `debugger` | `code_intel.language_server`, `code_intel.scan`, `debugger.dap`, `debugger.ida` | LSP, security scan, DAP and IDA integrations remain independently gated |
+| `image_generate`, `speech` | `generate`, `speak` | `image_gen`, `tts` |
 | `skill` | `action=load` (default), `create`, `update`, `delete` | `skill_manage`; management still requires approval |
-| `checkpoint` | `action=start` (default), `rewind` with `report` | `rewind`; investigation rewind does not undo external effects |
-| `task` | `action=question`, `question_status`, `question_wait`, `question_cancel` | `side_request`; these remain tool-free snapshot questions |
 | `ask` | `action=directory`, `path`, `reason`, optional `sensitive` | `request_directory`; ordinary questions do not grant access |
+| `write`, `verify`, `eval`, `computer` | Existing native controls | Same execution, verification, kernel and device owners |
+| `browser`, `web_search`, `ssh`, `image_weights`, `model_weights` | Existing optional controls | Each requires its own integration; none is enabled by discovering a sibling |
 | `mcp__<server>__context` | `surface=resource` (`uri` optional), `surface=prompt` (`name`/`arguments` optional) | Per-server resource/template listing and reads, prompt listing and retrieval; collision-safe names may have a suffix |
 
-Specialist names used in the detailed capability descriptions below identify their original
-owners, not additional offered tools; invoke them through this table. Optional backends,
-adapter availability and connected MCP servers determine the exact catalog size. Loading a
-schema never enables a disabled integration or grants approval.
+Call `plan` with `{"action":"create","tasks":[{"content":"…"}]}` or `{"action":"view"}` without `op`; only `update` takes an explicit todo `op`, such as `done`.
 
-Members are still enabled by their own names in `integrations`, and a group exists only while
-a member is registered; `memory`, `git` and `evidence` fold their members only when the
-successor itself is registered. Permission rules match the member a call reaches. A saved
-`allow audio` or `deny github` keeps applying, and a grant approved for an `inspect` or `git`
-call names that member, so it never covers the other readers or local Git. Watches keep their
-fresh one-shot approval through `bg`. Recorded calls from older sessions are projected onto
-the successor when a session resumes.
+Discover and load public operation labels without treating them as permission keys.
+Optional backends, adapter availability and connected MCP servers determine the exact catalog.
+Loading does not enable a disabled integration, start a backend, or grant approval.
+Saved approval rules and the schemas recorded in earlier sessions retain their original owner
+and contract identity. A grant for one action does not grant other actions of the family.
 
-**Recall: which tool answers "what do we already know?"** Each recall store keeps its own
-tool, because their contracts differ: `session_search` is the compaction and new-context
-recovery path and is required by name there; `memory` writes; `evidence` runs experiments.
-Their descriptions name each other, and automatic task routing offers the matching one:
+`agent.solve` (isolated candidate patches with explicit checks) and `agent.consult` (advice from
+the configured coach) require independent operator opt-ins. `plan.exit_plan` appears only in
+plan review; it submits the plan through the existing approval flow. `plan.goal_create`,
+`goal_get`, `goal_resume`, `goal_complete`, and `goal_drop` belong to goal mode. When experimental
+context management is enabled for the owning session, `plan.notes_read`, `notes_write`, and
+`new_context` expose its branch-local notebook and rollover controls; plan review cannot replace
+the notebook or start a new context window.
 
-| Question | Tool |
+Use the family as the function name and put the action in its JSON arguments. Examples:
+
+| Task | Function | Arguments |
+| --- | --- | --- |
+| Locate exact source text | `search` | `{"action":"text","path":"src","pattern":"fn page_count"}` |
+| Read the matching range | `read` | `{"action":"file","path":"src/pager.rs:40-50"}` |
+| Find a deferred language-server capability | `tools` | `{"action":"discover","query":"code_intel.language_server"}` |
+| Enable a listed operation for the next request | `tools` | `{"action":"load","names":["code_intel.language_server"]}` |
+| List this session's Snapcompact layers, when permitted | `memory` | `{"action":"session","view":"layers","query":""}` |
+| Wait for a job you already started | `jobs` | `{"action":"wait","name":"build","timeout":10}` |
+
+Public discovery is read-only by default, including on compact offers. Use a separate
+`tools.load` call or opt in to loading with `load: true` on `tools.discover`. A qualified
+`family.action` selection is refused if it would load or unload sibling actions of the same
+owner. Discovery identifies the explicit owner name to request when all eligible actions are
+wanted. A successful load only changes a later request. A layer-view call grants no access
+to raw history or other sessions.
+
+| Question | Operation |
 | --- | --- |
-| What did we decide or agree on? What are my preferences or this project's conventions? | `memory` (`store=codebase` for saved project understanding) |
-| What was said or done in an earlier conversation? Exact raw transcript detail | `session_search` (`history: true` for raw entries) |
-| Which change introduced this? What happened in past sessions' archive? | `history` (`source=changes`, `source=sessions`) |
-| Which sources support this claim? Experiment results | `evidence` |
+| What did we decide or agree on? What conventions are already saved? | `memory.recall`, `memory.search` for project facts, `memory.codebase` for saved project understanding |
+| What was said or done in an earlier conversation? | `memory.session`; `history: true` retains the owning-session raw-access checks |
+| Which earlier change introduced this? What does the session archive show? | `memory.changes`, `memory.history` |
+| Which sources support this claim? What happened in past experiments? | `read.evidence`, `plan.research_resume`, `plan.experiment_log` |
 
-Routing only offers a schema. It grants no permission and never answers from a store.
+Memory results are not current source evidence; verify source before editing.
 
 For owning-session raw search with `history:true` and a nonempty `query`, repeat the
 same query and branch option with `entry_id` set to `next_entry_id` until `complete`
@@ -194,28 +244,24 @@ When `glob` reports a partial mtime ranking, narrow `path` and search again with
 cursor. Results are sorted only over entries the walk examined; omitted entries may be newer.
 
 **Tools** (file edits confined to the project; shell access follows the chosen sandbox)
-- The default core is stable across ordinary requests. Hosted routes get 27 KiB of schemas;
-  lean and local routes keep 12 KiB, and lean local routes also cap the count at eight. Core
-  priority is `tool_search`, `finish`, `read`, `edit`, `write`, `bash`, `grep`, `glob`, `find`,
-  `ask` (when a human can answer), `todo`, `verify`, `eval` (when containment is available
-  and a cell runtime resolves, including the embedded JavaScript engine), `bg`, then `task`
-  with `message` (hosted routes only); each joins while it fits the route's budget.
-  Unattended runs (`dial -p`, benchmarks) leave `todo`, `verify`, `bg`, `finish` and `task`
-  out of this core on every route (`task` stays with `task.prefer_subagents`); they remain
-  loadable through `tool_search`, and a command that becomes a background job still loads `bg`.
-  Specialists, MCP and memory tools are deferred. `tool_search` describes matches, with a compact
-  parameter summary (`name*` marks a required parameter), without loading them. When no tool matches
-  most of the query, the result returns the catalog page with up to five closest partial matches
-  in `search_matches`; they are not loaded. `select:a,b`
-  looks up exact names, and `load: true` also loads the exact or top matches for the next request
-  through the same loading owner and checks, so a specialist costs one round instead of
-  two. Use `tool_search {names:[...]}` or `{unload:[...]}` for exact selection. Pins survive resume. An
-  unoffered call is refused rather than implicitly changing the offer. Where `bg` is not in the
-  core, a `bash` command that becomes a background job loads `bg` for the next request. On
-  first-party Anthropic and OpenAI Responses routes a load or a request-scoped narrowing does not
-  edit the request's `tools` array: deferred tools are made visible by `tool_reference` results,
-  and narrowing uses `allowed_tools` or a refusal by state
-  ([llm-transport.md](llm-transport.md#cache-stable-tool-surfaces)).
+- The initial offer is bounded by the route's schema budget; lean local routes also cap the
+  initial owner count. A public family lists only its offered actions. Unattended runs defer
+  several interactive helpers; a shell call that becomes a background job can make `jobs`
+  available in the next request.
+- On ordinary turns, a structured call to a known, eligible deferred tool or public action can
+  run immediately if its arguments match the tool contract. This does not pin the schema, undo
+  an unload in the current turn, override a restricted offer, or bypass approvals or sandboxing.
+- Use `tools` with `{"action":"discover","query":"..."}` to find eligible tools and operations.
+  Query an exact dotted label, `select:a,b` for several labels, or `*` and the returned `next_query`
+  to browse. Ranked misses return a bounded page with any partial matches, without loading them.
+  A grouped entry has a dotted discovery label, the callable `tool` name, and its `operation`
+  arguments. Its parameter summary uses `name*` for required inputs.
+- Use `tools` with `{"action":"load","names":["read.dependency"]}` to load the selected owner
+  for the next request, or `action: "unload"` with the same `names` field to remove a pin. Pins
+  remain keyed to their original backend owners. Related operations of that owner still pass
+  their own availability checks. An unknown or withheld qualified operation cannot activate
+  another owner. On providers with lazy schemas, standalone deferred tools can use
+  `tool_reference` results; grouped actions use the projected callable schema on the next request.
   Offered built-in schemas omit parameter explanations except for `read`, `edit`, `bash`, `grep`,
   `glob`, `todo`, `verify`, `bg` and `lsp`, which keep one short explanation (at most 15 words)
   per top-level parameter; argument errors return the complete explanations. Lean and local
@@ -223,7 +269,7 @@ cursor. Results are sorted only over entries the walk examined; omitted entries 
   output format, scopes, paging and sandbox facts; hosted routes keep the tools' own texts. `assistance.compact_tools=false`
   retains legacy automatic discovery/routing; profile allowlists and explicit harnesses remain
   authoritative. Built-in loading leaves cached policy stable; explicit MCP loads can add bounded server instructions.
-  Catalog and `tool_search` entries expose advisory `readiness` plus `operation_readiness` for
+  Catalog and discovery entries expose advisory `readiness` plus `operation_readiness` for
   known action-specific prerequisites. States are `ready`, `missing_prerequisite`,
   `approval_required`, `unsupported` and `unknown`; metadata is recomputed from configuration and
   owner-held facts without starting a process, probing a service or installing anything. Automatic
@@ -232,9 +278,15 @@ cursor. Results are sorted only over entries the walk examined; omitted entries 
   role for `computer` locate does not disable unrelated desktop operations. Ready is neither
   authorization nor a guarantee of live availability; ordinary approval and execution checks remain.
   Explicit search uses readiness only after relevance ties and keeps blocked exact names visible.
-  `tool_search` rejects overlapping load/unload names before changing selections and reports each
+  Loading rejects overlapping owners before changing selections and reports their
   tool's effective next-request offering. Unpinning a core schema may leave it offered; persistence
   errors are not successful loading receipts.
+- `read.notebook` lists or reads cells; `edit.notebook` selects an `operation` (`edit`,
+  `insert`, `delete`, `move`) and requires the current notebook revision and cell witnesses.
+  `read.database` is the opt-in live query owner (`db_query`), needs approval on every call,
+  and is separate from offline `read.inspect` with `kind: "database"`. The opt-in
+  `code_intel.scan` and `debugger.ida` actions preserve their native operation, prerequisites,
+  and approvals; offering LSP or DAP does not enable these integrations.
 - A native file operation that needs a grantable directory, or a shell launch that names it as `cwd`, pauses at the directory popup **before execution**. Allow continues the same call; Deny leaves it unexecuted. No model retry is needed.
 - **Directory access** (`ask action=directory`): the agent requests an existing directory with a reason; Dial shows a mandatory Yes/No popup, including in auto modes. Normal grants preserve tool approvals and sandbox/credential restrictions. Protected Dial storage requires a second separate, exact-directory approval for **native file tools only**; shell commands remain protected. Sensitive grants are process-local and never unlock credentials. See [Directory access and sensitive approvals](directory-access.md).
 - **Policy explanations:** approval decisions expose a typed observational reason and, for saved rules, the winning rule scope. Explicit denies, readonly/plan restrictions, automatic allowances, safe calls, operator responses, cancellation and hook refusals retain existing authority. The TUI approval card includes the reason; plain output and RPC/stream JSON use the same formatter (`policy_explanation`). These events are not approvals, grants or proof that a tool executed; only an actual pending approval request can be answered. See [client contracts](client-contracts.md).
@@ -329,11 +381,11 @@ cursor. Results are sorted only over entries the walk examined; omitted entries 
 
   | You know… | Use | Example |
   | --- | --- | --- |
-  | Words in a file or directory name | `find` with `mode="path"` | `{"mode":"path","path":"src","query":"transcript preview"}` |
-  | A filename pattern | `glob` | `{"path":"src","pattern":"*.vue"}` |
-  | What the code does, but not its name | `find` (default behavior mode) | `{"query":"keeps the status label visible during tool calls"}` |
-  | Text that occurs **inside** a file | Search (`grep`), with `literal=true` for exact text | `{"path":"src","pattern":"Show reasoning","literal":true}` |
-  | A small local evidence bundle in one call | `find` with `mode="code_context"` | `{"mode":"code_context","query":"reconnect after timeout"}` |
+  | Words in a file or directory name | `search.ranked` with `mode="path"` | `{"action":"ranked","mode":"path","path":"src","query":"transcript preview"}` |
+  | A filename pattern | `search.paths` | `{"action":"paths","path":"src","pattern":"*.vue"}` |
+  | What the code does, but not its name | `search.ranked` | `{"action":"ranked","query":"keeps the status label visible during tool calls"}` |
+  | Text that occurs **inside** a file | `search.text`, with `literal=true` for exact text | `{"action":"text","path":"src","pattern":"Show reasoning","literal":true}` |
+  | A small local evidence bundle in one call | `search.ranked` with `mode="code_context"` | `{"action":"ranked","mode":"code_context","query":"reconnect after timeout"}` |
 
   `code_context` uses the same lexical search, revision-checked excerpts and related evidence as
   `find`. It defaults to six ranked hits (maximum 12), reports incomplete coverage, and does not
@@ -375,7 +427,8 @@ cursor. Results are sorted only over entries the walk examined; omitted entries 
   For line edits such as `PUT` and `CUT`, Dial can repair a header like `[path#343]`: it uses the latest snapshot only if its full editable text and notebook revision still match and the anchors are witnessed. It reports the repair without changing the requested range. Unknown four-hex tags are not guessed, and `REM` and `MV` still require explicit tags.
   When a file changes outside the edit (for example another session's edit) and a later read records the new version, lines the model already saw that are unchanged in it keep their read coverage, matched with the same line map that re-anchors stale edits. Changed and inserted lines need a fresh read; notebook snapshots stay pinned to their raw revision.
   Native edit results expose `data.edit.outcome` (`applied`, `already_applied`, `source_changed`, or `target_not_found`) when the native owner can establish that classification. `already_applied` is observational: current witnesses and a unique exact desired target are required; old-text-absent retries also need retained prior-source proof that the exact replacement produces the entire current file. It performs no write, transaction commit, changed-path reporting or editor notification, and does not count as progress. Unwitnessed, stale or ambiguous targets and mixed no-op/change batches remain refusals. Deletion, replace-all, fuzzy/sloppy/patch and notebook old-text-absent retries are not certified as already applied.
-  Add `verify: [...]` (up to 16 entries) to an `edit` or `write` to run tests once the change succeeds. Entries are test files or `file::test` names (pytest node, unittest `Class::method`, Rust/Go test filter, jest/vitest name) or configured check names; Dial picks the runner (pytest, unittest, cargo, go, jest/vitest) and accepts no arbitrary command. When several mutations in one response name entries, they run once, after the last successful mutation, so a test file written earlier in the same response is included; nothing runs when that mutation fails. The result appends `Verify: Passed N, Failed M` with trimmed failure traces within the per-check diagnostics budget, uses the same command approval, sandbox and evidence ledger as the `verify` tool, and later edits stale the evidence as usual. A plain Python script that is not a test file runs on exit status only and is labelled `(exit status only)`: weaker evidence that earns no behavioral credit. The mutation's success and committed paths stay intact even when verification fails: text and `data.post_edit_verify` or `data.post_write_verify` report the separate outcome; an unresolvable entry is reported, not a pass. Verification must be enabled; child workers refuse a non-empty `verify` before mutation and can use scoped `bash` tests instead.
+  Add `verify: [...]` (up to 16 entries) to an `edit` or `write` to run tests once the change succeeds. Entries are test files or `file::test` names (pytest node, unittest `Class::method`, Rust/Go test filter, jest/vitest name) or configured check names; Dial picks the runner (pytest, unittest, cargo, go, jest/vitest); `verify` entries are never commands. When several mutations in one response name entries, they run once, after the last successful mutation, so a test file written earlier in the same response is included; nothing runs when that mutation fails. The result appends `Verify: Passed N, Failed M` with trimmed failure traces within the per-check diagnostics budget, uses the same command approval, sandbox and evidence ledger as the `verify` tool, and later edits stale the evidence as usual. A plain Python script that is not a test file runs on exit status only and is labelled `(exit status only)`: weaker evidence that earns no behavioral credit. The mutation's success and committed paths stay intact even when verification fails: text and `data.post_edit_verify` or `data.post_write_verify` report the separate outcome; an unresolvable entry is reported, not a pass. Verification must be enabled; child workers refuse a non-empty `verify` before mutation and can use scoped `bash` tests instead.
+  For a check no test target names (a script with arguments, a build), add `acceptance: {name, command}` to the `edit` or `write`. It is the `verify` tool's acceptance registration run in the same call: the command exits non-zero on failure, shares the name and command limits and the four-names-per-turn cap (a name replaces), is recorded in the same evidence ledger and reruns at the completion gate. The command is model-written shell text, so it meets the approval, deny rules, `pre_tool_use` hooks and sandbox a `bash` call meets; approving or allow-listing the edit never approves it, and plan mode refuses it. A malformed check, or verification being disabled, refuses the call before anything is written. Shell checks from one response run once after the last successful mutation and before that response's `verify` entries, and not at all when that mutation fails. A failing or denied check leaves the change applied and is reported in the same `data.post_edit_verify` or `data.post_write_verify` field. Binary writes and child workers refuse the option.
 - **Loop safeguards.** The system prompt is normally stable across requests; plan mode, external thinking and still-connecting MCP servers are restated as a transient request-tail `<dial-notice kind="session_mode">` instead of rewriting it, while a configured model/profile change or a different tool offer can rebuild it; default explicit tool loads change schemas without enumerating them in the system band. Recalled notes and verified repair patterns are decided once per user turn and stored with that message to support prompt caching. A reply that stops at the provider's output-token limit is never taken as the answer. Reasoning-only replies use the reasoning gate below; truncated answer text or tool arguments can retry with a doubled budget that fits the context window, then receive bounded nudges. `harness.max_tokens` defaults to `0` (no operator output cap). Intrinsic tool paging and protocol protections still apply; oversized results report how to fetch the rest.
   Failed tool results receive compact cause-specific feedback in the shared parent/worker engine, including external tools and failures with uncertain effects. Repeated failures do not expand a corrective prompt or append a recovery checkpoint to each request. Unchanged failed file operations are refused until their own source prerequisite changes or the required source is observed; an external change to that same confined source can release the barrier, but unrelated edits cannot. Access refusals are never released by source changes. Each request carries at most one advisory harness note, chosen by priority (safety, failure recovery, repetition/loop, completion review, todo reminder); advisory text that normalizes (case, whitespace, punctuation) to nothing or to generic filler such as "looks good" or "no issues" is dropped, and a non-safety, non-failure note identical to one delivered in the last 3 requests is suppressed; protocol notes, refusals, withheld calls and completion gates are unaffected. Advice preserves permission boundaries, distinguishes verification gaps from code failures, and uses source already returned before asking for another read. Feedback is not proof of a diagnosis or a permission grant; uncertain effects still stop automatic continuation. Numeric-looking malformed read selectors such as `:25- fifty` report selector syntax guidance instead of a misleading missing-file error.
   A sole admitted user request that remains visible is not reissued as a new user-tail instruction after every tool round. Corrections and steering keep their precedence reminders; compaction that removes the original restores the admitted request context. Repeated successful shell observations in Git workspaces become eligible again when the source-tree fingerprint changes, just like failed shell commands. Unknown fingerprints grant neither access nor verification credit.
@@ -454,15 +507,15 @@ cursor. Results are sorted only over entries the walk examined; omitted entries 
     - `symbol_neighborhood` uses the same call hierarchy capability, but prepares the symbol once and reports both direct callers and callees with call-site locations when available. It does not build an index or traverse the call graph recursively.
   - `dep_source` (read-only, loadable): the source of a dependency at the version this workspace locked or installed, for cargo (Cargo.lock + cargo registry/git checkouts), npm (`node_modules`), python (project `.venv` site-packages) go (`go.mod` + `vendor/` or the module cache), jvm (`gradle.lockfile` or the root `pom.xml`, including `${property}` versions, + the `-sources.jar` in `~/.m2/repository` or the Gradle module cache, read inside the jar without extracting it), ruby (`Gemfile.lock` + the bundle path or a gem directory from `GEM_HOME`, `GEM_PATH`, `~/.gem` or rbenv), composer (`composer.lock` + `vendor/`) and nuget (`packages.lock.json` or `obj/project.assets.json`, in the root or one directory below, + the NuGet global packages folder). Arguments: `name` (optionally `@version`; JVM names are `group:artifact`), `ecosystem` (inferred if omitted), `query` (literal search, `path:line` results), `path` (package-relative file with optional `:N-M`, or a directory). It never fetches, installs or runs package code and never leaves the package root. Packages in the resolved dependency caches outside the workspace (`CARGO_HOME/registry/src`, `CARGO_HOME/git/checkouts`, the Go module cache, the local Maven repository, the Gradle module cache, gem directories and the NuGet packages folder) are readable by this tool under both sandbox policies, never inside a denied path; other paths outside the workspace need the Dev policy or `/add-dir` under Strict. Read-only subagents may use it too.
     For a Cargo workspace nested inside the current workspace, set `project_root` to the directory containing its `Cargo.lock`. The selector is Cargo-only and must satisfy current read permissions; it never searches other projects for a fallback lockfile.
-  - `evidence` (registered by default): artifact-backed immutable citations and bounded `capture`, `snapshot`, `inspect`, `context`, `crop`, `compare`, `freshness`, `derive` and `align` operations. Captures obey current workspace read authority; retaining originals is explicit. Reopening verifies retained bytes, while lineage, coverage and uncertain clock metadata remain untrusted claims, not verification or permission. Media reads and approved monitor matches emit citations; export/relocation and GC follow manifest dependencies. See [evidence.md](evidence.md).
+  - `read.evidence` (registered by default): artifact-backed immutable citations. Pass `operation` explicitly, for example `{"action":"evidence","operation":"capture","path":"src/parser.rs"}`. Supported operations include `capture`, `snapshot`, `inspect`, `context`, `crop`, `compare`, `freshness`, `derive` and `align`. Captures obey current workspace read authority; retaining originals is explicit. Reopening verifies retained bytes, while lineage, coverage and uncertain clock metadata remain untrusted claims, not verification or permission. See [evidence.md](evidence.md).
     - The same tool also searches, audits and reasons over retained citations. These actions replace the former `evidence_search`, `workbench`, `investigate`, `reality`, `timeline` and `perception` tools, and each keeps its old bounds and behaviour:
       - `search`: bounded cross-source search over an explicit list of citations. Local lexical ranking preserves exact excerpts/values, representation coordinates and source manifests. Optional `ranking="semantic"` adds one configured `small`-role model request over bounded candidates, including lexical misses. It is not embedding search, an exhaustive archive index or proof that a result supports a claim.
       - `audit`, `lineage`, `correct`: inspect immutable citations and append corrections. `/evidence` shows the same view in the scrollable terminal transcript.
       - `diff`, `interpret`, `plan`, `result`: attributed semantic comparisons and experiment records.
       - `check`, `assess`: compare an expectation with a captured observation.
       - `timeline`: line up retained events on explicit clocks.
-      - `budget_open`, `budget_status`, `budget_step`, `budget_close`: a human-confirmed inspection budget across visual, audio, video and document inspections ([source extensions](source-extensions.md#budgeted-active-perception-evidence-budget_)). `budget_open`, `budget_step` and `budget_close` are the only `evidence` actions that need approval.
-    - Saved settings, `--tools` lists and resumed sessions that name a retired tool select `evidence` instead. Recorded calls resume as the matching action.
+      - `budget_open`, `budget_status`, `budget_step`, `budget_close`: an inspection budget across visual, audio, video and document inspections. `budget_open`, `budget_step` and `budget_close` require native approval.
+    - Existing saved settings may still name the native `evidence` owner. Research snapshots and benchmark controls have explicit `plan` actions and are not callable through `read.evidence`.
     - See [evidence investigations](evidence-investigation.md).
   - `document`, `audio`, `data` (discoverable by default): bounded document structure/revision observations, approved timestamped file audio, and reproducible CSV/JSON/XLSX calculations and charts. `video` additionally requires `experimental.video_analysis = true` (off by default; frame image tokens can be costly). External converters/backends are operator-installed, never silently installed; no evidence output grants verification or execution authority. See [evidence investigations](evidence-investigation.md).
     - With automatic task routing (`assistance.compact_tools=false`), investigation of a screen recording or a local MP4, M4V, MOV, WebM, MKV or AVI file can offer `inspect kind=video` when eligible and `evidence` for reconstruction. Video output requests alone do not select these readers, and requests to transcribe speech still route to audio. This only selects schemas; the video opt-in, permissions and explicit seek budget still apply.
@@ -619,11 +672,11 @@ cursor. Results are sorted only over entries the walk examined; omitted entries 
     - WAV audio: encoding, channels, sample rate, bit depth, duration, `LIST/INFO` tags, and peak and RMS level in dBFS (or digital silence) for PCM and float data. The `audio` tool covers transcription and windowed levels.
     - URL reads (`read` with an `http(s)` path) reuse these readers for downloads recognised by media type, magic bytes or URL extension: Parquet/Arrow, OpenDocument and legacy spreadsheets, `.odt`/`.odp`, `.eml`/`.mbox`, SQLite, NumPy, MessagePack and binary plists, alongside the existing PDF/DOCX/PPTX/XLSX/EPUB conversion. CSV and other text responses keep the text view.
     - Parquet/Arrow, RAR and executable/object decoding need the default-on `data-formats` build feature. Slim builds (`make build SLIM=1`) omit it; those formats are still identified, and reading them reports the missing feature before the hex view.
-  - Media `read`: images are downscaled to the 5 MiB model cap, accepting sources up to 64 MiB and 64 Mpx. `path?q=question` on an image asks the `vision` role and returns only its answer; without a configured vision role it reports an error. Without a vision-capable session model, images are described by format, size, dimensions and digest instead of pixels. SVG rasterizes with `path.svg:img`; text inside SVG is not rendered. HEIC/HEIF converts with `sips` on macOS only. `page=N:img` on a PDF renders page N with Poppler `pdftoppm`. `page.html:img` (also `.htm`) and `notes.md:img` (also `.markdown`) render the page with an installed headless Chrome/Chromium (the configured `browser.chromium_executable`, a cached Playwright build, or a system Chrome, Chromium or Edge; nothing is installed) and return a 1280×1600 viewport screenshot, so the agent can look at what it built. Rendering is offline: an injected content-security policy blocks network, file and frame loads, and DNS resolution is disabled, so only inline styles, inline scripts and `data:` URLs appear; linked stylesheets, scripts and images are missing. Markdown is converted by Dial's minimal CommonMark/GFM writer (headings, lists, task lists, tables, code, links, images, raw HTML). Content below the first viewport is not captured, and sources over 4 MiB are refused. Without `:img`, `.html` and `.md` read as text. Video (mp4, m4v, mov, webm, mkv, avi) returns metadata plus a 3×3 preview grid by default; `clip.mp4:N` reads the Nth frame (0-based), and `clip.mp4:90s` or `clip.mp4:01:23` reads a time. Video needs `ffmpeg` and `ffprobe` (`brew install ffmpeg`); a missing tool is reported with that guidance.
+  - Media `read`: images are downscaled to the 5 MiB model cap, accepting sources up to 64 MiB and 64 Mpx. `path?q=question` on an image asks the `vision` role and returns only its answer; without a configured vision role it reports an error. Without a vision-capable session model, images are described by format, size, dimensions and digest instead of pixels. SVG rasterizes with `path.svg:img`; text inside SVG is not rendered. HEIC/HEIF converts with `sips` on macOS only. `page=N:img` on a PDF renders page N with Poppler `pdftoppm`. `page.html:img` (also `.htm`) and `notes.md:img` (also `.markdown`) render the page with an installed headless Chrome/Chromium (the configured `browser.chromium_executable`, a cached Playwright build, or a system Chrome, Chromium or Edge; nothing is installed) and return a 1280×1600 viewport screenshot, so the agent can look at what it built. Rendering is offline: an injected content-security policy blocks network, file and frame loads, and DNS resolution is disabled, so only inline styles, inline scripts and `data:` URLs appear; linked stylesheets, scripts and images are missing. Markdown is converted by Dial's minimal CommonMark/GFM writer (headings, lists, task lists, tables, code, links, images, raw HTML). Content below the first viewport is not captured, and sources over 4 MiB are refused. Without `:img`, `.html` and `.md` read as text. Video (mp4, m4v, mov, webm, mkv, avi) returns metadata plus a preview sheet of 12 evenly spaced frames, each labelled with its number and requested time; `clip.mp4:N` reads the Nth frame (0-based), and `clip.mp4:90s`, `clip.mp4:12.5s` or `clip.mp4:01:23` reads a time. `clip.mp4:9s-12s` returns a labelled sheet of that stretch (12 frames from start to end, fewer if the stretch has fewer), and `clip.mp4:9s-12s@4fps` takes one every 1/4 s; one sheet holds at most 24 frames. Labels are requested seek times, not measured frame timestamps. Video needs `ffmpeg` and `ffprobe` (`brew install ffmpeg`); a missing tool is reported with that guidance.
     HEIC, video, PDF image and HTML/Markdown page reads require confirmation and execution-controller authorization to run installed converters outside the shell sandbox on a bounded private source copy; context-free reads fail closed. Read these external-converter targets one at a time, not through `paths`. PDF images use the specialist renderer's 2048-pixel bound during rendering and bounded output capture, rather than checking only after allocation.
   - Resource reads: `read` also accepts `pr://N[/diff[/all|/I]]` (pull request diff), `issue://N` (issue body, labels and comments, marked untrusted) — both via `gh`, optionally qualified as `[host/]owner/repo/N` — and `conflict://`. A bare `conflict://` lists Git's unmerged paths with hunk counts; `conflict://PATH` summarizes each hunk's ours/base/theirs line ranges, then reads exactly the marked lines through the normal read path, so the output carries edit anchors and a hunk is resolved by replacing its whole range. Path permission rules judge `conflict://PATH` as a read of `PATH`. Unterminated or nested markers are reported instead of guessed.
   - URL `read`: `read` accepts `http://` and `https://` URLs and fetches them through the same guarded client and network gate as `web_fetch` (approval required; refused when the session sandbox disables networking; loopback and private addresses blocked). Downloads are capped at 64 MiB, and selectors, `offset`/`limit`, archive `:member` and document conversion behave as for local files. Port numbers stay part of the URL. The result is untrusted web content; binary non-document responses (images included) are refused with an explicit error.
-  - Shell/background output is streamed to the UI and spooled with bounded head/tail retention, not unlimited full retention. A clipped `bash` result is cut at line boundaries when one lies within 512 bytes of each cut, and its notice names the omitted lines of the complete output (`[... N bytes of output omitted (lines A-B) ...]`), so `artifact://H:A-B` reads exactly the gap; a single longer line is still cut by bytes. Typed output facts distinguish capture, retention and presentation completeness (`complete`, `partial`, `unknown`), with observed/retained/omitted byte counts and artifact references when available. An artifact can retain only part of an otherwise fully captured stream. `artifact://<sha256>` references survive compaction; `read` retrieves retained line ranges (`artifact://H:50+20`), exact base64 byte pages (`:bytes=O+N`; `:bytes=O` reads to the end, each page bounded only by the reply budget and continued from `next_offset`), lifecycle records (`:info`) and human annotations (`:annotations`). To put retained bytes back into a file without copying them through a reply, use eval: `dial.writeBytes(path, dial.readBytes("artifact://H"))` (up to 1 MiB; `writeBytes` only creates). Abandoned temporary spools are removed.
+  - Shell/background output is streamed to the UI and spooled with bounded head/tail retention, not unlimited full retention. A clipped `bash` result is cut at line boundaries when one lies within 512 bytes of each cut, and its notice names the omitted lines of the complete output (`[... N bytes of output omitted (lines A-B) ...]`), so `artifact://H:A-B` reads exactly the gap; a single longer line is still cut by bytes. Typed output facts distinguish capture, retention and presentation completeness (`complete`, `partial`, `unknown`), with observed/retained/omitted byte counts and artifact references when available. An artifact can retain only part of an otherwise fully captured stream. `artifact://<sha256>` references survive compaction; `read` retrieves retained line ranges (`artifact://H:50+20`), tail lines (`artifact://H:-20`), exact base64 byte pages (`:bytes=O+N`; `:bytes=O` reads to the end, each page bounded only by the reply budget and continued from `next_offset`), lifecycle records (`:info`) and human annotations (`:annotations`). To put retained bytes back into a file without copying them through a reply, use eval: `dial.writeBytes(path, dial.readBytes("artifact://H"))` (up to 1 MiB; `writeBytes` only creates). Abandoned temporary spools are removed.
     Complete artifact-backed Cargo/Rust test output can omit recognized build progress and passing
     test lines even when the command fails, preserving diagnostics, failures, totals and status.
     Completed background reads/notifications use the same minimizer only for untouched whole
@@ -657,9 +710,9 @@ cursor. Results are sorted only over entries the walk examined; omitted entries 
 - Per-domain network rules: `sandbox.network_allow` and `sandbox.network_deny` take host patterns, `example.com` (exact), `*.example.com` (subdomains, not the apex), `*` (any) or an IP address. When either list is set and the sandbox allows network, sandboxed commands get no direct network. On macOS the profile permits only the loopback port of Dial's filtering proxy. On Linux the command runs in its own network namespace and a small bridge (Dial re-executed with `--dial-net-bridge`) forwards `127.0.0.1:3128` in that namespace to the proxy's Unix socket. `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (and lowercase forms) point at the proxy, and `NO_PROXY` is cleared. The proxy handles `CONNECT` and plain `http://` requests. It answers `403` (header `X-Dial-Sandbox: network-policy`) for a host that the deny list matches or that the allow list (when set) does not, and for a host that resolves to a loopback, private, link-local or other non-public address, unless that exact host (no wildcard) is in the allow list. Deny wins over allow. Clients that ignore proxy variables, and non-HTTP protocols such as raw SSH, cannot connect. Rules are fixed when the session starts. The `bash` tool and durable background jobs use them, while Dial's own `web_fetch` and model traffic do not.
   Malformed proxy request targets, including Unicode at a scheme boundary, receive HTTP `400` rather than terminating the connection handler.
 - USB serial boards: `sandbox.serial_ports = true` lets sandboxed commands open USB serial adapters, so `arduino-cli upload`, `esptool`, `idf.py flash`, PlatformIO and a serial monitor (`pio device monitor`, `screen`, a Python `pyserial` script, usually as a `bg` job) can flash Arduino and ESP32 boards and read their output. Only USB serial adapters are opened, never other devices: on macOS `/dev/cu.*` and `/dev/tty.*` named `usbserial…`, `usbmodem…`, `SLAB_USBtoUART…` or `wchusbserial…` (FTDI, CH340, CP210x and native USB CDC boards), matched by name so a board plugged in mid-session works; on Linux/WSL2 the `/dev/ttyUSB<n>` and `/dev/ttyACM<n>` present when each command starts, and you still need the usual device permission (for example the `dialout` group; WSL2 needs `usbipd` to attach the board). Bluetooth and debug-console ports stay closed. With the sandbox `off` (the default) commands already reach serial ports and the setting changes nothing; Windows COM ports are not affected. Dial has no built-in serial tool: it uses the board's command-line tools, which must be installed.
-- Checkpoints: file edits made through Workspace tools (write, edit, ast_edit and similar) are journaled per turn. `/undo` restores the files linked to the last conversation turn and then drops that turn; `/undo n` selects the last `n` conversation turns, including read-only turns with durable empty checkpoints. `/rollback n` instead restores the last `n` file-changing checkpoints and keeps the conversation. Legacy, missing or foreign/forked checkpoint links are refused rather than guessed. Both commands expose restoration warnings; incomplete `/undo` keeps the conversation and durable restoration progress for an inspected retry, although some files may already have changed. Branch-admission hooks run before restoration. Shell commands and approval-requiring extension calls, including `git` switch and branch creation, are uncheckpointed: review them with staged and unstaged Git diffs. Opt-in [`shell.undo_snapshot`](shell.md#undo-for-shell-changes) checkpoints the project files a `bash` command changes.
-- `/rollback` refuses an unreadable or missing manifest encountered while selecting checkpoints, before restoring any files. Checkpoint discovery also refuses directory-read errors and numeric entries that are symlinks or non-directories. Conversation undo and selective restore fail closed when the relevant checkpoint inventory cannot be read; repair the checkpoint storage before retrying.
-- Durability: edits, checkpoint records, session journals and tool-output artifacts are flushed with the platform's ordinary `fsync`. On macOS this no longer forces `F_FULLFSYNC`, so a power loss can drop writes still in the drive's cache; process and kernel crashes are unaffected. Checkpoint snapshots, manifests and revision copies are published before the edit proceeds and flushed in the background; Dial waits for that flush before the next turn and before `/undo` or `/rollback`. A snapshot cut short by a power loss is detected by its recorded length (or, for `revert_edit`, its digest) and refused rather than restored.
+- Checkpoints: file edits made through Workspace tools (write, edit, ast_edit and similar) are journaled per turn. `/undo` restores the files linked to the last conversation turn and then drops that turn; `/undo n` selects the last `n` conversation turns, including read-only turns with durable empty checkpoints. `/undo files [n]` instead restores the last `n` file-changing checkpoints (one by default) and keeps the conversation. Legacy, missing or foreign/forked checkpoint links are refused rather than guessed. Both forms expose restoration warnings; incomplete `/undo` keeps the conversation and durable restoration progress for an inspected retry, although some files may already have changed. Branch-admission hooks run before restoration. Shell commands and approval-requiring extension calls, including `git` switch and branch creation, are uncheckpointed: review them with staged and unstaged Git diffs. Opt-in [`shell.undo_snapshot`](shell.md#undo-for-shell-changes) checkpoints the project files a `bash` command changes.
+- `/undo files` refuses an unreadable or missing manifest encountered while selecting checkpoints, before restoring any files. Checkpoint discovery also refuses directory-read errors and numeric entries that are symlinks or non-directories. Conversation undo and selective restore fail closed when the relevant checkpoint inventory cannot be read; repair the checkpoint storage before retrying.
+- Durability: edits, checkpoint records, session journals and tool-output artifacts are flushed with the platform's ordinary `fsync`. On macOS this no longer forces `F_FULLFSYNC`, so a power loss can drop writes still in the drive's cache; process and kernel crashes are unaffected. Checkpoint snapshots, manifests and revision copies are published before the edit proceeds and flushed in the background; Dial waits for that flush before the next turn and before `/undo` or `/undo files`. A snapshot cut short by a power loss is detected by its recorded length (or, for `revert_edit`, its digest) and refused rather than restored.
 - Configuration, state, memory, sessions and evaluation data live under `~/.dial` (or `DIAL_HOME`). You can run Dial from your home directory without relocating this storage: native file tools and sandboxed commands exclude the private tree, even when it is inside the workspace. Starting a workspace inside the private tree itself is still rejected. Shell sandbox `off` remains an explicit isolation opt-out.
 - Linux/WSL2 masks existing private paths inside writable roots. If a denied path there does not exist (for example a credential directory directly under HOME), sandboxed commands still fail closed rather than creating host directories or risking disclosure of credentials created later. This restriction does not apply to macOS.
 
@@ -722,9 +775,8 @@ cursor. Results are sorted only over entries the walk examined; omitted entries 
   is explicit; recover missing scope from session history. Harness continuations never replace
   the current user instruction.
 - Custom slash commands: `.dial/commands/*.md` (`$ARGUMENTS`, `$1`…`$9`; a digit that starts a longer number, such as `$5.00` or `$10`, stays literal).
-- Session commands include `/help /new /sessions /resume /fork /tree /label /rename /export /copy /plan /permissions /cost /compact /undo /rollback /todo /skills /memory /commands /search /approval /outcome /context /improve /understanding /laya /reasoning /thinking /exit`. Launch-only modes have in-session switches: `/advisor on|off` (coach-role review of each turn, like `--advisor`), `/external-thinking on|off` (private scratchpad, like `--external-thinking`) and `/plan-yolo [MODEL|off]` (auto-approve the next plan and hand it to MODEL, like `--plan-yolo-into`). CLI maintenance runs in the background with its output in the transcript: `/gc [apply]`, `/anonymize [SESSION] [-o PATH]`, `/images [status|doctor|probe|purge]`, `/update [VERSION]` (then `/restart`), `/benchmark [flags]` and `/schedule list|add|remove|log|run`. `/relay start [ADDR]|stop|status` runs a local collaboration relay for `/collab`, and `/hooks` lists the configured lifecycle hooks. Independent supported read tools run concurrently with mutation barriers and ordered results; read-only `bash` commands (the safe-command gate) join those groups unless they set `session`, `pty`, `background` or `async`, which stay serial. Interrupted tool-call groups are closed with explicit results for safe resume; automatic compaction is announced. Process startup and non-cancellable external tools may still delay interruption.
+- Session commands include `/help /new /sessions /resume /fork /tree /label /rename /export /copy /plan /permissions /cost /compact /undo /todo /skills /memory /commands /search /approval /context /improve /understanding /laya /reasoning /thinking /exit`. `/advisor on|off` controls coach-role review of each turn (`--advisor`), and `/external-thinking on|off` controls the private scratchpad (`--external-thinking`). CLI maintenance runs in the background with its output in the transcript: `/gc [apply]`, `/anonymize [SESSION] [-o PATH]`, `/images [status|doctor|probe|purge]`, `/update [VERSION]` (then `/restart`), `/benchmark [flags]` and `/schedule list|add|remove|log|run`. `/relay start [ADDR]|stop|status` runs a local collaboration relay for `/collab`, and `/hooks` lists the configured lifecycle hooks. Independent supported read tools run concurrently with mutation barriers and ordered results; read-only `bash` commands (the safe-command gate) join those groups unless they set `session`, `pty`, `background` or `async`, which stay serial. Interrupted tool-call groups are closed with explicit results for safe resume; automatic compaction is announced. Process startup and non-cancellable external tools may still delay interruption.
 - `dial gc` reclaims disk space and only reports until `--apply`. With no sweep flag it removes unreferenced artifact blobs, archives cold sessions and checkpoints SQLite WAL files. Opt-in sweeps delete history: `--stale` (dangling artifact records), `--subagents` (worker transcript directories) and `--orphaned-projects` (other projects' Dial state whose project directory no longer exists). The last two delete only directories with no file changed for `--prune-after-days` (default 30); the current project and projects whose directory is unknown are always kept.
-- `/graphify [tree|html|callflow]` renders the project's [Graphify](https://github.com/Graphify-Labs/graphify) knowledge graph and opens it in the browser: `tree` (the default) is a collapsible tree by directory, `html` an interactive graph (one node per community above 5000 nodes) and `callflow` Mermaid architecture and call-flow diagrams. It reads `graphify-out/graph.json`, or the directory `$GRAPHIFY_OUT` names, runs Graphify's exporter through `uvx --from graphifyy` as a background job with its output in the transcript, and writes the page beside the graph (`GRAPH_TREE.html`, `graph.html` or `callflow.html`). [uv](https://docs.astral.sh/uv/) must be installed; without it the job reports that `uvx` was not found on PATH. It never builds the graph; when none exists it names the build command (`uvx --from graphifyy graphify extract . --code-only`). It runs at once even during a turn. With `DIAL_NO_BROWSER` set, or when no opener works, it reports the page path instead.
 
 ## Desktop window targeting and recovery
 
@@ -771,6 +823,17 @@ Hashline, apply-patch and sloppy accept one `input` string. Structured patch acc
 `path` and `edits` with `op`, `rename` and `diff`. Sloppy uses `*** Edit File`, `*** Find`
 and `*** Replace`/`*** Insert Before`/`*** Insert After`; its bounded recovery ladder is
 separate from replace/patch fuzzy matching.
+
+For exact find-and-edit-all within one file, read every matching line and copy the raw SHA256 from
+the native read or source-excerpt header. Use `edit.modify` (`edit` with `action: "modify"`; native
+calls omit `action`) with literal `path`, `old_string`, `new_string`, `replace_all: true` and
+`expected_sha256: "<64 hexadecimal digits>"`. This replaces
+non-overlapping literal occurrences in the normal editable text (line endings are represented as
+LF), with no fuzzy fallback. The digest covers the full original bytes, not just the matching rows.
+It does not grant row witnesses. If the file changed, even outside the matched text, the edit
+refuses without writing or rebasing. Re-read before retrying; do not drop the digest to bypass
+the refusal. Existing unguarded replace and sloppy grammars remain available with their original
+matching rules.
 
 ### Concurrent snapshot edits
 
@@ -874,8 +937,9 @@ the file points to `write` for whole-file rewrites, on both misses and successes
 
 All grammars retain fresh-file checks, complete-target approvals, cancellation and atomic rollback.
 Only full verbatim returned read/search lines establish edit witnesses; truncated, skipped,
-lossy and declaration-summary rows do not. Generated-file protection and seen-line enforcement
-are operator controls, not model arguments. Setting `edit.auto_repair.enabled = true` enables a
+lossy and declaration-summary rows do not. If the current source has no matching witness, reread
+the affected range, then use its new `[PATH#TAG]` receipt for a hashline edit. Generated-file
+protection and seen-line enforcement are operator controls, not model arguments. Setting `edit.auto_repair.enabled = true` enables a
 local repair; it does not enable syntax checking or authorize a coach call. Only when an edit would
 otherwise be refused for breaking a previously valid file can Dial restore
 one lost `)`, `]` or `}` from the working version. The unchanged suffix locates the insertion;

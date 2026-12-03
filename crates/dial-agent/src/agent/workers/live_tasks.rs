@@ -24,6 +24,9 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
+
+mod activity;
+pub use activity::{WorkerActivity, WorkerActivityKind};
 /// Permission inputs the pump authorizes live-task events against.
 pub(in crate::agent) struct PumpPolicy<'a> {
     pub(in crate::agent) read_only: bool,
@@ -100,6 +103,7 @@ type LiveJobs = Arc<Mutex<BTreeMap<String, Arc<ControlJob>>>>;
 type ActiveTool =
     Arc<Mutex<BTreeMap<String, std::sync::Weak<dyn crate::tools::integrations::ext::Tool>>>>;
 struct ControlJob {
+    transcript: Option<super::child_transcript::WorkerReader>,
     interrupt: Arc<AtomicBool>,
     active_tool: ActiveTool,
     body: crate::runtime::Body,
@@ -220,12 +224,36 @@ fn create_transcript(
         .transpose()
 }
 
+fn worker_page(
+    id: &str,
+    body: &crate::runtime::Body,
+    reader: Option<&super::child_transcript::WorkerReader>,
+    status: Value,
+    expected_node: Option<&str>,
+    offset: u64,
+) -> anyhow::Result<Value> {
+    anyhow::ensure!(
+        offset == 0 || expected_node.is_some(),
+        "worker transcript cursor requires its node"
+    );
+    let node = body.read(|n| n.id.clone());
+    // Resume reuses the public job ID. Never splice a new incarnation onto an old cursor.
+    let offset = if expected_node == Some(&node) {
+        offset
+    } else {
+        0
+    };
+    let page = reader.map(|r| r.page(offset)).transpose()?;
+    Ok(json!({"id":id,"node":node,"status":status,"page":page}))
+}
+
 #[derive(Clone)]
 pub struct LiveTaskControl {
     jobs: LiveJobs,
     team: Team,
     outputs: Outputs,
     tree: crate::runtime::Tree,
+    activity: Arc<Mutex<activity::ActivityCache>>,
 }
 impl LiveTaskControl {
     /// Ids of live jobs and whether each is still running; safe to call while a turn runs.
@@ -275,6 +303,7 @@ impl LiveTaskControl {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(id)
+            .filter(|job| self.tree.owns(&job.body))
             .cloned();
         let Some(job) = job else {
             anyhow::bail!("unknown live worker {id}");
@@ -300,6 +329,30 @@ impl LiveTaskControl {
         publish_settings(&job.body, &slot, None);
         Ok(
             json!({"id": id, "status": "queued", "revision": slot.revision, "model": merged.model, "thinking": merged.thinking}),
+        )
+    }
+
+    pub fn transcript_page(
+        &self,
+        id: &str,
+        node: Option<&str>,
+        offset: u64,
+    ) -> anyhow::Result<Value> {
+        let job = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .filter(|j| self.tree.owns(&j.body))
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("unknown worker"))?;
+        worker_page(
+            id,
+            &job.body,
+            job.transcript.as_ref(),
+            self.project(id, job_status(&job)),
+            node,
+            offset,
         )
     }
 
@@ -515,6 +568,7 @@ pub(in crate::agent) struct LiveTasks {
     rx: mpsc::Receiver<Event>,
     next: u64,
     registry: LiveJobs,
+    activity: Arc<Mutex<activity::ActivityCache>>,
     team: Team,
     outputs: Outputs,
     pending_outputs: BTreeMap<String, PendingOutputWorker>,
@@ -539,6 +593,7 @@ impl Default for LiveTasks {
             rx,
             next: 0,
             registry: Arc::default(),
+            activity: Arc::default(),
             team: Team::open(DEFAULT_INBOX_LIMIT),
             outputs: Outputs::default(),
             pending_outputs: BTreeMap::new(),
@@ -1069,6 +1124,7 @@ impl LiveTasks {
     pub fn control(&self) -> LiveTaskControl {
         LiveTaskControl {
             jobs: self.registry.clone(),
+            activity: self.activity.clone(),
             team: self.team.clone(),
             outputs: self.outputs.clone(),
             tree: self.tree.clone(),
@@ -1160,7 +1216,7 @@ impl LiveTasks {
                 && (job.running() || job.worker.is_some())
             {
                 return Err(
-                    "worker is still settling; call task wait or status before resuming".into(),
+                    "worker is still settling; use agent action=wait or action=status before resuming".into(),
                 );
             }
             if !config.task.persist {
@@ -1402,6 +1458,7 @@ impl LiveTasks {
             let started_ms = epoch_ms();
             let mut status = json!({"id":id,"runtime_node":body.read(|node| node.id.clone()),"status":"running","name":job.label,"agent":job.kind,"model":role.selection().display_name(),"role":job.role,"model_source":job.model_routes[0].source,"model_explanation":job.model_routes[0].explanation,"phase":"starting","steps":0,"tools":0,"started_ms":started_ms,
                 "assignment":assignment, "task":original_task, "instruction":job.prompt});
+            status["model_fallback"] = json!(false);
             if collaboration_inputs.is_some() {
                 status["waiting_for_outputs"] = json!(true);
                 status["phase"] = json!(pending_phase(self.outputs.readiness(&id)));
@@ -1469,6 +1526,7 @@ impl LiveTasks {
                 ..Default::default()
             }));
             let control = Arc::new(ControlJob {
+                transcript: transcript.as_ref().map(|t| t.reader()),
                 interrupt: interrupt.clone(),
                 active_tool: active_tool.clone(),
                 body: body.clone(),
@@ -1659,7 +1717,13 @@ impl LiveTasks {
                 let route = bridge
                     .body
                     .read(|node| node.result.data.clone().unwrap_or(json!({})));
-                for key in ["role", "model", "model_source", "model_explanation"] {
+                for key in [
+                    "role",
+                    "model",
+                    "model_source",
+                    "model_explanation",
+                    "model_fallback",
+                ] {
                     value[key] = route[key].clone();
                 }
                 if let Some(data) = outcome.data {
@@ -1704,6 +1768,8 @@ impl LiveTasks {
                     }
                 }
                 let finished_ms = epoch_ms();
+                // Use the same launch boundary for both terminal stamps and elapsed time.
+                value["started_ms"] = json!(started_ms);
                 value["finished_ms"] = json!(finished_ms);
                 value["elapsed_ms"] = json!(finished_ms.saturating_sub(started_ms));
                 if let Some(sink) = &transcript {
@@ -1976,6 +2042,26 @@ impl LiveTasks {
             ));
         }
         self.advance_pools();
+    }
+    pub fn transcript_page(
+        &self,
+        id: &str,
+        node: Option<&str>,
+        offset: u64,
+    ) -> anyhow::Result<Value> {
+        let job = self
+            .jobs
+            .get(id)
+            .filter(|j| self.tree.owns(&j.body))
+            .ok_or_else(|| anyhow::anyhow!("unknown worker"))?;
+        worker_page(
+            id,
+            &job.body,
+            job.control.as_ref().and_then(|c| c.transcript.as_ref()),
+            self.watched(job),
+            node,
+            offset,
+        )
     }
     pub fn status(&self, id: Option<&str>) -> Result<Value, String> {
         match id {

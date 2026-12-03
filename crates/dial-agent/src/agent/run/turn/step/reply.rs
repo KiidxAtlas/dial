@@ -37,10 +37,12 @@ impl Agent<'_> {
             sent.sent_messages,
         );
         turn.reasoning_budget = None;
+        let wire_tools = crate::llm::tool_offer::callable(&sent.request_tools);
+        let wire_names = offered_names(&wire_tools);
         if sent.repairing {
             match crate::agent::model::constrained_repair::finish(
                 &mut reply,
-                &turn.names,
+                &wire_names,
                 format!("constrained_{step}"),
             ) {
                 Ok(outcome) => self.record(
@@ -281,8 +283,15 @@ impl Agent<'_> {
         }
         // Form failures bypass tool-result guards. Bound their recovery independently of
         // the optional step limit, including when providers alternate failure formats.
-        let form_failure = crate::agent::run::reply_triage::FormFailure::of(&reply, &turn.names);
-        let unusable = form_failure.is_some();
+        let form_failure = crate::agent::run::reply_triage::FormFailure::of(&reply, &wire_names);
+        // Public decoding cannot select an action from malformed JSON. Retry only a single
+        // malformed call to a real callable wire family, before lowering can refuse its shape.
+        // An unoffered name, invalid action or refused sibling is not a repair target.
+        let malformed_grouped = matches!(reply.tool_calls.as_slice(), [call]
+            if call.malformed_arguments && wire_tools.iter().any(|schema|
+                schema["function"]["name"] == call.name
+                    && schema.get(crate::llm::tool_offer::PUBLIC_ROUTES).is_some()));
+        let unusable = form_failure.is_some() || malformed_grouped;
         if let Err(reason) = engine.recovery.form(unusable) {
             return self
                 .stop_turn(ui, reason, sent.step + 1)
@@ -292,13 +301,13 @@ impl Agent<'_> {
         if !unusable {
             turn.repair.settle();
         }
-        // Call-shaped replies are checked after compatibility normalization (below), so a
+        // Other call-shaped replies are checked after compatibility normalization, so a
         // spelling or container fix does not spend the one retry.
         if let Some(kind) = self.constrained_repair_kind(
             turn,
-            reply.tool_calls.is_empty(),
+            reply.tool_calls.is_empty() || malformed_grouped,
             &reply,
-            &sent.offer,
+            &wire_tools,
             sent.profile.as_ref(),
             backend,
         ) {
@@ -449,7 +458,7 @@ impl Agent<'_> {
                 }
                 turn.exploration_reminders += 1;
                 self.push(json!({"role":"user","dial_exploration_reminder":true,
-                        "content":"Investigation checkpoint is active. Call rewind with your findings before finishing; the report replaces intermediate context, not actual effects or current user instructions."}))?;
+                        "content":"Investigation checkpoint is active. Call plan with action=checkpoint, operation=rewind and your report before finishing. The report replaces intermediate context, not actual effects or current user instructions."}))?;
                 return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
             }
             if self.plan_mode
@@ -513,13 +522,6 @@ impl Agent<'_> {
                     ));
                 }
                 crate::agent::verify::completion::Decision::Accept(_) => {}
-            }
-            let route = self.route.generation();
-            if self.before_yield(backend, &turn.names, turn.notices.pending_mut(), ui)? {
-                if self.route.generation() != route {
-                    turn.max_tokens = backend.output_budget(turn.harness.max_tokens);
-                }
-                return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
             }
             // A small model that denies a capability without looking for a tool gets one
             // reminder; the catalog often holds it (an interactive terminal is `bg pty`).

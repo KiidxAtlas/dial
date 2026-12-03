@@ -18,6 +18,7 @@ use ratatui::{
     style::Style,
     text::{Line, Span},
 };
+use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 const TABS: [&str; 5] = ["Status", "Jobs", "Versions", "Setup", "Weights"];
@@ -30,7 +31,7 @@ const SETUP: [(&str, &str); 2] = [
 ];
 
 /// What the panel shows, computed by the controller from the store and job files.
-#[derive(Clone, Default, Debug, PartialEq)]
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
     /// `[improve] enabled`, the Enabled switch in settings.
     pub enabled: bool,
@@ -52,7 +53,7 @@ pub struct View {
     pub weights: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JobRow {
     /// Model state id, the argument of `/improve stop`.
     pub id: String,
@@ -61,7 +62,7 @@ pub struct JobRow {
     pub stopping: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VersionRow {
     pub id: i64,
     /// One compact line: id, status, kind and parent.
@@ -105,6 +106,12 @@ enum Notice {
     Failed(String),
 }
 
+struct Shared {
+    model: String,
+    reviewed_actions: bool,
+    saved_settings: bool,
+}
+
 pub struct ImproveOverlay {
     view: View,
     tab: usize,
@@ -112,6 +119,7 @@ pub struct ImproveOverlay {
     ask: Option<Ask>,
     notice: Option<Notice>,
     refreshed: Instant,
+    shared: Option<Shared>,
 }
 
 impl ImproveOverlay {
@@ -123,6 +131,20 @@ impl ImproveOverlay {
             ask: None,
             notice: None,
             refreshed: Instant::now(),
+            shared: None,
+        }
+    }
+
+    /// The attached controller owns review and admission. Setup only inspects saved settings;
+    /// the Weights tab must not open the private experimentation dashboard.
+    pub fn shared(view: View, model: &str, reviewed_actions: bool, saved_settings: bool) -> Self {
+        Self {
+            shared: Some(Shared {
+                model: text::one_line(model),
+                reviewed_actions,
+                saved_settings,
+            }),
+            ..Self::new(view)
         }
     }
 
@@ -205,6 +227,13 @@ impl ImproveOverlay {
                 self.notice = Some(if job.stopping {
                     Notice::Info(format!("A stop is already requested for {}.", job.id))
                 } else if job.active {
+                    if let Some(shared) = &self.shared {
+                        return if shared.reviewed_actions {
+                            OverlayEvent::Action(format!("command:/improve stop {}", job.id))
+                        } else {
+                            OverlayEvent::None
+                        };
+                    }
                     self.ask = Some(Ask::Stop(job.id.clone()));
                     return OverlayEvent::None;
                 } else {
@@ -218,6 +247,16 @@ impl ImproveOverlay {
                 if version.live {
                     self.notice = Some(Notice::Info(format!("v{} is already live.", version.id)));
                 } else if version.previous {
+                    if let Some(shared) = &self.shared {
+                        return if shared.reviewed_actions {
+                            OverlayEvent::Action(format!(
+                                "command:/improve rollback {}",
+                                version.id
+                            ))
+                        } else {
+                            OverlayEvent::None
+                        };
+                    }
                     self.ask = Some(Ask::Rollback(version.id));
                 } else {
                     self.notice = Some(Notice::Info(
@@ -226,6 +265,15 @@ impl ImproveOverlay {
                 }
             }
             3 => {
+                if let Some(shared) = &self.shared {
+                    return if !shared.saved_settings {
+                        OverlayEvent::None
+                    } else if self.cursor == 0 {
+                        OverlayEvent::Action("command:/improve settings".into())
+                    } else {
+                        OverlayEvent::Action("command:/improve models".into())
+                    };
+                }
                 let target = if self.cursor == 0 {
                     "open:improve-settings"
                 } else {
@@ -233,7 +281,9 @@ impl ImproveOverlay {
                 };
                 return OverlayEvent::Action(target.into());
             }
-            4 => return OverlayEvent::Action("command:/weights open".into()),
+            4 if self.shared.is_none() => {
+                return OverlayEvent::Action("command:/weights open".into());
+            }
             _ => {}
         }
         OverlayEvent::None
@@ -346,7 +396,23 @@ impl ImproveOverlay {
                 }
             }
             3 => {
+                if self
+                    .shared
+                    .as_ref()
+                    .is_some_and(|shared| !shared.saved_settings)
+                {
+                    rows.push((
+                        "Saved settings inspection is unavailable on this connection.".into(),
+                        Tok::Muted,
+                    ));
+                    return (rows, selected);
+                }
                 for (index, (name, detail)) in SETUP.iter().enumerate() {
+                    let detail = if self.shared.is_some() {
+                        "inspect saved settings"
+                    } else {
+                        detail
+                    };
                     let is_selected = index == self.cursor;
                     if is_selected {
                         selected = Some(rows.len());
@@ -360,7 +426,12 @@ impl ImproveOverlay {
             _ => {
                 if self.view.weights.is_empty() {
                     rows.push((
-                        "No weight inspections yet. Run /weights map or /weights stats.".into(),
+                        if self.shared.is_some() {
+                            "No saved weight inspections yet. This tab does not run an inspection."
+                                .into()
+                        } else {
+                            "No weight inspections yet. Run /weights map or /weights stats.".into()
+                        },
                         Tok::Muted,
                     ));
                 }
@@ -378,7 +449,9 @@ impl ImproveOverlay {
             ctx.theme,
             Section::Learn,
             "Improve",
-            "this model",
+            self.shared
+                .as_ref()
+                .map_or("this model", |shared| shared.model.as_str()),
             |width, height| {
                 let w = usize::from(width);
                 let h = usize::from(height);
@@ -436,10 +509,26 @@ impl ImproveOverlay {
                         ]
                     } else {
                         let act = match self.tab {
+                            1 | 2
+                                if self
+                                    .shared
+                                    .as_ref()
+                                    .is_some_and(|shared| !shared.reviewed_actions) =>
+                            {
+                                ""
+                            }
+                            1 | 2 if self.shared.is_some() => "review",
                             1 => "stop",
                             2 => "roll back",
+                            3 if self
+                                .shared
+                                .as_ref()
+                                .is_some_and(|shared| !shared.saved_settings) =>
+                            {
+                                ""
+                            }
                             3 => "open",
-                            4 => "dashboard",
+                            4 if self.shared.is_none() => "dashboard",
                             _ => "",
                         };
                         let mut hints = vec![

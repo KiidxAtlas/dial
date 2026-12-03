@@ -98,7 +98,7 @@ Limits of the built-in shell:
 - Utilities implement documented subsets, not every GNU/BSD option; see above for what happens outside them. `grep` supports `-E`, `-F`, repeated `-e`, `-q`, `-h`/`-H`, `-o`, `-x`, `-w` and `-s` alongside its basic matching options. `head -c N` supports byte-limited output, and `tail -n +N` prints from line N. `cp` and `rm` accept `-R` as well as `-r`, and `cp`/`mv` accept `-f`.
 - `sed` supports `p`, `d`, and `s/RE/REPLACEMENT/` with `g`, `p`, `i` and numeric occurrence flags; `-n`, repeated `-e`, numeric/`$`/regex addresses and address ranges are supported. Hold space, labels, in-place editing and other sed commands run the system `sed` from `PATH` when there is one.
 - `kill` defaults to `TERM`, as Bash does. On Unix it sends the real signal to the named PID, or to the process group for `kill -- -PGID`; it does not signal a PID's children. Windows has no signals: any signal other than 0 terminates the named process and its descendants (so `npx.cmd` takes its `node.exe` with it), and the job's status is 128 plus the signal number. `kill %N` and `kill $!` signal every external process the job started and end the job itself, including a loop of builtins. `kill -0` checks that a process exists. `which` searches `PATH` (with `PATHEXT` on Windows) and does not report bundled utilities. `mktemp` supports `-d` and `-p DIR`; `realpath` supports `-e` and `-m`; `seq` supports `-w` and `-s`; other options are handed to the `PATH` program as described above.
-- Patterns in `grep` and `sed` use Rust regular-expression syntax, not the full POSIX basic/extended grammar.
+- `grep` translates basic regex operators by default: `(` is literal, `\(` opens a group, and `\|` alternates. With `grep -E`, use Rust regex syntax directly (`(` opens a group and `|` alternates). `grep` and `sed` do not implement the full POSIX regex grammars.
 - `find` supports one root, `-name`, `-type f/d`, `-maxdepth`, `-print`, `-print0`, and `-exec ... \;` / `-exec ... {} +`; it does not implement Boolean expressions. `xargs` supports `-0`, `-r`, `-n` and `-I`, not parallel execution.
 - `find` tests must precede actions, and repeated tests are rejected rather than silently overwritten. `xargs` collects its input before dispatch, so use finite input lists. Command arguments use UTF-8 strings; this is not a byte-transparent replacement for every Unix utility.
 - `$!` after `cmd &` is never empty. It names the job's external process (for a pipeline, its last external member; for a subshell, its first external child), waiting up to one second for that process to start. A job that starts no external process (a builtin loop, or `sleep N &` on Windows, where `sleep` is in-process) gets a virtual PID in `0x40000000..=0x7FFFFFFF`, which no real process uses; `kill` and `wait` accept it, but `ps` and other programs do not know it. `wait PID` and `wait %N` return that job's exit status (127 for an unknown PID or job); `wait` with no operands waits for every job and returns 0; `wait -n` returns the status of the next job to finish (127 with no jobs); `wait -p VAR` stores the PID waited for; `-f` is accepted. `/dev/tcp/HOST/PORT` and `/dev/udp/HOST/PORT` redirections work as in Bash (no connect timeout, numeric ports only). On Windows, sockets are relayed through pipes for external commands: bytes a child does not read may be lost, and UDP datagram boundaries are not kept.
@@ -177,7 +177,7 @@ The command is read before it runs, following `-C <dir>`, `-c k=v` and other glo
 ## Undo for shell changes
 
 Tool edits are checkpointed before they happen; a shell command's effects are not, so by default
-`/undo` and `/rollback` leave files that `bash` changed as they are. `shell.undo_snapshot = true`
+`/undo` and `/undo files` leave files that `bash` changed as they are. `shell.undo_snapshot = true`
 (off by default; **Settings → Tools → Shell → Undo shell changes**) closes most of that gap:
 
 - Before a turn's first `bash` command that may change files, Dial copies the project's source
@@ -186,7 +186,7 @@ Tool edits are checkpointed before they happen; a shell command's effects are no
 - After each such command, and once more when the turn ends, files that differ from the copy are
   added to the turn's checkpoint with their earlier content: changed and deleted files are restored
   by `/undo`, created files are removed. They appear in the turn's changed files and in
-  `/review-file`, attributed to `shell`.
+  `/review files`, attributed to `shell`.
 - The copy is discarded when the next turn starts.
 
 Not covered: files matched by `.gitignore`, dependency and build directories (`target`,
@@ -198,7 +198,7 @@ The copy is taken only before the main agent's own `bash` commands. Changes that
 tools or delegated workers make outside checkpoints are captured only when they follow such a
 command in the same turn. Because the comparison is against the whole project, a file you edit in
 your own editor while the turn runs is recorded as changed too, and `/undo` would put back its
-earlier content; `/review-file` shows the difference first.
+earlier content; `/review files` shows the difference first.
 
 A project with more than 20,000 source files, or more than 512 MiB of them, is not copied: Dial
 says so once in that turn and shell changes stay outside `/undo`. The copy is a copy-on-write clone

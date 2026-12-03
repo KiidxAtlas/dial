@@ -204,6 +204,7 @@ impl Agent<'_> {
                 repeat_streak: repeat_streak.as_ref(),
                 form_kinds: &form_kinds,
                 execution_failed,
+                edit_failed,
                 observed_check_failure,
                 round_checked,
                 mutations: self.step_checks.mutations,
@@ -499,12 +500,9 @@ impl Agent<'_> {
             turn.steering_pending = true;
         }
         if form_kinds.is_empty() && !execution_failed && self.capture_training_requests() {
-            self.training_capture.record(
-                &context_before,
-                &request_tools,
-                llm::assistant_message(&reply),
-                reply.wire_form,
-            );
+            let target = self.training_target(&reply);
+            self.training_capture
+                .record(&context_before, &request_tools, target, reply.wire_form);
         }
         if !form_kinds.is_empty() {
             let failed = turn
@@ -519,7 +517,7 @@ impl Agent<'_> {
                 (turn.pending.take(), self.store, &self.trajectory)
             && let Some(sample) = failed.recovery_sample(
                 &request_tools,
-                llm::assistant_message(&reply),
+                self.training_target(&reply),
                 &self.workspace.root().to_string_lossy(),
             )
         {

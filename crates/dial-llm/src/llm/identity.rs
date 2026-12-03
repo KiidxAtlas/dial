@@ -27,8 +27,6 @@ pub enum Axis {
     LoopDetectors,
     /// Devin chat payload. Trusts the upstream uid, or the lowercased name containing `gemini`.
     DevinPayload,
-    /// Cloud Code Assist Antigravity Claude label. Trusts the exact leading `claude` prefix.
-    CloudCodeClaude,
     /// Snapcompact layout and detail policy. Trusts the lowercased final path segment starting with
     /// a model family name (gateway prefixes such as `openrouter/anthropic/` are ignored).
     Snapcompact,
@@ -40,8 +38,6 @@ enum Evidence {
     Basename(&'static str),
     /// Lowercased full name contains the needle.
     Contains(&'static str),
-    /// Name as written starts with the prefix (case-sensitive).
-    Leading(&'static str),
     /// Upstream uid as written starts with the prefix (case-sensitive). Authoritative.
     Uid(&'static str),
 }
@@ -82,11 +78,6 @@ const DEVIN_PAYLOAD: &[Rule] = &[
     },
 ];
 
-const CLOUD_CODE_CLAUDE: &[Rule] = &[Rule {
-    family: Family::Claude,
-    evidence: Evidence::Leading("claude"),
-}];
-
 const SNAPCOMPACT: &[Rule] = &[
     Rule {
         family: Family::Claude,
@@ -119,18 +110,16 @@ impl Axis {
         match self {
             Self::LoopDetectors => LOOP_DETECTORS,
             Self::DevinPayload => DEVIN_PAYLOAD,
-            Self::CloudCodeClaude => CLOUD_CODE_CLAUDE,
             Self::Snapcompact => SNAPCOMPACT,
         }
     }
 }
 
 impl Evidence {
-    fn matches(self, name: &str, lower: &str, basename: &str, uid: Option<&str>) -> bool {
+    fn matches(self, lower: &str, basename: &str, uid: Option<&str>) -> bool {
         match self {
             Self::Basename(prefix) => basename.starts_with(prefix),
             Self::Contains(needle) => lower.contains(needle),
-            Self::Leading(prefix) => name.starts_with(prefix),
             Self::Uid(prefix) => uid.is_some_and(|uid| uid.starts_with(prefix)),
         }
     }
@@ -166,7 +155,7 @@ impl<'a> Identity<'a> {
         };
         axis.rules()
             .iter()
-            .find(|rule| rule.evidence.matches(self.name, &lower, basename, self.uid))
+            .find(|rule| rule.evidence.matches(&lower, basename, self.uid))
             .map(|rule| rule.family)
     }
 

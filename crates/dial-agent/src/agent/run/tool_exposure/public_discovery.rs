@@ -1,0 +1,144 @@
+//! The model's discovery labels are not backend owner or permission keys. Build them only
+//! from the admitted owner schema so optional actions and third-party names follow the offer.
+use super::{Agent, parameter_summary};
+use crate::agent::run::public_tools;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub(in crate::agent::run) struct Label<'a> {
+    pub name: String,
+    pub owner: &'a str,
+    pub operation: Option<(&'static str, &'static str)>,
+}
+
+impl<'a> Label<'a> {
+    pub fn add_operation(&self, entry: &mut Value) {
+        if let Some((tool, action)) = self.operation {
+            entry["tool"] = tool.into();
+            entry["operation"] = serde_json::json!({"action":action});
+        }
+    }
+
+    pub fn matches(&self, selector: &str) -> bool {
+        self.name.eq_ignore_ascii_case(selector)
+            || self.owner.eq_ignore_ascii_case(selector)
+            || self
+                .operation
+                .is_some_and(|(tool, _)| tool.eq_ignore_ascii_case(selector))
+    }
+}
+
+pub(in crate::agent::run) struct Entry {
+    pub owner: String,
+    pub operation: Option<(&'static str, &'static str)>,
+    pub description: String,
+    pub indexed: String,
+    pub parameters: String,
+}
+
+impl Entry {
+    pub fn label(&self, name: &str) -> Label<'_> {
+        Label {
+            name: name.to_owned(),
+            owner: &self.owner,
+            operation: self.operation,
+        }
+    }
+
+    /// A persisted native pin may represent one public action only when that owner has no
+    /// sibling routes, even if today's configuration hides all the siblings.
+    pub fn selection_owner(&self, selector: &str) -> Result<String, String> {
+        if self.operation.is_some()
+            && public_tools::routes()
+                .filter(|route| route.owner == self.owner)
+                .count()
+                > 1
+        {
+            return Err(format!(
+                "Cannot change {selector} alone: it shares a persisted tool owner. To load all its eligible operations, use tools action:load names:[\"{}\"]; no selection changed",
+                self.owner
+            ));
+        }
+        Ok(self.owner.clone())
+    }
+}
+
+impl Agent<'_> {
+    pub(in crate::agent::run) fn public_discovery(
+        &self,
+        full_help: bool,
+    ) -> BTreeMap<String, Entry> {
+        let mut entries = BTreeMap::new();
+        for (owner, schema, description, indexed) in self.discovery_schemas(full_help) {
+            let routes: Vec<_> = public_tools::routes_for(&schema)
+                .filter(|route| public_tools::route_eligible(self, route))
+                .collect();
+            if !public_tools::is_grouped_owner(&owner)
+                && !public_tools::is_qualified_selector(&owner)
+            {
+                entries.insert(
+                    owner.clone(),
+                    Entry {
+                        owner,
+                        operation: None,
+                        description,
+                        indexed,
+                        parameters: parameter_summary(&schema),
+                    },
+                );
+                continue;
+            }
+            for route in routes {
+                let name = format!("{}.{}", route.public, route.action);
+                let public = public_tools::route_schema(&schema, route, &self.ext);
+                // Index existing help alongside the public vocabulary; dispatch still validates
+                // the selected operation against its native contract.
+                let indexed = format!(
+                    "{name} {owner} {}",
+                    crate::agent::run::dispatch::search_index::text(&public)
+                );
+                let description = public["function"]["description"]
+                    .as_str()
+                    .unwrap_or(&description)
+                    .to_owned();
+                entries.insert(
+                    name,
+                    Entry {
+                        owner: owner.clone(),
+                        operation: Some((route.public, route.action)),
+                        description,
+                        indexed,
+                        parameters: parameter_summary(&public),
+                    },
+                );
+            }
+        }
+        // Match wire projection: a grouped function owns its public name when present.
+        let grouped: std::collections::BTreeSet<_> = entries
+            .values()
+            .filter_map(|entry| entry.operation.map(|(group, _)| group))
+            .collect();
+        entries.retain(|name, entry| entry.operation.is_some() || !grouped.contains(name.as_str()));
+        entries
+    }
+
+    /// A qualified model selector is translated back to precisely its eligible owner. Native
+    /// selections remain valid for older clients and persisted configurations.
+    pub(in crate::agent::run) fn selection_owners(
+        &self,
+        names: &[String],
+    ) -> Result<Vec<String>, String> {
+        let entries = names
+            .iter()
+            .any(|name| public_tools::is_qualified_selector(name))
+            .then(|| self.public_discovery(false));
+        names.iter().map(|name| {
+            if !public_tools::is_qualified_selector(name) {
+                return Ok(super::controller_name(name).to_owned());
+            }
+            entries.as_ref().and_then(|entries| entries.get(&name.to_ascii_lowercase()))
+                .ok_or_else(|| format!("Operation {name} is unavailable under the current mode, registration or tool allowlist; no selection changed"))?
+                .selection_owner(name)
+        }).collect()
+    }
+}

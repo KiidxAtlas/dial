@@ -1,4 +1,4 @@
-use super::{AccountSummary, render};
+use super::{AccountMode, AccountSummary, render, review_account};
 use crate::args::{AccountCommand, AuthCommand, Cli, Command};
 use clap::Parser;
 
@@ -75,4 +75,65 @@ fn select_and_remove_take_an_account_key() {
 fn select_and_remove_require_a_key() {
     assert!(parse(&["dial", "auth", "accounts", "acme", "remove"]).is_err());
     assert!(parse(&["dial", "auth", "accounts", "acme", "select"]).is_err());
+}
+
+#[test]
+fn account_review_requires_valid_index_and_fresh_confirmation() {
+    let accounts = [
+        account("a1", "one", true, false),
+        account("a2", "two", false, false),
+    ];
+    for mode in [
+        AccountMode::Select,
+        AccountMode::Remove,
+        AccountMode::Reauthenticate,
+    ] {
+        for (input, expected) in [
+            ("2\nyes\n", Some("a2")),
+            ("1\nyes\n", Some("a1")),
+            ("0\nyes\n", None),
+            ("3\nyes\n", None),
+            ("1 yes\n", None),
+            ("1\n", None),
+            ("1\nno\n", None),
+        ] {
+            let selected =
+                review_account(&accounts, mode, &mut input.as_bytes(), &mut Vec::new()).unwrap();
+            assert_eq!(
+                selected.map(|account| account.key.as_str()),
+                expected,
+                "{input:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn standalone_key_edits_have_no_credential_or_destination_arguments() {
+    for action in ["set", "remove"] {
+        let args = ["dial", "auth", "key", action];
+        assert!(matches!(
+            Cli::try_parse_from(args).unwrap().command,
+            Some(Command::Auth {
+                action: AuthCommand::Key { .. }
+            })
+        ));
+        for extra in ["synthetic-token", "https://fixture.invalid/v1"] {
+            assert!(
+                Cli::try_parse_from(args.into_iter().chain([extra])).is_err(),
+                "{action} {extra}"
+            );
+        }
+    }
+    assert!(
+        parse(&[
+            "dial",
+            "auth",
+            "accounts",
+            "openai",
+            "reauthenticate",
+            "account-id"
+        ])
+        .is_err()
+    );
 }

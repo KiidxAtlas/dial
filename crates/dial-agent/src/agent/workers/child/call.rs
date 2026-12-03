@@ -69,7 +69,9 @@ pub(super) fn run(
         ControlFlow::Break(output) => return output,
     };
     let original = &prepared.call;
-    if matches!(original.name.as_str(), "find" | "evidence") {
+    if (original.name == "find" && original.arguments.get("sources").is_none())
+        || original.name == "evidence"
+    {
         match crate::agent::model::roles::retrieval_request(
             env.workspace,
             &original.name,
@@ -158,9 +160,153 @@ pub(super) fn run(
         approver.borrow_mut().tool_finished(&call.id);
         return crate::agent::interrupted_tool();
     }
-    let output = execute_child_call(&context, original, call, &prepared, &mut rerank, code_tool);
+    let output = if call.name == "find" && call.arguments.get("sources").is_some() {
+        ranked_search(&context, call, rerank)
+    } else {
+        execute_child_call(&context, original, call, &prepared, &mut rerank, code_tool)
+    };
     approver.borrow_mut().tool_finished(&call.id);
     finish_child_call(&context, call, output)
+}
+
+fn ranked_search(
+    context: &CallContext<'_, '_, '_>,
+    call: &ToolCall,
+    rerank: Option<RerankContext<'_>>,
+) -> ToolOutput {
+    use crate::tools::code::navigation::RankedSources;
+    let sources = match RankedSources::parse(&call.arguments) {
+        Ok(Some(sources)) => sources,
+        Ok(None) => return refuse("missing ranked search sources".into()),
+        Err(error) => return refuse(error),
+    };
+    let env = context.env;
+    let workspace = sources.workspace().then(|| {
+        let owner = ToolCall {
+            arguments: sources.workspace_args(&call.arguments),
+            ..call.clone()
+        };
+        match crate::agent::model::roles::retrieval_request(
+            env.workspace,
+            "find",
+            &owner.arguments,
+            env.interrupt,
+        ) {
+            Ok(Some(request)) => semantic_find(
+                env,
+                context.job,
+                context.surface,
+                SemanticCall {
+                    call: &owner,
+                    request,
+                },
+                rerank,
+                context.approver,
+                context.callback_gate,
+            ),
+            Ok(None) => execute(env, &owner, None, None),
+            Err(error) => ToolOutput::err(error),
+        }
+    });
+    if env.interrupt.load(Ordering::SeqCst) {
+        return crate::agent::interrupted_tool();
+    }
+    let memory = sources
+        .project_memory()
+        .then(|| ranked_project_memory(context, call, sources));
+    if env.interrupt.load(Ordering::SeqCst) {
+        return crate::agent::interrupted_tool();
+    }
+    sources.render(workspace, memory)
+}
+
+fn ranked_project_memory(
+    context: &CallContext<'_, '_, '_>,
+    call: &ToolCall,
+    sources: crate::tools::code::navigation::RankedSources,
+) -> crate::tools::code::navigation::SourceResult {
+    use crate::agent::run::dispatch::ranked_search::memory_permission_calls;
+    use crate::tools::code::navigation::{MEMORY_MAX_BYTES, SearchSourceFailure as Failure};
+    let env = context.env;
+    let names = context.surface.names;
+    if !crate::agent::run::public_tools::memory::ranked_source_offered(|route| {
+        names.iter().any(|name| name == route.owner)
+    }) {
+        return Err(Failure::unavailable(
+            "project memory is not offered to this worker",
+        ));
+    }
+    if context.surface.provenance != approval::CallProvenance::Structured {
+        return Err(Failure::refused(
+            "a recovered call does not grant access to an additional source",
+        ));
+    }
+    for permission_call in memory_permission_calls(call, sources) {
+        if ["pre_tool_use", "post_tool_use"].into_iter().any(|event| {
+            crate::agent::safety::hooks::wanted_for_tool(
+                &env.config.hooks,
+                event,
+                &permission_call.name,
+            )
+        }) {
+            return Err(Failure::refused(
+                "project memory requires an explicit call under current hook policy",
+            ));
+        }
+        if let Some(reason) = gate_intercept(
+            context.callback_gate,
+            env.workspace.root(),
+            &permission_call,
+        ) {
+            return Err(Failure::refused(reason));
+        }
+        context
+            .approver
+            .borrow_mut()
+            .authorize_from(
+                &permission_call,
+                "Read saved facts from the current project only",
+                false,
+                approval::CallProvenance::AuxiliaryRead,
+                env.interrupt,
+            )
+            .map_err(|_| {
+                Failure::refused("project memory is denied or requires separate approval")
+            })?;
+    }
+    let root = env.workspace.root();
+    let query = call.arguments["query"]
+        .as_str()
+        .expect("validated ranked query");
+    let limit = sources.memory_limit();
+    if let Some((children, memory)) = context
+        .children
+        .and_then(|children| children.memory.as_ref().map(|memory| (children, memory)))
+    {
+        if memory.id() != crate::config::memory_backend::MemoryBackendId::Semantic {
+            return Err(Failure::unavailable(
+                "selected backend has no local project fact index",
+            ));
+        }
+        let authority = children.memory_authority();
+        memory.bind(authority.clone());
+        return memory
+            .search_project(&authority, root, query, limit, MEMORY_MAX_BYTES)
+            .map_err(|error| Failure::failed(format!("{error:#}")));
+    }
+    if env.config.memory.backend != crate::config::memory_backend::MemoryBackendId::Provenance {
+        return Err(Failure::unavailable(
+            "worker has no local project fact bank",
+        ));
+    }
+    let result = env
+        .ext
+        .get("memory")
+        .filter(|tool| tool.serves_root(root))
+        .and_then(|tool| tool.project_memory_search(root, query, limit, MEMORY_MAX_BYTES));
+    result
+        .ok_or_else(|| Failure::unavailable("worker has no local project fact bank"))?
+        .map_err(|error| Failure::failed(format!("{error:#}")))
 }
 
 pub(super) struct GroupContext<'a, 'rules> {
@@ -315,12 +461,10 @@ fn prepare_child_call(
         return ControlFlow::Break(refuse("This call was not executed: an authorized completed edit preview failed earlier in this assistant batch.".into()));
     }
     if matches!(call.name.as_str(), "edit" | "write")
-        && call.arguments["verify"]
-            .as_array()
-            .is_some_and(|entries| !entries.is_empty())
+        && let Some(option) = crate::agent::verify::verify_tool::check_option(call)
     {
         return ControlFlow::Break(refuse(format!(
-            "{} verify requires the foreground controller's test runner; no mutation was executed. Child workers can run their scoped tests through bash.",
+            "{} {option} requires the foreground controller's test runner; no mutation was executed. Child workers can run their scoped tests through bash.",
             call.name
         )));
     }
@@ -376,9 +520,13 @@ fn prepare_child_call(
         ) {
             return ControlFlow::Break(refuse(denial.message().into()));
         }
-        if let Some(context) = rerank.as_mut() {
+        let env = if let Some(context) = rerank.as_mut() {
+            let context_cap = Some(child_window(env, context.backend));
             context.backend.release();
-        }
+            Env { context_cap, ..env }
+        } else {
+            env
+        };
         let mut output = crate::agent::workers::subagents::nested(
             env,
             job,
@@ -614,6 +762,9 @@ fn rewrite_child_call(
                 arguments,
                 ..call.clone()
             };
+            if !crate::agent::run::public_tools::same_grouped_action(call, &rewritten) {
+                return Err("pre_tool_use rewrote the admitted tool into another public action; submit the revised action as a new call".into());
+            }
             if let Err(error) =
                 crate::agent::window::file_handles::expand(env.workspace, &mut rewritten)
             {
@@ -867,9 +1018,24 @@ fn execute_child_call(
                         .ext
                         .get(name)
                         .is_some_and(|tool| tool.supports_tool_dispatch())
+                    && crate::agent::run::public_tools::callback_owner_available(name)
             })
             .cloned()
             .collect();
+        let mut callback_schemas: Vec<_> = schemas
+            .iter()
+            .filter(|schema| {
+                schema["function"]["name"]
+                    .as_str()
+                    .is_some_and(|name| callback_names.iter().any(|n| n == name))
+            })
+            .cloned()
+            .collect();
+        crate::agent::run::public_tools::project_with(
+            &mut callback_schemas,
+            crate::agent::run::public_tools::callback_route_available,
+            Some(env.ext),
+        );
         let prepare = |mut entry: ToolCall| -> Result<ToolCall, String> {
             if let Some(refusal) = blocked() {
                 return Err(refusal.text);
@@ -877,6 +1043,7 @@ fn execute_child_call(
             if entry.name == crate::tools::exec::eval::BATCH_CALLBACK {
                 return Err("tool.batch entries cannot nest tool.batch".into());
             }
+            crate::agent::run::public_tools::decode(&mut entry, &callback_schemas)?;
             entry.name =
                 crate::agent::run::tool_compat::canonical_name(&entry.name, &callback_names)
                     .into_owned();
@@ -893,12 +1060,33 @@ fn execute_child_call(
                 env.workspace,
                 true,
             )?;
+            crate::agent::run::public_tools::verify_native_offer(&entry, &callback_schemas)?;
             Ok(entry)
         };
         let mut nested_call = |mut nested: ToolCall| -> ToolOutput {
             if let Some(refusal) = blocked() {
                 return refusal;
             }
+            let intent = if let Some(children) = children
+                && crate::agent::run::dispatch::callback_needs_intent(
+                    env.ext,
+                    &nested,
+                    &env.config.hooks,
+                ) {
+                match children
+                    .journal
+                    .borrow_mut()
+                    .session
+                    .begin_nested_tool(&call.id, &nested.name)
+                {
+                    Ok(intent) => intent,
+                    Err(error) => {
+                        return crate::agent::run::dispatch::journal_intent_refused(error);
+                    }
+                }
+            } else {
+                None
+            };
             nested.id.clear(); // A callback is not a real accepted native turn-control call.
             let context = rerank.as_mut().map(|context| RerankContext {
                 backend: &mut *context.backend,
@@ -924,6 +1112,13 @@ fn execute_child_call(
                 context,
                 callback_gate,
             );
+            if let Some(children) = children {
+                crate::agent::run::dispatch::settle_callback_intent(
+                    &mut children.journal.borrow_mut().session,
+                    intent,
+                    &mut output,
+                );
+            }
             let image =
                 match crate::agent::callback_image(env.workspace, &nested, &mut output, None) {
                     Ok(image) => image,
@@ -966,14 +1161,13 @@ fn execute_child_call(
                 crate::tools::integrations::ext::ToolCallback::Schemas => ToolOutput {
                     execution: Default::default(),
                     data: Some(Value::Array(
-                        schemas
+                        callback_schemas
                             .iter()
-                            .filter(|schema| {
-                                schema["function"]["name"]
-                                    .as_str()
-                                    .is_some_and(|name| callback_names.iter().any(|n| n == name))
-                            })
                             .cloned()
+                            .map(|mut schema| {
+                                crate::llm::tool_offer::strip_bookkeeping(&mut schema);
+                                schema
+                            })
                             .collect(),
                     )),
                     text: String::new(),
@@ -1148,7 +1342,7 @@ fn execute_child_call(
                         ["checkpoint", "session_search"]
                             .iter()
                             .all(|required| names.iter().any(|name| name == required)),
-                        "private checkpoint requires both lifecycle tools and permitted raw session_search recovery"
+                        "private checkpoint requires both lifecycle tools and permitted raw memory session recovery"
                     );
                     let (owner, _) =
                         crate::tools::surface::facade::owner_view(&call.name, &call.arguments);
@@ -1196,11 +1390,17 @@ fn execute_child_call(
                         env.interrupt,
                     ))
                 }
-                "session_search" => Ok(crate::storage::session::session_search_tool::call_owned(
-                    Some(&children.layout),
-                    &journal.session,
-                    &call.arguments,
-                )),
+                "session_search" => {
+                    anyhow::ensure!(
+                        private_history_available(env, names) && call.arguments["history"] == true,
+                        "private journal recovery requires authorized memory action=session with history:true"
+                    );
+                    Ok(crate::storage::session::session_search_tool::call_owned(
+                        None,
+                        &journal.session,
+                        &call.arguments,
+                    ))
+                }
                 _ => unreachable!(),
             }
         })();
