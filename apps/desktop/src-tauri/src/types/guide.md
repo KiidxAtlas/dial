@@ -125,7 +125,8 @@ Let the user add, edit and remove items in the app itself, not only through the 
    (alignment, overflow, contrast, empty space, broken images) and read the console errors it
    reports.
 5. Exercise it with `types_run` (click the add button, fill the form, start the game, check what
-   the DOM shows), and look again.
+   the DOM shows), and look again. Pass `action` (`inspect`, `click`, or `fill`) and a CSS
+   `selector`; `fill` also takes `value`. Scripts are not accepted.
 6. Fix with `types_edit` (exact find/replace, after `types_source`) and repeat 4-6 until it looks
    finished. Ask yourself whether it looks like a product made for this content or like a
    template; if a template, push it further. Never end a turn without having looked at the

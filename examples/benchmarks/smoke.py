@@ -266,7 +266,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # A non-string path rejects at the schema boundary before any write can run.
                 return call("write", {"path": {"invalid": "recovered.txt"}, "content": "must-not-run"})
             if len(outputs) == 1:
-                if not re.search(r"path.*(?:string|schema|type)|(?:schema|type).*path", outputs[0][1], re.IGNORECASE):
+                lines = outputs[0][1].lower().split("\n")
+                if not any("path" in line and ("schema" in line or "type" in line
+                           or "string" in line.partition("path")[2]) for line in lines):
                     raise ValueError(f"malformed path did not report a useful contract refusal: {outputs[0][1]!r}")
                 return call("write", {"path": "recovered.txt", "content": "contract-recovered"})
             return self.text("Observed contract error and recovered."), "stop"
@@ -339,8 +341,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 coverage = [line for line in lines if line.startswith("[coverage: ")]
                 page = [line for line in lines if line.startswith("[page: ")]
                 path_rows = [line for line in lines if line not in coverage and line not in page]
-                body = [match[1] if (match := re.fullmatch(r"@f[0-9]+\((.*)\)", line)) else line
-                        for line in path_rows]
+                body = []
+                for line in path_rows:
+                    prefix, sep, path = line.partition("(")
+                    if sep and re.fullmatch(r"@f[0-9]+", prefix) and path.endswith(")"):
+                        line = path[:-1]
+                    body.append(line)
                 if body != expected[len(rows):len(rows) + 2]:
                     raise ValueError(f"glob returned missing, duplicate, or unsorted paths: {output!r}")
                 rows.extend(body)
@@ -366,7 +372,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body, separator, coverage = outputs[0].rstrip("\n").partition("\n[coverage: ")
             handle = re.match(r"\[(@f[0-9]+)#[0-9A-Fa-f]+\]\n\1\(grep-probe\.txt\)(?=[-:])", body)
             if handle:
-                body = "grep-probe.txt" + re.sub(rf"(?m)^{handle[1]}(?=[-:])", "grep-probe.txt", body[handle.end():])
+                rows = body[handle.end():].split("\n")
+                prefix = handle[1]
+                body = "grep-probe.txt" + "\n".join(
+                    "grep-probe.txt" + row[len(prefix):] if row.startswith((prefix + "-", prefix + ":")) else row
+                    for row in rows)
             if body != expected or not separator or not coverage.startswith("results=1;") or "[page:" in coverage:
                 raise ValueError(f"grep did not return the exact context window: {outputs[0]!r}")
             if len(outputs) == 1:

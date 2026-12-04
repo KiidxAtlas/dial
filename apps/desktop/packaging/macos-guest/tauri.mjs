@@ -52,7 +52,7 @@ if (macRelease) {
     const { target_directory } = JSON.parse(metadata);
     const app = path.join(target_directory, target, "release", "bundle", "macos", "Dial.app");
     run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
-    console.log(`Verified signed app: ${app}`);
+    console.log("Verified signed Dial.app.");
     const installDir = env.DIAL_DESKTOP_INSTALL_DIR;
     if (installDir) {
         // Copy beside the destination, then swap with renames so a failed copy leaves the old app.
@@ -65,6 +65,6 @@ if (macRelease) {
         if (fs.existsSync(dest)) fs.renameSync(dest, old);
         fs.renameSync(staged, dest);
         fs.rmSync(old, { recursive: true, force: true });
-        console.log(`Installed ${dest}. Quit and reopen Dial to use it.`);
+        console.log("Installed Dial.app. Quit and reopen Dial to use it.");
     }
 }

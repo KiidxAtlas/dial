@@ -67,7 +67,9 @@ export async function startPreview() {
       s.connection = { state: 'failed', problem: 'other', error: 'dial rpc exited with status 1: address already in use' };
     },
   };
-  variants[state]?.(snap);
+  for (const [name, apply] of Object.entries(variants)) {
+    if (name === state) apply(snap);
+  }
   const canSend = () => snap.connection.state === 'live' && !snap.turnRunning;
   snap.canSend = canSend();
   // Stress sizes: the fixture's first turn repeated, with distinct keys and a little varied text.

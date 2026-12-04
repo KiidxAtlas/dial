@@ -145,3 +145,14 @@ test('known aliases upgrade plain code only when their grammar is loaded', () =>
     await waitForGrammars(highlighterVersion, 2);
     assert.match(codeSurface(code, 'python'), /class="shiki /);
   }));
+
+
+test('inline image paths allow filename spaces but not whitespace in directories or non-images', () =>
+  withMarkdown(({ renderMarkdown }) => {
+    for (const path of ['a.png', './images/a sunset.jpeg', '~/folder/one.webp']) {
+      assert.match(renderMarkdown('`' + path + '`'), /data-image-path=/);
+    }
+    for (const path of ['bad dir/a.png', 'https://example.org/a.png', '!/'.repeat(2000) + 'not-an-image']) {
+      assert.doesNotMatch(renderMarkdown('`' + path + '`'), /data-image-path=/);
+    }
+  }));

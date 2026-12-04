@@ -78,14 +78,14 @@ export const host = {
   logs(id: string) {
     return JSON.stringify(entries.get(id)?.logs ?? []);
   },
-  run(id: string, script: string) {
+  run(id: string, operation: { action: "inspect" | "click" | "fill"; selector: string; value?: string }) {
     const entry = entries.get(id);
     if (!entry?.post || !entry.loaded) return JSON.stringify({ error: "The Type's app is not open; open it with types_open" });
     const key = ++seq;
     const timer = setTimeout(() => runs.delete(key), 60_000);
     (timer as unknown as { unref?: () => void }).unref?.();
     runs.set(key, { id, logs: [], outcome: null, timer });
-    entry.post({ kind: "eval", id: key, script });
+    entry.post({ kind: "interact", id: key, operation });
     return JSON.stringify({ key });
   },
   result(key: number) {

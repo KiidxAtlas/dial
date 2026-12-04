@@ -17,6 +17,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Desktop: `types_run` now accepts `action` (`inspect`, `click`, or `fill`), `selector`, and a `value` for fill instead of executing a JavaScript `script`.
+
 ## [0.4.4] - 2026-12-04
 
 - Tool schemas, argument normalization, batching, and core tools were hardened to reduce first-try failures and hot-path overhead: projected `edit` preserves its full configured grammar; grouped tool descriptions cover every callable action without duplicating `task` under side questions; public routes normalize common aliases, legacy parameter names, stringified scalars, and optional `null`s; `single_call` no longer traps sessions after a leading read succeeds; `glob`/`grep` handle `;`-separated patterns and single-walk auto-context without replaying skipped cursors; `patch` handles empty-file additions and delete-all hunks cleanly; `bash` increases inline tail-biased capture to 16 KiB and allows `background: true` for preview servers; `find` participates in parallel dependency waves; and hot-path workspace protection checks avoid redundant `canonicalize()` syscalls while closing dangling-symlink escapes in `ScopedPath`.

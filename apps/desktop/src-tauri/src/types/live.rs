@@ -139,10 +139,10 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<String, String> 
     }
 }
 
-/// Run `script` (an async function body) inside type `id`'s app.
-pub fn run<R: Runtime>(app: &AppHandle<R>, id: &str, script: &str) -> Result<String, String> {
+/// Send a validated DOM operation to the Type's frame.
+pub fn run<R: Runtime>(app: &AppHandle<R>, id: &str, operation: &Value) -> Result<String, String> {
     wait_loaded(app, id, LOAD_LIMIT)?;
-    let started = host(app, &format!("h.run({}, {})", json!(id), json!(script)))?;
+    let started = host(app, &format!("h.run({}, {})", json!(id), operation))?;
     let key = started
         .get("key")
         .and_then(Value::as_u64)

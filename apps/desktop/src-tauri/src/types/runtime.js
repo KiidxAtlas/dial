@@ -113,15 +113,27 @@
     }
   });
 
-  const toJson = (value) => {
-    if (value === undefined) return null;
-    if (value instanceof Element) return value.outerHTML.slice(0, 4000);
-    try {
-      return JSON.parse(JSON.stringify(value));
-    } catch {
-      return String(value);
+  // Host input is data, never a function body. Actions stay inside this document.
+  function interact({ action, selector, value }) {
+    const el = document.querySelector(selector);
+    if (!(el instanceof HTMLElement)) throw new Error("No matching HTML element");
+    switch (action) {
+      case "inspect": {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return { tag: el.localName, text: el.innerText.slice(0, 4000), x, y, width, height };
+      }
+      case "click": el.click(); return null;
+      case "fill":
+        if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || typeof value !== "string") {
+          throw new Error("fill requires an input or textarea and a string value");
+        }
+        el.value = value;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        return null;
+      default: throw new Error("Unknown Type action");
     }
-  };
+  }
 
   addEventListener("message", (event) => {
     const message = event.data;
@@ -139,14 +151,12 @@
       waiting.delete(message.id);
       if (message.ok) pending.resolve(message.value);
       else pending.reject(new Error(message.error));
-    } else if (message.kind === "eval") {
-      // The agent checking the app (`types_run`): a function body, awaited.
-      Promise.resolve()
-        .then(() => new Function("dial", `return (async () => {\n${message.script}\n})()`)(dial))
-        .then(
-          (value) => send({ kind: "eval-result", id: message.id, ok: true, value: toJson(value) }),
-          (error) => send({ kind: "eval-result", id: message.id, ok: false, error: show(error) }),
-        );
+    } else if (message.kind === "interact") {
+      try {
+        send({ kind: "interaction-result", id: message.id, ok: true, value: interact(message.operation) });
+      } catch (error) {
+        send({ kind: "interaction-result", id: message.id, ok: false, error: error instanceof Error ? error.message : show(error) });
+      }
     }
   });
 

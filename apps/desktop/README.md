@@ -122,7 +122,7 @@ The app and the Dial engine update separately, and nothing installs until the us
 (**Settings › Updates**, the banner under the top bar, or **Check for updates** in the palette).
 
 - **The app** uses the Tauri updater: it polls
-  `https://github.com/KiidxAtlas/dial-desktop/releases/latest/download/latest.json` and installs
+  `https://dial.rootatlas.dev/desktop-update/latest.json` and installs
   only bundles signed with the key in `src-tauri/tauri.release.conf.json` (`plugins.updater.pubkey`).
   Builds without that config (development, local `npm run build`) do not update themselves. On Linux only
   the AppImage self-updates; the `.deb` updates through its package manager.
@@ -142,13 +142,18 @@ The app and the Dial engine update separately, and nothing installs until the us
 
 ## Releasing
 
-Push a tag `vX.Y.Z` matching the version in `package.json`, `src-tauri/tauri.conf.json` and
-`src-tauri/Cargo.toml`. `.github/workflows/release.yml` builds macOS (arm64 and x86-64),
-Windows and Linux with `--config src-tauri/tauri.release.conf.json` (which adds updater
-artifacts), uploads them and `latest.json` into a draft release, and publishes it once every
-platform succeeds. Only stable `vX.Y.Z` tags are accepted. Builds may finish out of order:
-publication is queued across tags and checks all published stable versions before advancing
-`releases/latest` and refreshing the website. Older tags keep their versioned downloads.
+Release the CLI's pinned Engine tag in `KiidxAtlas/dial` first, then push `desktop-vX.Y.Z`
+matching `package.json`, `src-tauri/tauri.conf.json` and the root Cargo workspace version.
+`.github/workflows/desktop-release.yml` builds and signs all platform bundles, then publishes
+the draft and its `latest.json` in `KiidxAtlas/dial`. Desktop tags never replace GitHub's
+global latest (the CLI feed). The website chooses the highest stable, published Desktop version.
+
+For the first monorepo release, deploy the website's `/desktop-update` feed before releasing.
+Publish a final bridge release on `KiidxAtlas/dial-desktop` using the same signed Desktop
+builds and updater manifest. Existing installs poll that repository's `releases/latest`;
+the bridge build polls the new feed. Verify an installed old version can update through the
+bridge and then see a subsequent monorepo release before archiving the old repo. Keep the
+old repo and bridge assets public so users who update late can still migrate.
 
 The release uses the engine version pinned in `packaging/engine/VERSION`. On each platform,
 the build verifies the signature and checksum, then starts that exact sidecar in an isolated
@@ -477,8 +482,7 @@ continues. Local builds without the release config do not contact Azure.
     its `enabled = false` to turn it off. See `docs/browser-agent.md`.
 - **The agent's Type tools**: `types_guide`, `types_create`, `types_update` (or `htmlFile`),
   `types_edit` (exact find/replace), `types_source`, `types_open`, `types_screenshot` (a PNG of the
-  app plus its console errors; macOS), `types_run` (JavaScript run inside the app to click
-  through it and read the DOM), `types_items`/`_add_item`/`_update_item`/`_remove_item` and
+  app plus its console errors; macOS), `types_run` (inspect, click or fill an element by CSS selector; no JavaScript evaluation), `types_items`/`_add_item`/`_update_item`/`_remove_item` and
   `types_state`. The open app reports to `src/typeHost.ts`, which `src-tauri/src/types/live.rs`
   queries.
 - **Reliability**: lost events trigger one `recovery_snapshot` reload once the turn is idle. A

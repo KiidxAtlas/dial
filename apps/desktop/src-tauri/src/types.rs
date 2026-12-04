@@ -1448,7 +1448,21 @@ pub fn agent_call(
         }
         "types_run" => {
             let id = store.find(arg_str(args, "type")?)?;
-            live::run(app, &id, arg_str(args, "script")?)
+            let action = arg_str(args, "action")?;
+            let selector = arg_str(args, "selector")?;
+            let mut operation = serde_json::json!({ "action": action, "selector": selector });
+            match action {
+                "click" | "inspect" => {}
+                "fill" => {
+                    operation["value"] = serde_json::json!(
+                        args.get("value")
+                            .and_then(Value::as_str)
+                            .ok_or("fill requires a string value")?
+                    )
+                }
+                _ => return Err("Expected inspect, click or fill".into()),
+            }
+            live::run(app, &id, &operation)
         }
         "types_add_item" => {
             let id = store.find(arg_str(args, "type")?)?;
@@ -1641,12 +1655,8 @@ pub fn tools() -> Vec<Value> {
             "types_run",
             "Try a Type's app",
             false,
-            "Run JavaScript inside the open Type's app and return its result as JSON, with console \
-             output logged meanwhile. `script` is an async function body (use return); `dial` and the \
-             DOM are in scope. Use it to click buttons, fill inputs, read the DOM, check layout sizes \
-             or test the app's logic; take types_screenshot after visible changes. The Type must be \
-             open (types_open).",
-            json!({"type": "object", "properties": {"type": which(), "script": {"type": "string"}}, "required": ["type", "script"]}),
+            "Inspect an element (tag, text and bounds), click it, or fill an input/textarea in the open Type. Use a CSS selector. Fill requires a string value. Returns the result and console output.",
+            json!({"type": "object", "additionalProperties": false, "properties": {"type": which(), "action": {"enum": ["inspect", "click", "fill"]}, "selector": {"type": "string"}, "value": {"type": "string"}}, "required": ["type", "action", "selector"]}),
         ),
         tool(
             "types_add_item",

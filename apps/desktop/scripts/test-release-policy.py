@@ -50,5 +50,13 @@ class ReleasePolicyTests(unittest.TestCase):
         ]:
             self.assertIn(target, workflow, f"missing release target {target}")
 
+    def test_desktop_release_does_not_replace_cli_latest(self):
+        workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/desktop-release.yml').read_text()
+        self.assertIn('tag=desktop-v$tag', workflow)
+        self.assertIn('--repo "$GITHUB_REPOSITORY" --draft=false --latest=false', workflow)
+        self.assertNotIn('DESKTOP_RELEASE_TOKEN', workflow)
+        config = (Path(__file__).resolve().parents[1] / 'src-tauri/tauri.conf.json').read_text()
+        self.assertIn('https://dial.rootatlas.dev/desktop-update/latest.json', config)
+
 if __name__ == "__main__":
     unittest.main()

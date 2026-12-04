@@ -35,7 +35,7 @@ brew install --cask dial-desktop
 brew tap kiidxatlas/dial https://github.com/KiidxAtlas/dial
 brew install dial
 ```
-Homebrew reads versions from the published tap, not the latest GitHub tag. For a Desktop release, update the cask version and both macOS archive SHA-256 values from that **Desktop** release and publish the change to the tap. CLI release packaging PRs update the formula, not the cask. Users run `brew update`, then `brew upgrade --cask dial-desktop` for the app and `brew upgrade dial` for the CLI.
+Homebrew reads versions from the published tap, not the latest GitHub tag. Once a Desktop release is published in the monorepo, update the cask version, both macOS archive SHA-256 values, and the URL together to use `KiidxAtlas/dial/releases/download/desktop-v#{version}/Dial_#{arch}.app.tar.gz`. Until those assets exist, keep the existing pinned URL and checksums. CLI release packaging PRs update the formula, not the cask. Users run `brew update`, then `brew upgrade --cask dial-desktop` for the app and `brew upgrade dial` for the CLI.
 
 
 ## Bun / npm wrapper (`infra/packaging/npm`, `@kiidxatlas/dial`)

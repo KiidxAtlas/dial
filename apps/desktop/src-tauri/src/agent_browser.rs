@@ -1360,7 +1360,7 @@ fn capture_type(app: &AppHandle, args: &Value) -> Result<Reply, String> {
 
 #[cfg(not(target_os = "macos"))]
 fn capture_type(_app: &AppHandle, _args: &Value) -> Result<Reply, String> {
-    Err("Type screenshots are supported on macOS only; inspect the app with types_run instead (read the DOM, sizes and computed styles)".into())
+    Err("Type screenshots are supported on macOS only; inspect the app with types_run instead (inspect element text and bounds)".into())
 }
 
 /// The `mcp.dial_desktop` entry that runs `exe` as the bridge, as a TOML inline table.

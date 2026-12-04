@@ -1,8 +1,7 @@
 # Builds, signs, and publishes Dial Desktop for macOS, Windows, and Linux from the Dial monorepo.
 #
-# Every platform uploads into one draft release on KiidxAtlas/dial-desktop; the final job publishes
-# it once every platform succeeds so `latest.json` (used by installed apps' Tauri updater and
-# dial.rootatlas.dev downloads) only advances when every bundle is attached.
+# Desktop uses desktop-v* releases in this repository. Keep GitHub's global latest for the CLI;
+# the website selects the newest stable Desktop release independently.
 name: Desktop Release
 
 on:
@@ -59,21 +58,16 @@ jobs:
           if [ "$engine_pin" != "$raw" ]; then
             echo "::warning::apps/desktop/packaging/engine/VERSION is $engine_pin (Desktop tag is $raw)"
           fi
-          echo "tag=$raw" >> "$GITHUB_OUTPUT"
-      - name: Verify signing and publication secrets
+          echo "tag=desktop-v$tag" >> "$GITHUB_OUTPUT"
+      - name: Verify updater signing configuration
         env:
           HAS_TAURI_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-          HAS_DESKTOP_TOKEN: ${{ secrets.DESKTOP_RELEASE_TOKEN != '' }}
           HAS_APPLE: ${{ secrets.APPLE_CERTIFICATE != '' }}
         run: |
           set -euo pipefail
           pubkey=$(jq -r '.plugins.updater.pubkey // ""' apps/desktop/src-tauri/tauri.release.conf.json)
           if [ -z "$pubkey" ] || [ "$HAS_TAURI_KEY" != "true" ]; then
             echo "::error::Configure TAURI_SIGNING_PRIVATE_KEY (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD) in KiidxAtlas/dial repository secrets."
-            exit 1
-          fi
-          if [ "$HAS_DESKTOP_TOKEN" != "true" ]; then
-            echo "::error::Configure DESKTOP_RELEASE_TOKEN (PAT with contents:write on KiidxAtlas/dial-desktop) in KiidxAtlas/dial repository secrets."
             exit 1
           fi
           if [ "$HAS_APPLE" != "true" ]; then
@@ -107,8 +101,9 @@ jobs:
             guest_config: ''
     runs-on: ${{ matrix.os }}
     environment: ${{ startsWith(matrix.os, 'windows') && 'windows-signing' || '' }}
+    # Tauri uploads each platform's bundles to the same draft in this repository.
     permissions:
-      contents: read
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -196,15 +191,13 @@ jobs:
 
       - uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.DESKTOP_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
           AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
-          owner: KiidxAtlas
-          repo: dial-desktop
           tagName: ${{ needs.preflight.outputs.tag }}
           releaseName: Dial Desktop ${{ needs.preflight.outputs.tag }}
           releaseBody: |
@@ -227,11 +220,9 @@ jobs:
   publish:
     name: Publish Desktop release
     needs: [preflight, build]
+    permissions:
+      contents: write
     runs-on: ubuntu-22.04
-    concurrency:
-      group: desktop-release-publish
-      queue: max
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -242,18 +233,21 @@ jobs:
       - name: Decide whether to advance stable updater feed
         id: policy
         env:
-          GH_TOKEN: ${{ secrets.DESKTOP_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           set -euo pipefail
-          gh api --paginate "repos/KiidxAtlas/dial-desktop/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' |
-            python3 apps/desktop/scripts/release-policy.py "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false and (.tag_name | startswith("desktop-"))) | .tag_name[8:]' |
+            python3 apps/desktop/scripts/release-policy.py "${RELEASE_TAG#desktop-}" >> "$GITHUB_OUTPUT"
       - name: Publish draft Desktop release
         env:
-          GH_TOKEN: ${{ secrets.DESKTOP_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-          IS_LATEST: ${{ steps.policy.outputs.latest }}
-        run: gh release edit "$RELEASE_TAG" --repo KiidxAtlas/dial-desktop --draft=false --latest="$IS_LATEST"
+        run: |
+          set -euo pipefail
+          manifest=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name == "latest.json" and .size > 0) | .name')
+          test "$manifest" = latest.json
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
       - name: Refresh website release cache
         if: steps.policy.outputs.latest == 'true' && vars.DIAL_WEB_REFRESH_URL != ''
         env:

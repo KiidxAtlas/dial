@@ -976,6 +976,41 @@ test(`${browserName}: Changes diffs and restores a file in a folder without Git`
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Type runtime accepts DOM actions, not scripts`, async () => {
+  const runtime = await readFile(new URL('../src-tauri/src/types/runtime.js', import.meta.url), 'utf8');
+  const page = await browser.newPage();
+  try {
+    await page.setContent('<iframe sandbox="allow-scripts"></iframe>');
+    const receipts = await page.evaluate(async runtime => {
+      const frame = document.querySelector('iframe');
+      const next = kind => new Promise(resolve => {
+        function receive(event) {
+          if (event.source !== frame.contentWindow || event.data.kind !== kind) return;
+          window.removeEventListener('message', receive);
+          resolve(event.data);
+        }
+        window.addEventListener('message', receive);
+      });
+      const ready = next('ready');
+      frame.srcdoc = `<script>${runtime}</script><input><button onclick="document.querySelector('p').textContent=document.querySelector('input').value">Copy</button><p>Initial</p>`;
+      await ready;
+      const send = msg => frame.contentWindow.postMessage({ dial: 1, id: 1, ...msg }, '*');
+      const run = async operation => {
+        const receipt = next('interaction-result');
+        send({ kind: 'interact', operation });
+        return receipt;
+      };
+      send({ kind: 'eval', script: 'document.querySelector("p").textContent="unexpected"' });
+      return [await run({ action: 'inspect', selector: 'p' }), await run({ action: 'fill', selector: 'input', value: 'Hello' }),
+        await run({ action: 'click', selector: 'button' }), await run({ action: 'inspect', selector: 'p' }),
+        await run({ action: 'unsupported', selector: 'p' })];
+    }, runtime);
+    assert.deepEqual(receipts.map(r => r.ok), [true, true, true, true, false]);
+    assert.deepEqual([receipts[0].value.text, receipts[3].value.text], ['Initial', 'Hello']);
+    assert.match(receipts[4].error, /Unknown Type action/);
+  } finally { await page.close(); }
+});
+
 for (const [name, path, expected] of [
   ['providerScenarios', '/dev/ui-preview.html?state=idle', 7],
   ['sessionScenarios', '/dev/ui-preview.html?state=idle', 8],

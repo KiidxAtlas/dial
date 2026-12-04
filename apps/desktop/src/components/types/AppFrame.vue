@@ -140,7 +140,7 @@ async function onMessage(event: MessageEvent) {
       return typeHost.update(id.value, { loaded: true, version: props.full.appVersion });
     case "log":
       return typeHost.log(id.value, { level: String(message.level ?? "log"), text: String(message.text ?? "") });
-    case "eval-result":
+    case "interaction-result":
       if (typeof message.id !== "number") return;
       return typeHost.settle(message.id, message.ok ? { ok: true, value: message.value ?? null } : { ok: false, error: String(message.error ?? "The script failed") });
     case "call": {

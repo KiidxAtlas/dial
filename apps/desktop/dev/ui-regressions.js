@@ -90,7 +90,9 @@ export async function providerScenarios() {
     await remove('mixed-check', 'project');
     const revealed = await confirmNote('an endpoint with that ID is still saved for every project');
     assert(revealed.includes('Dial could not confirm a reload.'), 'Rejected apply was reported as confirmed');
-    assert(row('mixed-check', 'global')?.textContent.includes('Lower layer') && row('mixed-check', 'global').textContent.includes('https://mixed.example/v1'), 'Lower endpoint was not revealed');
+    const lower = row('mixed-check', 'global');
+    assert(lower?.querySelector('.s-label > span')?.textContent.trim() === 'Lower layer'
+      && lower.querySelector('.s-desc')?.textContent.trim().split(' · ')[0] === 'https://mixed.example/v1', 'Lower endpoint was not revealed');
     results.push('confirmed removal reveals the lower layer; rejected apply stays unconfirmed');
 
     await reset('project-check', 'project'); // External change, not yet in the displayed snapshot.
@@ -374,7 +376,7 @@ export async function questionScenarios() {
 export async function companionScenarios() {
   assert(location.pathname === '/companion.html', 'Open the Companion browser preview first');
   const [{ createApp, nextTick }, { default: Widget }, { idle }] = await Promise.all([
-    import('vue'), import('../src/collab/Widget.vue'), import('../src/collab/widgetTransport.ts'),
+    import('vue'), import('../src/features/companion/Widget.vue'), import('../src/features/companion/widgetTransport.ts'),
   ]);
   const host = document.createElement('div');
   host.style.cssText = 'position:fixed;inset:0;z-index:1000;background:var(--bg)';

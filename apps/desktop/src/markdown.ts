@@ -181,7 +181,12 @@ md.renderer.rules.fence = (tokens, idx, _options, env: RenderEnv | undefined) =>
 
 // Image files the answer names (`out.png`, `images/a sunset.png` in code, `./b.jpg` in prose)
 // become links that open the image viewer; the click handler in `main.ts` takes `data-image-path`.
-const IMAGE_CODE = /^(?:~|\.{0,2}\/)?(?:[^\s`<>"'|*?:]+\/)*[^\s/`<>"'|*?:][^/`<>"'|*?:]*\.(?:png|jpe?g|gif|webp)$/i;
+function isImageCode(path: string): boolean {
+  const slash = path.lastIndexOf('/');
+  const directory = path.slice(0, slash + 1);
+  const file = path.slice(slash + 1);
+  return !/[\s`<>"'|*?:]/.test(directory) && /^[^\s/`<>"'|*?:][^/`<>"'|*?:]*\.(?:png|jpe?g|gif|webp)$/i.test(file);
+}
 const IMAGE_TEXT = /(^|[\s(["'])((?:\.{1,2}\/|\/)?(?:[\w@.+-]+\/)*[\w@+-][\w@.+-]*\.(?:png|jpe?g|gif|webp))(?=$|[\s)\]"',;:!?]|\.(?:\s|$))/gi;
 
 function imageLink(path: string, inner: string) {
@@ -199,7 +204,7 @@ function insideLink(tokens: { type: string }[], idx: number) {
 md.renderer.rules.code_inline = (tokens, idx) => {
   const code = tokens[idx].content;
   const html = `<code>${escape(code)}</code>`;
-  return IMAGE_CODE.test(code.trim()) && !/^[a-z][a-z\d+.-]*:/i.test(code.trim()) && !insideLink(tokens, idx)
+  return isImageCode(code.trim()) && !/^[a-z][a-z\d+.-]*:/i.test(code.trim()) && !insideLink(tokens, idx)
     ? imageLink(code.trim(), html)
     : html;
 };
