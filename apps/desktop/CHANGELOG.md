@@ -8,7 +8,10 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-04
+
 ### Conversation
+- Failed tool calls now appear as a compact `N failed` pill to the right of collapsed tool runs and rows instead of expanding red error blocks inline; failure details and **Ask about failure** remain inside the expanded row. Live status labels (`Verifying…`, etc.) no longer truncate when target or progress text to their right is long.
 - Desktop chats use private `dial rpc` workers and reopen saved conversations by exact session ID.
 - Automatic model discovery keeps the current model list and retries quietly if the engine's background reads are full. A manual refresh still reports a refusal.
 - Reasoning stays in the transcript as a compact, expandable row with an optional one-line preview. Expand it while Dial is thinking or revisit it after the answer.

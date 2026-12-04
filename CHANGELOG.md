@@ -17,6 +17,9 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-04
+
+- Tool schemas, argument normalization, batching, and core tools were hardened to reduce first-try failures and hot-path overhead: projected `edit` preserves its full configured grammar; grouped tool descriptions cover every callable action without duplicating `task` under side questions; public routes normalize common aliases, legacy parameter names, stringified scalars, and optional `null`s; `single_call` no longer traps sessions after a leading read succeeds; `glob`/`grep` handle `;`-separated patterns and single-walk auto-context without replaying skipped cursors; `patch` handles empty-file additions and delete-all hunks cleanly; `bash` increases inline tail-biased capture to 16 KiB and allows `background: true` for preview servers; `find` participates in parallel dependency waves; and hot-path workspace protection checks avoid redundant `canonicalize()` syscalls while closing dangling-symlink escapes in `ScopedPath`.
 - Session lists, search and saved transcript previews have their own RPC read slots, so provider model discovery and other general background reads cannot block them.
 - Goal setup now lives under `/goal guided <idea>` and `/goal contract <task>`; `/guided-goal` and `/contract` are no longer built-ins. Use `/mode read-only-tools` to restrict the tools offered and `/mode skillful` to control whether the skill catalog is offered. The standalone `/vibe` and `/skillful` commands are gone.
 - Removed `/prewalk` and its automatic model handoff, `/ratchet` and its evaluation runner, `/tan` and its one-request background clone, and `/outcome` and its manual numeric score entry. Foreground forks, worker tasks, project checks, and previously recorded ratings are unchanged.
@@ -76,9 +79,6 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Runtime updates can apply verified package-manager updates, SHA-256-verified Dial archive replacements, and the bundled browser manifest through one reviewed flow. Dial leaves unproven or unsafe installations alone and explains the blocker ([setup](docs/setup.md#keeping-external-runtimes-and-tools-current)).
 - Capped parallel `grep` pages no longer walk the same directories twice to report coverage. Result order, cursors, and search budgets are unchanged ([tools](docs/tools.md)).
 - Native tool audits can build once and time exact library tests separately from Cargo and embedded-host preparation ([tool audit](docs/tool-audit.md)).
-
-## [0.4.4] - 2026-11-30
-
 - RPC settings, computer status and offline model lists have their own bounded read slots, so slow provider probes and session-history reads no longer refuse them merely by filling the general read slots ([RPC and ACP](docs/rpc-and-acp.md)).
 - Large single-array MCP tool results show the count and sample field names after Dial retains the full protocol reply. Small, mixed and failed replies keep their ordinary presentation ([extensions](docs/extensibility.md)).
 - Warm tool-only stdio MCP catalogs can be offered without starting the server. First use revalidates the live definition before dispatch, with no cached approval exemption ([extensions](docs/extensibility.md)).

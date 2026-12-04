@@ -34,7 +34,12 @@ class ReleasePolicyTests(unittest.TestCase):
 
 
     def test_release_workflow_covers_x64_and_arm64_for_all_desktop_platforms(self):
-        workflow = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "release.yml").read_text()
+        workflow = (
+            Path(__file__).resolve().parents[3]
+            / ".github"
+            / "workflows"
+            / "desktop-release.yml"
+        ).read_text()
         for target in [
             "aarch64-apple-darwin",
             "x86_64-apple-darwin",
