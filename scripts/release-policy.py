@@ -134,6 +134,11 @@ def release_notes(tag, changelog):
     return notes
 
 
+INDEPENDENT_WORKSPACE_MEMBERS = {
+    Path("apps/desktop/src-tauri/Cargo.toml"),
+}
+
+
 def release_problems(root, tag=None):
     """Cheap source checks only: never invoke Cargo, a compiler, or the network."""
     problems = []
@@ -161,23 +166,37 @@ def release_problems(root, tag=None):
         matches = [root] if pattern == "." else list(root.glob(pattern))
         members.difference_update(path / "Cargo.toml" for path in matches)
     names = set()
+    expected_versions = {}
     for path in sorted(members):
+        rel = path.relative_to(root)
         try:
             package = tomllib.loads(path.read_text(encoding="utf-8"))["package"]
             name = package["name"]
             if name in names:
                 problems.append(f"duplicate workspace package: {name}")
             names.add(name)
-            if package.get("version") != {"workspace": True}:
-                problems.append(f"{path.relative_to(root)} must inherit workspace version")
+            if rel in INDEPENDENT_WORKSPACE_MEMBERS:
+                pkg_version = package.get("version")
+                if not isinstance(pkg_version, str):
+                    problems.append(f"{rel} must declare an independent stable version")
+                else:
+                    try:
+                        stable_version(f"v{pkg_version}")
+                        expected_versions[name] = pkg_version
+                    except ValueError:
+                        problems.append(f"{rel} must declare an independent stable version")
+            else:
+                expected_versions[name] = version
+                if package.get("version") != {"workspace": True}:
+                    problems.append(f"{rel} must inherit workspace version")
         except (OSError, ValueError, KeyError, TypeError) as error:
-            problems.append(f"{path.relative_to(root)}: {error}")
+            problems.append(f"{rel}: {error}")
     try:
         packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
-        for name in sorted(names):
+        for name, expected in sorted(expected_versions.items()):
             entries = [p for p in packages if p["name"] == name and "source" not in p]
-            if len(entries) != 1 or entries[0].get("version") != version:
-                problems.append(f"Cargo.lock: {name} must have one local entry at {version}")
+            if len(entries) != 1 or entries[0].get("version") != expected:
+                problems.append(f"Cargo.lock: {name} must have one local entry at {expected}")
     except (OSError, ValueError, KeyError, TypeError) as error:
         problems.append(f"Cargo.lock: {error}")
     try:

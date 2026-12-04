@@ -1158,10 +1158,11 @@ fn find_recall_eval() {
     let Ok(root) = std::env::var("DIAL_FIND_EVAL_ROOT") else {
         return;
     };
-    let cases: Value = serde_json::from_str(include_str!(
-        "../../../../../../examples/benchmarks/find-recall-cases.json"
-    ))
-    .unwrap();
+    let cases_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/benchmarks/find-recall-cases.json");
+    let cases_raw = std::fs::read_to_string(&cases_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", cases_path.display()));
+    let cases: Value = serde_json::from_str(&cases_raw).unwrap();
     let ws = Workspace::new(Path::new(&root)).unwrap();
     let (mut top1, mut top3, mut bytes) = (0, 0, 0);
     let total = cases["cases"].as_array().unwrap().len();

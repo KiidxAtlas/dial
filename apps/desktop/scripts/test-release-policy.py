@@ -58,5 +58,15 @@ class ReleasePolicyTests(unittest.TestCase):
         config = (Path(__file__).resolve().parents[1] / 'src-tauri/tauri.conf.json').read_text()
         self.assertIn('https://dial.rootatlas.dev/desktop-update/latest.json', config)
 
+    def test_desktop_version_is_decoupled_from_engine_workspace_version(self):
+        import tomllib
+
+        workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/desktop-release.yml').read_text()
+        self.assertIn('apps/desktop/src-tauri/Cargo.toml', workflow)
+        self.assertIn('Cargo.lock', workflow)
+        self.assertNotIn('["workspace"]["package"]["version"]', workflow)
+        manifest = tomllib.loads((Path(__file__).resolve().parents[1] / 'src-tauri/Cargo.toml').read_text())
+        self.assertIsInstance(manifest['package']['version'], str)
+
 if __name__ == "__main__":
     unittest.main()

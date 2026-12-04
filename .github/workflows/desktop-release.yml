@@ -47,11 +47,12 @@ jobs:
           tag="${raw#v}"
           npm_version=$(jq -r .version apps/desktop/package.json)
           tauri_version=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
-          cargo_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          cargo_version=$(python3 -c 'import tomllib; v = tomllib.load(open("apps/desktop/src-tauri/Cargo.toml", "rb"))["package"]["version"]; print(v if isinstance(v, str) else "")')
+          lock_version=$(python3 -c 'import tomllib; pkgs = [p["version"] for p in tomllib.load(open("Cargo.lock", "rb"))["package"] if p["name"] == "dial-desktop" and "source" not in p]; print(pkgs[0] if len(pkgs) == 1 else "")')
           engine_pin=$(tr -d ' \t\r\n' < apps/desktop/packaging/engine/VERSION)
-          for version in "$npm_version" "$tauri_version" "$cargo_version"; do
+          for version in "$npm_version" "$tauri_version" "$cargo_version" "$lock_version"; do
             if [ "$version" != "$tag" ]; then
-              echo "::error::apps/desktop/package.json ($npm_version), tauri.conf.json ($tauri_version), and Cargo.toml ($cargo_version) must all equal $raw"
+              echo "::error::apps/desktop/package.json ($npm_version), tauri.conf.json ($tauri_version), apps/desktop/src-tauri/Cargo.toml ($cargo_version), and Cargo.lock ($lock_version) must all equal $raw"
               exit 1
             fi
           done

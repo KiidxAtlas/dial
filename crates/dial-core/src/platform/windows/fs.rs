@@ -919,7 +919,7 @@ pub(in crate::platform) fn is_owner_only(file: &File) -> io::Result<bool> {
     for index in 0..unsafe { (*acl).AceCount } as u32 {
         let mut raw = ptr::null_mut();
         // SAFETY: acl remains in live _sd; index is below its AceCount and raw is writable.
-        if unsafe { GetAce(acl, index, &mut raw) } == 0 {
+        if unsafe { GetAce(acl, index, &mut raw) } == 0 || raw.is_null() {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: successful GetAce returned an aligned ACE within the valid retained ACL.
@@ -960,7 +960,7 @@ fn check_private_credential(file: &File) -> io::Result<()> {
     if valid && file.metadata()?.is_file() && link_count(file)? == 1 {
         let mut raw = ptr::null_mut();
         // SAFETY: the retained ACL has exactly one ACE and raw is writable.
-        if unsafe { GetAce(acl, 0, &mut raw) } != 0 {
+        if unsafe { GetAce(acl, 0, &mut raw) } != 0 && !raw.is_null() {
             // SAFETY: GetAce returned an aligned ACE header in the retained descriptor.
             let header = unsafe { &*raw.cast::<ACE_HEADER>() };
             if header.AceType == 0 && header.AceFlags == 0 {

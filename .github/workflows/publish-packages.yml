@@ -53,11 +53,15 @@ jobs:
           fi
 
       - name: Notify dial-web to open package sync PR
-        if: ${{ success() && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && secrets.DIAL_WEB_DISPATCH_TOKEN != '' }}
+        if: ${{ success() && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
         env:
           GH_TOKEN: ${{ secrets.DIAL_WEB_DISPATCH_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "DIAL_WEB_DISPATCH_TOKEN is not configured; skipping dial-web dispatch."
+            exit 0
+          fi
           gh api repos/KiidxAtlas/dial-web/dispatches \
             -f event_type=dial-packages-published \
             -f "client_payload[tag]=$TAG"

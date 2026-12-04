@@ -142,8 +142,9 @@ The app and the Dial engine update separately, and nothing installs until the us
 
 ## Releasing
 
-Release the CLI's pinned Engine tag in `KiidxAtlas/dial` first, then push `desktop-vX.Y.Z`
-matching `package.json`, `src-tauri/tauri.conf.json` and the root Cargo workspace version.
+Release the CLI's pinned Engine tag in `KiidxAtlas/dial` first (or keep `packaging/engine/VERSION`
+pinned to an existing engine release for a Desktop-only update), then push `desktop-vX.Y.Z`
+matching `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `Cargo.lock`.
 `.github/workflows/desktop-release.yml` builds and signs all platform bundles, then publishes
 the draft and its `latest.json` in `KiidxAtlas/dial`. Desktop tags never replace GitHub's
 global latest (the CLI feed). The website chooses the highest stable, published Desktop version.

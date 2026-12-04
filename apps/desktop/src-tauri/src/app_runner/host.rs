@@ -17,7 +17,7 @@
 use std::io::{BufRead, BufReader, Read};
 #[cfg(target_os = "linux")]
 use std::path::Path;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(windows)]
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};

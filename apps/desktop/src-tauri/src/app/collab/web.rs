@@ -186,6 +186,7 @@ pub(in crate::app) fn install(app: &tauri::App) -> tauri::Result<()> {
         .on_new_window(|_, _| NewWindowResponse::Deny);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.transparent(true);
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let widget = builder.build()?;
     #[cfg(target_os = "macos")]
     configure_macos_window(&widget);

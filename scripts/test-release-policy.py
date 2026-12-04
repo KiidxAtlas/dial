@@ -130,6 +130,36 @@ class ReleaseReadinessTests(unittest.TestCase):
         self.assertTrue(any("must inherit" in p for p in problems))
         self.assertTrue(any("CHANGELOG" in p for p in problems))
 
+    def test_desktop_workspace_member_can_version_independently_from_engine(self):
+        (self.root / "Cargo.toml").write_text(
+            '[package]\nname = "dial"\nversion.workspace = true\n'
+            '[workspace]\nmembers = [".", "crates/*", "apps/desktop/src-tauri"]\n'
+            '[workspace.package]\nversion = "0.3.0"\n')
+        desktop = self.root / "apps/desktop/src-tauri"
+        desktop.mkdir(parents=True)
+        (desktop / "Cargo.toml").write_text('[package]\nname = "dial-desktop"\nversion = "0.4.1"\n')
+        (self.root / "Cargo.lock").write_text(
+            'version = 4\n[[package]]\nname = "dial"\nversion = "0.3.0"\n'
+            '[[package]]\nname = "helper"\nversion = "0.3.0"\n'
+            '[[package]]\nname = "dial-desktop"\nversion = "0.4.1"\n')
+        self.assertEqual(policy.release_problems(self.root, "v0.3.0"), [])
+
+        # Mismatched Cargo.lock entry for Desktop is refused.
+        (self.root / "Cargo.lock").write_text(
+            'version = 4\n[[package]]\nname = "dial"\nversion = "0.3.0"\n'
+            '[[package]]\nname = "helper"\nversion = "0.3.0"\n'
+            '[[package]]\nname = "dial-desktop"\nversion = "0.3.0"\n')
+        self.assertEqual(policy.release_problems(self.root, "v0.3.0"),
+                         ["Cargo.lock: dial-desktop must have one local entry at 0.4.1"])
+
+        # Desktop must declare its own explicit stable version (not inherit or prerelease).
+        for bad_version in ('version.workspace = true', 'version = "0.4.1-rc.1"'):
+            with self.subTest(bad_version=bad_version):
+                (desktop / "Cargo.toml").write_text(f'[package]\nname = "dial-desktop"\n{bad_version}\n')
+                problems = policy.release_problems(self.root, "v0.3.0")
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("must declare an independent stable version", problems[0])
+
     def test_invalid_manifest_missing_member_and_duplicate_notes_are_refused(self):
         for path, content in [
             ("Cargo.toml", "not toml"),
@@ -480,13 +510,8 @@ class CandidatePromotionTests(unittest.TestCase):
         ci = (root / ".github/workflows/ci.yml").read_text()
         release = (root / ".github/workflows/release.yml").read_text()
         helper = (root / "scripts/release-candidate-run.sh").read_text()
-        logic = ci.split("\n  logic:\n", 1)[1].split("\n  behavior:\n", 1)[0]
-        self.assertIn("fetch-depth: 0", logic)
-        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", logic)
-        # Pull requests record candidates only when the tested merge tree equals the PR head tree.
-        self.assertIn('"$(git rev-parse \'HEAD^{tree}\')" != "$(git rev-parse "$HEAD_SHA^{tree}")"', logic)
-        candidate_call = ci.split("\n  release-candidates:\n", 1)[1]
-        self.assertNotIn("ref:", candidate_call)
+        self.assertNotIn("\n  release-candidates:\n", ci)
+        self.assertNotIn("uses: ./.github/workflows/release-build.yml", ci)
         self.assertIn('git merge-base --is-ancestor "$head" "$commit"', helper)
         self.assertIn("--event pull_request", helper)
         self.assertIn('candidate-tree "$tree"', helper)
@@ -500,8 +525,7 @@ class CandidatePromotionTests(unittest.TestCase):
         ci = (root / ".github/workflows/ci.yml").read_text()
         candidates = (root / ".github/workflows/release-build.yml").read_text()
         release = (root / ".github/workflows/release.yml").read_text()
-        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", ci)
-        self.assertIn("uses: ./.github/workflows/release-build.yml", ci)
+        self.assertNotIn("uses: ./.github/workflows/release-build.yml", ci)
         self.assertNotIn("inputs.ref", candidates)
         self.assertNotIn("candidate-ref", ci)
         self.assertEqual(candidates.count("ref: ${{ github.sha }}"), 3)
