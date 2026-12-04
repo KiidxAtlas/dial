@@ -566,7 +566,7 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         TO,
         "Verification",
         "Require verification evidence to finish",
-        "Hold a completion that has no passing check on the final state: an unattended run with effects, a validation command that could not launch, or a new standalone output. Tests, assertions on the output and reading back documentation count as checks. Off accepts such completions without that evidence; failing checks still block completion while verification is enabled.",
+        "Hold a completion that has no passing check on the final state: an unattended run with effects, a validation command that could not launch, or a new standalone output. Tests, assertions on the output and reading back documentation count as checks. Off (the default) accepts such completions without that evidence; failing checks still block completion while verification is enabled.",
         Kind::Bool,
     ),
     field!(

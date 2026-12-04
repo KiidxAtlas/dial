@@ -532,36 +532,39 @@ fn unattended_completion_for_a_request_asking_for_speed_is_deferred_once() {
 #[test]
 fn self_confirming_check_after_the_verification_nudge_is_still_deferred_once() {
     use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
-    with_agent("[compaction]\nenabled=false", |agent| {
-        let decide = |agent: &mut crate::agent::Agent<'_>| {
-            agent.completion_decision(
-                TurnOutcome::Completed,
-                ReplyChannel::Explicit,
-                &mut crate::agent::NullUi,
-            )
-        };
-        agent.modes.launch.unattended = true;
-        agent.step_checks.uncheckpointed_shell_commands = 5;
-        match decide(agent) {
-            Decision::Continue(reason) => assert!(
-                reason.contains(crate::agent::verify::checks::UNATTENDED_UNVERIFIED),
-                "{reason}"
-            ),
-            _ => panic!("expected the verification nudge"),
-        }
-        // The check written in answer to that nudge only restates a printed value.
-        let revision = agent.step_checks.revision();
-        agent.step_checks.shell_check_passed = Some(revision);
-        agent.step_checks.self_confirming_check = Some((revision, vec!["79566".into()]));
-        match decide(agent) {
-            Decision::Continue(reason) => assert!(
-                reason.contains("(79566)") && reason.contains("independent evidence"),
-                "{reason}"
-            ),
-            _ => panic!("expected the self-confirming deferral after the nudge"),
-        }
-        assert!(matches!(decide(agent), Decision::Accept(_)));
-    });
+    with_agent(
+        "[compaction]\nenabled=false\n[verification]\ncompletion_evidence=true",
+        |agent| {
+            let decide = |agent: &mut crate::agent::Agent<'_>| {
+                agent.completion_decision(
+                    TurnOutcome::Completed,
+                    ReplyChannel::Explicit,
+                    &mut crate::agent::NullUi,
+                )
+            };
+            agent.modes.launch.unattended = true;
+            agent.step_checks.uncheckpointed_shell_commands = 5;
+            match decide(agent) {
+                Decision::Continue(reason) => assert!(
+                    reason.contains(crate::agent::verify::checks::UNATTENDED_UNVERIFIED),
+                    "{reason}"
+                ),
+                _ => panic!("expected the verification nudge"),
+            }
+            // The check written in answer to that nudge only restates a printed value.
+            let revision = agent.step_checks.revision();
+            agent.step_checks.shell_check_passed = Some(revision);
+            agent.step_checks.self_confirming_check = Some((revision, vec!["79566".into()]));
+            match decide(agent) {
+                Decision::Continue(reason) => assert!(
+                    reason.contains("(79566)") && reason.contains("independent evidence"),
+                    "{reason}"
+                ),
+                _ => panic!("expected the self-confirming deferral after the nudge"),
+            }
+            assert!(matches!(decide(agent), Decision::Accept(_)));
+        },
+    );
 }
 
 #[test]
@@ -572,37 +575,40 @@ fn interface_and_verification_gaps_share_a_round_with_verification_first() {
         "/src/agent/verify/completion/tests/named_function_request.txt"
     ))
     .unwrap();
-    with_agent("[compaction]\nenabled=false", |agent| {
-        let decide = |agent: &mut crate::agent::Agent<'_>| {
-            agent.completion_decision(
-                TurnOutcome::Completed,
-                ReplyChannel::Explicit,
-                &mut crate::agent::NullUi,
-            )
-        };
-        agent
-            .session
-            .set_control_state(json!({"current_instruction": instruction}))
-            .unwrap();
-        agent.step_checks.uncheckpointed_shell_commands = 5;
-        // Attended runs keep the user as the judge.
-        agent.step_checks.shell_check_passed = Some(agent.step_checks.revision());
-        assert!(matches!(decide(agent), Decision::Accept(_)));
-        // Both known gaps belong in the first deferral, with verification ahead of advice.
-        agent.modes.launch.unattended = true;
-        agent.step_checks.shell_check_passed = None;
-        let Decision::Continue(reason) = decide(agent) else {
-            panic!("expected one deferral for both gaps");
-        };
-        let verification = reason
-            .find(crate::agent::verify::checks::UNATTENDED_UNVERIFIED)
-            .unwrap();
-        let interface = reason.find("`ars`, `test`").unwrap();
-        assert!(verification < interface, "{reason}");
-        assert!(matches!(decide(agent), Decision::Incomplete(_)));
-        agent.step_checks.shell_check_passed = Some(agent.step_checks.revision());
-        assert!(matches!(decide(agent), Decision::Accept(_)));
-    });
+    with_agent(
+        "[compaction]\nenabled=false\n[verification]\ncompletion_evidence=true",
+        |agent| {
+            let decide = |agent: &mut crate::agent::Agent<'_>| {
+                agent.completion_decision(
+                    TurnOutcome::Completed,
+                    ReplyChannel::Explicit,
+                    &mut crate::agent::NullUi,
+                )
+            };
+            agent
+                .session
+                .set_control_state(json!({"current_instruction": instruction}))
+                .unwrap();
+            agent.step_checks.uncheckpointed_shell_commands = 5;
+            // Attended runs keep the user as the judge.
+            agent.step_checks.shell_check_passed = Some(agent.step_checks.revision());
+            assert!(matches!(decide(agent), Decision::Accept(_)));
+            // Both known gaps belong in the first deferral, with verification ahead of advice.
+            agent.modes.launch.unattended = true;
+            agent.step_checks.shell_check_passed = None;
+            let Decision::Continue(reason) = decide(agent) else {
+                panic!("expected one deferral for both gaps");
+            };
+            let verification = reason
+                .find(crate::agent::verify::checks::UNATTENDED_UNVERIFIED)
+                .unwrap();
+            let interface = reason.find("`ars`, `test`").unwrap();
+            assert!(verification < interface, "{reason}");
+            assert!(matches!(decide(agent), Decision::Incomplete(_)));
+            agent.step_checks.shell_check_passed = Some(agent.step_checks.revision());
+            assert!(matches!(decide(agent), Decision::Accept(_)));
+        },
+    );
 }
 
 #[test]

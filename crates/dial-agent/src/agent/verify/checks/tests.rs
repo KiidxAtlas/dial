@@ -72,7 +72,7 @@ fn pipefail_must_apply_to_the_checked_foreground_pipeline() {
         "set -o pipefail; ! false | true",
         "set -o pipefail; false | true; true",
         "set -o pipefail; false | true || true",
-        "set -o pipefail; (false | true) && true",
+        "set -o pipefail; (false | true) || true",
         "set -o pipefail; false | true | true || true",
         "set -o pipefail; false | true | true && echo ok; true",
         "set -o pipefail | true | true && echo ok",
@@ -80,10 +80,22 @@ fn pipefail_must_apply_to_the_checked_foreground_pipeline() {
         assert!(exit_status_masked(command), "{command}");
     }
     for command in [
+        "make test || echo failed",
+        "pytest -q; ls",
+        "set -e; pytest -q || true; echo done",
+        "pytest -q > log; cargo build",
+        "for t in a b; do pytest $t; done",
+        "set -e; make && pytest -q; echo done",
+        "cd /app && set -e; pytest -q; echo ok",
+        "pytest -q &\nwait",
+    ] {
+        assert!(exit_status_masked(command), "{command}");
+    }
+    for command in [
         "set -o pipefail; pytest -q | tail -20",
         "# run a check\nset -euo pipefail\npytest -q 2>&1 |& tee log",
         "set -o pipefail && make test | tail -5 > summary",
-        "make test || echo failed",
+        "set -o pipefail; (false | true) && true",
         "python3 - <<'PY'\nflags = a | b\nPY",
         "cd /app && pytest -q > log 2>&1 && tail -5 log",
         "cat notes.txt; pytest -q",
@@ -112,6 +124,29 @@ fn a_trailing_display_command_masks_the_check_status() {
     ] {
         assert!(exit_status_masked(command), "{command}");
         assert!(masked_check_note(command).contains("ends with a display command"));
+    }
+}
+
+/// Scripts whose zero exit does prove every check in them passed, under bash's own failure rules:
+/// `set -e`, `|| exit 1` guards, conditions, and filters that empty the stream on failure.
+#[test]
+fn guarded_and_errexit_checks_count_despite_pipes_and_a_trailing_display() {
+    // The log-summary-date-ranges check Dial refused, while Harbor's verifier passed it.
+    let log_summary = "set -e\n# Verify structure: 16 lines\nactual=$(wc -l < /app/summary.csv)\n[ \"$actual\" -eq 16 ] || { echo \"Line count $actual != 16\"; exit 1; }\nhead -1 /app/summary.csv | grep -qx \"period,severity,count\" || { echo \"Bad header\"; exit 1; }\nfor row in \"today,ERROR\" \"total,INFO\"; do\n  grep -q \"^${row},\" /app/summary.csv || { echo \"Missing row: $row\"; exit 1; }\ndone\ngrep -qx \"today,ERROR,370\" /app/summary.csv || { echo \"mismatch\"; exit 1; }\necho \"All checks passed.\"\n";
+    for command in [
+        log_summary,
+        "set -e\npytest -q\necho done",
+        "pytest -q || exit 1; echo done",
+        "grep -q ok out.txt || { echo missing >&2; exit 2; }\ncat out.txt",
+        "cat out.csv | grep -qx 'a,b'",
+        "if ! grep -q ERROR log; then :; else exit 1; fi; echo clean",
+        "for f in a b; do cmp $f $f.expected || exit 1; done; echo same",
+        "set -euo pipefail\nmake 2>&1 | tail -3\n./run_tests.sh\necho finished",
+        "rm -f out || true\npython3 solve.py\ndiff out expected",
+        "test -f a || test -f b",
+        "pytest -q; exit",
+    ] {
+        assert!(!exit_status_masked(command), "{command}");
     }
 }
 
@@ -368,7 +403,8 @@ fn pipefail_check_credit_uses_the_observed_exit_without_promoting_masked_zeroes(
 fn an_unlaunched_validation_helper_cannot_be_settled_by_a_write() {
     use crate::agent::verify::completion::Decision;
     let root = tempfile::tempdir().unwrap();
-    let config = Config::default();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     let call = ToolCall {
@@ -416,7 +452,8 @@ fn an_unlaunched_validation_helper_cannot_be_settled_by_a_write() {
 #[test]
 fn unrelated_eval_receipt_cannot_clear_a_validation_launch_gap() {
     let root = tempfile::tempdir().unwrap();
-    let config = Config::default();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     agent.step_checks.validation_launch_gap = true;
@@ -478,9 +515,10 @@ fn unrelated_eval_receipt_cannot_clear_a_validation_launch_gap() {
 #[test]
 fn docs_read_back_and_environment_probes_satisfy_unattended_verification() {
     let root = tempfile::tempdir().unwrap();
-    let config = Config::default();
-    let mut off = Config::default();
-    off.verification.completion_evidence = false;
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
+    let off = Config::default();
+    assert!(!off.verification.completion_evidence, "off by default");
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     agent.modes.launch.unattended = true;
@@ -599,7 +637,8 @@ fn assertions_that_fail_on_mismatch_name_whole_paths() {
 #[test]
 fn an_eval_recompute_naming_the_output_clears_a_validation_launch_gap() {
     let root = tempfile::tempdir().unwrap();
-    let config = Config::default();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     agent.step_checks.validation_launch_gap = true;
@@ -660,7 +699,8 @@ fn an_eval_recompute_naming_the_output_clears_a_validation_launch_gap() {
 fn an_examined_output_is_accepted_with_a_disclosed_gap_after_one_reminder() {
     use crate::agent::verify::completion::Decision;
     let root = tempfile::tempdir().unwrap();
-    let config = Config::default();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     let call = ToolCall {
@@ -2769,7 +2809,8 @@ fn a_deliverable_that_failed_to_parse_blocks_completion_until_that_consumer_pass
 #[test]
 fn unattended_eval_evidence_must_be_bound_to_a_file_this_turn_changed() {
     let root = tempfile::tempdir().unwrap();
-    let config = Config::default();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     agent.modes.launch.unattended = true;
@@ -2807,6 +2848,7 @@ fn unattended_visual_evidence_requires_the_declared_target_at_the_current_revisi
 
     let root = tempfile::tempdir().unwrap();
     let mut config = Config::default();
+    config.verification.completion_evidence = true;
     let target = "url:http://localhost:3000/preview";
     config.verification.requirements.insert(
         "appearance".into(),

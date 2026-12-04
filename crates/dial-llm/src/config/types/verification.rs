@@ -27,8 +27,8 @@ pub struct VerificationConfig {
     /// refuse completion until a run naming that path was observed to stay up or exit zero.
     pub target_evidence: bool,
     /// Hold a completion that lacks a passing check on the final state (unattended effects, a
-    /// validation command that could not launch, a new standalone output). Failing checks still
-    /// block while `enabled` is on.
+    /// validation command that could not launch, a new standalone output). Off by default.
+    /// Failing checks still block while `enabled` is on.
     pub completion_evidence: bool,
     /// Optional runner identity for configured checks; never an installation or execution grant.
     pub runners: BTreeMap<String, VerificationRunner>,
@@ -56,7 +56,7 @@ impl Default for VerificationConfig {
             requirements: BTreeMap::new(),
             strict_requirements: false,
             target_evidence: true,
-            completion_evidence: true,
+            completion_evidence: false,
             runners: BTreeMap::new(),
             inputs: BTreeMap::new(),
             review: IndependentReviewConfig::default(),

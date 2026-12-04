@@ -13,6 +13,7 @@ dial-tools.workspace = true
 dial-computer.workspace = true
 anyhow.workspace = true
 fancy-regex.workspace = true
+ast-grep-core.workspace = true
 ast-grep-language.workspace = true
 base64.workspace = true
 flate2.workspace = true

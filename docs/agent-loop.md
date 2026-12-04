@@ -439,10 +439,11 @@ read-only inspection. A turn still ends `incomplete` when a check fails, require
 or nothing was examined after the last change.
 
 `verification.completion_evidence` (Settings → Verification → "Require verification evidence to
-finish", default on) controls this requirement. Off, a completion without a passing check on the
-final state is accepted, including after an unlaunched validation command or a new standalone
-output, and the one-time `[Dial]` hint is not shown. Failing checks still block completion while
-`verification.enabled` is on.
+finish") controls this requirement, and it is **off by default**: the rules above apply only once
+it is turned on. Off, a completion without a passing check on the final state is accepted,
+including after an unlaunched validation command or a new standalone output, and the one-time
+`[Dial]` hint is not shown. Failing checks still block completion while `verification.enabled` is
+on.
 
 In an unattended run, the first successful `bash`, `eval`, `edit` or `write` result after which
 verification is owed carries a one-time `[Dial]` line saying that finishing is accepted only

@@ -2478,6 +2478,7 @@ name = "dial-agent"
 version = "0.4.4"
 dependencies = [
  "anyhow",
+ "ast-grep-core",
  "ast-grep-language",
  "base64 0.23.1",
  "dial-computer",

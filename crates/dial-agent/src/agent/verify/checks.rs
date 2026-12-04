@@ -2959,7 +2959,7 @@ impl<'a> Agent<'a> {
 pub(in crate::agent) const UNATTENDED_UNVERIFIED: &str = "This unattended run recorded workspace or environment effects but lacks qualifying evidence on the current state. Run a configured check, use `verify`, or assert the expected result with `bash` check:true or file-bound Eval. A foreground `bash` command or Eval cell that names a changed file and fails on mismatch (`assert`, `raise`, `throw`, `exit 1`, `diff`) also counts. A current native capture can count when an exact visual target is declared and all declared requirements are observed. Simply displaying a file or response is not a passing check. Report a concrete blocker if verification cannot proceed.";
 
 /// Told once per unattended turn, on the first tool result after which verification is owed.
-pub(in crate::agent) const UNATTENDED_CHECK_HINT: &str = "[Dial] Unattended completion needs evidence on the final state, such as an assertion in a foreground `bash` check:true call that exits nonzero on mismatch (no pipe, or start with `set -o pipefail;`). A `bash` command or Eval cell that names the changed file and fails on mismatch also counts. An exact declared visual target can also count once all declared requirements are observed. A display or listing alone does not earn a check pass.";
+pub(in crate::agent) const UNATTENDED_CHECK_HINT: &str = "[Dial] Unattended completion needs evidence on the final state: a foreground `bash` check or Eval cell that names the changed file and exits nonzero on mismatch (`set -e`, `|| exit 1`, or `set -o pipefail` before a piped check all qualify). An exact declared visual target can also count once all declared requirements are observed. A display or listing alone does not earn a check pass.";
 
 /// Appended to a tool result that counted as an implicit check of the named saved outputs.
 pub(in crate::agent) fn implicit_check_note(paths: &[String]) -> String {
@@ -3593,274 +3593,40 @@ pub(in crate::agent) fn requested_functions(instruction: &str) -> Vec<String> {
     names
 }
 
-/// Appended when an aggregate zero exit cannot establish that the checked pipeline passed. The
-/// note names the accepted shape, because a model that already wrote `pipefail` somewhere else
-/// (after `cd dir &&`, or before several commands) cannot tell from a generic note what is wrong.
+/// Appended when an aggregate zero exit cannot establish that the check passed. The note names
+/// the construct that hid a failure and one fix, so the next attempt is accepted.
 pub(in crate::agent) fn masked_check_note(command: &str) -> String {
-    let fix = if trailing_display_masks(command) {
-        "it ends with a display command; end with the check or use `cmd > log 2>&1 && tail log`."
-    } else if command.contains("pipefail") {
-        pipefail_masked_hint(command)
-    } else {
-        "the pipeline can mask failure; run the check alone or lead with `set -o pipefail;` (set directory via `cwd`)."
+    use masking::Mask;
+    let fix = match masking::masking(command) {
+        Some(Mask::TrailingDisplay) => {
+            "it ends with a display command, so its zero exit is the display's. End with the check, start with `set -e`, or guard steps with `|| exit 1`."
+        }
+        Some(Mask::Negated) => {
+            "`!` negates exit codes, so a crash counts as a pass. To assert absence, use `if grep -q X f; then exit 1; fi` or pipe to `awk '/pattern/{exit 1}'` (not `grep -c`, which exits 1 on zero matches)."
+        }
+        Some(Mask::Or) => {
+            "`||` can mask a failing check (`|| true`, `|| echo`). Use `|| exit 1` (or `|| { echo why; exit 1; }`) instead."
+        }
+        Some(Mask::MisplacedSet) => {
+            "`set -e`/`set -o pipefail` applies only as its own statement that always runs, best the very first statement. Set the directory with the bash `cwd` argument instead of `cd dir && set …`."
+        }
+        Some(Mask::Unchecked) => {
+            "an earlier check's failure does not stop the script. Start with `set -e`, join with `&&`, or add `|| exit 1`."
+        }
+        Some(Mask::Background) => "work started with `&` does not report its exit status.",
+        Some(Mask::Pipeline | Mask::Unparsed) | None => {
+            "the pipeline can mask failure; run the check alone or lead with `set -o pipefail;` (set directory via `cwd`)."
+        }
     };
     format!("\n[Dial check] Not counted as a passing check: {fix}")
 }
 
-fn is_enable_pipefail(text: &str, kind: &str) -> bool {
-    let mut words = text.split([' ', '\t']).filter(|word| !word.is_empty());
-    kind == "command"
-        && words.next() == Some("set")
-        && words
-            .next()
-            .and_then(|w| w.strip_prefix('-')?.strip_suffix('o'))
-            .is_some_and(|flags| flags.bytes().all(|b| matches!(b, b'e' | b'u' | b'x')))
-        && words.next() == Some("pipefail")
-        && words.next().is_none()
-}
-
-fn is_plain_cd(text: &str, kind: &str) -> bool {
-    kind == "command"
-        && text.split_whitespace().next() == Some("cd")
-        && !text.contains("$(")
-        && !text.contains('`')
-        && !text.contains('|')
-        && !text.contains('>')
-        && !text.contains('<')
-        && !text.contains('&')
-        && !text.contains(';')
-}
-
-/// Name the exact rejected construct when `set -o pipefail` is already in leading position, so
-/// the model fixes it in one turn instead of guessing or hitting `grep -c` exit-1 traps.
-fn pipefail_masked_hint(command: &str) -> &'static str {
-    use ast_grep_language::{LanguageExt, SupportLang};
-
-    const GENERIC: &str = "`set -o pipefail` counts only as the very first statement, unconditional (no `cd dir &&` or other command before it), with every pipeline inside the final `&&`-chain (no `||`, `!`, `&`, or later `set`). Set the directory with the bash `cwd` argument instead of a leading `cd`, or redirect output to a file and check that file without a pipe.";
-
-    let ast = SupportLang::Bash.ast_grep(command);
-    let root = ast.root();
-    if root.get_inner_node().has_error() {
-        return GENERIC;
-    }
-    let statements: Vec<_> = root
-        .children()
-        .filter(|n| !matches!(n.kind().as_ref(), "comment" | ";"))
-        .collect();
-    if statements.is_empty() || statements.iter().any(|node| node.kind() == "&") {
-        return GENERIC;
-    }
-    let leading_pipefail = if statements.len() == 1 {
-        let mut left = statements[0].clone();
-        while left.kind() == "list" {
-            let items: Vec<_> = left.children().filter(|n| n.kind() != "comment").collect();
-            if items.len() != 3 || items[1].kind() != "&&" {
-                break;
-            }
-            left = items[0].clone();
-        }
-        is_enable_pipefail(&left.text(), left.kind().as_ref())
-    } else {
-        let setup_idx = statements
-            .iter()
-            .take_while(|node| is_plain_cd(&node.text(), node.kind().as_ref()))
-            .count();
-        setup_idx + 1 < statements.len()
-            && is_enable_pipefail(
-                &statements[setup_idx].text(),
-                statements[setup_idx].kind().as_ref(),
-            )
-    };
-    if !leading_pipefail {
-        return GENERIC;
-    }
-    if root.dfs().any(|node| node.kind() == "negated_command") {
-        return "`!` negates exit codes and masks upstream failures too, so it is not credited under `set -o pipefail`. To assert absence safely, pipe to `awk '/pattern/{exit 1}'` (not `grep -c`, which exits 1 on zero matches), or capture the output to a file/variable and check it without `!`.";
-    }
-    if root.dfs().any(|node| node.kind() == "||") {
-        return "`||` can mask a failing command or pipeline, so it is not credited under `set -o pipefail`. Use `&&` only (no `||`), or write the check as a short `python3`/`sh` script.";
-    }
-    GENERIC
-}
-
-/// Only a literal, unconditional setup followed by the checked foreground pipeline makes an
-/// aggregate zero reliable here. Do not try to simulate shell option state across other commands.
+/// Whether a zero exit from `command` could hide a failed check (see [`masking`]).
 pub(in crate::agent) fn exit_status_masked(command: &str) -> bool {
-    use ast_grep_language::{LanguageExt, SupportLang};
-
-    if trailing_display_masks(command) {
-        return true;
-    }
-    if !command.contains('|') {
-        return false;
-    }
-    let ast = SupportLang::Bash.ast_grep(command);
-    let root = ast.root();
-    if root.get_inner_node().has_error() {
-        return true;
-    }
-    let checked_pipelines: Vec<_> = root
-        .dfs()
-        .filter(|n| n.kind() == "pipeline")
-        .filter(|node| {
-            let predicate = node
-                .ancestors()
-                .find(|n| n.kind() == "command_substitution")
-                .and_then(|substitution| {
-                    substitution
-                        .ancestors()
-                        .find(|n| matches!(n.kind().as_ref(), "command" | "test_command"))
-                });
-            !predicate.is_some_and(|n| {
-                n.kind() == "test_command"
-                    || n.field("name").is_some_and(|name| name.text() == "test")
-            })
-        })
-        .map(|node| node.node_id())
-        .collect();
-    if checked_pipelines.is_empty() {
-        return false;
-    }
-    // Keep operators (including background `&`) when inspecting top-level statements.
-    let statements: Vec<_> = root
-        .children()
-        .filter(|n| !matches!(n.kind().as_ref(), "comment" | ";"))
-        .collect();
-    if statements.is_empty() || statements.iter().any(|node| node.kind() == "&") {
-        return true;
-    }
-    let (setup_id, chain_root, drop_first) = if statements.len() == 1 {
-        (None, statements[0].clone(), true)
-    } else {
-        // Leading unconditional `cd dir;` statements have no pipeline and cannot gate `set`.
-        let setup_idx = statements
-            .iter()
-            .take_while(|node| is_plain_cd(&node.text(), node.kind().as_ref()))
-            .count();
-        let Some(setup) = statements.get(setup_idx) else {
-            return true;
-        };
-        if setup_idx + 1 >= statements.len()
-            || !is_enable_pipefail(&setup.text(), setup.kind().as_ref())
-        {
-            return true;
-        }
-        (
-            Some(setup.node_id()),
-            statements.last().unwrap().clone(),
-            false,
-        )
-    };
-    // Flatten the final statement's `&&`-chain in left-to-right order; any `||` fails closed.
-    let mut chain = Vec::new();
-    let mut stack = vec![chain_root];
-    while let Some(node) = stack.pop() {
-        let node = node
-            .field("body")
-            .filter(|_| node.kind() == "redirected_statement")
-            .unwrap_or(node);
-        if node.kind() == "list" {
-            let items: Vec<_> = node.children().filter(|n| n.kind() != "comment").collect();
-            let [left, operator, right] = items.as_slice() else {
-                return true;
-            };
-            if operator.kind() != "&&" {
-                return true;
-            }
-            stack.push(right.clone());
-            stack.push(left.clone());
-        } else {
-            chain.push(node);
-        }
-    }
-    let (setup_id, checked_items) = if drop_first {
-        let Some((first, rest)) = chain.split_first() else {
-            return true;
-        };
-        if rest.is_empty() || !is_enable_pipefail(&first.text(), first.kind().as_ref()) {
-            return true;
-        }
-        (first.node_id(), rest)
-    } else {
-        (setup_id.unwrap(), chain.as_slice())
-    };
-
-    // Reject any second `set` command anywhere in the script (e.g. `set +o pipefail`).
-    if root.dfs().any(|node| {
-        node.node_id() != setup_id
-            && node.kind() == "command"
-            && node.field("name").is_some_and(|name| name.text() == "set")
-    }) {
-        return true;
-    }
-
-    let mut covered_pipelines = Vec::new();
-    let mut stack = checked_items.to_vec();
-    while let Some(node) = stack.pop() {
-        let node = node
-            .field("body")
-            .filter(|_| node.kind() == "redirected_statement")
-            .unwrap_or(node);
-        match node.kind().as_ref() {
-            "command" | "test_command" | "comment" => {}
-            "pipeline" => {
-                // Bash gives pipes precedence over &&, but tree-sitter-bash can put a list
-                // containing another pipeline inside a stage (`a | b | c && d`). Both
-                // operators preserve failures here, so validate nested nodes the same way.
-                covered_pipelines.push(node.node_id());
-                stack.extend(node.named_children());
-            }
-            "list" => {
-                let items: Vec<_> = node.children().filter(|n| n.kind() != "comment").collect();
-                let [left, operator, right] = items.as_slice() else {
-                    return true;
-                };
-                if operator.kind() != "&&" {
-                    return true;
-                }
-                stack.push(right.clone());
-                stack.push(left.clone());
-            }
-            _ => return true,
-        }
-    }
-    !checked_pipelines
-        .iter()
-        .all(|id| covered_pipelines.contains(id))
+    masking::masking(command).is_some()
 }
 
-/// `cmd > log 2>&1; echo exit=$?; tail log`: the shell exits with the trailing display command's
-/// status, so a failing `cmd` still yields zero. Leading `cd`/`set`/`export` setup and an earlier
-/// display-only statement do not count as the checked work.
-fn trailing_display_masks(command: &str) -> bool {
-    use ast_grep_language::{LanguageExt, SupportLang};
-
-    let ast = SupportLang::Bash.ast_grep(command);
-    let root = ast.root();
-    if root.get_inner_node().has_error() {
-        return false;
-    }
-    let statements: Vec<String> = root
-        .children()
-        .filter(|n| !matches!(n.kind().as_ref(), "comment" | ";" | "&"))
-        .map(|n| n.text().to_string())
-        .collect();
-    let Some((last, earlier)) = statements.split_last() else {
-        return false;
-    };
-    let setup = |text: &str| {
-        !text.contains("&&")
-            && !text.contains("||")
-            && matches!(
-                text.split_whitespace().next(),
-                Some("cd" | "set" | "export" | "source" | ".")
-            )
-    };
-    display_only(last)
-        && earlier
-            .iter()
-            .any(|statement| !setup(statement) && !display_only(statement))
-}
+mod masking;
 
 #[cfg(test)]
 mod tests;

@@ -1139,7 +1139,7 @@ const WRITE_RESULT: &str = "printf 'value\\n5\\n' > result.csv";
 /// `a_permitted_computation_delivers_its_artifact_without_a_transcription_call`.
 fn with_launch<R>(unattended: bool, run: impl FnOnce(&mut crate::agent::Agent<'_>) -> R) -> R {
     crate::agent::run::tool_exposure::default_offer_tests::with_agent(
-        "[compaction]\nenabled=false\n[verification]\nautomatic_checks=false",
+        "[compaction]\nenabled=false\n[verification]\nautomatic_checks=false\ncompletion_evidence=true",
         |agent| {
             agent.modes.launch.unattended = unattended;
             agent.set_approval(crate::config::types::Approval::Auto);
@@ -1365,6 +1365,68 @@ fn an_ordinary_assertion_on_the_output_completes_without_a_reminder() {
         assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
     });
     assert_eq!(completion_requests(&server).len(), 3);
+}
+
+/// The shape of the log-summary-date-ranges check: `set -e`, `|| { …; exit 1; }` guards, a
+/// reader pipeline into `grep -qx`, and a trailing success message. Every failure exits nonzero.
+const GUARDED_CHECK: &str = "set -e\nactual=$(wc -l < result.csv)\n[ \"$actual\" -eq 2 ] || { echo \"Line count $actual != 2\"; exit 1; }\nhead -1 result.csv | grep -qx value || { echo 'Bad header'; exit 1; }\ngrep -qx 5 result.csv || { echo mismatch; exit 1; }\necho 'All checks passed.'";
+
+#[test]
+fn a_guarded_errexit_script_with_a_trailing_message_counts_as_the_check() {
+    let server = llm::fake::serve(vec![
+        response("", Some(("bash", json!({"command":WRITE_RESULT})))),
+        llm::fake::json(200, &json!({"total_slots":1})),
+        response("", Some(("bash", json!({"command":GUARDED_CHECK})))),
+        response("Wrote result.csv and checked it.", None),
+    ]);
+    with_launch(true, |agent| {
+        connect(agent, &server.url);
+        let report = agent
+            .turn(
+                "Write the sum of 2 and 3 into result.csv with header value.",
+                &mut NullUi,
+            )
+            .unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+    });
+    let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 3);
+    let history = requests[2]["messages"].to_string();
+    assert!(history.contains("All checks passed."), "{history}");
+    assert!(
+        !history.contains("Not counted as a passing check"),
+        "{history}"
+    );
+}
+
+#[test]
+fn a_check_that_swallows_its_mismatch_is_still_not_counted() {
+    let swallowed = GUARDED_CHECK.replace(
+        "grep -qx 5 result.csv || { echo mismatch; exit 1; }",
+        "grep -qx 5 result.csv || echo mismatch",
+    );
+    let server = llm::fake::serve(vec![
+        response("", Some(("bash", json!({"command":WRITE_RESULT})))),
+        llm::fake::json(200, &json!({"total_slots":1})),
+        response("", Some(("bash", json!({"command":swallowed})))),
+        response("Wrote result.csv and checked it.", None),
+        response("Wrote result.csv and checked it.", None),
+    ]);
+    with_launch(true, |agent| {
+        connect(agent, &server.url);
+        let report = agent
+            .turn(
+                "Write the sum of 2 and 3 into result.csv with header value.",
+                &mut NullUi,
+            )
+            .unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Incomplete, "{}", report.text);
+    });
+    let history = completion_requests(&server)[2]["messages"].to_string();
+    assert!(
+        history.contains("`||` can mask a failing check"),
+        "{history}"
+    );
 }
 
 #[test]

@@ -35,12 +35,19 @@ A stale check's previous verdict and observation revision are separate fields, n
 pass. This is not a working-tree diff or a symbol dependency graph. Fresh worker handoffs can
 include a short parent-scope summary; it does not certify the worker checkout or its results.
 
-For shell checks, exit 0 from a trailing filter does not prove that an earlier pipeline stage
-passed. Run the check directly, or put `set -o pipefail` as the unconditional first statement
-with every checked pipeline inside the final `&&`-chain (no `||`, `!`, `&`, or later `set`).
-A comment mentioning `pipefail`, a disabled option, or a setting confined to another shell is
-not evidence. An ambiguous pipeline can still produce useful output, but its aggregate zero does
-not earn a passing receipt.
+For shell checks, Dial credits exit 0 only when bash's own rules guarantee that any failing
+check would have made the script exit nonzero. It parses the command and tracks `set -e` and
+`set -o pipefail` statement by statement. A pass counts when the final statement is the check;
+when earlier checks stop the script on failure (`set -e`, `|| exit 1`, `|| { echo why; exit 1; }`,
+`test X && exit 1`); or when a trailing message follows such guarded work. Upstream pipeline
+stages that only read or filter text (`head -1 f | grep -qx …`) need no `pipefail`, because the
+check sees empty input if they fail. A zero exit is not credited when a working upstream stage
+runs without `pipefail`, when `|| true` / `|| echo` or `!` follows a check, when a check runs in
+the background, when a later display follows unguarded work, or when an earlier check's failure
+is ignored. It is also not credited when `set` appears only conditionally or in a subshell, or
+when a pipe cannot be parsed. Plain sequencing of setup steps (`make; ./run_tests`) is
+unaffected: the final check observes the result. A rejected run can still produce useful output,
+and its note names the construct and a fix.
 
 The latest 32 source-bound Eval checks in the turn are reported separately under
 `artifact_local_checks`. The plan and completion evidence compare each source's current bytes

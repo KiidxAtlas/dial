@@ -167,7 +167,19 @@ fn failed_script_lookup_gets_recovery_hint_without_changing_exit_status() {
     fs::write(ws.root().join("job.json"), "{}\n").unwrap();
     let out = bash_tool(&ws, &json!({"command":command}), 10).unwrap();
     assert!(out.is_error, "{}", out.text);
-    assert_eq!(out.execution.process.as_ref().unwrap().exit_code, Some(1));
+    // BSD and GNU ls return different codes for a missing operand. Compare with
+    // uninstrumented bash to ensure the recovery hint preserves the raw status.
+    let raw = std::process::Command::new("/bin/bash")
+        .args(["--noprofile", "--norc", "-c", command])
+        .env_remove("BASH_ENV")
+        .current_dir(ws.root())
+        .output()
+        .unwrap();
+    assert!(!raw.status.success());
+    assert_eq!(
+        out.execution.process.as_ref().unwrap().exit_code,
+        raw.status.code()
+    );
     assert!(out.text.contains("use `search.paths`"), "{}", out.text);
     assert!(!out.text.contains("only hides lines"), "{}", out.text);
     let mut diagnostic = out;

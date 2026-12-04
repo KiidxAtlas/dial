@@ -948,7 +948,7 @@ fn an_unattended_run_is_told_once_up_front_that_finishing_needs_evidence() {
         response("Wrote out.txt.", None),
     ]);
     let report = with_agent(
-        "approval=\"auto\"\n[compaction]\nenabled=false\n[harness]\ntools=['bash']\n",
+        "approval=\"auto\"\n[compaction]\nenabled=false\n[verification]\ncompletion_evidence=true\n[harness]\ntools=['bash']\n",
         |agent| {
             connect(agent, &server.url);
             agent.modes.launch.unattended = true;
