@@ -675,8 +675,11 @@ impl ImageGen {
             }
             Err(error) => {
                 use crate::runtime::execution::Effects;
-                ToolOutput::err(format!("{error:#}"))
-                    .with_effects(if submitted { Effects::Unknown } else { Effects::None })
+                ToolOutput::err(format!("{error:#}")).with_effects(if submitted {
+                    Effects::Unknown
+                } else {
+                    Effects::None
+                })
             }
         }
     }

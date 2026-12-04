@@ -282,7 +282,10 @@ pub fn inspect_branch(root: &Path, state: &Path, view: Inspection) -> Result<Str
 fn existing_db(state: &Path, flags: rusqlite::OpenFlags) -> Result<Option<Connection>> {
     let path = state.join("runs.sqlite");
     match fs::symlink_metadata(&path) {
-        Ok(metadata) => anyhow::ensure!(metadata.is_file(), "autoresearch database must be a regular file"),
+        Ok(metadata) => anyhow::ensure!(
+            metadata.is_file(),
+            "autoresearch database must be a regular file"
+        ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     }

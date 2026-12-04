@@ -25,6 +25,11 @@ enum DispatchMode {
     Background { name: Option<String> },
 }
 
+struct DispatchHints<'a> {
+    read_reuse: Option<&'a crate::agent::workflow::investigation::ReadReuse>,
+    memory_offered: bool,
+}
+
 struct DispatchAdmission<'a> {
     provenance: crate::agent::safety::approval::CallProvenance,
     arguments_changed: bool,
@@ -1218,8 +1223,10 @@ impl<'a> Agent<'a> {
             provenance,
             ui,
             DispatchMode::Foreground,
-            read_reuse,
-            memory_offered,
+            DispatchHints {
+                read_reuse,
+                memory_offered,
+            },
         );
         modes::lifecycle::Lifecycle::dispatched(self, call, &output);
         (output, action)
@@ -1281,8 +1288,10 @@ impl<'a> Agent<'a> {
         provenance: crate::agent::safety::approval::CallProvenance,
         ui: &mut dyn Ui,
         mode: DispatchMode,
-        read_reuse: Option<&crate::agent::workflow::investigation::ReadReuse>,
-        memory_offered: bool,
+        DispatchHints {
+            read_reuse,
+            memory_offered,
+        }: DispatchHints<'_>,
     ) -> (ToolOutput, Option<crate::agent::tool_trace::PublicAction>) {
         if !self.scope_allows_call(call) {
             return (
@@ -3036,8 +3045,17 @@ impl<'a> Agent<'a> {
                     && super::public_tools::route_eligible(self, route)
             })
         };
-        let (mut output, _) =
-            self.dispatch_call_mode(backend, call, provenance, ui, mode, None, memory_offered);
+        let (mut output, _) = self.dispatch_call_mode(
+            backend,
+            call,
+            provenance,
+            ui,
+            mode,
+            DispatchHints {
+                read_reuse: None,
+                memory_offered,
+            },
+        );
         modes::lifecycle::Lifecycle::dispatched(self, call, &output);
         let supplied = if call.name == "read" {
             call.arguments["path"]

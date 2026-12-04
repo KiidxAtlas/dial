@@ -412,7 +412,7 @@ impl Engine {
                 .and_then(|error| malformed_command_hint(call, error))
                 .unwrap_or_default();
             let mut output = ToolOutput::err(format!(
-                "{RETRY_BARRIER_LEAD} this unchanged `{}` call already failed and was not executed again.{original}{hint} This is not a permission boundary. Change the arguments to fix that cause, or first change what the call depends on (an edit, an install or a started `bg` job releases it). Do not resend it unchanged.",
+                "{RETRY_BARRIER_LEAD} this unchanged `{}` call already failed and was not executed again.{original}{hint} This is not a permission boundary. Change the arguments to fix that cause, or first change what the call depends on (an edit, an install or a started `jobs` job releases it). Do not resend it unchanged.",
                 call.name
             ))
             .with_status(crate::runtime::execution::ToolStatus::Blocked)

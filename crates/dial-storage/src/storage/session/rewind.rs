@@ -201,8 +201,11 @@ impl Session {
         if matches != expected_matches {
             return Ok(None);
         }
-        let Some(target) = target else { return Ok(None) };
-        self.fork_at(layout, self.entries[target].parent.as_deref()).map(Some)
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        self.fork_at(layout, self.entries[target].parent.as_deref())
+            .map(Some)
     }
 
     /// A new session file holding the active branch (rewind markers dropped, ids preserved).

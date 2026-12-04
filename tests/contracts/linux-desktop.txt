@@ -1,0 +1,26 @@
+# Cross-platform Desktop behavior verification contract: Linux
+# Executed by: cargo xtask test-behavior --surface desktop --os linux
+#
+# Covers Dial Desktop's Linux-facing backend & host seams: engine sidecar/RPC framing,
+# embedded terminal PTY, filesystem watcher, systemd scheduler, QEMU/KVM runner,
+# companion SQLite mind, local daemon lease hub, and desktop host client projections.
+
+test-lib dial-desktop engine::
+test-lib dial-desktop engine_cli::
+test-lib dial-desktop terminal::
+test-lib dial-desktop watcher::
+test-lib dial-desktop scheduler::
+test-lib dial-desktop launcher::
+test-lib dial-desktop updates::
+test-lib dial-desktop files::
+test-lib dial-desktop browser::
+test-lib dial-desktop browser_mcp::
+test-lib dial-desktop app::collab::
+test-lib dial-desktop app::session_host::
+test-lib dial-desktop app::window::
+test-lib dial-desktop app_runner::qemu::
+test-lib dial-desktop app_runner::host::
+test-lib dial-desktop-companion mind::
+test-lib dial-daemon tests::session_hub_enforces_single_writer_and_clean_handoff
+test-lib dial-client host_provider::
+test-lib dial-client daemon_attach::

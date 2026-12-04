@@ -667,10 +667,15 @@ fn tool_load_persistence_failure_cannot_report_success_or_change_effective_offer
         agent.session = snapshot;
         let before = agent.session.control_state();
         let offered = agent.offered();
+        // Exercise selection persistence directly: public dispatch refuses this read-only
+        // session even earlier, when it cannot journal the call intent.
+        let error = agent
+            .select_tools(&["git".into()], &["lsp".into()])
+            .unwrap_err();
+        assert!(error.contains("persisting enabled tools"), "{error}");
         let output = load_tools(agent, json!({"names":["git"], "unload":["lsp"]}));
-        assert!(output.is_error, "{}", output.text);
         assert!(
-            output.text.contains("persisting enabled tools"),
+            output.is_error && output.text.contains("journaling dispatch intent failed"),
             "{}",
             output.text
         );

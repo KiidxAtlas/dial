@@ -496,14 +496,20 @@ impl Store {
             .filter(|entry| entry.is_unattended_readonly())
             .collect();
         let snapshot = (self.dir.as_os_str().as_encoded_bytes(), &eligible);
-        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&snapshot)?)))
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&snapshot)?)
+        ))
     }
 
     fn verify_readonly(&self, receipt: &str) -> Result<Vec<Entry>> {
         let fresh = self.load()?;
         if self.readonly_receipt(&fresh)? != receipt {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists,
-                "read-only schedule definitions changed; review them again before running").into());
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "read-only schedule definitions changed; review them again before running",
+            )
+            .into());
         }
         Ok(fresh)
     }
@@ -516,8 +522,9 @@ impl Store {
             .read(true)
             .write(true)
             .open(self.dir.join("schedule.lock"))?;
-        lock.try_lock().map_err(io::Error::from)
-            .context("acquiring the project scheduler lease (another `dial schedule run` may be active)")?;
+        lock.try_lock().map_err(io::Error::from).context(
+            "acquiring the project scheduler lease (another `dial schedule run` may be active)",
+        )?;
         Ok(lock)
     }
 
@@ -2207,7 +2214,10 @@ fn run_with_lease(
                     // must not discard their history or pending watch baselines.
                     scheduler.reconcile(&fresh);
                     let fresh = if mode.receipt().is_some() {
-                        fresh.into_iter().filter(Entry::is_unattended_readonly).collect()
+                        fresh
+                            .into_iter()
+                            .filter(Entry::is_unattended_readonly)
+                            .collect()
                     } else {
                         fresh
                     };

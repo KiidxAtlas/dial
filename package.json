@@ -1,0 +1,15 @@
+{
+  "name": "dial",
+  "private": true,
+  "packageManager": "pnpm@11.21.0",
+  "scripts": {
+    "desktop:dev": "pnpm --filter dial-desktop dev",
+    "desktop:dev:web": "pnpm --filter dial-desktop dev:web",
+    "desktop:typecheck": "pnpm --filter dial-desktop typecheck",
+    "desktop:build:web": "pnpm --filter dial-desktop build:web",
+    "desktop:test:ui": "pnpm --filter dial-desktop test:ui",
+    "packages:build": "pnpm --filter './packages/*' --if-present build",
+    "packages:test": "pnpm --filter './packages/*' --if-present test",
+    "packages:typecheck": "pnpm --filter './packages/*' --if-present typecheck"
+  }
+}

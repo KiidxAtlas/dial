@@ -218,7 +218,9 @@ impl Agent<'_> {
                     {
                         return Err(error);
                     }
-                    ui.notice(&format!("Could not start an independent worker ({error:#})."));
+                    ui.notice(&format!(
+                        "Could not start an independent worker ({error:#})."
+                    ));
                     deferred.push(text);
                 }
             }

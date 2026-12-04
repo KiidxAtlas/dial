@@ -49,7 +49,7 @@ The root `build.rs` only declares rerun inputs; per-crate build scripts own thei
 - Use ordinary `mod` declarations. Reserve `#[path]` for deliberate platform selection where
   the on-disk platform grouping is clearer than duplicating the API hierarchy; do not use it to
   conceal unfinished moves. Tests stay with the logical owner and move with it.
-- Keep runtime assets in `assets/`, language-specific helpers in `python/` and `runtimes/`,
+- Keep shared viewer assets in `packages/viewers/` and language-specific runtimes in `runtimes/`,
   and palettes in `crates/dial-ui/themes/`. Source moves must preserve compile-time includes and
   packaging discovery. Build output and private local state are not source modules.
 - Embedded tool drivers live beside their Rust owners: browser JavaScript under
@@ -260,7 +260,7 @@ connection) are part of the protocol contract; `dial-client` reports them rather
 - Training yields compute to foreground coding at a step boundary (`crates/dial-agent/src/learn/compute.rs`).
 - Dial-owned MLX-LM decoding is constrained only inside tool-call spans of the supported
   parser formats (`json_tools`, `gemma4`, `function_gemma`, `glm47`, `mistral`; see
-  `python/dial_tool_grammar.py`); it never alters free text or thinking, falls back to
+  `runtimes/python/dial_tool_grammar.py`); it never alters free text or thinking, falls back to
   unconstrained sampling at a dead end, and does not replace Rust-side argument validation.
 - Per-project state and secrets live outside the editable workspace (`crates/dial-llm/src/config/paths.rs`).
 

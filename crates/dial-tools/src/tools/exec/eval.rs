@@ -311,11 +311,11 @@ impl Tool for EvalTool {
         );
         if !self.js.config.portable_helpers
             && let Some(description) = schema["function"]["description"].as_str()
-            && let Some((start, remaining)) = description.split_once("Portable dial helpers")
+            && let Some((start, remaining)) = description.split_once("Helpers on dial.*")
             && let Some((_, rest)) = remaining.split_once("tool.<name>")
         {
             schema["function"]["description"] = json!(format!(
-                "{start}Portable helpers are disabled. tool.<name>{rest}"
+                "{start}Portable helpers are disabled. Call tools with tool.<name>{rest}"
             ));
         }
         schema
@@ -405,7 +405,7 @@ impl Tool for EvalTool {
             // reports its settlement, so the hand-off itself must not stop the turn as uncertain.
             Ok(CellOutcome::Moved(job)) => {
                 let mut output = ToolOutput::ok(format!(
-                    "eval cell moved to the background as job {job}; this runtime stays busy until it finishes. Use the bg tool to read its output, wait for it, or kill it."
+                    "eval cell moved to the background as job {job}; this runtime stays busy until it finishes. Use `jobs` (action=output, wait, or kill) to inspect or stop it."
                 ));
                 output.data = Some(json!({"background_job": job}));
                 output

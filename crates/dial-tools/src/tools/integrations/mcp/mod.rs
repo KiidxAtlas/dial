@@ -945,13 +945,14 @@ fn add_tools(loaded: &mut McpLoad, server: &str, connected: Connected) {
 fn connect(
     name: &str,
     server: &McpServerConfig,
-    root: &std::path::Path,
-    user_dir: &Path,
+    config: &Config,
     sandbox_spec: Option<crate::tools::SandboxSpec>,
     connect_timeout: Duration,
     cancel: &dyn Fn() -> bool,
     lazy: bool,
 ) -> Result<Connected> {
+    let root = config.project_root.as_path();
+    let user_dir = config.user_dir.as_path();
     let startup_cache = startup_cache::path(name, server, root, user_dir);
     let cached = startup_cache
         .as_deref()

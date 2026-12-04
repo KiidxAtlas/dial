@@ -1,0 +1,14 @@
+[package]
+name = "dial-commands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless Dial command registry and discovery metadata shared by CLI, TUI, RPC, and Desktop"
+publish = false
+
+# Pure headless command catalog: zero ratatui/crossterm or engine-runtime dependencies.
+[dependencies]
+dial-protocol.workspace = true
+
+[lints]
+workspace = true

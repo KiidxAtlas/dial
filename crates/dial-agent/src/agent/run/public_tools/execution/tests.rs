@@ -18,8 +18,10 @@ fn call(name: &str, arguments: Value) -> ToolCall {
 
 #[test]
 fn grouped_git_keeps_forge_option_and_approval_separate_from_native_git() {
-    let mut config = Config::default();
-    config.integrations = vec!["git".into(), "github".into()];
+    let mut config = Config {
+        integrations: vec!["git".into(), "github".into()],
+        ..Config::default()
+    };
     config.image.auto = false;
     let registry = Registry::standard(&config, Vec::new());
     let mut tools = vec![registry.get("git").unwrap().schema()];

@@ -293,7 +293,7 @@ fn a_first_ordinary_shell_exit_gets_a_compact_recovery_line() {
         "{first}"
     );
     assert!(first.contains("effects possible"), "{first}");
-    assert!(first.contains("retry only this call"), "{first}");
+    assert!(first.contains("Correct the cause"), "{first}");
     assert!(first.len() < 300, "{} bytes: {first}", first.len());
     // A repeat of the same routine exit stays one compact line that carries the streak count.
     let repeat = compact(127, 2);
@@ -301,7 +301,7 @@ fn a_first_ordinary_shell_exit_gets_a_compact_recovery_line() {
     assert!(!first.contains(policy::REPEATED_DIAGNOSTIC));
     assert!(repeat.contains(policy::REPEATED_DIAGNOSTIC));
     assert!(
-        repeat.contains("Failed 2 times in a row.") && repeat.contains("retry only this call"),
+        repeat.contains("Failed 2 times in a row.") && repeat.contains("Correct the cause"),
         "{repeat}"
     );
     assert!(

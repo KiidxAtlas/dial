@@ -1,0 +1,27 @@
+{
+  "name": "@kiidxatlas/dial-docs-content",
+  "version": "0.1.0",
+  "description": "Canonical Dial release keys, combined installers, and documentation bundle for dial-web",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KiidxAtlas/dial.git",
+    "directory": "packages/docs-content"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "node scripts/stage.mjs"
+  },
+  "exports": {
+    "./keys": "./staged/keys.json",
+    "./install.sh": "./staged/installers/install-all.sh",
+    "./install.ps1": "./staged/installers/install-all.ps1"
+  },
+  "files": [
+    "staged"
+  ]
+}

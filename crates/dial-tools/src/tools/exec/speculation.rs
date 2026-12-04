@@ -395,7 +395,9 @@ fn single_source(workspace: &Workspace, args: &Value) -> Option<PathBuf> {
     ) {
         return None;
     }
-    if args.get("paths").is_some() || args.get("info").and_then(Value::as_bool) == Some(true) {
+    if args.get("paths").is_some_and(|v| !v.is_null())
+        || args.get("info").and_then(Value::as_bool) == Some(true)
+    {
         return None;
     }
     (metadata.is_file() && metadata.len() <= MAX_SOURCE).then_some(path)

@@ -1,13 +1,11 @@
-[package]
-name = "dial"
-version.workspace = true
-edition.workspace = true
-description = "Local-first coding agent harness"
-license.workspace = true
-publish = false
-
 [workspace]
-members = [".", "crates/*"]
+members = [
+    "apps/cli",
+    "apps/desktop/src-tauri",
+    "crates/*",
+    "xtask",
+]
+default-members = ["apps/cli"]
 # Patched third-party sources (see `[patch.crates-io]`); not Dial crates.
 exclude = ["vendor"]
 resolver = "3"
@@ -24,16 +22,22 @@ license = "MIT"
 [workspace.dependencies]
 dial-build-info = { path = "crates/dial-build-info" }
 dial-core = { path = "crates/dial-core" }
+dial-config = { path = "crates/dial-config" }
+dial-daemon = { path = "crates/dial-daemon" }
+dial-tool-api = { path = "crates/dial-tool-api" }
 dial-local-ipc = { path = "crates/dial-local-ipc" }
 dial-llm = { path = "crates/dial-llm", default-features = false }
 dial-storage = { path = "crates/dial-storage" }
 dial-tools = { path = "crates/dial-tools", default-features = false }
 dial-computer = { path = "crates/dial-computer", default-features = false }
 dial-agent = { path = "crates/dial-agent" }
+dial-git-panel = { path = "crates/dial-git-panel" }
 dial-ui = { path = "crates/dial-ui", default-features = false }
 dial-app = { path = "crates/dial-app" }
 dial-client = { path = "crates/dial-client" }
+dial-desktop-companion = { path = "crates/dial-desktop-companion" }
 dial-protocol = { path = "crates/dial-protocol" }
+dial-commands = { path = "crates/dial-commands" }
 anyhow = "1"
 csv = "1"
 bigdecimal = "0.4"
@@ -157,70 +161,6 @@ todo = "deny"
 unimplemented = "deny"
 rc_mutex = "deny"
 undocumented_unsafe_blocks = "deny"
-
-[lints]
-workspace = true
-
-[features]
-default = ["aws", "voice", "embedded-shell", "embedded-js", "data-formats", "desktop"]
-# AWS credential chain (env, profiles, SSO, process, web identity, ECS/IMDS) and SigV4 for Bedrock.
-# Bearer-key Bedrock works without it; SigV4 without it fails with a clear error.
-aws = ["dial-llm/aws"]
-voice = ["dial-tools/voice"]
-# Built-in POSIX shell for the `bash` tool (`shell.backend = "embedded"`); brush shell language plus coreutils builtins.
-embedded-shell = ["dial-tools/embedded-shell"]
-# Embedded JavaScript engine for `eval` when no Node runtime is installed (QuickJS-ng via rquickjs).
-embedded-js = ["dial-tools/embedded-js"]
-# `read` decoders for Parquet/Arrow IPC, RAR archives and ELF/Mach-O/PE/ar binaries (the heaviest
-# decoder dependencies: parquet and arrow alone are ~120 MB of build output).
-data-formats = ["dial-tools/data-formats"]
-# Native desktop capture, accessibility and input (crates/dial-computer). Browser automation is independent.
-desktop = ["dial-computer/desktop"]
-# Linux Wayland screencast (PipeWire); off by default.
-wayland-pipewire = ["desktop", "dial-computer/wayland-pipewire"]
-
-
-[dev-dependencies]
-dial-core = { workspace = true, features = ["test-support"] }
-dial-llm = { workspace = true, features = ["test-support"] }
-dial-storage = { workspace = true, features = ["test-support"] }
-dial-tools = { workspace = true, features = ["test-support"] }
-dial-agent = { workspace = true, features = ["test-support"] }
-dial-ui = { workspace = true, features = ["test-support"] }
-libc.workspace = true
-rusqlite.workspace = true
-parking_lot.workspace = true
-vt100.workspace = true
-
-[dependencies]
-dial-build-info.workspace = true
-dial-core.workspace = true
-dial-llm.workspace = true
-dial-storage.workspace = true
-dial-tools.workspace = true
-dial-computer.workspace = true
-dial-agent.workspace = true
-dial-ui.workspace = true
-dial-app.workspace = true
-dial-client.workspace = true
-anyhow.workspace = true
-clap.workspace = true
-clap_complete.workspace = true
-crossterm.workspace = true
-serde.workspace = true
-ureq.workspace = true
-base64.workspace = true
-tempfile.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
-ring.workspace = true
-toml.workspace = true
-zip.workspace = true
-tar.workspace = true
-flate2.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
 
 # Local builds and tests: line tables for our crate (panics and backtraces keep file:line), no debug
 # info for dependencies. Full debug info made the test binary ~260 MB and dominated link time.

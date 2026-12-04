@@ -227,7 +227,16 @@ fn shared_experiment_notes_pin_the_branch_and_refuse_stale_or_cancelled_replacem
     crate::tools::testkit::disable_inherited_git_filters(&root);
     git(&root, &["commit", "--allow-empty", "-q", "-m", "base"]);
     let cancel = AtomicBool::new(false);
-    let replace = |notes: &str| ReviewedPlan::preview(&root, &state, ReviewedChange::ReplaceNotes { notes: notes.into() }, &cancel);
+    let replace = |notes: &str| {
+        ReviewedPlan::preview(
+            &root,
+            &state,
+            ReviewedChange::ReplaceNotes {
+                notes: notes.into(),
+            },
+            &cancel,
+        )
+    };
     assert!(replace("missing").is_err());
     assert!(!state.exists());
     init(&root, &state, "first", "not executed", "speed", true).unwrap();
@@ -238,21 +247,36 @@ fn shared_experiment_notes_pin_the_branch_and_refuse_stale_or_cancelled_replacem
     assert!(replace(&"é".repeat(2049)).is_err());
 
     let plan = replace("reviewed").unwrap();
-    assert_eq!(inspect_branch(&root, &state, Inspection::Notes).unwrap(), "old");
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "old"
+    );
     cancel.store(true, Ordering::SeqCst);
     assert!(plan.apply(&root, &state, &cancel).is_err());
     cancel.store(false, Ordering::SeqCst);
-    assert_eq!(inspect_branch(&root, &state, Inspection::Notes).unwrap(), "old");
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "old"
+    );
 
     let plan = replace("stale").unwrap();
-    replace("intervening").unwrap().apply(&root, &state, &cancel).unwrap();
+    replace("intervening")
+        .unwrap()
+        .apply(&root, &state, &cancel)
+        .unwrap();
     assert!(plan.apply(&root, &state, &cancel).is_err());
-    assert_eq!(inspect_branch(&root, &state, Inspection::Notes).unwrap(), "intervening");
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "intervening"
+    );
 
     let plan = replace("wrong branch").unwrap();
     git(&root, &["switch", "-q", "autoresearch/second"]);
     assert!(plan.apply(&root, &state, &cancel).is_err());
-    assert_eq!(inspect_branch(&root, &state, Inspection::Notes).unwrap(), "unrelated");
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "unrelated"
+    );
 }
 
 #[test]
@@ -280,7 +304,10 @@ fn shared_experiment_exit_rechecks_cleanliness_and_leaves_experiment_history() {
 
     let plan = preview().unwrap();
     git(&root, &["switch", "-q", "main"]);
-    git(&root, &["commit", "--allow-empty", "-q", "-m", "origin advanced"]);
+    git(
+        &root,
+        &["commit", "--allow-empty", "-q", "-m", "origin advanced"],
+    );
     git(&root, &["switch", "-q", "autoresearch/speed"]);
     assert!(plan.apply(&root, &state, &cancel).is_err());
     assert_eq!(current_branch(&root).unwrap(), "autoresearch/speed");
@@ -288,5 +315,8 @@ fn shared_experiment_exit_rechecks_cleanliness_and_leaves_experiment_history() {
     preview().unwrap().apply(&root, &state, &cancel).unwrap();
     assert_eq!(current_branch(&root).unwrap(), "main");
     git(&root, &["switch", "-q", "autoresearch/speed"]);
-    assert_eq!(inspect_branch(&root, &state, Inspection::Notes).unwrap(), "kept");
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "kept"
+    );
 }

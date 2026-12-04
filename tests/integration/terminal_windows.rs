@@ -19,3 +19,9 @@ fn candidate_private_interactive_conpty() -> anyhow::Result<()> {
 fn private_interactive_conpty() -> anyhow::Result<()> {
     conpty::exercise(std::path::Path::new(env!("CARGO_BIN_EXE_dial")))
 }
+
+#[cfg(windows)]
+#[test]
+fn interactive_edit_review_restore() -> anyhow::Result<()> {
+    conpty::review(std::path::Path::new(env!("CARGO_BIN_EXE_dial")))
+}

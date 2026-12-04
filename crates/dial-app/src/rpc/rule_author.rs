@@ -68,16 +68,27 @@ impl Review {
             request["_rule_epoch"].as_str(),
             request["_rule_generation"].as_u64(),
         ) else {
-            return Err(coded(ErrorCode::Refused, "Rule review requires a local controller lease"));
+            return Err(coded(
+                ErrorCode::Refused,
+                "Rule review requires a local controller lease",
+            ));
         };
         let action: Action = serde_json::from_value(request["params"].clone()).map_err(|_| {
-            coded(ErrorCode::InvalidParams, "Expected a rule draft or a confirmed save of a reviewed draft")
+            coded(
+                ErrorCode::InvalidParams,
+                "Expected a rule draft or a confirmed save of a reviewed draft",
+            )
         })?;
         let session = match &action {
-            Action::Draft { session_id, .. } | Action::Save { session_id, .. } => session_id.clone(),
+            Action::Draft { session_id, .. } | Action::Save { session_id, .. } => {
+                session_id.clone()
+            }
         };
         if session != agent.session().id() {
-            return Err(coded(ErrorCode::Conflict, "session_id is not the active session"));
+            return Err(coded(
+                ErrorCode::Conflict,
+                "session_id is not the active session",
+            ));
         }
         if agent.maintenance_has_live_work() {
             return Err(coded(ErrorCode::Busy, "author a stream rule between turns"));
@@ -90,21 +101,31 @@ impl Review {
                 && pending.token == token
         };
         match action {
-            Action::Draft { complaint, amend, .. } => {
+            Action::Draft {
+                complaint, amend, ..
+            } => {
                 let complaint = complaint.trim().to_owned();
                 if complaint.is_empty() || complaint.len() > MAX_TEXT {
-                    return Err(coded(ErrorCode::InvalidParams, "complaint must contain 1..=4096 bytes"));
+                    return Err(coded(
+                        ErrorCode::InvalidParams,
+                        "complaint must contain 1..=4096 bytes",
+                    ));
                 }
                 let (mut feedback, previous) = match amend {
                     Some(amend) => {
                         let text = amend.text.trim();
                         if text.is_empty() || text.len() > MAX_TEXT {
-                            return Err(coded(ErrorCode::InvalidParams, "amendment must contain 1..=4096 bytes"));
+                            return Err(coded(
+                                ErrorCode::InvalidParams,
+                                "amendment must contain 1..=4096 bytes",
+                            ));
                         }
                         let pending = self
                             .0
                             .take()
-                            .filter(|pending| live(pending, &amend.token) && pending.complaint == complaint)
+                            .filter(|pending| {
+                                live(pending, &amend.token) && pending.complaint == complaint
+                            })
                             .ok_or_else(stale)?;
                         (
                             format!("User requested this amendment before saving:\n{text}\n"),
@@ -123,7 +144,9 @@ impl Review {
                         .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
                     match agent.rule_evaluate(&reply) {
                         Evaluation::Invalid(reason) => {
-                            feedback.push_str(&format!("Attempt {attempt} failed: invalid rule ({reason})\n"));
+                            feedback.push_str(&format!(
+                                "Attempt {attempt} failed: invalid rule ({reason})\n"
+                            ));
                         }
                         Evaluation::Unmatched(candidate) => {
                             feedback.push_str(&format!(
@@ -147,9 +170,9 @@ impl Review {
                     }));
                 };
                 let target = |global: bool| {
-                    agent.rule_target(&candidate.name, global).ok().map(|path| {
-                        json!({"path": path.display().to_string(), "exists": path.exists()})
-                    })
+                    agent.rule_target(&candidate.name, global).ok().map(
+                        |path| json!({"path": path.display().to_string(), "exists": path.exists()}),
+                    )
                 };
                 let (project, global) = (target(false), target(true));
                 let mut nonce = [0; 16];
@@ -178,9 +201,18 @@ impl Review {
                 });
                 Ok(reply)
             }
-            Action::Save { token, scope, overwrite, confirm, .. } => {
+            Action::Save {
+                token,
+                scope,
+                overwrite,
+                confirm,
+                ..
+            } => {
                 if !confirm {
-                    return Err(coded(ErrorCode::Refused, "explicit confirmation is required to save a stream rule"));
+                    return Err(coded(
+                        ErrorCode::Refused,
+                        "explicit confirmation is required to save a stream rule",
+                    ));
                 }
                 if !self.0.as_ref().is_some_and(|pending| live(pending, &token)) {
                     return Err(stale());
@@ -192,7 +224,10 @@ impl Review {
                     .map_err(|error| coded(ErrorCode::Refused, format!("{error:#}")))?;
                 if path.exists() && !overwrite {
                     // The draft stays reviewable so the controller can confirm an overwrite.
-                    return Err(coded(ErrorCode::Conflict, format!("{} already exists; review an overwrite", path.display())));
+                    return Err(coded(
+                        ErrorCode::Conflict,
+                        format!("{} already exists; review an overwrite", path.display()),
+                    ));
                 }
                 let pending = self.0.take().expect("checked draft");
                 let saved = agent

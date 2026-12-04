@@ -16,7 +16,7 @@ const MAX_SCAN_BYTES: usize = 64 * MAX_BYTES;
 
 /// Structured data is returned to code, while the model-facing text stays a compact receipt.
 pub(in crate::tools) fn read(ws: &Workspace, args: &Value) -> Result<ToolOutput, String> {
-    if args.get("paths").is_some() {
+    if args.get("paths").is_some_and(|v| !v.is_null()) {
         return Err("data reads require one literal local path without selectors".into());
     }
     let input = crate::tools::req_str(args, "path")?;
@@ -24,7 +24,9 @@ pub(in crate::tools) fn read(ws: &Workspace, args: &Value) -> Result<ToolOutput,
     if !matches!(format, "text" | "base64") {
         return Err("read format must be text or base64".into());
     }
-    if args.get("offset").is_some() || args.get("limit").is_some() {
+    if args.get("offset").is_some_and(|v| !v.is_null())
+        || args.get("limit").is_some_and(|v| !v.is_null())
+    {
         if format != "text" || args["retain"] == true || input.starts_with("artifact://") {
             return Err(
                 "offset/limit page a local file's lines with format=text, without retain".into(),

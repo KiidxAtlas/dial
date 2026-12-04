@@ -7,6 +7,7 @@ const TRUNCATED_ARTIFACTS_KEPT: usize = 256;
 pub(super) use crate::agent::run::dispatch::result_budget::ResultBudget;
 
 impl Agent<'_> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn publish_call_result(
         &mut self,
         turn: &mut TurnState<'_>,
@@ -15,6 +16,7 @@ impl Agent<'_> {
         settled: SettledCall<'_>,
         budget: &mut ResultBudget,
         pending: &[usize],
+        sync_boundary: bool,
     ) -> Result<()> {
         let backend = &mut *context.backend;
         let ui = &mut *context.ui;
@@ -265,7 +267,9 @@ impl Agent<'_> {
             }
         }
         self.push(message)?;
-        self.session.sync_tool_boundary()?;
+        if sync_boundary {
+            self.session.sync_tool_boundary()?;
+        }
         // A changed history snapshot may make a previously dead-ended compaction fit.
         turn.compaction_failed = false;
         let (tokens, estimated) = self.context_usage();

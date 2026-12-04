@@ -716,7 +716,11 @@ pub struct Imported {
 /// Reads and converts a foreign transcript locally without opening a Dial journal.
 pub fn prepare_file(source: Source, path: &Path) -> Result<Transcript> {
     if !path.is_file() {
-        anyhow::bail!("{} transcript not found: {}", source.label(), path.display());
+        anyhow::bail!(
+            "{} transcript not found: {}",
+            source.label(),
+            path.display()
+        );
     }
     let (records, malformed) = read_records(path)?;
     Ok(prepare(source, &records, malformed))

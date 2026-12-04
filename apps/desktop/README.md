@@ -1,0 +1,569 @@
+# Dial Desktop
+
+A native desktop interface for [Dial](https://github.com/KiidxAtlas/dial), built with
+[Tauri 2](https://tauri.app) and [Vue 3](https://vuejs.org).
+
+Dial Desktop starts private `dial rpc` child processes and talks to them over stdio through
+[`dial-client`](https://github.com/KiidxAtlas/dial/tree/main/crates/dial-client), Dial's Rust client
+for the versioned RPC protocol. It never links engine crates. The Terminal panel is separate:
+it runs shells and CLI tasks in PTYs.
+
+What changed in each release: [CHANGELOG](CHANGELOG.md). More documentation:
+[sessions and the sidebar](docs/sessions.md), [browser panel and agent tools](docs/browser-agent.md),
+[App runtime packaging](docs/app-runtime-packaging.md),
+[local inference on Windows](docs/windows-local-inference-smoke.md), and
+[cross-platform compatibility matrix](docs/compatibility.md).
+
+## Setup
+
+Needs Rust (see `edition` in `src-tauri/Cargo.toml`), Node 20+ and the
+[Tauri system prerequisites](https://tauri.app/start/prerequisites/) for your OS.
+
+```sh
+npm install
+```
+
+Or use the Makefile (`make` lists every target):
+
+```sh
+make run DIR=~/code/my-project       # live engine, hot reload
+make preview                          # design preview, no engine
+make preview-ui                       # the same fixtures in a browser (npm run preview:ui)
+make app && make open DIR=~/code/app  # debug build, then launch it
+make test                             # Rust tests and the type check
+```
+
+**Computer use:** In a connected project, open **Settings → Integrations → Computer use**.
+The switch updates the project’s integrations if it has its own list; otherwise it updates
+the global preference. Desktop reloads the session after saving (after the current turn if
+one is running). Enabling the tool does not grant OS permissions or approve input actions.
+
+**Project memory:** Open **Settings → Memory** in a connected project to inspect remembered facts
+and saved project understanding. Architecture and findings cite source paths and show whether the
+saved observations are fresh, stale, or unchecked; freshness does not verify their conclusions.
+Inspecting the saved report does not run a model or rebuild the source index.
+
+## Run
+
+During development (Vite hot reload for the UI, Rust rebuilt on change). Arguments for the app go
+after `-- -- --`:
+
+```sh
+npm run dev -- -- -- ~/code/my-project                 # live engine (`dial` on PATH)
+npm run dev -- -- -- --dial /path/to/dial ~/code/app   # a specific engine build
+npm run dev -- -- -- ~/code/app -- --model local       # extra `dial rpc` flags after `--`
+npm run dev -- -- -- --preview                         # design preview, no engine needed
+npm run dev -- -- -- --preview=empty                   # the empty-session state
+npm run dev -- -- -- --preview=question                # the session waiting on a question
+```
+
+Under `npm run dev` the app runs from `src-tauri/`, so pass the workspace explicitly.
+
+For layout work there is also a browser preview: `npm run preview:ui` writes the design-preview
+fixtures as JSON and serves the real UI with a stand-in backend at
+`http://localhost:1420/` (or `/dev/ui-preview.html`). Ordinary browsers and the Browser panel
+show fixture data, not the live session; the native app window still connects to the engine.
+With Vite already running, `npm run preview:ui -- --fixtures` prepares the data without starting
+another server. The preview takes `?state=session|idle|approvals|long|offline|empty|question`,
+`&theme=light|dark`, and `&check`, which outlines anything running past the edge of its pane
+(`__uiCheck()` in the console returns the same list). It uses port 1420, so stop `npm run dev` first.
+
+Release build and install (from the umbrella directory that contains `dial/`):
+
+```sh
+make gui
+```
+
+On macOS, `make gui` builds `Dial.app`, signs it, fails if `codesign` cannot verify it, and then
+replaces `/Applications/Dial.app` (`APP_DIR=…` installs elsewhere). Quit and reopen Dial to use the
+new build. It uses your configured Apple signing identity or certificate, falling back to an
+ad-hoc signature for local use. Open the installed `.app`, not the bare executable, before granting
+permissions in **System Settings → Privacy & Security**. An ad-hoc build is not notarized, and
+macOS may ask you to grant permissions again after a rebuild. Use the same Apple signing identity
+across builds for a stable identity. On Linux and Windows, `make gui` builds the platform bundles
+(`.deb`/`.AppImage`, `.msi`) without installing them.
+
+`DIAL_BIN` also selects the engine binary.
+On macOS and Linux, automatic engine discovery skips files without an execute bit. Desktop stores private state only under an absolute per-user directory; empty or relative `XDG_CONFIG_HOME` (Linux) and `APPDATA` (Windows) fall back to the home directory, never the workspace.
+
+In the model picker, choose an engine beside a downloaded chat model, then click the model to load it. Dial remembers the choice for that model. MLX checkpoints keep MLX; GGUF options depend on the architecture in the file header. On Apple Silicon, for example, Qwen2 GGUF offers llama.cpp and Atomic Engine, while Inkling 2 GGUF offers only Atomic. **Automatic** restores format-based routing where supported. When no loader is known for this platform, the menu is hidden. The first Atomic selection offers to build the pinned Metal runtime privately (requires CMake and macOS developer tools). Dial starts and stops the server itself.
+
+On Apple Silicon, the Model Library suggests **Inkling 2 Mini IQ2_M** for Atomic (about 9.17 GB including the DSpark draft). Intel Macs, Windows and Linux default to GGUF search and omit Apple-Silicon-only suggestions. Manual Hub browsing and cache management remain available on every platform.
+
+Shortcuts: <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> adds a line,
+<kbd>Esc</kbd> stops a running turn (an open menu closes first; Esc in the terminal or another
+text field stays there), <kbd>⌘/Ctrl</kbd>+<kbd>N</kbd> starts a session,
+<kbd>⌘/Ctrl</kbd>+<kbd>,</kbd> opens settings. On macOS the app's shortcuts use ⌘ only, so Ctrl
+keys keep working in text fields and the terminal (except <kbd>Ctrl</kbd>+<kbd>`</kbd> and
+<kbd>Ctrl</kbd>+<kbd>Tab</kbd>). The sidebar, the side panel and its tab are remembered across restarts.
+In a window too narrow for the sidebar, the side panel and the conversation together, the sidebar
+steps aside while the side panel is open; showing it again (<kbd>⌘/Ctrl</kbd>+<kbd>B</kbd>) closes the side panel.
+
+Unfiled sessions waiting for a reply appear under **Needs you** in the sidebar, and running ones under **Working**.
+Filed sessions keep their status indicator inside their folder. To browse local chat models that Dial already
+detects on disk, open the composer’s model picker and choose **Downloaded**. Model details show
+the source, folder and size. Use **Get models…** to download a library model, or reload the list
+after adding one outside Desktop. You can also confirm removal of an unused model from a supported store.
+
+Desktop scans connected providers when it connects and about every five minutes while a project is open. Returning to Desktop or opening the model picker also checks for updates if the last scan was at least a minute ago. Sign-ins saved by the CLI are picked up from the same Dial home; you don’t need to run `/models` or change your current model.
+
+If Desktop cannot load its initial state, **Reconnect** retries the UI connection without
+resending a prompt. **Copy error** copies the diagnostic for troubleshooting.
+
+Open **Settings › Providers** to sign in to a subscription or save a provider API key. Complete browser authorization if prompted; enter keys and codes in the Settings form, not in chat. Desktop refreshes the model picker after setup without switching your active model. If the engine is missing or too old to offer provider setup, install or update it in **Settings › Updates**.
+
+Choose **Remove key** to forget that endpoint’s saved API key on this computer across all projects. This does not sign you out of a subscription, change environment variables, or revoke the key at its issuer. Engines that can save keys but cannot remove them still offer **Add key** and **Replace key**. Desktop checks the engine’s `can_remove` capability rather than its version and never reads its credential store directly.
+
+**Custom endpoints** (Settings › Providers) add an OpenAI-compatible or self-hosted server — Ollama, LM Studio, vLLM, OpenRouter or a company proxy — as `providers.<id>` for every project: an id (lowercase letters, digits and dashes, not an existing provider), a name, the base URL, the protocol (`chat-completions`, `responses`, `anthropic`, `gemini` or `ollama`) and, optionally, the name of the environment variable holding its API key (`api_key_env`; the key itself is set in your shell, never stored by Desktop). Plain `http://` works for local and private-network hosts; other hosts need **Allow plain HTTP** (`allow_insecure`). **Test connection**, beside each signed-in account, saved key and custom endpoint, refreshes that provider (`list_models` with `provider` and `refresh: true`) and shows the result inline. Engines that report `checked.provider_status` show its state (connected with a model count, needs a key, could not connect, turned off); older engines show the number of models the provider listed, or "No models found". A successful test also refreshes the model picker.
+
+## Updates
+
+The app and the Dial engine update separately, and nothing installs until the user asks
+(**Settings › Updates**, the banner under the top bar, or **Check for updates** in the palette).
+
+- **The app** uses the Tauri updater: it polls
+  `https://github.com/KiidxAtlas/dial-desktop/releases/latest/download/latest.json` and installs
+  only bundles signed with the key in `src-tauri/tauri.release.conf.json` (`plugins.updater.pubkey`).
+  Builds without that config (development, local `npm run build`) do not update themselves. On Linux only
+  the AppImage self-updates; the `.deb` updates through its package manager.
+  Before installing, Desktop waits for active sessions, asks before closing terminals, and
+  asks you to stop App panel connections, background schedules, model downloads and host setup
+  yourself rather than interrupting them.
+- **The engine** is not bundled. Desktop checks the selected `dial` and uses its own updater
+  for signed releases, Homebrew, Cargo or source checkouts. If the engine is missing, cannot run, or a
+  newer release is available for an externally managed install, choose **Install Desktop copy**
+  in Settings. This runs Dial's signed release installer in a separate Desktop folder without
+  replacing the original engine. Desktop prefers that copy on future launches unless you set
+  `--dial` or `DIAL_BIN`. The Desktop copy stays off your PATH on every platform; to run the same
+  engine from a terminal, add the `dial` command in Settings → Health & setup.
+  Running sessions can reconnect when idle to use the new engine.
+- **CLI only**: people who do not want the app install the engine alone with the same one-line
+  installer from <https://dial.rootatlas.dev/install?cli>.
+
+## Releasing
+
+Push a tag `vX.Y.Z` matching the version in `package.json`, `src-tauri/tauri.conf.json` and
+`src-tauri/Cargo.toml`. `.github/workflows/release.yml` builds macOS (arm64 and x86-64),
+Windows and Linux with `--config src-tauri/tauri.release.conf.json` (which adds updater
+artifacts), uploads them and `latest.json` into a draft release, and publishes it once every
+platform succeeds. Only stable `vX.Y.Z` tags are accepted. Builds may finish out of order:
+publication is queued across tags and checks all published stable versions before advancing
+`releases/latest` and refreshing the website. Older tags keep their versioned downloads.
+
+The release uses the engine version pinned in `packaging/engine/VERSION`. On each platform,
+the build verifies the signature and checksum, then starts that exact sidecar in an isolated
+project using Desktop's pinned RPC client. Missing protocol or Settings/model capabilities
+stop the build before bundling. Older and custom engines still negotiate capabilities at runtime.
+
+Before tagging, smoke-test the candidate from the app icon in a clean OS account, with no
+`dial` or `hf` on PATH. Open a project, install the engine, connect a test provider or download
+a local model, and send a prompt with a screenshot. Edit and resend that prompt; confirm the
+image is still attached. Create and remove a read-only schedule. Using a signed update fixture,
+interrupt a download, retry in Settings, and verify a running turn finishes before restart.
+No step should require opening a shell or copying a command.
+
+One-time repository setup:
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Config | `plugins.updater.pubkey` in `src-tauri/tauri.release.conf.json` | public key from `npx tauri signer generate -w ~/.tauri/dial-desktop.key` (committed; it is public) |
+| Secret | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | that private key and its password |
+| Secrets | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Developer ID Application certificate (base64 `.p12`) and notarization login; without them the macOS app is only ad-hoc signed and users must approve its first launch (right-click › Open, or System Settings › Privacy & Security) |
+| Variable / secret | `DIAL_WEB_REFRESH_URL` / `DIAL_WEB_REFRESH_TOKEN` | `https://dial.rootatlas.dev/release/refresh` and the site's `NUXT_RELEASE_REFRESH_TOKEN` (optional) |
+
+Keep the private key safe: losing it means installed apps can never verify another update.
+
+Windows release signing uses Azure Artifact Signing (`rootatlas`, Public Trust profile
+`dial-desktop`), independently of the Tauri updater key. Create a GitHub environment named
+`windows-signing`, restrict deployments to release tags (`v*`), and configure reviewers.
+In Entra ID, add a GitHub federated credential on the release app registration for this repo's
+`windows-signing` environment; assign the app **Artifact Signing Certificate Profile Signer**
+on the profile. Set environment variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+`AZURE_SUBSCRIPTION_ID`, `AZURE_SIGNING_ENDPOINT` (the account's regional HTTPS endpoint),
+and `AZURE_SIGNING_PUBLISHER` (the exact certificate common name). No client secret or PFX
+is needed. The Tauri signing hook verifies the publisher and timestamp before packaging
+continues. Local builds without the release config do not contact Azure.
+
+## What it does today
+
+- **Sessions sidebar**: the project's session history with search. Outside chat folders, sessions that
+  need you come first, then working ones, pinned ones and the rest by age. A working or waiting row says so under its title.
+  Click any session to open it, even while another one is working: the busy session keeps running
+  in its own `dial rpc` process in the background (one engine per running session, as the protocol
+  asks), and clicking it again brings it back. A pulsing dot marks running sessions, an amber dot
+  one that waits for an approval or answer; you are told when a background session finishes. Hover
+  an idle session and click × to move it to **Recently Deleted**. Choose **Undo** in the toast or
+  select sessions and choose **Restore** in that project’s sidebar, even after restarting Desktop.
+  Use **Select all** to manage the whole list. The list is local to this computer; only **Delete permanently** removes the selected transcripts, after confirmation. Moving
+  the open session starts a fresh one. <kbd>⌘/Ctrl</kbd>-click picks several sessions and <kbd>Shift</kbd>-click a
+  range; then delete them together from the bar above the list or with <kbd>Delete</kbd>
+  (several at once are confirmed first, and can be undone the same way; <kbd>Esc</kbd> clears the
+  pick, <kbd>⌘/Ctrl</kbd>+<kbd>A</kbd> picks every listed session). Filtering drops hidden rows from the pick.
+  Right-click in the Sessions list and choose **New chat folder…**, or use the sidebar button. Drag chats onto a folder header or use **Move to chat folder…** from a chat's menu. Working and waiting chats can be filed without interrupting them. Removing a folder keeps the chats. Folder organization is local to Desktop on this computer.
+  Use **Move to another project…** on an idle chat to choose a destination folder. Dial moves the chat history, not your working files. You can also ask Dial to move a chat; review and confirm the proposed destination before it moves.
+  Type in the sidebar to filter session titles. Press <kbd>Enter</kbd> or choose **Search all messages**
+  to search saved conversations in the project; the **Messages** chip returns to titles.
+  **Show more matches** expands the results up to 1,000. Pick a hit to open its conversation:
+  Desktop jumps to a unique matching message, lets you step through identical messages, or shows
+  the saved snippet if there’s no exact match in the displayed history.
+  Opening another project switches this window to it. The previous project's sessions and terminals stay open; pick it from Recent to return. **Reconnect**
+  resumes the foreground conversation without restarting other session engines or terminals.
+  Closing or quitting a project window asks first if it has active sessions (including background ones),
+  open terminals, App panel connections, a running scheduler, a model download or App host setup.
+  The warning lists work in that window, not work in other project windows.
+- **Types**: things you keep, each turned by Dial into its own small web app (a cookbook for
+  recipes, a live weather app for your cities, a bookshelf, a game). There are no built-in
+  layouts: the agent writes the app (one HTML document in the Type's `app.html`), and it runs in a
+  sandboxed `dialtype:` frame with a `window.dial` runtime for items, app state, images,
+  notifications and links, plus https access to CORS APIs and CDNs. Click **Save** under a reply to
+  add it to a Type, or name a **New type** and describe it; while Dial builds the first app, a
+  checklist shows its fields, saved items, app and visual check. The build guide the agent follows
+  is `src-tauri/src/types/guide.md`.
+- **Session actions**: right-click a session, use its `…` button, or click the title in the top
+  bar to rename (also double-click or <kbd>F2</kbd>), pin to the top, duplicate (a forked copy),
+  copy the conversation as Markdown, export it to a Markdown file in the project, undo the last
+  turn (its file changes are restored after a confirmation), or delete. Several picked sessions
+  can be pinned or deleted together from the same menu.
+- **Command palette** (<kbd>⌘/Ctrl</kbd>+<kbd>K</kbd>): every action above plus switching
+  sessions, the model, the theme, zoom and panels, by typing. <kbd>⌘/Ctrl</kbd>+<kbd>/</kbd> lists
+  every keyboard shortcut. <kbd>⌘/Ctrl</kbd>+<kbd>B</kbd> hides the sidebar,
+  <kbd>⌥⌘I</kbd> toggles the side panel, <kbd>⇧⌘B</kbd> the browser, <kbd>⇧⌘E</kbd> the files,
+  <kbd>Ctrl</kbd>+<kbd>`</kbd> the terminal, <kbd>⌘+</kbd>/<kbd>⌘−</kbd>/<kbd>⌘0</kbd> zoom.
+  Search for a **Task recipe** by name (for example, **Review my changes** or **Fix a failing
+  test**) to add an editable prompt to the current draft. A new session offers them under the
+  prompt box, ordered for the project (reviewing uncommitted changes first when there are some),
+  next to **Continue** for the latest session. They preserve existing draft content and attachments and never send on their own.
+- **File attachments:** paste copied files into the composer, drop them onto the chat, or use **Attach files**. A prompt can carry up to 10 files, 64 MiB each, including PDFs and files without an extension. On send, documents are copied into a new `.dial-attachments-*` directory in the open project. It contains its own Git ignore rule. Dial can read these copies with its normal tools; what it can extract depends on the file format and installed readers. Keep the directory for follow-ups or delete it when it is no longer needed.
+- **Appearance** (Settings → Appearance): light, dark or the system's theme, and the zoom level.
+  Saved on this computer. A pane over background artwork keeps the dark palette so text stays
+  readable on the art.
+- **Settings** (button at the bottom of the sidebar, or <kbd>⌘/Ctrl</kbd>+<kbd>,</kbd>): every
+  engine setting from Dial's own settings reference (`settings_schema`), grouped in its tabs and
+  sections, with search, a "changed" filter, the default beside each value and a per-setting reset.
+  Each setting gets a fitting control: switch, menu, number (with bounds and "Auto"), text with
+  suggestions, or a structured editor for lists and nested groups. Add and remove fields, choose a value type, then Save or Cancel without editing JSON. Save to every project or to this one (the
+  Overview's quick settings use the same choice); a value saved for the project overrides the
+  everywhere value. A change is written with `set_setting` and applied to the running session
+  (`apply_settings`) at once, or when the running turn ends. Each row briefly says **Saved**,
+  **Applies after this turn** or **Restart needed**, and a failed save names the setting. Settings
+  marked "Restart" take effect once the engine restarts: a banner offers **Restart engine now**
+  (disabled while a turn runs). The changed list has **Reset all shown**, which asks first.
+  Credentials are never shown here; their rows link to **Settings › Providers**.
+  The engine's **Memory** and **Connections** tabs are a second tab on the Memory and Integrations
+  pages, and **Learning**, **Advanced** and **Experimental** sit under **More**. **Overview** lists
+  what needs a look (an update, a stopped engine, no model), the quick settings, and this setup's
+  model, versions and count of changed settings.
+  With an engine whose `get_settings` reports each value's `scope`, rows carry a **This project**
+  or **Everywhere** badge for the layer that saved them, and a project value says "Overridden by
+  this project" while the page saves Everywhere. Resets then remove the value from the layer that
+  set it, the Overview's quick settings keep editing a project value in the project, the
+  "changed" count's tooltip splits project and everywhere changes, and a **this project** filter
+  lists only project values. Older engines omit `scope`: no badges or project filter, and saves
+  and resets use the chosen scope as before.
+  In **Overview → Back up and move settings**, export saved engine settings as JSON, optionally including
+  this project’s values. Import previews changes before you choose **Everywhere** or **This project**
+  and apply them. Credential fields and redacted values are filtered; review the file before sharing it.
+- **Updates and diagnostics** (Settings → Updates): the engine binary in use and how it was
+  chosen (`--dial`, `DIAL_BIN`, the Desktop copy, PATH or a usual install folder), plus startup
+  problems that would otherwise only reach a terminal (the login shell's environment could not be
+  imported, the agent's browser tools are off), with **Copy diagnostics** for bug reports.
+  **Runtime updates** checks the local runtimes and tools the engine installed. **Update** or
+  **Update all** first shows the engine's exact plan (commands and destination); nothing is
+  installed until you choose **Confirm and update**, once for the plans shown. Leaving Settings
+  does not stop the updates. If you change conversations or the engine becomes busy or disconnects,
+  an install already sent can finish and the rest pause. Return to that conversation and choose
+  **Resume updates** when the engine is connected and idle. Dial rechecks the remaining plans;
+  changed plans (or plans rechecked after an engine restart) need fresh confirmation. The page shows
+  what completed and offers **Restart engine** to use the new versions.
+  An engine that predates runtime updates asks you to update the engine first.
+- **Schedules** (Settings → Schedules, or `/schedule`): prompts that run on a timer or when files
+  change. Desktop runs `dial schedule run` for the open project as a background process, without
+  a terminal: the page shows its live status, **Start**/**Stop**, **Show log** (its last 200 lines)
+  and, for interval schedules, when each is next due. It restarts with backoff (2s doubling to
+  2 min) if the scheduler exits, gives up after six quick exits in a row, and stops when the
+  project closes or the app quits. **Run schedules in the background while this project is open**
+  starts it whenever the project opens; saving the first schedule asks once. The engine allows one
+  scheduler per project, so a scheduler already running elsewhere (a Terminal tab, another window
+  or a shell) is shown as such and not duplicated. **Open in Terminal instead** keeps the old
+  Terminal-tab runner, which ends with its tab.
+- **Model library** (Settings, or **Get models…** in the model picker): lists the models already in your Hugging Face cache (honoring `HF_HUB_CACHE` and `HF_HOME`). **Browse Hugging Face** lists MLX or GGUF models, most downloaded first; search by name, switch the format, or sort by trending, likes or last update. Each result shows its download size and how it fits this computer's RAM. **Download** gets the whole MLX model, or for GGUF the largest single-file quantization that fits your RAM comfortably (the smallest when none does); open **Quants** or **Files** to choose another file. **Image models** lists image generators the same way and always downloads the whole repository. Suggested models are pinned to tested revisions. Each download asks for confirmation with its size. If the official Hugging Face helper is missing, Desktop offers to download it and a private Python runtime into its app data, then continues the selected download. **Set up model downloads** also lets you do this after a search error. No terminal, administrator access or restart is needed. You can leave Settings while a model downloads, return to see the outcome, or cancel. Downloading does not select a session model or install an inference runtime.
+  Cached files and platform-filtered suggestions come from local data. The library also searches Hugging Face as soon as it opens, then looks up the size of each result; without a connection or the helper it shows the search error and **Set up model downloads** under **Browse Hugging Face**. A size that could not be loaded says so on its row and is looked up again by the next search, or when you open **Files**. **Image models** starts with two offline suggestions and searches only when you choose **Show models**. **Choose a downloaded model for this session…** opens the composer’s Downloaded filter without changing your selection.
+  Use an absolute path when overriding the cache. Desktop and the engine skip relative overrides (their working directories differ) and use the first absolute location from `HF_HUB_CACHE`, the legacy `HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, or the normal user cache.
+  **Embedding models** and **Roles & presets** automatically list supported downloaded embedding models and models discovered from providers. On Apple Silicon, Dial can use supported MLX checkpoints such as EmbeddingGemma directly from the cache. Downloaded checkpoints that need an external embedding server are marked rather than offered for assignment. **Download & use** previews an Ollama setup and only downloads after confirmation. The embedding role is used by code search and semantic memory; it does not change your chat model. Use **Refresh** to rescan running providers.
+  The **Language models** and **Image models** tabs also list provider models separately from downloads. Selecting a chat model switches the current conversation; selecting an image model assigns the image role. **Decision models** lists chat judges and dedicated decision services. A missing service prerequisite is shown before selection. Choosing a decision model does not change the conversation model.
+  A missing cache is normal on first use. If Desktop cannot open the configured cache, it shows an error and **Retry cache scan** rather than reporting that nothing is downloaded.
+  If a managed model fails to load, the composer keeps the engine’s diagnostic with **Retry load** and **Choose another model**. Retrying targets that session and file; it does not resend a prompt.
+  During a download, the library shows the progress the helper reports: bytes received or processed, a percentage, or files ready. Before the first measurement it shows a waiting message rather than estimating progress from elapsed time.
+  Under **Downloaded**, **Remove file** removes one listed GGUF from one revision. Other files,
+  revisions and shared blobs stay in place, so it may not free disk space. **Delete entire repo**
+  removes all locally cached files and revisions for that repository. Both actions ask first.
+  Selecting a downloaded chat model in the composer starts loading it with a compatible Dial engine. During a turn, a new selection waits until the turn ends. The chat shows loading, prompt processing and generation when the engine reports them; engines without eager loading keep their first-prompt behavior. For Windows GGUF runtime prerequisites and a cold-start check, see [local inference on Windows](docs/windows-local-inference-smoke.md).
+- **Backgrounds** (Settings → Appearance): artwork behind your sessions, drawn by the app at the
+  window's resolution. Choose still artwork (Warp or Dune), animated artwork
+  (Fireflies, Trace Route, Koi Pond, Crab Beach, Cloudprint, or Orbital Earth), or your own image. Over a
+  background the composer and cards turn to frosted glass. Choose whether it shows behind every
+  session or only a new one (the default), how much a conversation dims it, and whether animated ones move.
+  They hold still when the system asks to reduce motion. Saved on this computer, for every project.
+  Orbital Earth labels real spacecraft using representative orbital heights and inclinations from the
+  [ILRS mission catalog](https://ilrs.gsfc.nasa.gov/missions/satellite_missions/index.html); positions are illustrative, not live.
+- **Conversation**: prompts, streamed answers with Markdown and syntax-highlighted code blocks
+  (with copy buttons), collapsible reasoning, and compact tool-call rows. When the model provides
+  reasoning text, it stays visible through tool calls and the final answer. Turn off **Show reasoning**
+  in Settings to fold it to one line, or click a **Thought** heading to fold just that entry. The calls between two
+  answers fold into one summary line, together with the coordination messages and status lines
+  that arrive among them; open the line to list them (⌥-click opens or closes every line). Alerts
+  and context dividers always stay in view. Expand a row to see its
+  arguments, live output, result and changed files. Images an `image_gen` call writes always show
+  inline under its row, including in resumed sessions; click one to show it in its folder. Text is
+  selectable; links open in the browser, and links to project files open in the Files panel.
+  Images an answer cannot load (remote addresses, unsupported formats) show as a link or label.
+  Replies can mix headings, bullet lists, comparison tables, images, and diagrams. Choose **Explain
+  with a diagram** in a new chat and add a topic, or ask for a flowchart in a `mermaid` code block.
+  When the reply finishes, click the diagram to enlarge it or expand **Diagram source** to copy the text.
+  Mermaid `xychart-beta` blocks render as bar and line charts in the same colours.
+  Choose **Make it interactive** for an inline card. A `dial-app` code block holds JSON with a
+  `title`, an optional `kind`, and optional `followUps` (`[{"label":"Go deeper","ask":"…"}]`).
+  Text fields are Markdown, so cards can include code, tables, and diagrams. Kinds:
+  - `screens` (the default): branching screens, each with a unique `id`, `text`, and `choices` that
+    open another screen (`{"label":"Try again","to":"start"}`) or offer a prompt (`{"label":"…","ask":"…"}`).
+  - `guide`: `steps` with a `title`, `text`, and optional `checklist`; ticks are remembered on this computer.
+  - `compare`: two to eight `tabs`, each with a `label` and `text`.
+  - `calculator`: `inputs` (`slider`, `number`, `select`, or `toggle`, each with an `id`) and `outputs`
+    with a `formula` such as `round(params * bits / 8, 1)`. Formulas are plain arithmetic with
+    comparisons, `a ? b : c`, and functions like `min`, `max`, `round`, and `sqrt`; an output with an
+    `id` can be used by later outputs.
+  - `explore`: a Mermaid `diagram` plus `nodes` keyed by node id, each with `text` and an optional
+    `ask`; click a node to read about it. Flowchart and state diagram nodes and flowchart subgraphs
+    are clickable; give each one an entry.
+
+  Cards are declarative: nothing in them runs as code, and a prompt button only adds text to the
+  prompt box. It never sends. You don't have to ask for them: each engine the app starts is told
+  (with `--append-system-prompt`) to add a diagram or card when one explains better than prose.
+  That guidance is about 450 tokens per request (about 150 with diagrams alone), cached by providers with the rest of the
+  system prompt. Settings → Appearance → In answers turns either kind off: the model is no longer
+  asked for them, existing blocks show as plain code, and their starter prompts are hidden. The
+  change restarts an idle session into itself; a running turn finishes first. Engines older than
+  the flag start without the guidance, so cards and diagrams then appear only when asked for.
+  Each message's actions (copy and more) sit under it, dimmed until you point at or tab to the
+  message; the last prompt's and answer's stay at full strength. The last prompt also
+  offers undo, and edit (undo, then restore the draft). Editing the most recent local submission
+  restores its attachments when Desktop can identify the original row. For replayed image turns,
+  Desktop warns before a text-only edit so you can cancel without losing the turn. Earlier prompts
+  offer **Edit from here**: the conversation before that prompt is copied into a new session (the
+  original and the working files stay as they are) with the prompt in its box to change and send.
+  The last answer offers **Regenerate**, which undoes that turn (files included, after a
+  confirmation) and sends the same prompt again. If its images are no longer available, use **Edit**
+  to reattach them. If the resend isn’t confirmed, check the transcript before sending the restored
+  draft. A failed turn offers Retry, and every error has **Copy error**.
+  Scrolling up stops following new output, and a button jumps back to the latest. Returning to a
+  session restores where you were reading. In long conversations, the app can skip drawing older
+  offscreen entries until they approach the view.
+  If the engine stops or fails to start, a banner above the conversation shows why, with
+  **Reconnect** and **Copy error** (the sidebar footer only shows a short status). When the engine
+  of a connected session stops unexpectedly, the banner counts down and reconnects once on its own
+  after 3 seconds (**Cancel** stops it); it does not for a missing or incompatible engine, and the
+  app still refuses while work would be lost, saying why.
+  Screen readers hear when a turn starts, waits for an approval or answer, and finishes, through a
+  polite live region; streamed text is not read out.
+  Use the search button or <kbd>⌘/Ctrl</kbd>+<kbd>F</kbd> to find text in the open conversation,
+  including reasoning and tool input or output. <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd>
+  step through individual occurrences, even within the same message.
+  Click the context meter by the send button (a small bar with the share of the window in use) to view context usage, set the current model’s token limit, or change the local-model default for this project. The local default is also in **Settings → Overview → Local model context window**, where you can save it for every project instead. Choose **Auto** to follow the model or server capacity. To summarize history without changing the limit, choose **Compact conversation** or type `/compact`.
+  In **Settings → Overview → Default thinking level**, choose a level for new sessions or restore the inherited default. The choices come from the saved default model, even if this chat uses a different one. The composer’s reasoning controls still change only this session.
+- **Composer**: unsent text and images are saved locally per project and session, including across
+  restarts. Enter clears the composer immediately and shows “Sending…” while it waits. If Dial rejects a submission or disconnects before confirming it, the draft remains
+  available and is never resent automatically. Check the transcript before retrying an unconfirmed
+  send. While Dial works, Enter adds text as a note to the running turn; if the draft includes
+  files, Enter queues it instead. <kbd>↑</kbd> in an empty box recalls the last prompt.
+  **Queue for next turn** (⌘/Ctrl+Enter) saves a follow-up without interrupting the current turn.
+  The sidebar marks sessions with saved follow-ups **Queued**. You can remove an item or move it
+  into an empty composer to edit it. Queues stay with their project and session; switching away,
+  restarting Desktop, stopping a turn or a failed turn pauses automatic sending. Check the
+  transcript after an interrupted send, then use **Send next** in the open, idle session.
+  Open **Session modes** from the model picker or with `/mode` to change options such as
+  **Read-only tools** and **Offer skills**; permission settings stay beside the picker.
+  Type `@` and part of a filename to insert its project-relative path. Use ↑/↓ to select a match
+  and Tab or Enter to insert it. Slash commands include `/model`, `/think`, `/mode`, `/fork`,
+  `/retry`, `/new`, `/clear`, `/compact`, `/undo`, `/open`, and the task recipes (e.g. `/fix-test`).
+  Use `/review files` to open Changes or inspect a recorded turn and path. `/undo files` explains
+  how to restore files without rewinding the conversation. Use `/goal guided <idea>` to shape
+  an ongoing goal in chat or `/goal contract <task>` to agree on deliverables and verification.
+- **Approvals**: allow once, always, for the project, or deny, right above the composer. A new
+  request takes focus to **Allow once**, so <kbd>Enter</kbd> allows it; <kbd>⌘⌫</kbd>
+  (<kbd>Ctrl</kbd>+<kbd>Backspace</kbd> on Windows and Linux) denies it unless you are typing in a
+  field. With several requests waiting, **Allow all N once** allows each of them once.
+  With a Type open, a chip by the model picker shows **Sending to** that Type when its own
+  conversation is not the one on screen.
+- **Questions**: when the agent asks (`ask`), its questions appear above the composer with their
+  options (single or multiple choice, the suggested one preselected) and a free-text answer.
+  Answer or skip from the app; the engine is started as an interactive client for this.
+- **Desktop notifications**: opt in under Settings → Notifications to receive alerts while Dial is in the
+  background. Choose **Approval requests**, **Questions** and **Finished turns** separately.
+  Click an alert to return to its session while Dial is running.
+  Alerts do not show prompts, session names, or project names. macOS uses the installed
+  app bundle; Linux needs a notification daemon with action support for click-through.
+  While they are off, Desktop offers them once: after a turn has run for a minute, or when you
+  return to a request that arrived while the window was in the background.
+- **Images**: paste a screenshot, drop a PNG, JPEG, GIF or WebP, or pick it with **Attach files**. Dial sends the image shown in the draft to a vision-capable model; you don’t need to provide a path or ask it to open a file. If the selected model is text-only, choose a vision-capable model or remove the image before sending. On macOS, the attach menu also offers native clipboard image paste and can convert TIFF screenshots to PNG. Relative Markdown image links in replies preview supported images inside the open project.
+- **Companion**: turn on **Companion** in the project header and drag the handle to move its floating window. Send a message without switching the active chat; completed replies expand in the widget. The **Companion chat** row under Sessions opens the same saved conversation for this project, even after restarting Desktop. Placement and always-on-top behavior can vary by compositor, and the widget may not appear over exclusive full-screen or protected windows. Turning Companion off, switching projects, or closing Dial dismisses the widget without clearing the chat.
+  On macOS, **Attach a screenshot** offers a region, a window, or the main display. Dial only requests screen access after you choose a mode; the screenshot stays in the draft until you send it, remove it, or dismiss the companion. **Voice mode** is hands-free: click the mic once to start and again to stop. The orange mic stays on between turns. With **Speak replies** off, answers appear silently in the widget; with it on, Dial reads them using its configured voice runtime and then listens again. Dictation must be enabled in **Settings → Voice**, with a working recognition backend and microphone permission. Opening Companion greets you without starting the microphone or making a model request. Computer use is configured separately under **Settings → Integrations** and remains subject to action approvals.
+  With an updated engine, Companion carries forward decisions and work from its saved conversation and can use the configured project memory backend. Type a reply to a single answerable question, or choose **Answer in Dial** for a question that needs the full form.
+  Use **Research project or topic** to send a focused read-only task to the background without interrupting your chat. Leave the topic blank for a project and memory review. **Research results** in the companion and the Companion chat show the five most recent reports or failures, even after a restart. In the widget, expand a report and choose **Add to draft** to append it to your message without sending it. Review or edit it before you send; finishing research does not send another chat turn.
+- **Side panel** (drag its left edge to resize; the width is remembered per kind of panel):
+  - **Plan** and **Changes** are always visible as tabs. The panel dropdown has separate **Workers** and **Peers** entries, alongside **Activity**, **Files**, **Terminal**, **Browser**, and **App**.
+  - **Boards** (More panels → Boards, or search for **Open Boards**): every serial device on this computer, listed by name with Dial’s best guess at what it is (Arduino, ESP32, RP2040, Flipper Zero, common USB-to-UART bridges and debug probes), its maker, USB ID, serial number and port, plus a hint on how to talk to it. The selected board gets a card naming what it is (from its USB details, or from the chip an ESP32 boot log names once connected; **Board type** overrides the guess and is remembered per device), what it can do, and **What can I build with it?**; boards Dial cannot name get steps to identify them and **Ask Dial to identify it**. Choosing a board brings its usual baud rate and line ending. Below the card, tabs hold the **Console**, **Pins & wiring**, **Code** and **Capture**. **Pins & wiring** draws the board’s pins as laid out (Flipper Zero header, Raspberry Pi Pico, ESP32, ESP32-C3, ESP32-C6, ESP32-S3, Arduino Uno and USB-serial adapters), coloured by power, ground, free, use-with-care and taken-by-the-board; clicking a pin lists what it can do and its catches (strapping, flash, USB and input-only pins), and on a Flipper reads or sets it from the console. **What to connect** gives wiring tables for an LED, a button, an analog sensor, I²C and UART that light up the pins they use, **Try it** where the console can do it, and **Ask Dial to write it** with the wiring included. Plug a device in and it appears and is selected by itself; non-USB ports (Bluetooth, built-in) are listed after USB devices. **Connect** opens a live two-way console at the chosen baud rate: click it and type, and every key goes to the device, so REPLs and firmware shells work as in a terminal. **Reset** pulses the reset lines, **Break** sends a break, **DTR** and **RTS** hold those lines, **Hex** shows incoming bytes as a hex dump, **Echo** shows what you send, and the line under the console sends text with a chosen line ending or raw hex bytes. Repeated numeric `name=value` readings are charted live, and **Ask Dial** quotes the selection or the latest output. Changing the baud rate or **Port settings** (data bits, parity, stop bits, flow control) reopens the console, and a device that is unplugged or re-enumerates gets its console back when it returns. Opening a port can reset some boards. Known boards add one-click commands above the console (for example the Flipper’s `device_info` or a Pico’s Ctrl-C). In the **Capture** tab, without connecting, **Capture 5 seconds** listens for up to five seconds or 8 KiB without sending anything, and **Send** sends one line first. **Pin as baseline**, reproduce a problem, then capture again on the same port and baud rate to compare the first differing text line and overlay up to three shared numeric signals by sample number, not elapsed time. Baselines stay in memory. **Add comparison to chat draft** includes both logs for review before sending. Dial itself never writes to a device; only your own actions in this panel do. The **Code** tab is a small editor for the firmware project in the open folder: Dial recognises PlatformIO, Arduino, ESP-IDF, Zephyr, embedded Rust and MicroPython/CircuitPython projects, lists their source files, and gives you **Build** and **Upload to board** (the project's usual commands, which you can change under *Build and upload commands*; `{port}` becomes the selected device's port, and an upload closes the console and reopens it afterwards). Python files get **Run on board** and **Save to board**, which use the board's own prompt and need no tools installed. Builds and uploads need the project's toolchain (for example PlatformIO Core or arduino-cli) installed and on your login shell's PATH. Dial has the same abilities as `board_*` tools (list, connect, read, send, reset, run, put, build, flash, job), acting through this panel's console so you see everything it sends and receives; a failed build or run offers **Ask Dial to fix this**.
+    The model picker also covers Mega 2560, Leonardo, Micro, Yún, Nano Every, Uno R4 Minima and WiFi; Adafruit QT Py M0 and RP2040, Feather RP2040 and nRF52840 Express, and Circuit Playground Express. Their guides show the labelled pins for a potentiometer and an I²C sensor. A maker-only Arduino, Adafruit or RP-series USB ID offers candidates instead of selecting a pinout.
+    **Phones & other USB devices → Scan USB** takes a read-only snapshot of USB descriptors, including devices without serial ports. It shows reported product names, USB IDs and recognizable families or functions (Apple mobile, Android, imaging, video, audio, storage, printers, input devices and hubs). A shared ID does not identify a precise handset model. These rows do not offer a console or access phone contents. The `board_list` tool includes the snapshot only when `include_usb` is true.
+    A scan also reports each device’s bus location and advertised USB functions, including composite devices. **Scan USB again** compares with the last successful scan in this panel; a change describes the USB connection, not proof of a particular device’s identity. **Read Android battery** runs a separate, fixed ADB query against the only USB Android target on the local ADB server. It requires installed Android SDK Platform-Tools and phone authorization. It shows charge, USB power, voltage and temperature when reported; it does not install software, read logs or expose a general phone shell.
+    Search the scan by name, USB ID, location, link speed or interface. **Connection details** shows the host-reported link tier (not a throughput benchmark) and interface number with hexadecimal class/subclass/protocol. **Add to chat draft** shares just the selected row for review. The optional **Apple USB diagnostic** uses `idevice_id` and `ideviceinfo` from libimobiledevice on Dial’s PATH to read the hardware model identifier and OS version from exactly one USB-connected device; Dial does not initiate pairing or include the device’s unique ID in the report.
+  - **Workers** shows the current session’s delegated tasks; **Peers** shows other live sessions in the same checkout and their path claims. Select a recipient in either panel to inspect it and send a message without switching conversations. **Queued** means accepted by the inbox, not read. `/watch` opens **Activity**, with shortcuts to both panels above jobs and recent tool calls.
+    Peers come from the engine’s live peer board, not saved chat history. This requires an engine that advertises `peer_coordination`; older engines can still show workers. When developing with an unreleased engine, pass its binary with `--dial` as shown above.
+    Incoming coordination messages appear as collapsed **Message received from …** rows, folded into the surrounding tool-call line when they arrive during work (“… received 2 messages”). Expand a row to read the text, or use conversation search to find it. While a session is idle, unread peer mail is visible in **Peers**; the transcript row appears when the engine collects that mail. Older engines may provide only an arrival notice or the first line.
+  - **App**: Dial defaults to a private Windows guest on Windows and a private Linux guest on Linux. The [packaged QEMU runtime](docs/app-runtime-packaging.md) tries Windows Hypervisor Platform (WHPX) or Linux KVM first; it still needs an imported guest disk. On Apple Silicon, [prepare and import a virtual Mac](packaging/macos-guest/prepare/README.md) to use the native macOS default. You can still explicitly select a different guest, including an existing QEMU disk with no OS label. Dial never downloads an OS or runs the project on the host as a fallback.
+    Agent-started guests have no project files. To run a project, select **Share a read-only snapshot of committed HEAD** before starting. With a committed [`.dial/app.json` recipe](packaging/guest/README.md), open the project disc inside the guest and run `python3 -I DIAL-LAUNCH.py .` (Windows: `py -3 -I DIAL-LAUNCH.py .`). The guest needs its own toolchain and dependencies. Hiding the pane leaves it running; **Stop** discards run-local guest changes. The ordinary Terminal is unchanged.
+    In the top-right **VM** mode, choose an existing registered VirtualBox or VMware machine instead. Connecting to it uses its real disk and configured devices, not a disposable copy. You can hand the guest console to the agent, take control back by interacting, and **Disconnect** without powering the machine off. See [provider prerequisites](docs/app-runtime-packaging.md#registered-virtual-machines).
+  - **Changes**: files Dial edited in this session, with their Git status and +/− line counts; files that no longer
+    differ from the last commit (committed or reverted since) are listed last as “no changes”. Open a file to inspect its current Git diff,
+    which may include unrelated edits and is not a per-turn patch. Expand the review view, step
+    through files, or use **Ask Dial** beside a hunk to add it to the draft. Both sides’ line numbers
+    are shown. You can also copy the diff, open it in Files, or add all listed paths with **Review files**.
+    **Revert** discards every uncommitted change to the file (yours too) after a confirmation:
+    tracked files return to `HEAD`, new files are deleted. **Revert hunk** undoes just one hunk in
+    the working tree after a confirmation; a hunk that no longer matches the file is refused.
+    Nested repositories report their own status and diffs, including when the project folder isn't a Git repository. Child-repository edits made outside the session appear separately. To stage, revert or commit there, open the child repository as the project: when the project is not a repository, **Changes** lists its nested repositories to open. In the terminal, `/git` uses the only nested repository, or lists them; choose one with `/git repo <folder>`.
+    The Expand/Shrink choice is remembered per project. Each listed file from the project's own repository has a checkbox that
+    stages or unstages it (a dash means partly staged), the header shows the current branch, and
+    **Review staged files** (⌘/Ctrl+Enter in the commit message) lists every staged path, including files
+    staged outside this session. Check the list, then choose **Commit staged**. If the staged changes or
+    branch changed, review again. Files staged outside the project folder must be unstaged or committed
+    from a terminal.
+    Expanded tool rows link to their files’ diffs, and failed calls can add their error to the draft.
+  - **Files**: the project tree (folders first, `.git` and Git-ignored entries hidden unless you
+    choose to show them, changed files marked with their Git status) with a filter. Picking a file opens a viewer with
+    syntax highlighting beside the tree (× closes it again); drag the divider to resize the tree. Right-click to mention a file in the prompt, copy its path,
+    open it in its default app, show its changes, or show it in
+    the system file browser. Reads stay inside the project (symlinks that leave it are refused)
+    and stop at 512 KB; binary files are not shown.
+    Links such as `src/app.ts#L12-L18` open the cited range without the tree. **Back** returns to the
+    previous panel or file in this session; **Browse files** shows the tree instead. Reported edits
+    refresh the affected folder and open file, including repeated edits to the same path.
+    **Aa** beside the filter searches file contents instead of names (case-insensitive, literal;
+    `git grep` over tracked and non-ignored files, or a bounded walk outside Git that skips build
+    folders and reads up to 512 KB per file); picking a `path:line` result opens the file at that
+    line. Open folders are remembered per project.
+  - **Terminal**: your own login shells in the project folder (a real terminal, xterm.js over a
+    PTY), kept running while you switch panels. **Keep the terminal below the other panels** docks
+    it under whichever panel is open (remembered); **+** opens another shell tab and closing a tab
+    asks first. Find in the output with <kbd>⌘F</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>
+    elsewhere); links open in the browser and project paths in Files. Send the selection or screen to the prompt. The
+    "Dial's commands" view lists the commands the agent ran with their output, each with **Copy command** and
+    **Run in my shell**, which types it at the current shell's prompt without pressing Enter. Font size and
+    scrollback are in Settings › Appearance › Terminal and apply to open terminals at once.
+    With several shells, each tab has its own close button; <kbd>Delete</kbd> on a focused tab closes it too.
+  - **Browser**: a real web view in the panel with tabs, address bar, back, forward and reload.
+    Open, switch and close tabs from the tab bar; each keeps its page while another is shown. Bare
+    hosts get `https://`, `localhost` gets `http://`, anything else is searched. The send button
+    hands the page to Dial: ask it to check the page, or add the address, selected text, page text
+    or console errors to the prompt. Pages get no access to the app's commands (the capability
+    covers only the `main` web view) and cannot open windows. Local links in the conversation open
+    here; ⌘-click opens them in the system browser. See [browser-agent.md](docs/browser-agent.md).
+  - **Live previews**: local server announcements such as `Local: http://localhost:5173/` offer a
+    preview in the Browser panel without switching panels. To open new previews automatically,
+    opt in from the Browser panel or command palette. Session history never opens previews.
+  - **The agent's browser**: Dial can drive the Browser panel itself through MCP tools
+    (`mcp__dial_desktop__browser_open`, `_snapshot`, `_click`, `_type`, `_read`, `_screenshot`
+    and more): open your dev server, click through it, read console errors and look at it. The
+    app registers the `mcp.dial_desktop` setting at start (this binary with `--browser-mcp`); set
+    its `enabled = false` to turn it off. See `docs/browser-agent.md`.
+- **The agent's Type tools**: `types_guide`, `types_create`, `types_update` (or `htmlFile`),
+  `types_edit` (exact find/replace), `types_source`, `types_open`, `types_screenshot` (a PNG of the
+  app plus its console errors; macOS), `types_run` (JavaScript run inside the app to click
+  through it and read the DOM), `types_items`/`_add_item`/`_update_item`/`_remove_item` and
+  `types_state`. The open app reports to `src/typeHost.ts`, which `src-tauri/src/types/live.rs`
+  queries.
+- **Reliability**: lost events trigger one `recovery_snapshot` reload once the turn is idle. A
+  dropped engine is shown as stopped, and tool calls it left running are marked as having
+  unknown outcomes, never as succeeded.
+
+- **Turn summary**: a finished turn with reported file changes or explicit checks ends with a card: the files it changed with line counts, how its checks ended (or **No checks run**), **Review changes** and, for the last turn, **Undo turn**. **Receipts** opens the recorded edit hunks and check receipts; missing patches or checks aren't reconstructed. **Compare current working tree** opens today's Git diff separately.
+- **Quick-open** (⌘/Ctrl+P): search project paths without expanding folders; Enter opens the selected file in Files.
+- **Open project in new window…** in the palette starts an independent Desktop process without stopping the original project's engines or terminals.
+- **Fork before a prompt**: hover a user message in an idle live session and choose the fork action. Desktop verifies the selected occurrence against the saved history and branches only the copy, even when prompts repeat. Files are not rewound.
+
+Question answers can carry images: attach one with the image button beside the free-text answer, or paste it there.
+
+Not yet: agent screenshots of the Browser panel on Linux (macOS and Windows are supported), and Type screenshots outside macOS.
+
+## Layout
+
+| Path | Owns |
+| --- | --- |
+| `src-tauri/src/engine.rs` | Worker thread that owns the `dial_client::Client`; commands in, updates out |
+| `src-tauri/src/model.rs` | Pure app state: connection, `dial_client::Conversation`, sessions, toasts, follow-up requests |
+| `src-tauri/src/view.rs` | The serializable `Snapshot` the UI renders; every display decision that needs engine knowledge |
+| `src-tauri/src/tabs.rs` | One engine per running session: routes opening a session, closes idle background engines |
+| `src-tauri/src/app/session_host.rs` | Selects projects, retains their workers off screen, and applies window-wide session guards |
+| `src-tauri/src/settings.rs` | The settings page: the engine's settings reference joined with saved values into typed controls |
+| `src-tauri/src/app.rs` | Tauri setup: window, pump thread (`snapshot`, `models`, `settings` and `toast` events), UI commands |
+| `src-tauri/src/browser.rs` | The Browser panel's child web view: address normalizing, navigation guard, page inspection script, `browser` events |
+| `src-tauri/src/agent_browser.rs` | The agent's browser tools: page scripts, the token-guarded loopback port, the `mcp.dial_desktop` registration, screenshots |
+| `src-tauri/src/browser_mcp.rs` | `--browser-mcp`: the stdio MCP server the engine runs, forwarding calls to the app |
+| `src-tauri/src/files.rs` | Project files for the Files and Changes panels: listing, reading, `git diff`, all confined to the project |
+| `src-tauri/src/terminal.rs` | PTYs for Terminal panel shells and CLI tasks; output streams over Tauri IPC |
+| `src-tauri/src/preview.rs` | Built-in session fed through the real `Conversation` reducer, for design work |
+| `src-tauri/src/attachments.rs` | Image previews, native clipboard files and workspace copies for document attachments |
+| `src-tauri/src/cli.rs`, `time.rs` | Command-line options; session timestamps and relative labels |
+| `src/bridge.ts` | The only UI code that talks to Rust (`invoke`, events, toasts) |
+| `src/types.ts` | TypeScript mirror of `view.rs` and `settings.rs` |
+| `src/picking.ts` | Picking several sidebar sessions (⌘/Ctrl-click, Shift-click ranges) |
+| `src/sessionActions.ts` | What can be done to a session (rename, pin, duplicate, export, undo, delete) and its menu items |
+| `src/commands.ts` | The command palette's actions and filter, and the shortcut list |
+| `src/appearance.ts` | Theme (light, dark, system) and zoom, saved on this computer |
+| `src/workspace.ts` | Side panel widths, live-preview detection, handing files and pages to the prompt |
+| `src/backgrounds.ts` | Background artwork painters (still and animated), the saved preference, the user's image |
+| `src/markdown.ts` | markdown-it rendering and Shiki highlighting (JavaScript regex engine, no WebAssembly) |
+| `src/attachments.ts` | The draft's file attachments (picker, paste, drop) |
+| `src/components/` | `Sidebar`, `TopBar`, `Timeline` (+ `TurnSummary`), `ToolRow`, `Composer` (+ approvals, attachments, `ContextMeter`), `QuestionCard`, `Inspector` (+ `workspace/BrowserPane`, `FilesPane`, `DiffPane`, `TerminalPane`), `Settings` (+ `SettingRow`, `AppearanceSettings`, `BackgroundSettings`), `ContextMenu`, `Palette`, `Shortcuts`, `EmptyState` (+ `EmptyStarters`), `Toasts` |
+| `src/styles.css` | Design tokens (palette, spacing, radii, type) and shared styles |
+
+The data flow is one-way: engine updates are folded into the `Model` on the Rust side, turned into a
+`Snapshot` (coalesced to about one per frame while text streams), and rendered by Vue. Only what
+changed since the last published snapshot is sent: changed fields and the changed end of the
+transcript (`view::Published`); the UI applies it, and reloads the whole snapshot if it ever
+misses one. While an answer streams, its unfinished last code block is highlighted once it is done.
+The UI keeps only its own state (draft, filter, expanded rows, inspector tab) and sends requests back
+through Tauri commands.
+
+Rust unit tests live next to each module in `<module>/tests.rs`:
+
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml
+npm run typecheck
+```
+
+## Design system
+
+The look follows Claude's desktop app and Claude Code. The palette is warm charcoal with one
+clay accent (`#D97757`), used sparingly: the logo, the send button and the working indicator.
+Chrome is minimal: hairline borders instead of boxes, and no glows. The transcript reads like a
+terminal agent's, with `●` tool lines, `⎿` results and a `✻ Working…` line. The side panel (plan,
+changes, activity, files, terminal, browser) is hidden until it is toggled from the top bar.
+
+Every colour, spacing step, radius and text size is a CSS custom property in `src/styles.css`,
+with a dark and a light set of colours; code highlighting carries both palettes.
+Icons are inline SVG, so they look the same with any font. On macOS the window uses an overlay
+title bar; the top bar, sidebar header and inspector header are drag regions.
+
+## Developing against a local Dial
+
+`dial-client` is pinned to a Dial commit in `src-tauri/Cargo.toml`. To build against a local
+checkout instead, add this to `src-tauri/Cargo.toml` (and do not commit it):
+
+```toml
+[patch."https://github.com/KiidxAtlas/dial.git"]
+dial-client = { path = "../../dial-engine/crates/dial-client" }
+```
+
+When the desktop app needs a capability the protocol lacks, add the RPC method in Dial first.
+That means its engine owner, a `docs/rpc-schema.json` entry and parity classification. Then
+bump `rev` here.

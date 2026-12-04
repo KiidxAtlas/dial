@@ -182,16 +182,6 @@ pub fn get_leading_whitespace(line: &str) -> &str {
     &line[..count_leading_whitespace(line)]
 }
 
-/// Minimum indentation among non-empty lines (0 when there are none).
-pub fn min_indent(lines: &[&str]) -> usize {
-    lines
-        .iter()
-        .filter(|line| is_non_empty_line(line))
-        .map(|line| count_leading_whitespace(line))
-        .min()
-        .unwrap_or(0)
-}
-
 /// First indentation character used in `text` (space when none is found).
 pub fn detect_indent_char(text: &str) -> char {
     split_lines(text)

@@ -63,8 +63,7 @@ impl Attempts {
                                 Ok(spec) => connect(
                                     name,
                                     server_cfg,
-                                    &config.project_root,
-                                    &config.user_dir,
+                                    config,
                                     Some(spec),
                                     timeout,
                                     &|| cancel.load(Ordering::SeqCst),
@@ -76,8 +75,7 @@ impl Attempts {
                             connect(
                                 name,
                                 server_cfg,
-                                &config.project_root,
-                                &config.user_dir,
+                                config,
                                 None,
                                 timeout,
                                 &|| cancel.load(Ordering::SeqCst),

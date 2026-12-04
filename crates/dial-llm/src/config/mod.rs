@@ -383,7 +383,10 @@ fn drop_removed_providers(table: &mut toml::Table) -> bool {
         changed
     }
     let mut changed = false;
-    if let Some(providers) = table.get_mut("providers").and_then(toml::Value::as_table_mut) {
+    if let Some(providers) = table
+        .get_mut("providers")
+        .and_then(toml::Value::as_table_mut)
+    {
         for id in REMOVED_PROVIDERS {
             changed |= providers.remove(*id).is_some();
         }

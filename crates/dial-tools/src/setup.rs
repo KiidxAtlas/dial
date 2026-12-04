@@ -13,13 +13,13 @@ use std::{
     time::Duration,
 };
 
-const WORKER: &str = include_str!("../../../python/dial_worker.py");
-const PEFT_WORKER: &str = include_str!("../../../python/dial_peft_worker.py");
-const LORA_EXPORT: &str = include_str!("../../../python/dial_lora_export.py");
-const STEERING: &str = include_str!("../../../python/dial_steering.py");
-const WEIGHTS: &str = include_str!("../../../python/dial_weights.py");
-const PYPROJECT: &str = include_str!("../../../python/pyproject.toml");
-const UV_LOCK: &[u8] = include_bytes!("../../../python/uv.lock");
+const WORKER: &str = include_str!("../../../runtimes/python/dial_worker.py");
+const PEFT_WORKER: &str = include_str!("../../../runtimes/python/dial_peft_worker.py");
+const LORA_EXPORT: &str = include_str!("../../../runtimes/python/dial_lora_export.py");
+const STEERING: &str = include_str!("../../../runtimes/python/dial_steering.py");
+const WEIGHTS: &str = include_str!("../../../runtimes/python/dial_weights.py");
+const PYPROJECT: &str = include_str!("../../../runtimes/python/pyproject.toml");
+const UV_LOCK: &[u8] = include_bytes!("../../../runtimes/python/uv.lock");
 
 fn write_runtime_manifest(dir: &std::path::Path) -> Result<()> {
     settings_store::write_private(&dir.join("pyproject.toml"), PYPROJECT.as_bytes())?;

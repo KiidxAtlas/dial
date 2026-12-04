@@ -4,8 +4,8 @@
 bin
 target
 benchmarks
-python/.venv
-python/.pytest_cache
+runtimes/python/.venv
+runtimes/python/.pytest_cache
 **/__pycache__
 **/*.pyc
 .dial

@@ -367,7 +367,13 @@ fn dispatched_methods() -> std::collections::BTreeSet<String> {
             .expect("jobs dispatcher boundary")
             .0,
     ] {
-        for line in source.lines() {
+        // Rustfmt may wrap alternatives in a method pattern onto continuation lines.
+        let mut arms = String::new();
+        for line in source.lines().map(str::trim) {
+            arms.push(if line.starts_with("| ") { ' ' } else { '\n' });
+            arms.push_str(line);
+        }
+        for line in arms.lines() {
             let Some((pattern, _)) = line.trim().split_once(" => ") else {
                 continue;
             };
@@ -531,7 +537,14 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
     let methods = rpc["methods"].as_array().unwrap();
     assert_eq!(methods.len(), METHODS.len());
     // Names of the removed shared transport stay unknown on the private endpoint.
-    for method in ["abort_request", "steer_request", "worker_request", "job_pty", "tan", "record_outcome"] {
+    for method in [
+        "abort_request",
+        "steer_request",
+        "worker_request",
+        "job_pty",
+        "tan",
+        "record_outcome",
+    ] {
         assert!(!methods.contains(&json!(method)), "{method}");
         assert!(!known_method(method), "{method}");
     }

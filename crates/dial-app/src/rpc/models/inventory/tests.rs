@@ -133,8 +133,7 @@ fn verify(
     let mut registry = RoleVerifiers::default();
     registry.register(Role::Chat, probe);
     verify_with(
-        layout,
-        config,
+        (layout, config),
         &config.selection(),
         scan,
         &json!({"provider":"acme","model_id":"opaque","role":"chat"}),

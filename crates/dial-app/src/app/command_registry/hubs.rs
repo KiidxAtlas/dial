@@ -258,11 +258,21 @@ pub(in crate::app) fn read_only_tools_picker() -> ChoiceSpec {
         title: "Read-only tools".into(),
         command: "mode".into(),
         verb: "read-only-tools",
-        summary: "Session tool offers only. Does not change approval policy, tool limits, or plan mode.".into(),
+        summary:
+            "Session tool offers only. Does not change approval policy, tool limits, or plan mode."
+                .into(),
         items: [
             ("status", "Show status", "Inspect the current session mode."),
-            ("on", "Turn on read-only tools", "Offer only the read-only tool set."),
-            ("off", "Turn off read-only tools", "Remove this restriction; existing approval and tool limits still apply."),
+            (
+                "on",
+                "Turn on read-only tools",
+                "Offer only the read-only tool set.",
+            ),
+            (
+                "off",
+                "Turn off read-only tools",
+                "Remove this restriction; existing approval and tool limits still apply.",
+            ),
         ]
         .into_iter()
         .map(|(value, label, detail)| ChoiceItem {

@@ -155,7 +155,10 @@ fn schedule_log_is_bounded_project_local_and_uses_the_exact_id() {
     let id = json!({"id":"finished"});
     let log = Store::new(&source).unwrap().log_path("finished");
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-    let input = format!("older run\n{}\nlatest\r\nunsafe\x1b\x07\n", "x".repeat(64 * 1024));
+    let input = format!(
+        "older run\n{}\nlatest\r\nunsafe\x1b\x07\n",
+        "x".repeat(64 * 1024)
+    );
     std::fs::write(&log, input).unwrap();
     // The retained log is available even when its definition has been removed.
     let result = schedule_log(&source, &id).unwrap();
@@ -166,17 +169,31 @@ fn schedule_log_is_bounded_project_local_and_uses_the_exact_id() {
     assert!(text.len() <= 32 * 1024 && !text.contains("older run"));
     assert!(text.ends_with("\nlatest\nunsafe\n"));
     assert_eq!(schedule_log(&target, &id).unwrap()["found"], false);
-    for bad in [json!({}), json!({"id":"../finished"}), json!({"id":"finished.log"}), json!({"id":"finished","path":source.project_root})] {
-        assert_eq!(code(schedule_log(&source, &bad).unwrap_err()), ErrorCode::InvalidParams);
+    for bad in [
+        json!({}),
+        json!({"id":"../finished"}),
+        json!({"id":"finished.log"}),
+        json!({"id":"finished","path":source.project_root}),
+    ] {
+        assert_eq!(
+            code(schedule_log(&source, &bad).unwrap_err()),
+            ErrorCode::InvalidParams
+        );
     }
     let outside = other.path().join("outside.log");
     std::fs::write(&outside, "private").unwrap();
     std::fs::remove_file(&log).unwrap();
     std::fs::hard_link(&outside, &log).unwrap();
-    assert_eq!(code(schedule_log(&source, &id).unwrap_err()), ErrorCode::Failed);
+    assert_eq!(
+        code(schedule_log(&source, &id).unwrap_err()),
+        ErrorCode::Failed
+    );
     std::fs::remove_file(&log).unwrap();
     std::fs::create_dir(&log).unwrap();
-    assert_eq!(code(schedule_log(&source, &id).unwrap_err()), ErrorCode::Failed);
+    assert_eq!(
+        code(schedule_log(&source, &id).unwrap_err()),
+        ErrorCode::Failed
+    );
 }
 
 #[cfg(unix)]
@@ -192,10 +209,16 @@ fn schedule_log_never_follows_file_or_directory_symlinks() {
     std::fs::create_dir_all(dir).unwrap();
     symlink(&data, &log).unwrap();
     let params = json!({"id":"finished"});
-    assert_eq!(code(schedule_log(&layout, &params).unwrap_err()), ErrorCode::Failed);
+    assert_eq!(
+        code(schedule_log(&layout, &params).unwrap_err()),
+        ErrorCode::Failed
+    );
     std::fs::remove_dir_all(dir).unwrap();
     symlink(outside.path(), dir).unwrap();
-    assert_eq!(code(schedule_log(&layout, &params).unwrap_err()), ErrorCode::Failed);
+    assert_eq!(
+        code(schedule_log(&layout, &params).unwrap_err()),
+        ErrorCode::Failed
+    );
     std::fs::remove_file(dir).unwrap();
     std::fs::create_dir(dir).unwrap();
     std::fs::write(log, "private").unwrap();
@@ -203,7 +226,10 @@ fn schedule_log_never_follows_file_or_directory_symlinks() {
     let elsewhere = outside.path().join("projects");
     std::fs::rename(&projects, &elsewhere).unwrap();
     symlink(&elsewhere, &projects).unwrap();
-    assert_eq!(code(schedule_log(&layout, &params).unwrap_err()), ErrorCode::Failed);
+    assert_eq!(
+        code(schedule_log(&layout, &params).unwrap_err()),
+        ErrorCode::Failed
+    );
 }
 
 #[test]

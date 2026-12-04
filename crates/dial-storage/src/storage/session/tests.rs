@@ -945,10 +945,17 @@ fn runtime_journal_recovers_typed_results_and_rewind_prunes_only_the_active_view
         }
         // The history itself is paged separately; `state` must not carry it twice.
         if node.kind == "message" {
-            assert!(node.result.data.is_none(), "message node {} repeats its message", node.id);
+            assert!(
+                node.result.data.is_none(),
+                "message node {} repeats its message",
+                node.id
+            );
         }
     }
-    assert!(tree.iter().any(|n| n.kind == "message" && !n.result.text.is_empty()));
+    assert!(
+        tree.iter()
+            .any(|n| n.kind == "message" && !n.result.text.is_empty())
+    );
     let fork = reopened.fork(&e.layout).unwrap();
     assert_eq!(fork.runtime().snapshots().len(), 2);
     reopened.rewind(1).unwrap();
@@ -2349,7 +2356,7 @@ fn pinned_fork_journal_refuses_foreign_ambiguous_and_redirected_sources() -> Res
     assert!(pin.fork(&e.layout, &id, &Session::ephemeral()).is_err());
     fs::remove_file(&sessions)?;
     fs::rename(&moved, &sessions)?;
-    assert_eq!(session_files(&e), [path.clone()]);
+    assert_eq!(session_files(&e), std::slice::from_ref(&path));
     assert_eq!(fs::read(&path)?, source_bytes);
     assert_eq!(fs::read(outside)?, foreign_bytes);
     Ok(())
@@ -2557,14 +2564,20 @@ fn fork_before_prompt_resolves_duplicates_before_creating_a_journal() {
     let bytes = fs::read(path).unwrap();
     let before = session_files(&e);
     for (occurrence, count) in [(0, 2), (3, 2), (1, 1), (2, 3)] {
-        assert!(owner.fork_before_prompt(&e.layout, occurrence, count, |message| {
-            message["content"] == "continue"
-        }).unwrap().is_none());
+        assert!(
+            owner
+                .fork_before_prompt(&e.layout, occurrence, count, |message| {
+                    message["content"] == "continue"
+                })
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(session_files(&e), before);
     }
-    let copy = owner.fork_before_prompt(&e.layout, 2, 2, |message| {
-        message["content"] == "continue"
-    }).unwrap().unwrap();
+    let copy = owner
+        .fork_before_prompt(&e.layout, 2, 2, |message| message["content"] == "continue")
+        .unwrap()
+        .unwrap();
     assert_eq!(contents(&copy.messages()), ["continue", "continue"]);
     assert_eq!(session_files(&e).len(), before.len() + 1);
     assert_eq!(fs::read(path).unwrap(), bytes);

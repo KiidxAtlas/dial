@@ -221,7 +221,7 @@ fn read_is_bounded_and_footer_names_the_next_range() {
             let (number, _) = row.split_once(':')?;
             number.parse::<usize>().ok()
         })
-        .last()
+        .next_back()
         .unwrap();
     assert!((5..3000).contains(&last));
     let first_unseen = last + 1;

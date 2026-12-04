@@ -320,7 +320,8 @@ impl Shell {
             Ok(report) => report.outcome,
             Err(_) => crate::agent::TurnOutcome::Failed,
         };
-        if let Err(error) = crate::cli::watch::turn_outcome(&app.layout, &self.session_id, outcome) {
+        if let Err(error) = crate::cli::watch::turn_outcome(&app.layout, &self.session_id, outcome)
+        {
             self.note(
                 "Live feed",
                 format!("Could not record turn outcome: {error:#}"),

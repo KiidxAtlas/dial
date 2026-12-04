@@ -87,7 +87,8 @@ impl<'a> Agent<'a> {
         anyhow::ensure!(
             config.selection().provider == crate::llm::chatgpt::PROVIDER
                 && config::paths::subscription_auth_dir(&config.user_dir)? == dir
-                && self.session.control_state()["provider_identity"]["selection"]["account_id"] == account,
+                && self.session.control_state()["provider_identity"]["selection"]["account_id"]
+                    == account,
             "Cannot prove the active ChatGPT subscription store"
         );
         Ok((dir, account))
@@ -96,11 +97,17 @@ impl<'a> Agent<'a> {
     /// Stage the complete replacement before committing one private journal change.
     /// Runtime model overrides and the existing private operator policy still apply.
     pub fn pin_chatgpt_account(&mut self, account: &str) -> Result<bool> {
-        anyhow::ensure!(!self.maintenance_has_live_work(), "Wait for session work to finish before pinning an account");
+        anyhow::ensure!(
+            !self.maintenance_has_live_work(),
+            "Wait for session work to finish before pinning an account"
+        );
         let (dir, current) = self.chatgpt_pin_context()?;
         let config = self.effective_config();
         anyhow::ensure!(
-            config.chatgpt_allowed_accounts.as_ref().is_none_or(|ids| ids.contains(account)),
+            config
+                .chatgpt_allowed_accounts
+                .as_ref()
+                .is_none_or(|ids| ids.contains(account)),
             "ChatGPT account is restricted by private global policy"
         );
         if current == account {
@@ -108,15 +115,24 @@ impl<'a> Agent<'a> {
             return Ok(false);
         }
         anyhow::ensure!(
-            !self.session.messages().iter().any(|message| message["dial_provider_content"]
-                .as_array()
-                .is_some_and(|items| items.iter().any(|item| item["type"] == "dial_response_item"))),
+            !self
+                .session
+                .messages()
+                .iter()
+                .any(|message| message["dial_provider_content"]
+                    .as_array()
+                    .is_some_and(|items| items
+                        .iter()
+                        .any(|item| item["type"] == "dial_response_item"))),
             "ChatGPT account changed with native replay history; start a clean chat"
         );
         let mut scoped = config.with_account_id(account);
         scoped.chatgpt_pinned_accounts.insert(account.to_owned());
         let mut backend = make_backend(&scoped)?;
-        anyhow::ensure!(backend.chatgpt_account_binding() == Some((dir, account)), "Could not isolate the requested ChatGPT account");
+        anyhow::ensure!(
+            backend.chatgpt_account_binding() == Some((dir, account)),
+            "Could not isolate the requested ChatGPT account"
+        );
         if self.hermetic {
             backend = backend.without_steering();
         }
@@ -1143,7 +1159,10 @@ impl<'a> Agent<'a> {
         persist: bool,
         require_saved: bool,
     ) -> Result<bool> {
-        let rule = self.always.get(index).context("permission rule index out of range")?;
+        let rule = self
+            .always
+            .get(index)
+            .context("permission rule index out of range")?;
         if persist {
             let path = self.project_permissions_path()?;
             let committed = crate::agent::safety::approval::try_update(&path, |saved| {
@@ -1174,7 +1193,10 @@ impl<'a> Agent<'a> {
     }
 
     fn project_permissions_path(&self) -> Result<std::path::PathBuf> {
-        let layout = self.layout.as_ref().context("persistent permissions unavailable here")?;
+        let layout = self
+            .layout
+            .as_ref()
+            .context("persistent permissions unavailable here")?;
         layout.ensure_project_outside_storage()?;
         Ok(layout.state_dir.join("permissions.toml"))
     }

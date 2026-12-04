@@ -104,9 +104,31 @@ impl Agent<'_> {
                     .collect();
             }
         }
+        let single_call_first_ran = single_call
+            && reply.tool_calls.len() > 1
+            && reply.tool_calls.first().is_some_and(|first| {
+                let first_form_ok = if let Some(schema) = round.deferred_calls.get(&0) {
+                    call_form_error(
+                        first,
+                        std::slice::from_ref(schema),
+                        std::slice::from_ref(&first.name),
+                    )
+                    .is_none()
+                } else {
+                    call_form_error(first, schemas, &turn.names).is_none()
+                };
+                crate::agent::safety::approval::parallel_read(
+                    &self.ext,
+                    &first.name,
+                    &first.arguments,
+                ) && !round.argument_errors.contains_key(&0)
+                    && first_form_ok
+                    && engine.rejection_at(&self.workspace, first).is_none()
+            });
         Ok(BatchState {
             narration_warning,
             duplicates,
+            single_call_first_ran,
             ..Default::default()
         })
     }

@@ -34,13 +34,13 @@ const REPRO_COMMAND_BYTES: usize = 4000;
 
 /// `predictions` adds the optional `expect` argument (`experimental.check_predictions`).
 pub(in crate::agent) fn schema(predictions: bool) -> Value {
-    let mut schema = json!({"type":"function","function":{"name":NAME,"description":"verify: run tests and project checks; reports Passed/Failed with failure traces. targets: test files or dirs, `file::test`, project checks (`clippy`/`fmt`/`lint`/`typecheck`/`build`/`check`/`test` or `dir:kind`), check names, or `failed` to rerun failures. Omit targets to run the checks needed to finish; passes whose inputs are unchanged may be reused. Passes count toward finishing. repro: register a bug reproduction that fails before the fix and passes after (max 4 per turn, same name replaces); it is approved like bash and rerun at the end, and counts only after it was seen failing, then passing.","parameters":{"type":"object","properties":{"targets":{"type":"array","maxItems":MAX_VERIFY_TARGETS,"items":{"type":"string"},"description":"Test files/dirs, `file::test`, project checks (`dir:clippy|fmt|lint|typecheck|build|test`), check names or `failed`."},"repro":{"type":"object","properties":{"name":{"type":"string"},"command":{"type":"string","description":"Exits non-zero while the bug is present, zero once fixed."}},"required":["name","command"],"additionalProperties":false}},"additionalProperties":false}}});
+    let mut schema = json!({"type":"function","function":{"name":NAME,"description":"verify: run tests and project checks; reports Passed/Failed with failure traces. targets: test files or dirs, `file::test`, project checks (`clippy`/`fmt`/`lint`/`typecheck`/`build`/`check`/`test` or `dir:kind`), check names, or `failed` to rerun failures. Omit targets to run the checks needed to finish; passes whose inputs are unchanged may be reused. Passes count toward finishing. repro: register a bug reproduction that fails before the fix and passes after (max 4 per turn, same name replaces); it is approved like shell and rerun at the end, and counts only after it was seen failing, then passing.","parameters":{"type":"object","properties":{"targets":{"type":"array","maxItems":MAX_VERIFY_TARGETS,"items":{"type":"string"},"description":"Test files/dirs, `file::test`, project checks (`dir:clippy|fmt|lint|typecheck|build|test`), check names or `failed`."},"repro":{"type":"object","properties":{"name":{"type":"string"},"command":{"type":"string","description":"Exits non-zero while the bug is present, zero once fixed."}},"required":["name","command"],"additionalProperties":false}},"additionalProperties":false}}});
     if predictions {
         schema["function"]["parameters"]["properties"]["expect"] =
             crate::tools::surface::contracts::check_prediction_property();
     }
     schema["function"]["parameters"]["properties"]["acceptance"] = json!({"type":"object",
-        "description":"Register and run one focused model-authored acceptance helper for a standalone artifact without an existing test suite: check required format and task constraints with a command that exits non-zero on failure. Reuse its passing result until inputs or criteria change; rerun after settled edits when enabled. Separate from task/operator checks. Cannot combine with targets, repro, command or expect.",
+        "description":"Register and run one focused model-authored acceptance helper for a standalone artifact without an existing test suite: check required format and task constraints with a command that exits non-zero on failure. Reuse its passing result until inputs or criteria change; rerun after settled edits when enabled. Separate from task/operator checks. Cannot combine with targets, repro, or expect.",
         "properties":{"name":{"type":"string"},"command":{"type":"string"}},"required":["name","command"],"additionalProperties":false});
     schema["function"]["parameters"]["properties"]["plan"] = json!({"type":"boolean",
         "description":"Inspect configured requirement-to-check mappings, deliverables and focused check selection without running commands or changing configuration. Reports recorded evidence only, not a fresh verification. Cannot combine true with other arguments."});
@@ -417,7 +417,7 @@ impl Agent<'_> {
                 None => return ToolOutput::err("plan must be a boolean"),
             }
         }
-        if args.get("acceptance").is_some() {
+        if args.get("acceptance").is_some_and(|v| !v.is_null()) {
             return self.register_acceptance(args, ui);
         }
         let predictions = self.config.experimental.check_predictions;

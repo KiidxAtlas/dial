@@ -164,9 +164,7 @@ fn a_refusal_identifies_only_the_exact_offered_owner_without_lowering_the_call()
             None,
         );
         let mut rejected = call(name, args.clone());
-        let refusal = decode_routed(&mut rejected, &schemas)
-            .err()
-            .expect("the call must be refused");
+        let refusal = decode_routed(&mut rejected, &schemas).expect_err("the call must be refused");
         assert_eq!(
             refusal.route.map(|route| (route.action, route.owner)),
             expected,
@@ -473,4 +471,75 @@ fn grouped_notebook_actions_keep_native_read_and_mutation_distinct() {
     ] {
         assert!(decode(&mut call(&format!("plan.{action}"), args), &schemas).is_err());
     }
+}
+
+#[test]
+fn public_edit_preserves_grammar_and_normalizes_aliases_and_optional_nulls() {
+    let mut schemas = vec![editing::schema(EditMode::Hashline)];
+    project(&mut schemas);
+    let description = schemas[0]["function"]["description"].as_str().unwrap();
+    assert!(
+        description.contains("PUT N.=M:") && description.contains("CUT N.=M"),
+        "projected edit lost its configured grammar: {description}"
+    );
+    // Optional nulls on sibling fields are stripped, while explicit `expected_sha256: null`
+    // remains rejected so guarded replace-all never silently degrades.
+    let mut with_nulls = call(
+        "edit",
+        json!({
+            "action": "modify",
+            "input": "[a.rs#TAG]\nPUT 1.=1:\n+new",
+            "verify": null,
+            "acceptance": null,
+            "allow_syntax_errors": null,
+        }),
+    );
+    decode(&mut with_nulls, &schemas).unwrap();
+    assert_eq!(with_nulls.name, "edit");
+    assert_eq!(with_nulls.arguments["input"], "[a.rs#TAG]\nPUT 1.=1:\n+new");
+
+    let mut aliased = call(
+        "edit",
+        json!({
+            "action": "modify",
+            "file_path": "a.rs",
+            "oldString": "old",
+            "newString": "",
+            "replaceAll": null,
+        }),
+    );
+    decode(&mut aliased, &schemas).unwrap();
+    assert_eq!(aliased.arguments["path"], "a.rs");
+    assert_eq!(aliased.arguments["old_string"], "old");
+    assert_eq!(aliased.arguments["new_string"], "");
+
+    let mut null_sha = call(
+        "edit",
+        json!({
+            "action": "modify",
+            "path": "a.rs",
+            "old_string": "old",
+            "new_string": "new",
+            "replace_all": true,
+            "expected_sha256": null,
+        }),
+    );
+    assert!(decode(&mut null_sha, &schemas).is_err());
+
+    // Explicit `edits: null` or `path: null` must not misdetect Patch/Replace mode and block
+    // `patch` -> `input` aliasing.
+    let mut patch_with_null_edits = call(
+        "edit",
+        json!({
+            "action": "modify",
+            "patch": "[a.rs#TAG]\nPUT 1.=1:\n+new",
+            "edits": null,
+            "path": null,
+        }),
+    );
+    decode(&mut patch_with_null_edits, &schemas).unwrap();
+    assert_eq!(
+        patch_with_null_edits.arguments["input"],
+        "[a.rs#TAG]\nPUT 1.=1:\n+new"
+    );
 }

@@ -101,11 +101,11 @@ impl Finish {
 pub fn schema() -> Value {
     json!({"type":"function","function":{
         "name":"finish",
-        "description":"End the request; call last. Give the result in summary. A plain final reply works the same. completed: work done, jobs settled, required evidence observed. answered: information only. blocked: name the missing prerequisite. needs_input: ask the unresolved question in reason; optionally give 1–8 options.",
+        "description":"End the request; call last. Give the result in summary. A plain final reply works the same. completed: work done, jobs settled, required evidence observed. answered: information only. blocked: name the missing prerequisite in reason. needs_input: ask the unresolved question in reason; optionally give 1–8 options.",
         "parameters":{"type":"object","properties":{
             "outcome":{"type":"string","enum":["completed","answered","blocked","needs_input"]},
             "summary":{"type":"string","minLength":1,"maxLength":8192,"description":"The user-facing reply itself: give the answer, or the result and how it was checked. Keep routine reports to a sentence or two, not a step recap."},
-            "reason":{"type":"string","minLength":1,"maxLength":8192},
+            "reason":{"type":"string","minLength":1,"maxLength":8192,"description":"Required for blocked (missing prerequisite) and needs_input (question for the user)."},
             "options":{"type":"array","items":{"type":"string","minLength":1,"maxLength":512},"minItems":1,"maxItems":8}
         },"required":["outcome","summary"],"additionalProperties":false}
     }})
@@ -134,7 +134,7 @@ impl ValidationBlocker {
     }
 }
 
-pub(in crate::agent) const UNCHECKED_AFTER_LAUNCH_GAP: &str = "A validation command exited 127, and the current edits have no passing check. Test the saved artifact through its intended consumer with positive and negative cases (bash check:true or verify acceptance). For Python Eval, read the edited file with src = dial.read('path/to/file.py'), test that saved code, then use dial.check('behavior', actual == expected, src) in the same cell. The two-argument form is a local assertion; it does not verify an edited file. A different engine gives only partial coverage; disclose an unavailable consumer.";
+pub(in crate::agent) const UNCHECKED_AFTER_LAUNCH_GAP: &str = "A validation command exited 127, and the current edits have no passing check. Test the saved artifact through its intended consumer with positive and negative cases (`shell` action=run with check:true or `verify` acceptance). For Python Eval, read the edited file with src = dial.read('path/to/file.py'), test that saved code, then use dial.check('behavior', actual == expected, src) in the same cell. The two-argument form is a local assertion; it does not verify an edited file. A different engine gives only partial coverage; disclose an unavailable consumer.";
 
 /// How a completion candidate reached the controller. Only plain replies may pause through the
 /// clarification path; explicit calls carry their own outcome.

@@ -151,7 +151,7 @@ def release_problems(root, tag=None):
             problems.append(str(error))
         if tag != f"v{version}":
             problems.append(f"tag {tag} must match Cargo.toml version v{version}")
-    members = {root / "Cargo.toml"}
+    members = {root / "Cargo.toml"} if "package" in manifest else set()
     for pattern in workspace["members"]:
         matches = [root] if pattern == "." else [path for path in root.glob(pattern) if path.is_dir()]
         if not matches:

@@ -77,6 +77,19 @@ pub(super) const ROUTES: &[Route] = &[
     whole_owner(SPEECH_SPEAK),
 ];
 
+pub(super) fn action_description(route: &Route) -> Option<&'static str> {
+    match (route.public, route.action) {
+        ("tools", "discover") => Some(
+            "Search deferred/specialist tools by query. Pass load:true to activate matches immediately.",
+        ),
+        ("tools", "load") => Some(
+            "Activate specific deferred tools by names:[...]. Optional unload:[...] removes unused tools.",
+        ),
+        ("tools", "unload") => Some("Unload unused specialist tools by names:[...]."),
+        _ => None,
+    }
+}
+
 /// Use the selected member's real schema for public parameters, but keep the facade as the
 /// dispatch/offer owner. This prevents exposing fields from a different forge/job operation.
 pub(super) fn schema_owner(route: &Route) -> &'static str {

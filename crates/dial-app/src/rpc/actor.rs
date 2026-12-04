@@ -607,10 +607,7 @@ impl ActorRuntime<'_> {
                 break;
             }
             let session_id = self.agent.session().id();
-            if !self.acp
-                && self.print.is_none()
-                && attachment_session != session_id
-            {
+            if !self.acp && self.print.is_none() && attachment_session != session_id {
                 attachment = if self.agent.session().path().is_none() {
                     None
                 } else {
@@ -981,11 +978,21 @@ impl ActorRuntime<'_> {
         let print = print::Request::parse(&request["method"], params, self.acp, self.print)?;
         let require_slash_command = match params.get("require_slash_command") {
             None => false,
-            Some(Value::Bool(required)) if matches!(method, "send" | "send_once") && !self.acp => *required,
-            Some(_) => return Err(coded(ErrorCode::InvalidParams, "require_slash_command must be a boolean on send or send_once")),
+            Some(Value::Bool(required)) if matches!(method, "send" | "send_once") && !self.acp => {
+                *required
+            }
+            Some(_) => {
+                return Err(coded(
+                    ErrorCode::InvalidParams,
+                    "require_slash_command must be a boolean on send or send_once",
+                ));
+            }
         };
         if require_slash_command && (print.is_some() || params["literal"] == true) {
-            return Err(coded(ErrorCode::InvalidParams, "command admission cannot be combined with a literal or unattended send"));
+            return Err(coded(
+                ErrorCode::InvalidParams,
+                "command admission cannot be combined with a literal or unattended send",
+            ));
         }
         let submission = if method == "send_once" {
             if self.acp {
@@ -1092,7 +1099,10 @@ impl ActorRuntime<'_> {
                 ));
             }
             if require_slash_command && crate::collab::room::is_guest() {
-                return Err(coded(ErrorCode::Refused, "slash command admission requires the local session owner"));
+                return Err(coded(
+                    ErrorCode::Refused,
+                    "slash command admission requires the local session owner",
+                ));
             }
             if !require_slash_command && let Some(result) = collaboration::prompt(method, params) {
                 return result;
@@ -1130,9 +1140,14 @@ impl ActorRuntime<'_> {
         };
         if goal_compute || contract.is_some() {
             if crate::collab::room::is_guest() {
-                return Err(coded(ErrorCode::Refused, "workflow requires a local interactive controller"));
+                return Err(coded(
+                    ErrorCode::Refused,
+                    "workflow requires a local interactive controller",
+                ));
             }
-            self.agent.session().check_run_admission()
+            self.agent
+                .session()
+                .check_run_admission()
                 .map_err(|error| coded(ErrorCode::Refused, error))?;
         }
         let prepare_local_model = matches!(method, "set_model" | "set_model_selection")
@@ -1147,7 +1162,8 @@ impl ActorRuntime<'_> {
             && self.config.compute_locks
             && (memory_compute
                 || (self.agent.effective_config().requires_compute_lock()
-                    && (goal_compute || contract.is_some()
+                    && (goal_compute
+                        || contract.is_some()
                         || method == "compact"
                         || matches!(
                             request["method"].as_str(),
@@ -1164,7 +1180,10 @@ impl ActorRuntime<'_> {
         {
             self.acquire_foreground_compute(&self.agent.effective_config().model.clone())?;
         }
-        if matches!(method, "send" | "send_once" | "retry" | "live_listen") || goal_compute || contract.is_some() {
+        if matches!(method, "send" | "send_once" | "retry" | "live_listen")
+            || goal_compute
+            || contract.is_some()
+        {
             self.ui
                 .steering
                 .lock()
@@ -1183,12 +1202,8 @@ impl ActorRuntime<'_> {
                     .agent
                     .lsp_control()
                     .context("LSP is not enabled for this session")?;
-                let text = crate::cli::lsp::query_with(
-                    tool,
-                    self.agent.workspace(),
-                    &self.config,
-                    params,
-                )?;
+                let text =
+                    crate::cli::lsp::query_with(tool, self.agent.workspace(), self.config, params)?;
                 Ok(json!({"text": text}))
             })(),
             "recovery_snapshot" => {
@@ -1284,14 +1299,24 @@ impl ActorRuntime<'_> {
             }
             "contract" if !self.acp => {
                 let task = contract.expect("validated contract task");
-                self.turn_prompt(&Value::Null, crate::app::contract_kickoff(task), None, None, None, None)
+                self.turn_prompt(
+                    &Value::Null,
+                    crate::app::contract_kickoff(task),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
             }
             "seance" if !self.acp => {
                 check_keys(params, &["source", "question"], "seance")?;
                 let source = workflows::nonempty_param(params, "source")?;
                 let question = workflows::nonempty_param(params, "question")?;
                 if !self.ui.interactive_input() || crate::collab::room::is_guest() {
-                    return Err(coded(ErrorCode::Refused, "seance requires an interactive session controller"));
+                    return Err(coded(
+                        ErrorCode::Refused,
+                        "seance requires an interactive session controller",
+                    ));
                 }
                 // The consultant may select the recorded session's model, not the main model.
                 if self.compute.is_none() && self.config.compute_locks {
@@ -1337,10 +1362,13 @@ impl ActorRuntime<'_> {
             "remove_schedule" => maintenance::schedule_remove(self.layout, params),
             "schedule_status" => maintenance::schedule_status(self.layout, params),
             "research_status" => research::inspect(&self.agent),
-            "learning_status" if params["view"] == "panel" => {
-                Err(coded(ErrorCode::Refused, "the learning dashboard is an attached controller view"))
+            "learning_status" if params["view"] == "panel" => Err(coded(
+                ErrorCode::Refused,
+                "the learning dashboard is an attached controller view",
+            )),
+            "learning_status" if !self.acp => {
+                research::learning_status(self.layout, &self.agent, params)
             }
-            "learning_status" if !self.acp => research::learning_status(self.layout, &self.agent, params),
             "learning_stop" if !self.acp => research::learning_stop(self.layout, params),
             "research_action" => self.research_action(params),
             "runtime_update" => integrations::runtime_update(
@@ -1375,9 +1403,13 @@ impl ActorRuntime<'_> {
                     &self.flag,
                 )
             }
-            "send" | "send_once" | "live_listen" => {
-                self.send(request, params, submission.as_ref(), print, require_slash_command)
-            }
+            "send" | "send_once" | "live_listen" => self.send(
+                request,
+                params,
+                submission.as_ref(),
+                print,
+                require_slash_command,
+            ),
             "retry" => self.retry(params),
             "state" => Ok(state_projection(&self.agent)),
             "plan" => {
@@ -1461,9 +1493,22 @@ impl ActorRuntime<'_> {
                 Ok(json!({"text":text.map_err(|error| coded(ErrorCode::Refused, error))?}))
             }
             "cleanse" if !self.acp => {
-                check_keys(params, &["session_id", "request", "all", "include_tests", "max_agents"], "cleanse")?;
+                check_keys(
+                    params,
+                    &[
+                        "session_id",
+                        "request",
+                        "all",
+                        "include_tests",
+                        "max_agents",
+                    ],
+                    "cleanse",
+                )?;
                 if !self.ui.interactive_input() || crate::collab::room::is_guest() {
-                    return Err(coded(ErrorCode::Refused, "cleanse requires an interactive session controller"));
+                    return Err(coded(
+                        ErrorCode::Refused,
+                        "cleanse requires an interactive session controller",
+                    ));
                 }
                 let mut args = crate::app::cleanse_args("").expect("default cleanse arguments");
                 args.request = match params.get("request") {
@@ -1471,21 +1516,35 @@ impl ActorRuntime<'_> {
                     Some(Value::String(text)) if !text.trim().is_empty() && text.len() <= 4096 => {
                         Some(text.trim().to_owned())
                     }
-                    Some(_) => return Err(coded(ErrorCode::InvalidParams, "request must contain 1..=4096 bytes")),
+                    Some(_) => {
+                        return Err(coded(
+                            ErrorCode::InvalidParams,
+                            "request must contain 1..=4096 bytes",
+                        ));
+                    }
                 };
-                for (key, slot) in [("all", &mut args.all), ("include_tests", &mut args.include_tests)] {
+                for (key, slot) in [
+                    ("all", &mut args.all),
+                    ("include_tests", &mut args.include_tests),
+                ] {
                     match params.get(key) {
                         None => {}
                         Some(Value::Bool(value)) => *slot = *value,
-                        Some(_) => return Err(coded(ErrorCode::InvalidParams, format!("{key} must be a boolean"))),
+                        Some(_) => {
+                            return Err(coded(
+                                ErrorCode::InvalidParams,
+                                format!("{key} must be a boolean"),
+                            ));
+                        }
                     }
                 }
                 if let Some(value) = params.get("max_agents") {
                     args.max_agents = value
                         .as_u64()
                         .filter(|count| (1..=256).contains(count))
-                        .ok_or_else(|| coded(ErrorCode::InvalidParams, "max_agents must be 1..=256"))?
-                        as usize;
+                        .ok_or_else(|| {
+                            coded(ErrorCode::InvalidParams, "max_agents must be 1..=256")
+                        })? as usize;
                 }
                 if self.compute.is_none()
                     && self.config.compute_locks
@@ -1494,11 +1553,14 @@ impl ActorRuntime<'_> {
                     self.acquire_foreground_compute(&self.agent.effective_config().model.clone())?;
                 }
                 let interrupt = self.flag.clone();
-                let text = crate::app::cleanse_run(&mut self.agent, &mut self.ui, &interrupt, &args);
+                let text =
+                    crate::app::cleanse_run(&mut self.agent, &mut self.ui, &interrupt, &args);
                 if self.flag.load(Ordering::SeqCst) {
                     return Err(coded(ErrorCode::Refused, "Cleanse cancelled"));
                 }
-                Ok(json!({"text":text.map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?}))
+                Ok(
+                    json!({"text":text.map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?}),
+                )
             }
             "set_model" | "set_model_selection" => {
                 if combined_selection && self.acp {
@@ -1626,16 +1688,32 @@ impl ActorRuntime<'_> {
                 }))
             }
             "get_available_commands" => Ok(super::available_commands(self.layout)),
+            "platform_capabilities" => {
+                serde_json::to_value(dial_core::platform::capabilities::probe()).map_err(Into::into)
+            }
             "session_panel" if !self.acp => {
                 check_keys(params, &["session_id", "view", "pending"], "session_panel")?;
-                let session = params["session_id"].as_str().filter(|id| !id.is_empty())
-                    .ok_or_else(|| coded(ErrorCode::InvalidParams, "expected an exact active session_id"))?;
+                let session = params["session_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        coded(
+                            ErrorCode::InvalidParams,
+                            "expected an exact active session_id",
+                        )
+                    })?;
                 if session != self.agent.session().id() {
-                    return Err(coded(ErrorCode::Conflict, "session_id is not the active session"));
+                    return Err(coded(
+                        ErrorCode::Conflict,
+                        "session_id is not the active session",
+                    ));
                 }
                 let pending = super::session_panel::pending(params)?;
                 let view = params["view"].as_str().unwrap_or_default();
-                let (text, state) = super::session_panel::render(&self.agent, view, &pending, || state_projection(&self.agent))?;
+                let (text, state) =
+                    super::session_panel::render(&self.agent, view, &pending, || {
+                        state_projection(&self.agent)
+                    })?;
                 let mut result = json!({"session_id": session, "view": view, "text": text});
                 // `/status` also refreshes the client's status line from the same projection.
                 if let Some(state) = state {
@@ -1703,7 +1781,10 @@ impl ActorRuntime<'_> {
             "session_diagnostic" if !self.acp => super::sessions::diagnostic(self.layout, params),
             "claim_peer_paths" | "clear_peer_claims" if !self.acp => {
                 if !self.current {
-                    return Err(coded(ErrorCode::Conflict, "no active session owns peer claims"));
+                    return Err(coded(
+                        ErrorCode::Conflict,
+                        "no active session owns peer claims",
+                    ));
                 }
                 super::peers::update_claims(&mut self.agent, method, params)
             }
@@ -2006,8 +2087,17 @@ impl ActorRuntime<'_> {
             // A loop's inline prompt is literal; the caller explicitly bypasses slash expansion.
             let literal = match params.get("literal") {
                 None => false,
-                Some(Value::Bool(literal)) if matches!(request["method"].as_str(), Some("send" | "send_once")) => *literal,
-                Some(_) => return Err(coded(ErrorCode::InvalidParams, "literal must be a boolean on send or send_once")),
+                Some(Value::Bool(literal))
+                    if matches!(request["method"].as_str(), Some("send" | "send_once")) =>
+                {
+                    *literal
+                }
+                Some(_) => {
+                    return Err(coded(
+                        ErrorCode::InvalidParams,
+                        "literal must be a boolean on send or send_once",
+                    ));
+                }
             };
             let text = if literal {
                 text
@@ -2017,10 +2107,12 @@ impl ActorRuntime<'_> {
                 {
                     Some(expanded) => expanded,
                     // The composer requested a command, not permission to send the raw line.
-                    None if require_slash_command => return Err(coded(
-                        ErrorCode::InvalidParams,
-                        "Unknown slash command. Use /help for commands or reword the prompt to start with ordinary text.",
-                    )),
+                    None if require_slash_command => {
+                        return Err(coded(
+                            ErrorCode::InvalidParams,
+                            "Unknown slash command. Use /help for commands or reword the prompt to start with ordinary text.",
+                        ));
+                    }
                     None => text,
                 }
             } else {
@@ -2149,9 +2241,9 @@ impl ActorRuntime<'_> {
                 Err(error) => return Err(error),
             }
         };
-        if print.is_none() && !report.interrupted {
-            speak_reply(&self.worker_live, self.worker_out, &report.text);
-        }
+        let playback_started = print.is_none()
+            && !report.interrupted
+            && speak_reply(&self.worker_live, self.worker_out, &report.text);
         // The turn spent its whole step budget; clients need that distinct from other incomplete turns.
         let step_limit = report.reached_step_limit(self.config.harness.max_steps);
         let mut result = json!({"text":report.text,"outcome":report.outcome,"steps":report.steps,"interrupted":report.interrupted,"duration_ms":started.elapsed().as_millis(),"session_id":self.agent.session().id(),"plan_mode":self.agent.plan_mode(),"metrics":self.agent.metrics(),"efficiency":self.agent.efficiency_report(),"speculation":self.agent.speculation_stats()});
@@ -2170,6 +2262,7 @@ impl ActorRuntime<'_> {
         }
         if let Some(transcript) = transcript {
             result["transcript"] = json!(transcript);
+            result["playback_started"] = json!(playback_started);
         }
         Ok(result)
     }
@@ -2329,7 +2422,10 @@ impl ActorRuntime<'_> {
         if condition {
             check_keys(params, &["command"], "loop_condition")?;
             if !self.ui.interactive_input() || crate::collab::room::is_guest() {
-                return Err(coded(ErrorCode::Refused, "loop conditions require an interactive controller"));
+                return Err(coded(
+                    ErrorCode::Refused,
+                    "loop conditions require an interactive controller",
+                ));
             }
         } else {
             check_keys(params, &["command", "include_in_context"], "run_shell")?;
@@ -2344,20 +2440,25 @@ impl ActorRuntime<'_> {
                     "run_shell requires a non-empty params.command",
                 )
             })?;
-        let include = !condition && match params.get("include_in_context") {
-            None | Some(Value::Null) => true,
-            Some(Value::Bool(flag)) => *flag,
-            Some(_) => {
-                return Err(coded(
-                    ErrorCode::InvalidParams,
-                    "run_shell include_in_context must be a boolean",
-                ));
-            }
-        };
+        let include = !condition
+            && match params.get("include_in_context") {
+                None | Some(Value::Null) => true,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => {
+                    return Err(coded(
+                        ErrorCode::InvalidParams,
+                        "run_shell include_in_context must be a boolean",
+                    ));
+                }
+            };
         // Respect ordinary tool policy, then request fresh consent even if a shell grant applies.
         if !self.agent.approve_user_shell(command, &mut self.ui)
-            || (condition && !matches!(self.ui.approve_with_cancel("loop condition", command, &self.flag),
-                Decision::Allow | Decision::AllowAlways | Decision::AllowProject))
+            || (condition
+                && !matches!(
+                    self.ui
+                        .approve_with_cancel("loop condition", command, &self.flag),
+                    Decision::Allow | Decision::AllowAlways | Decision::AllowProject
+                ))
         {
             return Ok(json!({
                 "approved": false,
@@ -2408,12 +2509,19 @@ impl ActorRuntime<'_> {
         };
         let output = if condition {
             crate::tools::exec::shell::run_loop_predicate(
-                &ws, command, crate::agent::modes::loop_runner::CONDITION_TIMEOUT.as_secs(),
-                &on_output, &self.flag,
+                &ws,
+                command,
+                crate::agent::modes::loop_runner::CONDITION_TIMEOUT.as_secs(),
+                &on_output,
+                &self.flag,
             )
         } else {
             crate::tools::exec::shell::bash_tool_streaming(
-                &ws, &json!({"command":command}), 120, &on_output, &self.flag,
+                &ws,
+                &json!({"command":command}),
+                120,
+                &on_output,
+                &self.flag,
             )
         };
         let mut output = match output {
@@ -2449,10 +2557,19 @@ impl ActorRuntime<'_> {
         settlement?;
         let interrupted = self.flag.load(Ordering::SeqCst);
         if condition {
-            let exit_code = output.execution.process.as_ref()
-                .filter(|process| !interrupted && !output.is_error && process.started
-                    && !process.cancelled && !process.timed_out && process.signal.is_none()
-                    && process.output_complete)
+            let exit_code = output
+                .execution
+                .process
+                .as_ref()
+                .filter(|process| {
+                    !interrupted
+                        && !output.is_error
+                        && process.started
+                        && !process.cancelled
+                        && !process.timed_out
+                        && process.signal.is_none()
+                        && process.output_complete
+                })
                 .and_then(|process| process.exit_code);
             return Ok(json!({"approved":true,"exit_code":exit_code,"interrupted":interrupted}));
         }
@@ -2488,7 +2605,10 @@ impl ActorRuntime<'_> {
         options.suppress_continuation = true;
         if reviewed {
             if !self.ui.interactive_input() || crate::collab::room::is_guest() {
-                return Err(coded(ErrorCode::Refused, "compaction requires an interactive controller"));
+                return Err(coded(
+                    ErrorCode::Refused,
+                    "compaction requires an interactive controller",
+                ));
             }
             options.require_method |= options.method.is_some();
             let preview = crate::app::render_compaction_preflight(&self.agent, &options)?;
@@ -2496,13 +2616,16 @@ impl ActorRuntime<'_> {
                 Some(focus) => format!("Focus: {focus}\n\n{preview}"),
                 None => preview,
             };
-            if !matches!(self.ui.approve_with_cancel("compact context", &preview, &self.flag),
-                Decision::Allow | Decision::AllowAlways | Decision::AllowProject)
-                || self.flag.load(Ordering::SeqCst)
+            if !matches!(
+                self.ui
+                    .approve_with_cancel("compact context", &preview, &self.flag),
+                Decision::Allow | Decision::AllowAlways | Decision::AllowProject
+            ) || self.flag.load(Ordering::SeqCst)
             {
                 return Ok(json!({"approved":false,"compacted":false,"context_reset":false}));
             }
-            if self.compute.is_none() && self.config.compute_locks
+            if self.compute.is_none()
+                && self.config.compute_locks
                 && self.agent.effective_config().requires_compute_lock()
             {
                 self.acquire_foreground_compute(&self.agent.effective_config().model.clone())?;

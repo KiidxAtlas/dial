@@ -109,13 +109,17 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "update" => Terminal("installs a new binary; use `dial update`"),
         "providers" => Terminal("provider setup wizard; use set_setting, login and remove_api_key"),
         "commit" | "git" => Method("git_panel"),
-        "image" => Terminal("image generation runs in the terminal; saved settings are available via image_settings"),
+        "image" => Terminal(
+            "image generation runs in the terminal; saved settings are available via image_settings",
+        ),
         // Listing is native; worktree mutations still use the terminal workflow.
         "wt" => Method("list_worktrees"),
         "changes" => Method("list_changes"),
         "understanding" => Method("project_understanding"),
         "experience" => Method("project_experience"),
-        "learn" | "improve" | "weights" | "steering" | "autoresearch" | "laya" => Terminal(LEARNING),
+        "learn" | "improve" | "weights" | "steering" | "autoresearch" | "laya" => {
+            Terminal(LEARNING)
+        }
         "peers" => Method("list_peers"),
         // `/ssh add|remove` and hook edits are `set_setting`/`reset_setting` writes.
         "hooks" => Method("list_hooks"),
@@ -128,8 +132,7 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "fresh" => Method("reset_provider_stream"),
         "plan-review" => Method("review_plan"),
         "review" => Method("review"),
-        "profile" | "security" | "modelpreset" | "loop" | "shake"
-        | "debug" | "gc" | "images"
+        "profile" | "security" | "modelpreset" | "loop" | "shake" | "debug" | "gc" | "images"
         | "marketplace" => Terminal(PANEL),
         "cleanse" => Method("cleanse"),
         "rule" => Method(super::rule_author::METHOD),

@@ -368,7 +368,7 @@ fn read_page(
         file.seek(SeekFrom::Start(offset - 1))?;
         let mut prev = [0];
         file.read_exact(&mut prev)?;
-        anyhow::ensure!(prev == [b'\n'], "cursor is not a record boundary");
+        anyhow::ensure!(prev[0] == b'\n', "cursor is not a record boundary");
     } else {
         file.seek(SeekFrom::Start(0))?;
     }

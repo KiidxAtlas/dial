@@ -7,7 +7,10 @@ use anyhow::Result;
 use dial_protocol::ErrorCode;
 
 fn refused() -> anyhow::Error {
-    coded(ErrorCode::Refused, "Invalid saved permission settings; inspect the local settings layers")
+    coded(
+        ErrorCode::Refused,
+        "Invalid saved permission settings; inspect the local settings layers",
+    )
 }
 
 /// Reject shadowed malformed permission values and ambiguous aliases before layer merging.
@@ -24,19 +27,18 @@ fn validate_layers(layers: &[toml::Table; 2], overlay: &toml::Table) -> Result<(
             .get("harness")
             .map(|v| v.as_table().ok_or_else(refused))
             .transpose()?
+            && let Some(tools) = harness.get("tools")
         {
-            if let Some(tools) = harness.get("tools") {
-                let mut seen = std::collections::HashSet::new();
-                for value in tools.as_array().ok_or_else(refused)? {
-                    let name = value.as_str().ok_or_else(refused)?;
-                    if name.is_empty()
-                        || name.trim() != name
-                        || selectors::equivalent_owner(name).is_some()
-                        || selectors::scoped(name).is_some_and(|scope| scope.selector != name)
-                        || !seen.insert(name)
-                    {
-                        return Err(refused());
-                    }
+            let mut seen = std::collections::HashSet::new();
+            for value in tools.as_array().ok_or_else(refused)? {
+                let name = value.as_str().ok_or_else(refused)?;
+                if name.is_empty()
+                    || name.trim() != name
+                    || selectors::equivalent_owner(name).is_some()
+                    || selectors::scoped(name).is_some_and(|scope| scope.selector != name)
+                    || !seen.insert(name)
+                {
+                    return Err(refused());
                 }
             }
         }

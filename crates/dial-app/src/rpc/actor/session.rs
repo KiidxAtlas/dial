@@ -225,8 +225,7 @@ impl ActorRuntime<'_> {
         } else {
             let target = super::super::sessions::unique_prefix(self.layout, wanted)?;
             if self.agent.session().id() != target.id {
-                let session = Session::open_exact(self.layout, &target.path)
-                .map_err(|error| {
+                let session = Session::open_exact(self.layout, &target.path).map_err(|error| {
                     let busy = error
                         .downcast_ref::<std::io::Error>()
                         .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
@@ -263,21 +262,41 @@ impl ActorRuntime<'_> {
         let args: Request = serde_json::from_value(params.clone())
             .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
         let session = self.agent.session();
-        if args.workspace_root.is_empty() || args.session_id.is_empty()
-            || args.occurrence == 0 || args.occurrence > args.matches
+        if args.workspace_root.is_empty()
+            || args.session_id.is_empty()
+            || args.occurrence == 0
+            || args.occurrence > args.matches
         {
-            return Err(coded(ErrorCode::InvalidParams, "invalid workspace, session or prompt occurrence"));
+            return Err(coded(
+                ErrorCode::InvalidParams,
+                "invalid workspace, session or prompt occurrence",
+            ));
         }
         if self.layout.project_root.to_str() != Some(args.workspace_root.as_str())
             || session.id() != args.session_id
         {
-            return Err(coded(ErrorCode::Conflict, "workspace or session is not active"));
+            return Err(coded(
+                ErrorCode::Conflict,
+                "workspace or session is not active",
+            ));
         }
         if !session.owns_journal() || crate::collab::room::is_guest() {
-            return Err(coded(ErrorCode::Refused, "forking requires a locally owned journal"));
+            return Err(coded(
+                ErrorCode::Refused,
+                "forking requires a locally owned journal",
+            ));
         }
-        if self.agent.live_task_control().list().iter().any(|(_, running)| *running) {
-            return Err(coded(ErrorCode::Busy, "wait for local child workers before forking"));
+        if self
+            .agent
+            .live_task_control()
+            .list()
+            .iter()
+            .any(|(_, running)| *running)
+        {
+            return Err(coded(
+                ErrorCode::Busy,
+                "wait for local child workers before forking",
+            ));
         }
         self.agent
             .gate_session_change(
@@ -285,18 +304,26 @@ impl ActorRuntime<'_> {
                 json!({"reason":"fork_before","source_session_id":session.id()}),
             )
             .map_err(|error| coded(ErrorCode::Refused, error))?;
-        let copy = session.fork_before_prompt(self.layout, args.occurrence, args.matches, |message| {
-            let content = &message["content"];
-            match content {
-                Value::String(text) => text == &args.prompt,
-                Value::Array(parts) => parts.iter()
-                    .filter(|part| part["type"] == "text")
-                    .filter_map(|part| part["text"].as_str())
-                    .flat_map(str::bytes)
-                    .eq(args.prompt.bytes()),
-                _ => args.prompt.is_empty(),
-            }
-        })?.ok_or_else(|| coded(ErrorCode::Conflict, "the saved conversation does not match the displayed prompts"))?;
+        let copy = session
+            .fork_before_prompt(self.layout, args.occurrence, args.matches, |message| {
+                let content = &message["content"];
+                match content {
+                    Value::String(text) => text == &args.prompt,
+                    Value::Array(parts) => parts
+                        .iter()
+                        .filter(|part| part["type"] == "text")
+                        .filter_map(|part| part["text"].as_str())
+                        .flat_map(str::bytes)
+                        .eq(args.prompt.bytes()),
+                    _ => args.prompt.is_empty(),
+                }
+            })?
+            .ok_or_else(|| {
+                coded(
+                    ErrorCode::Conflict,
+                    "the saved conversation does not match the displayed prompts",
+                )
+            })?;
         Ok(json!({"session_id":copy.id(),"forked_from":session.id()}))
     }
 
@@ -376,8 +403,9 @@ impl ActorRuntime<'_> {
             )
             .map_err(|error| coded(ErrorCode::Refused, error))?;
         let session = if let Some(journal) = params.get("source_journal") {
-            let journal: crate::storage::session::ForkJournal = serde_json::from_value(journal.clone())
-                .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+            let journal: crate::storage::session::ForkJournal =
+                serde_json::from_value(journal.clone())
+                    .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
             journal
                 .fork(self.layout, &wanted, self.agent.session())
                 .map_err(|error| coded(ErrorCode::Refused, error))?

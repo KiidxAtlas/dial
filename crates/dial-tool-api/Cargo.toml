@@ -1,0 +1,19 @@
+[package]
+name = "dial-tool-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared tool contracts, pagination, workspace confinement, project root resolution, and receipts"
+publish = false
+
+# Tiny contract crate shared by native engine tools, Desktop Host Tools, and external dial-learn.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

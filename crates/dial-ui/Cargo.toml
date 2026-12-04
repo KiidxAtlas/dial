@@ -6,11 +6,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
+dial-commands.workspace = true
 dial-core.workspace = true
 dial-llm.workspace = true
 dial-storage.workspace = true
 dial-tools.workspace = true
 dial-agent.workspace = true
+dial-git-panel.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 crossterm.workspace = true
@@ -42,6 +44,7 @@ dial-llm = { workspace = true, features = ["test-support"] }
 dial-storage = { workspace = true, features = ["test-support"] }
 dial-tools = { workspace = true, features = ["test-support"] }
 dial-agent = { workspace = true, features = ["test-support"] }
+dial-git-panel = { workspace = true, features = ["test-support"] }
 plist.workspace = true
 
 [features]

@@ -228,7 +228,6 @@ fn policy_notice(
     })
 }
 
-
 impl Bridge<'_> {
     /// Inline preview of `reference`; an attached watch pane takes screenshots instead unless
     /// `keep_inline` (generated images always stay in the chat).
@@ -520,7 +519,10 @@ impl Ui for Bridge<'_> {
     }
 
     fn defer_pending_messages(&mut self, messages: Vec<String>) {
-        self.shell.note("Worker", "Independent work that could not start is queued for after this turn.");
+        self.shell.note(
+            "Worker",
+            "Independent work that could not start is queued for after this turn.",
+        );
         self.shell.composer.defer_messages(messages);
         self.repaint(true);
     }

@@ -47,6 +47,8 @@ pub mod process;
 /// Blanking free-text arguments so commands matching the process list do not match Dial itself.
 pub mod argv;
 pub mod atomic;
+/// Unified host capability probing (`PlatformCapabilities`).
+pub mod capabilities;
 /// Environment variables a child needs when it starts with a cleared environment.
 pub mod env;
 pub mod interrupt;

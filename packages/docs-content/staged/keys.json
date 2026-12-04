@@ -1,0 +1,13 @@
+{
+  "$schema": "./keys.schema.json",
+  "cli": {
+    "release_repo": "KiidxAtlas/dial",
+    "public_key_pem_env": "DIAL_RELEASE_PUBLIC_KEY_PEM",
+    "public_key_raw_env": "DIAL_RELEASE_PUBLIC_KEY"
+  },
+  "desktop": {
+    "release_repo": "KiidxAtlas/dial-desktop",
+    "minisign_pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlBRERBOEM2MkQ5MThDQUYKUldTdmpKRXR4cWpkbW9PUnBZQ3lrM2xjajJrQTZjWlJEcGJpM0pPTklyRmhlR1BXSUpiQlZGemMK",
+    "windows_publisher": "Evan Pung."
+  }
+}

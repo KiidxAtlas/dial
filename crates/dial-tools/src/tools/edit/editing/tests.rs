@@ -233,8 +233,8 @@ fn exact_find_all_requires_each_witness_and_preserves_unmatched_bytes() {
     let out = execute(&ws, "edit", &args, 20);
     assert!(!out.is_error, "{}", out.text);
     assert_eq!(out.data.unwrap()["edit"]["outcome"], "applied");
-    assert_eq!(out.execution.changed_paths, [path.clone()]);
-    assert_eq!(*observed.0.lock().unwrap(), [path.clone()]);
+    assert_eq!(out.execution.changed_paths, std::slice::from_ref(&path));
+    assert_eq!(*observed.0.lock().unwrap(), std::slice::from_ref(&path));
     assert_eq!(
         fs::read_to_string(path).unwrap(),
         "\u{feff}start new\r\nuntouched\r\nnew new\r\n"

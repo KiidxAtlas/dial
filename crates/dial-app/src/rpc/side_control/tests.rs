@@ -132,10 +132,19 @@ fn reviewed_cancel_refuses_a_different_session_or_stream() {
         let list = sides.handle(&json!({"action":"list"})).unwrap();
         let pin = list["streaming"]["instance"].as_str().unwrap();
         for (session, instance) in [(id, "other-instance"), ("other-session", pin)] {
-            let result = sides.handle(&json!({"action":"cancel","session_id":session,"instance":instance}));
-            assert!(result.is_err(), "cancel should refuse {session:?}/{instance:?}");
+            let result =
+                sides.handle(&json!({"action":"cancel","session_id":session,"instance":instance}));
+            assert!(
+                result.is_err(),
+                "cancel should refuse {session:?}/{instance:?}"
+            );
         }
-        assert_eq!(sides.handle(&json!({"action":"cancel","session_id":id,"instance":pin})).unwrap()["cancelled"], true);
+        assert_eq!(
+            sides
+                .handle(&json!({"action":"cancel","session_id":id,"instance":pin}))
+                .unwrap()["cancelled"],
+            true
+        );
     });
 }
 

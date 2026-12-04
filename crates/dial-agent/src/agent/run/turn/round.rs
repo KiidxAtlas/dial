@@ -41,6 +41,7 @@ struct BatchState {
     launch_sources:
         std::collections::BTreeMap<usize, crate::agent::verify::targets::LaunchSnapshot>,
     boundary: Option<String>,
+    single_call_first_ran: bool,
 }
 
 /// Facts captured before or during execution, consumed once by settlement.
@@ -92,6 +93,35 @@ impl Agent<'_> {
         }
         engine.research_round();
         self.settle_round(turn, engine, backend, schemas, ui, round)
+    }
+
+    /// Read-only check for whether `native_edit_preflight` could block or advise on `call`.
+    /// Used during speculative dependency-wave admission so `turn.prechecked_paths` and
+    /// `turn.notices` are never mutated (and `pre_edit_context` text is never discarded) before
+    /// the call actually reaches serial dispatch.
+    fn may_need_native_edit_preflight(&self, turn: &TurnState<'_>, call: &ToolCall) -> bool {
+        if call.name == "write" {
+            let mut expanded = call.clone();
+            if crate::agent::window::file_handles::expand(&self.workspace, &mut expanded).is_ok()
+                && let (Some(path), Some(content)) = (
+                    expanded.arguments["path"].as_str(),
+                    expanded.arguments["content"].as_str(),
+                )
+                && let Ok(path) = self.workspace.resolve(path)
+                && turn
+                    .edit_churn
+                    .rewrite_rejection(&self.workspace.rel(&path), content.len())
+                    .is_some()
+            {
+                return true;
+            }
+        }
+        !self.hermetic
+            && matches!(call.name.as_str(), "write" | "edit" | "ast_edit")
+            && self.codebase.is_some()
+            && call.arguments["path"]
+                .as_str()
+                .is_some_and(|path| !turn.revalidated_paths.contains(path))
     }
 
     /// Pre-edit context for one native write/edit. The lookup runs on a scoped thread only so the
@@ -436,7 +466,16 @@ impl Agent<'_> {
                     .map_while(|later| batch.parallel.get(&later).map(|(output, _)| output)),
                 result_cap,
             );
-            self.publish_call_result(turn, &mut context, step, settled, &mut budget, &pending)?;
+            let sync_boundary = !batch.parallel.contains_key(&(index + 1));
+            self.publish_call_result(
+                turn,
+                &mut context,
+                step,
+                settled,
+                &mut budget,
+                &pending,
+                sync_boundary,
+            )?;
         }
         self.verify_batch.end();
         if let Some(stream) = round.streamed.take() {
@@ -482,6 +521,7 @@ impl Agent<'_> {
             };
             self.push(message)?;
         }
+        self.session.sync_tool_boundary()?;
         self.step_checks.interrupted_batch_settled = self.session.repair_incomplete_tools()? == 0;
         Ok(())
     }

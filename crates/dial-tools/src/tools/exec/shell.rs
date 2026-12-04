@@ -28,7 +28,7 @@ fn working_directory(
     command: &str,
 ) -> Result<(std::path::PathBuf, String), String> {
     let mut cwd = ws.root().to_path_buf();
-    if let Some(value) = args.get("cwd") {
+    if let Some(value) = args.get("cwd").filter(|v| !v.is_null()) {
         let value = value.as_str().ok_or("cwd must be a string")?;
         cwd = ws.resolve(value)?;
         if !cwd.is_dir() {
@@ -158,9 +158,10 @@ fn sqlite_wal_guard(ws: &Workspace, args: &Value, command: &str) -> Option<Strin
     None
 }
 const MAX_COMMAND: usize = 64 * 1024;
-// Keep the model-facing preview small; complete output is spooled independently below.
-const BASH_HEAD: usize = 4 * 1024;
-const BASH_TAIL: usize = 4 * 1024;
+// Keep the model-facing preview tail-biased so build/test summaries fit inline without an
+// extra artifact-read round, while complete output is still spooled independently below.
+const BASH_HEAD: usize = 6 * 1024;
+const BASH_TAIL: usize = 10 * 1024;
 /// Complete outputs up to this size are re-read from their artifact so the output filter can
 /// apply even when the inline view had to be cut to head and tail.
 const FULL_FILTER_MAX: u64 = 4 * 1024 * 1024;
@@ -292,7 +293,11 @@ fn entries_to_depth(dir: &Path, max_depth: usize) -> Option<DirectoryEntries> {
                 continue;
             }
             let kind = entry.file_type().ok();
-            let size = kind
+            // Only top-level entries are checked for size shrinkage in `created_entries_note`;
+            // skip per-file `stat` syscalls at deeper levels.
+            let size = (depth == 1)
+                .then_some(kind)
+                .flatten()
                 .filter(|kind| kind.is_file())
                 .and_then(|_| entry.metadata().ok())
                 .map(|meta| meta.len());
@@ -1068,7 +1073,7 @@ fn idle_timeout_secs(
 /// Explicit command-result semantics, never inferred from diagnostic text. Acceptance checks
 /// and managed jobs retain their own unmodified exit contracts.
 fn expected_exit_codes(args: &Value) -> Result<Vec<i32>, String> {
-    let Some(value) = args.get("expected_exit_codes") else {
+    let Some(value) = args.get("expected_exit_codes").filter(|v| !v.is_null()) else {
         return Ok(vec![0]);
     };
     let values = value
@@ -1280,7 +1285,7 @@ fn with_bash_interceptor(
         None => None,
     };
     let mut output = run(command, &expected_codes)?;
-    if let Some(codes) = args.get("expected_exit_codes") {
+    if let Some(codes) = args.get("expected_exit_codes").filter(|v| !v.is_null()) {
         let data = output.data.get_or_insert_with(|| serde_json::json!({}));
         if let Some(data) = data.as_object_mut() {
             data.insert("expected_exit_codes".into(), codes.clone());
@@ -1415,7 +1420,9 @@ fn run_bash(
 ) -> Result<ToolOutput, String> {
     let session = crate::tools::opt_str(args, "session")?;
     let asynchronous = opt_bool(args, "background")?;
-    let explicit_exit_codes = args.get("expected_exit_codes").is_some();
+    let explicit_exit_codes = args
+        .get("expected_exit_codes")
+        .is_some_and(|v| !v.is_null());
     if let Some(name) = session {
         if name.is_empty()
             || name.len() > 64
@@ -1451,7 +1458,7 @@ fn run_bash(
         return Err("workspace shell state limit is 128 named sessions".into());
     }
     let mut effective = args.clone();
-    if effective.get("cwd").is_none()
+    if effective.get("cwd").is_none_or(Value::is_null)
         && let Some(seed) = &seed
     {
         effective["cwd"] = serde_json::json!(seed.cwd);
@@ -1470,7 +1477,7 @@ fn run_bash(
     if let Some(refusal) = super::git_guard::guard(ws, &command, &cwd) {
         return Ok(refusal);
     }
-    if preview_server(&command) {
+    if !asynchronous && preview_server(&command) {
         let start = serde_json::json!({"action":"start","name":"preview","command":command});
         return Ok(ToolOutput::err(format!(
             "Command not started: preview servers must use `jobs` action=start: {start}"
@@ -1519,7 +1526,16 @@ fn run_bash(
         }
         return result;
     }
-    let entries_before = directory_entries(&cwd);
+    if asynchronous && !on_adopt.available() {
+        return Err(
+            "cannot run command in background: background job slots are unavailable or disabled; wait for or kill an existing job first".into(),
+        );
+    }
+    let entries_before = if asynchronous {
+        None
+    } else {
+        directory_entries(&cwd)
+    };
     let mut spool = ws
         .artifacts()
         .map(|store| store.spool())

@@ -215,8 +215,8 @@ fn request_timed_out(error: &anyhow::Error) -> bool {
     })
 }
 
-const SERVER: &str = include_str!("../../../../../python/dial_laya_server.py");
-const REQUIREMENTS: &str = include_str!("../../../../../python/laya-requirements.txt");
+const SERVER: &str = include_str!("../../../../../runtimes/python/dial_laya_server.py");
+const REQUIREMENTS: &str = include_str!("../../../../../runtimes/python/laya-requirements.txt");
 
 pub fn install(
     layout: &crate::config::paths::Layout,

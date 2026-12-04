@@ -1320,15 +1320,19 @@ pub(crate) fn apply_hunks(
         {
             let (mut next, warnings) =
                 character_match(content, path, hunk, threshold, allow_fuzzy, witness)?;
-            if had_newline && !next.ends_with('\n') {
+            if had_newline && !next.is_empty() && !next.ends_with('\n') {
                 next.push('\n');
-            } else if !had_newline {
+            } else if !had_newline && !content.is_empty() {
                 next.truncate(next.trim_end_matches('\n').len());
             }
             return Ok((next, warnings));
         }
     }
-    let mut lines = content.split('\n').collect::<Vec<_>>();
+    let mut lines = if content.is_empty() {
+        Vec::new()
+    } else {
+        content.split('\n').collect::<Vec<_>>()
+    };
     let stripped = had_newline && lines.last() == Some(&"");
     if stripped {
         lines.pop();
@@ -1353,13 +1357,13 @@ pub(crate) fn apply_hunks(
         copied = replacement.start_index + replacement.old_len;
     }
     result.extend_from_slice(&lines[copied..]);
-    if stripped {
+    if stripped && !result.is_empty() {
         result.push("");
     }
     let mut next = result.join("\n");
-    if had_newline && !next.ends_with('\n') {
+    if had_newline && !next.is_empty() && !next.ends_with('\n') {
         next.push('\n');
-    } else if !had_newline {
+    } else if !had_newline && !content.is_empty() {
         next.truncate(next.trim_end_matches('\n').len());
     }
     Ok((next, warnings))

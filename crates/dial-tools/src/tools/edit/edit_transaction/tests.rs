@@ -376,7 +376,7 @@ fn bridged_batch_reports_confirmed_writes_and_stops_on_client_error() {
             });
 
         assert_eq!(output.execution.effects, effects);
-        assert_eq!(output.execution.changed_paths, [first.clone()]);
+        assert_eq!(output.execution.changed_paths, std::slice::from_ref(&first));
         assert!(output.text.contains(message), "{}", output.text);
         assert!(
             output

@@ -1606,7 +1606,11 @@ pub(super) fn kill_entry(table: &Mutex<Table>, name: &str) -> Result<State, Stri
     kill_instance(table, name, None)
 }
 
-pub(super) fn kill_instance(table: &Mutex<Table>, name: &str, instance: Option<u64>) -> Result<State, String> {
+pub(super) fn kill_instance(
+    table: &Mutex<Table>,
+    name: &str,
+    instance: Option<u64>,
+) -> Result<State, String> {
     let (previous, reader, ring) = {
         let mut table = lock(table);
         table.snapshot(name)?;

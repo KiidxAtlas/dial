@@ -13,24 +13,25 @@ use std::{
 /// Do not watch `.git/index`: Git, editors and dial itself rewrite it on every status refresh, and
 /// each rerun of this script recompiles the whole crate even when no source changed.
 const INPUTS: &[&str] = &[
-    "../../src",
+    "../../apps/cli/src",
+    "../../apps/cli/Cargo.toml",
+    "../../apps/cli/build.rs",
     "../../crates",
     "../../Cargo.toml",
     "../../Cargo.lock",
-    "../../build.rs",
-    "../../assets",
+    "../../packages/viewers/src",
     "../../runtimes",
     "../../CHANGELOG.md",
     "../../examples/benchmarks/efficiency.toml",
-    "../../python/dial_laya_server.py",
-    "../../python/dial_server.py",
-    "../../python/dial_steering.py",
-    "../../python/dial_tool_grammar.py",
-    "../../python/dial_weights.py",
-    "../../python/dial_worker.py",
-    "../../python/laya-requirements.txt",
-    "../../python/pyproject.toml",
-    "../../python/uv.lock",
+    "../../runtimes/python/dial_laya_server.py",
+    "../../runtimes/python/dial_server.py",
+    "../../runtimes/python/dial_steering.py",
+    "../../runtimes/python/dial_tool_grammar.py",
+    "../../runtimes/python/dial_weights.py",
+    "../../runtimes/python/dial_worker.py",
+    "../../runtimes/python/laya-requirements.txt",
+    "../../runtimes/python/pyproject.toml",
+    "../../runtimes/python/uv.lock",
 ];
 
 fn git(args: &[&str]) -> Option<std::process::Output> {

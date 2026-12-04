@@ -197,4 +197,3 @@ fn foreign_tool_history_replays_as_text_instead_of_refusing_the_chat() {
     assert!(text.contains("fn main() {}"), "{text}");
     assert_eq!(body["contents"][1]["role"], "model");
 }
-

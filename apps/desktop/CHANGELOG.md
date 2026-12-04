@@ -1,0 +1,307 @@
+# Changelog
+
+Notable changes to Dial Desktop, grouped by version, following
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates are the release tag's commit date.
+**Unreleased** describes the current checkout, not an installed release. Desktop and the Dial
+engine are released separately; the engine's notes are in its own
+[CHANGELOG](https://github.com/KiidxAtlas/dial/blob/main/CHANGELOG.md).
+
+## [Unreleased]
+
+### Conversation
+- Desktop chats use private `dial rpc` workers and reopen saved conversations by exact session ID.
+- Automatic model discovery keeps the current model list and retries quietly if the engine's background reads are full. A manual refresh still reports a refusal.
+- Reasoning stays in the transcript as a compact, expandable row with an optional one-line preview. Expand it while Dial is thinking or revisit it after the answer.
+- Assistant messages, including diagrams and interactive cards, stay visible in the conversation when more tool calls follow.
+- The transcript follows incoming lines smoothly and keeps its place when Turn results load after reopening a session.
+- Command approvals distinguish session-only permission from saved project rules and show why a request can only be allowed once when the engine reports its approval scope.
+- Collab uses one companion window on macOS, Windows, and Linux. On macOS you can attach a screenshot of a region, a window, or the main display. Closing the companion or switching projects cancels pending capture.
+- Collab greets you when opened, speaks the greeting if **Speak replies** is enabled, and uses its saved project conversation to pick up where you left off. An updated engine gives it a consistent coworker personality for brainstorming and doing work together.
+- Collab research returns its report or failure directly to a review panel in the companion and saved chat. A topic stays focused, and a finished report no longer sends a second model turn or replaces the conversation.
+- Session opens that need a second engine stay in the original project after a project switch. Collab messages waiting to reopen a chat are no longer dropped if a Desktop restart is canceled.
+- Stop, approvals, and question responses stay with the chat and engine that showed them. A replaced engine cannot receive a delayed click for the old one.
+- Question answers wait for Engine to confirm presentation. If presentation is refused, retry without losing your draft.
+- Collab and the main composer use the same native per-image limit for pasted images and screenshots.
+- Follow-ups stay queued for review when a worker is replaced. A delayed send or steer cannot be delivered to the replacement even if it opens the same conversation.
+- Retry, compaction, Undo and Export stay with their originating worker, including when a replacement opens the same conversation while a dialog is pending.
+- Collab shows the latest image evidence returned by tools, including browser screenshots, alongside its answer.
+- Organize chats into collapsible project-local folders, or move an idle chat to another project from its menu. Dial can propose a project move for you to confirm.
+  Project moves require a Dial engine that supports exact-session relocation.
+- **Investigate this recording** prepares an editable prompt after you attach a screen recording.
+  It asks for a timestamped timeline, clickable sampled frames when available, and a focused check
+  that separates what the sources show from a possible explanation.
+- Worker Activity and `/workers` show queued draft dependencies and stale worker results. Queued
+  workers stay visible without offering a message action before they launch.
+- Use `/goal guided` or `/goal contract` for goal workflows and **Session modes** (or `/mode`)
+  for **Read-only tools** and **Offer skills**. Their old standalone shortcuts are gone, along
+  with `/prewalk`, `/ratchet`, `/tan` and `/outcome`. Project commands and skills are unchanged.
+
+### Settings
+- **Settings → Compaction** brings compaction controls together. Choose Auto, a percentage of the model’s available context, or a fixed token count, and apply it everywhere or just in this project.
+- Settings report the outcome of each individual write, and linked image settings save together on supported engines. A lost reply is shown as unconfirmed, not as a successful save.
+- Editing or removing one custom provider uses that endpoint’s saved layer, not the layer of a different endpoint.
+- **Restart engine** confirms the exact session reopened before clearing its restart reminder, even if you switch projects while it starts.
+- Presets change the conversation model and reasoning together on supporting engines. Role defaults are saved separately. Older engines can still apply role-only presets.
+- Appearance, layout, terminal and preview preferences migrate independently. Workspace panel sizes are kept, and automatic previews remain off unless explicitly enabled.
+- Open terminals and board consoles follow system light and dark changes when **Match system** is selected.
+- **Roles & presets** and the **Model library** show whether each model is Ready, Needs setup,
+  or Unverified for the selected role. Verifying a model asks before using compute or provider
+  credits and never changes the assignment.
+- **Memory** now includes a searchable view of saved project understanding alongside remembered facts.
+  The view shows architecture sections, findings, source paths, and freshness without running a model.
+  `/understanding` also displays synthesized sections and their source status.
+- **Runtime updates:** **Update all** no longer fails the runtimes that follow an earlier install;
+  each one is reviewed again just before its turn, and a plan that changed is shown for a new
+  confirmation. Progress, results and the restart prompt survive leaving the page and are cleared
+  when the engine restarts. The confirmation no longer shows terminal commands.
+  An install that has already started can finish after a conversation switch. Reconnect and
+  background-tab cleanup no longer interrupt it, and a restart prompt stays with its engine.
+  If a batch pauses, **Resume updates** rechecks the remaining plans without repeating completed
+  installs. Changed plans and plans from a previous engine still need fresh confirmation.
+- **Model library:** a size that could not be loaded is retried and labelled; a GGUF repository
+  with unknown sizes reads **Size unknown**, and one empty or folder entry no longer hides a
+  repository's size. Switching from Images to Language with a query runs one search.
+  The GGUF picker labels the largest file estimated to fit and shows a smaller eligible option
+  with its download size and estimated memory.
+- **Embedding models** in the Model library shows available embedders and suggested Ollama
+  models that you can download and assign without changing your chat model.
+
+### Fixed
+- An engine that lacks a method is recognised again, so image settings, integrations, computer
+  use, runtime updates and the doctor, account, share and commit-preview fallbacks say so or use
+  the CLI instead of showing a raw error.
+- Permanently deleting a session that an older engine no longer has clears it from Recently
+  Deleted and continues with the rest.
+- A repository whose GGUF total reads zero shows its safetensors parameter count.
+
+## [0.4.3] - 2026-11-29
+
+### Conversation
+- A finished turn that changed files or ran checks ends with a summary card: the files it changed
+  with their line counts, how its checks ended (or **No checks run**), **Review changes** and, for
+  the last turn, **Undo turn**. **Receipts** opens the recorded edits and check output, as the
+  turn review did.
+- The summary card says how many of the turn's files no longer differ from the last commit, as the
+  Changes panel marks them, and dims those files.
+- A running test command that reports results ("8 of 12 tests passed") shows passed, skipped,
+  failed and remaining counts, with passed and failed in their own colours on the bar.
+- Copy and the other message actions are dimmed under each message instead of hidden until you
+  hover; the last prompt's and answer's stay at full strength.
+- The context meter by the send button always shows the share of the window in use, not only
+  from 50%.
+- **Thought**, a code block's **Copy** and **Ask about failure** have larger click targets.
+- By default, background artwork shows behind new sessions only, so a conversation reads on a
+  plain surface. **Settings → Appearance → Show behind → Every session** brings it back.
+- A long conversation stays smooth while an answer streams: earlier tool runs, turn summaries and
+  the session list are no longer redrawn for every frame of new text, and tool output is scanned
+  for dev-server addresses once per call instead of on every update.
+- Long conversations render turn receipts only when first opened. Closing and reopening a
+  receipt preserves its nested disclosures.
+- A question whose options do not fit fades at the edge where more wait, since macOS hides
+  scrollbars at rest.
+- The plan chip in the title bar and **N more waiting** under an approval have larger click
+  targets.
+- A long conversation opens faster. Older answers show as plain text until they come within a
+  few screens of the view, and are formatted and highlighted then; the newest messages, a find
+  match and a jump target are always formatted. Highlighted code is kept by size rather than by
+  count, so returning to a long conversation does not highlight its code blocks again.
+- The scrollbar of a long conversation starts closer to its real length: a message not yet drawn
+  is sized from its text instead of a fixed height.
+- **Find** in a long conversation searches after a short pause in typing instead of on every
+  key; **Enter** searches at once.
+- The working line under a running turn updates once a second, not eight times, when its glyph
+  stands still (**Reduce motion**).
+- A question from Dial joins the prompt box as one panel, the way a permission request does,
+  instead of floating above it as a separate card.
+- Short messages such as **Copied** appear under the title bar, not over the session title, the
+  plan chip and **Find**.
+- The notes Dial writes between tool calls show **Save**, quote, copy and read aloud when you
+  point at them or tab into them. The answer that ends a turn keeps them in view. Every note
+  carried its own dimmed row before.
+- A group of tool calls that all went through is a quiet line between answers. A group that is
+  running, has a failure, or was interrupted keeps its bold line.
+- The button that jumps to the latest message stands beside the conversation when the window
+  has room there, not over the ends of lines, **copy** on a code block, or **Review changes**.
+- In a narrow window, a turn's change summary keeps the added and removed line counts and the
+  check result together on the line under its title (the counts were split across two lines).
+- A diagram's caption names what it shows (**flowchart**, **sequence diagram**, **chart**…);
+  every one said "diagram" before.
+- A guide card moves between steps with **Back** and **Next** buttons, and **Next** names the
+  step it opens. They were small text links. Its checklist rows are closer together and line up
+  with the step's text.
+- An explore card steps through its diagram with **Previous** and **Next** buttons. A compare
+  card's tabs use the app's text font, not the code font.
+
+### Sessions
+- The sidebar lists sessions that wait for you under **Needs you** and running ones under
+  **Working**, above Pinned (they shared **Active** before). Their rows say so under the title;
+  the session on screen names its question, the approval it asks for, or its current plan step.
+  [Sessions](docs/sessions.md).
+- A new session shows the project's name above the prompt box and the starters below it. The
+  starters are ordered for the project: **Review N uncommitted changes** first when there are
+  some, then the code tasks when the folder holds code, next to **Continue** for the latest
+  session. In a short window the title and prompt box stay in view and the starters scroll.
+- Hiding the **Finish setup** card hides it for that project only.
+- Opening a session marks its row until the new conversation arrives, without deselecting the
+  conversation still on screen. The mark clears if opening fails.
+- In a short window, sessions, Identities and Types share one scrollbar, so the session list
+  gets more room. Session, Type and Identity actions have larger click targets.
+- A line separates the session list from **Identities** and **Types**, whose headings looked
+  like two more date groups.
+
+### Side panel
+- **Keep the terminal below the other panels** (in the Terminal's toolbar) docks the terminal
+  under whichever panel is open, so Changes or Files and a shell show together. The choice is
+  remembered.
+- **Changes** is laid out in three headed sections under the file list. **Branch** has the
+  branch, **New branch**, and **Fetch**, **Pull**, **Push** and **Stash** as one row of buttons.
+  **Commit** has the message with **Write with AI** beside its heading. **Repository** lists
+  **AI review**, **History** and **Worktrees** as rows. They were nine text links in two
+  wrapping rows, and **Worktrees** was cut off in a narrow panel.
+- Staging checkboxes in **Changes** are whole; their left edge was cut off by the edge of the
+  list.
+- Staging checkboxes have a 24-pixel click area without enlarging the checkmark.
+- Staging checkboxes are drawn in the theme's colours, with a dash for a partly staged file; the
+  system's box was a grey block in the dark theme.
+- In **Activity**, the running, done and failed counts sit under a **Tool calls** heading; they
+  read as counts of the background jobs above them.
+- A finished or dropped plan step's mark is the size of the ring it replaces.
+- The open **Files**, **Terminal** or **Browser** tab shows its name beside its icon when the
+  panel has room. In a narrow panel, the name of a panel opened from **More panels** no longer
+  runs past the edge of the tab bar.
+
+### Notifications
+- With desktop notifications off, Desktop offers them once: when a turn has run for a minute, or
+  when you return to an approval or question that arrived while the window was in the
+  background. **Turn on** enables them; the offer is not repeated.
+
+### Settings
+- The menu is shorter: the engine's **Memory** and **Connections** settings are a second tab on
+  the Memory and Integrations pages, and **Learning**, **Advanced** and **Experimental** sit
+  under **More**.
+- **Overview** starts with what needs a look (an update, a stopped engine, no model) and adds
+  **This setup**: the session's model, the app and engine versions, and how many settings differ
+  from their defaults, with **Review**.
+- While Settings or the Identity editor is open, the sidebar behind it cannot be reached with
+  the keyboard, and closing returns focus to the control that opened it (or to the prompt box).
+- Settings, the Identity editor and the side panels (Changes, Files, Terminal, Browser, Boards,
+  Apps) load when first opened, which roughly halves the code read at startup.
+- **Models** sits under **Overview** at the top of the menu instead of alone between two groups.
+- **Ask before acting** and **Sandbox** use the names the prompt box uses (**Read-only**,
+  **Ask first**, **Auto-edit**, **Full auto**; **Off**, **Dev**, **Strict**) instead of the
+  engine's lowercase values. In a narrow window the choices move under the description.
+
+### Identities
+- Active Identities share excerpt space across attached files, cached links, and enabled docs so
+  long sources no longer crowd out later ones.
+- A fetched link keeps only the page's article (or main content) and drops navigation, sidebars,
+  forms, related-post cards and footers. Text sent to the model also drops menus before the title,
+  repeated paragraphs and repeated footer blocks, including from snapshots saved earlier; the
+  saved snapshot itself is unchanged. A link's badge shows how much it sends, and **Edit** shows
+  the exact text the next turn sends.
+
+### Appearance
+- Text colours meet a 4.5:1 contrast ratio on every surface they are used on. In the dark theme
+  faint text, the clay accent and error red are lighter; in the light theme the accent, success
+  green, warning amber, error red, violet and teal are darker. Labels on an accent or error
+  fill use dark ink in the dark theme (white there was about 3:1).
+- The smallest window is 640 × 520 (was 640 × 440), so the conversation keeps room above the
+  prompt box.
+- A conversation scrolling under the title bar, and a session list longer than the sidebar, fade
+  at the edge instead of being cut through a line.
+- The send button with nothing to send is a quiet grey instead of a washed-out accent.
+- Section labels in the model picker and **Session modes** are sentence case like the command
+  palette's (**Downloaded models** was the only label in capitals).
+- The sidebar's **New Identity** and **New type** buttons share a column, and the scope hint in
+  **Settings → Overview** sits on the centre line of its switch.
+
+## [0.4.2] - 2026-11-27
+
+### Sessions
+- Opening an older session shows its conversation at once instead of **Loading conversation…**:
+  first the copy Desktop kept from the last time it was shown (no engine needed), then the copy
+  the running engine reads without opening it. You can read while the session opens; sending
+  waits until it is open. The live read needs an engine with `session_messages`.
+- You can type and press Send while the engine starts. The prompt waits for that conversation.
+- Sessions held elsewhere and legacy `attach <id>` rows stay out of Recents but remain searchable. Desktop checks for attach support before opening the terminal view.
+- Clicking a session no longer reorders the sidebar or moves it between age groups (Today,
+  Yesterday, This week, Older). Only new messages move a session. [Sessions](docs/sessions.md).
+- Switching to a session that is running in another engine no longer brings back that engine's
+  older copy of the list; the list on screen stays until a fresh one arrives.
+- A new, blank session shows at once under **New session**, below Recents, so it never pushes
+  existing conversations down. It joins Recents once it has a message or draft.
+- A new session appears in the sidebar immediately, before the engine confirms it, and holding
+  ⌘/Ctrl+N no longer creates several "Untitled" sessions.
+
+### Git
+- `/git` works from a folder that is not itself a repository: with exactly one nested repository
+  it uses that one; with several it lists them and asks you to choose with `/git repo <folder>`.
+  Choices must be folders inside the project that are their own repository; links out of the
+  project are refused. Needs an engine with this support.
+- **Changes** lists the nested repositories of a non-repository project and opens one as the
+  project to use its Git actions.
+
+### Browser
+- The Browser panel has tabs: open, switch and close them from the tab bar. Each tab keeps its
+  page and form state while another is shown; up to 16 tabs, and closing the last leaves a blank
+  one. Links that open a new window open as a new tab. [Browser agent](docs/browser-agent.md).
+- The agent can list, open, select and close tabs (`browser_tab`). `browser_open` now waits for
+  the requested address to finish loading in the active tab and fails instead of returning an
+  older page.
+
+## [0.4.1] - 2026-11-27
+- Accumulated Desktop changes for 0.4.1, including attaching to a session that is running in
+  another Dial process from the sidebar.
+- Release-platform fixes for native test fixtures, Windows workspace paths and WebView2 profile
+  cleanup after the browser smoke test.
+
+## [0.4.0] - 2026-11-26
+- Release 0.4.0. Git test repositories no longer depend on the host's `core.autocrlf`.
+
+## [0.3.5] - 2026-11-25
+- Computer-use preferences apply to the effective settings layer (the project's integrations
+  when it has its own list, otherwise the global preference).
+
+## [0.3.4] - 2026-11-25
+- Windows terminals report their exit: ConPTY closes when its shell ends. Linux builds.
+
+## [0.3.3] - 2026-11-23
+- Attach any file to a prompt; Windows consoles are hidden.
+
+## [0.3.2] - 2026-11-22
+- Automatic model discovery; provider sign-in and setup work without an RPC connection.
+
+## [0.3.1] - 2026-11-21
+- Types design progress and views, image actions, the model library, tabs and terminal updates.
+
+## [0.3.0] - 2026-11-21
+- Release 0.3.0.
+
+## [0.2.1] - 2026-11-20
+- Updated background presets; Enter with pasted images sends correctly.
+
+## [0.2.0] - 2026-11-20
+- Release 0.2.0.
+
+## [0.1.2] - 2026-11-19
+- Voice mode, changes review, notifications and persistent follow-up queues.
+
+## [0.1.1] - 2026-11-19
+- Browser, files and terminal panels; self-updating app and Dial engine management; Windows
+  signing; release workflow.
+
+[Unreleased]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.4.2...v0.4.3
+[0.4.2]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.5...v0.4.0
+[0.3.5]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.4...v0.3.5
+[0.3.4]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.3...v0.3.4
+[0.3.3]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.2...v0.3.3
+[0.3.2]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.2.1...v0.3.0
+[0.2.1]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.1.2...v0.2.0
+[0.1.2]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/KiidxAtlas/dial-desktop/releases/tag/v0.1.1

@@ -450,7 +450,6 @@ fn parse_cursor_usage(payload: &Value, fetched_at_ms: u64) -> Option<UsageReport
     report(limits, fetched_at_ms)
 }
 
-
 /// Configured base URL of a flow, without a trailing slash.
 fn flow_base_url(id: &str) -> Result<String> {
     let flow = oauth::flow(id).with_context(|| format!("unknown OAuth flow `{id}`"))?;

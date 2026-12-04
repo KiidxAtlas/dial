@@ -79,4 +79,4 @@ After all 5 settled: call `plan` with `action: "goal_create"`, final objective, 
 ## Boundaries
 ## Stop conditions
 
-Creation enables goal mode immediately: confirm in one short sentence, then work toward objective. If user declines or abandons interview, do not call `goal`."#;
+Creation enables goal mode immediately: confirm in one short sentence, then work toward objective. If user declines or abandons interview, do not call `plan` action=goal_create."#;

@@ -570,7 +570,11 @@ pub(crate) fn mcp_scope_in(project: &toml::Table, name: &str) -> Scope {
         .get("mcp")
         .and_then(toml::Value::as_table)
         .is_some_and(|table| table.contains_key(name));
-    if defined { Scope::Project } else { Scope::Global }
+    if defined {
+        Scope::Project
+    } else {
+        Scope::Global
+    }
 }
 
 pub(crate) fn mcp_enabled_change(name: &str, enabled: bool) -> Change {

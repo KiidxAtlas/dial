@@ -205,7 +205,7 @@ see [Writing and evaluating skills](skills.md). Skills are procedures, not execu
 
 ## Python plugin SDK
 
-[`sdk/python`](../sdk/python/README.md) (`dial_sdk`, standard library only, Python 3.9+) lets you
+[`packages/sdk-python`](../packages/sdk-python/README.md) (`dial_sdk`, standard library only, Python 3.9+) lets you
 write custom tools and lifecycle hooks as decorated Python functions in one file. It adds no new
 runtime: a plugin compiles to ordinary `[tools.<name>]` and `[[hooks]]` entries, so everything in
 [Custom tools](#custom-tools) and the hooks section below applies unchanged, including trust (plugins run
@@ -229,7 +229,7 @@ hooks: 0–600; zero means no timeout). The engine still validates generated con
 
 A configured tool that fails now reports `configured subprocess failed (exit N): <stderr tail>`
 (up to 4 KiB), for SDK and hand-written tools alike. See
-[`sdk/python/examples/word_tools.py`](../sdk/python/examples/word_tools.py).
+[`packages/sdk-python/examples/word_tools.py`](../packages/sdk-python/examples/word_tools.py).
 
 ## Rust embedding SDK
 

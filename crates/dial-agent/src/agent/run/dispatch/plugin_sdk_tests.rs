@@ -1,4 +1,4 @@
-//! End-to-end check of the Python plugin SDK (`sdk/python`) against Dial's own configuration
+//! End-to-end check of the Python plugin SDK (`packages/sdk-python`) against Dial's own configuration
 //! loader, configured-tool dispatch and hook runner. Needs `python3` 3.9+; skipped (with a
 //! message) when it is not installed.
 
@@ -27,14 +27,16 @@ fn plugin_config(example: &Path) -> Option<Config> {
 
 fn generated_config() -> Option<Config> {
     plugin_config(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/python/examples/word_tools.py"),
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/sdk-python/examples/word_tools.py"),
     )
 }
 
 #[test]
 fn sdk_compaction_hook_supplies_attributed_data_not_instructions() {
     let Some(config) = plugin_config(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/python/tests/fixtures/compact.py"),
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/sdk-python/tests/fixtures/compact.py"),
     ) else {
         return;
     };

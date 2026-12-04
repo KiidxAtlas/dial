@@ -286,7 +286,9 @@ pub(super) fn schedule_log(layout: &Layout, params: &Value) -> Result<Value> {
     }
     let log = Store::log_tail(layout, &params.id).map_err(owner_error)?;
     Ok(match log {
-        Some((text, truncated)) => json!({"id":params.id,"found":true,"text":text,"truncated":truncated}),
+        Some((text, truncated)) => {
+            json!({"id":params.id,"found":true,"text":text,"truncated":truncated})
+        }
         None => json!({"id":params.id,"found":false,"text":"","truncated":false}),
     })
 }

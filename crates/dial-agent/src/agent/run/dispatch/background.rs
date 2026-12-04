@@ -16,22 +16,35 @@ impl Agent<'_> {
             Ok(None) => return ToolOutput::err("bg start requires a tool call"),
             Err(error) => return ToolOutput::err(error),
         };
-        let catalog = if self.config.portable_rules.enabled {
-            self.layout
-                .as_ref()
-                .map(|layout| {
-                    crate::agent::safety::rules::Catalog::discover(
-                        layout,
-                        self.workspace.root(),
-                        &self.config.portable_rules,
-                    )
-                })
-                .unwrap_or_default()
+        let (catalog, discovered_fresh) = if self.config.portable_rules.enabled {
+            if let Some(cached) = self.context_rule_catalog.clone() {
+                (cached, false)
+            } else {
+                let discovered = Arc::new(
+                    self.layout
+                        .as_ref()
+                        .map(|layout| {
+                            crate::agent::safety::rules::Catalog::discover(
+                                layout,
+                                self.workspace.root(),
+                                &self.config.portable_rules,
+                            )
+                        })
+                        .unwrap_or_default(),
+                );
+                self.context_rule_catalog = Some(discovered.clone());
+                (discovered, true)
+            }
         } else {
-            crate::agent::safety::rules::Catalog::default()
+            (
+                Arc::new(crate::agent::safety::rules::Catalog::default()),
+                false,
+            )
         };
-        for warning in &catalog.warnings {
-            ui.notice(warning);
+        if discovered_fresh {
+            for warning in &catalog.warnings {
+                ui.notice(warning);
+            }
         }
         let mut state = crate::agent::safety::rules::State::restore(&self.session.control_state());
         let mut regenerations = state.regenerations();

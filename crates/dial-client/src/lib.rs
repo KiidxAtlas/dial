@@ -28,7 +28,12 @@ use std::time::{Duration, Instant};
 use transport_queue::{Receiver, Sender as SyncSender, Waker as QueueWaker};
 
 mod conversation;
+pub mod daemon_attach;
+#[cfg(feature = "ffi")]
+pub mod ffi;
+pub mod host_provider;
 mod lsp;
+pub mod state;
 mod transport_queue;
 pub use conversation::{
     AssistantEntry, Conversation, Entry, NoticeEntry, PendingApproval, ToolCard, ToolEntry,

@@ -53,15 +53,19 @@ pub(super) fn is_extended(protocol: ApiProtocol) -> bool {
     )
 }
 
+pub(super) struct StreamCallbacks<'a, 'b> {
+    pub on_text: OnText<'a, 'b>,
+    pub on_event: &'a mut dyn FnMut(&StreamEvent) -> bool,
+}
+
 pub(super) fn exchange(
     route: &Route<'_>,
     req: &Chat,
     timeout_secs: u64,
     agy_approval: Option<&crate::config::types::LiveApproval>,
-    on_text: OnText<'_, '_>,
     interrupt: Arc<AtomicBool>,
     profile: Option<&ModelProfile>,
-    on_event: &mut dyn FnMut(&StreamEvent) -> bool,
+    StreamCallbacks { on_text, on_event }: StreamCallbacks<'_, '_>,
 ) -> Result<Reply> {
     match route.protocol {
         ApiProtocol::Bedrock => super::bedrock::exchange(

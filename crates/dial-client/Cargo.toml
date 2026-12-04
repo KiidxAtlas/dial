@@ -15,5 +15,9 @@ thiserror.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[features]
+# UniFFI-ready mobile facade (Swift/Kotlin bindings over diald / authenticated WebSocket relay).
+ffi = []
+
 [lints]
 workspace = true

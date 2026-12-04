@@ -1,0 +1,26 @@
+{
+  "name": "@kiidxatlas/dial-protocol",
+  "version": "0.1.0",
+  "description": "Generated TypeScript RPC protocol, PlatformCapabilities, and CommandDescriptor contracts from dial-protocol and dial-commands",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KiidxAtlas/dial.git",
+    "directory": "packages/protocol"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./generated/protocol.ts",
+    "./capabilities": "./generated/capabilities.ts",
+    "./commands": "./generated/commands.ts"
+  },
+  "files": [
+    "src",
+    "generated"
+  ]
+}

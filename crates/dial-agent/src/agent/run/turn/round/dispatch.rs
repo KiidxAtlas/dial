@@ -51,18 +51,9 @@ impl Agent<'_> {
         // result arms recovery. Consume those results honestly; never label
         // a prefetched operation as unexecuted or shift its result to another call.
         // One-call contract: a leading admitted read-only inspection still runs, so the round
-        // is not wasted; every other call in the batch is skipped unexecuted.
-        let first_ran = single_call
-            && reply.tool_calls.len() > 1
-            && reply.tool_calls.first().is_some_and(|first| {
-                crate::agent::safety::approval::parallel_read(
-                    &self.ext,
-                    &first.name,
-                    &first.arguments,
-                ) && !argument_errors.contains_key(&0)
-                    && call_form_error(first, schemas, &turn.names).is_none()
-                    && engine.rejection_at(&self.workspace, first).is_none()
-            });
+        // is not wasted; every other call in the batch is skipped unexecuted. Computed once in
+        // `prepare_batch` so call 0 arming a retry barrier cannot flip it mid-batch.
+        let first_ran = batch.single_call_first_ran;
         let mut retry_barrier = false;
         let form = (if parallel.contains_key(&index) {
                 None
@@ -201,14 +192,24 @@ impl Agent<'_> {
                 let mut plan = self.dependency_wave(&reply.tool_calls[index..]);
                 let mut admitted = 0;
                 for candidate in &plan.calls {
-                    if argument_errors.contains_key(&(index + admitted))
-                        || call_form_error(candidate, schemas, &turn.names).is_some()
+                    let candidate_index = index + admitted;
+                    let candidate_form_err =
+                        if let Some(schema) = deferred_calls.get(&candidate_index) {
+                            call_form_error(
+                                candidate,
+                                std::slice::from_ref(schema),
+                                std::slice::from_ref(&candidate.name),
+                            )
+                        } else {
+                            call_form_error(candidate, schemas, &turn.names)
+                        };
+                    if argument_errors.contains_key(&candidate_index)
+                        || candidate_form_err.is_some()
                         || engine.rejection_at(&self.workspace, candidate).is_some()
                         || prerequisites
                             .rejection(&self.workspace, self.edit_mode(), &self.ext, candidate)
                             .is_some()
-                        || (admitted > 0
-                            && self.native_edit_preflight(turn, candidate, ui).is_some())
+                        || (admitted > 0 && self.may_need_native_edit_preflight(turn, candidate))
                     {
                         break;
                     }
@@ -251,12 +252,13 @@ impl Agent<'_> {
                                     &footprints,
                                     &reply.tool_calls[index + group.len()..],
                                     &mut |offset, later| {
-                                        !argument_errors
-                                            .contains_key(&(index + group.len() + offset))
+                                        let later_index = index + group.len() + offset;
+                                        !argument_errors.contains_key(&later_index)
                                             && self.groupable_read(
                                                 engine,
                                                 schemas,
                                                 &turn.names,
+                                                deferred_calls.get(&later_index),
                                                 prerequisites,
                                                 later,
                                             )
@@ -331,11 +333,13 @@ impl Agent<'_> {
                     .take(crate::agent::run::dispatch::MAX_BATCH_ENTRIES)
                     .enumerate()
                     .take_while(|(offset, candidate)| {
-                        !argument_errors.contains_key(&(index + offset))
+                        let candidate_index = index + offset;
+                        !argument_errors.contains_key(&candidate_index)
                             && self.groupable_read(
                                 engine,
                                 schemas,
                                 &turn.names,
+                                deferred_calls.get(&candidate_index),
                                 prerequisites,
                                 candidate,
                             )
@@ -446,11 +450,13 @@ impl Agent<'_> {
                                 std::slice::from_ref(barrier),
                                 &reply.tool_calls[index + 1..],
                                 &mut |offset, later| {
-                                    !argument_errors.contains_key(&(index + 1 + offset))
+                                    let later_index = index + 1 + offset;
+                                    !argument_errors.contains_key(&later_index)
                                         && self.groupable_read(
                                             engine,
                                             schemas,
                                             &turn.names,
+                                            deferred_calls.get(&later_index),
                                             prerequisites,
                                             later,
                                         )
@@ -627,9 +633,20 @@ impl Agent<'_> {
         engine: &mut crate::agent::run::engine::Engine,
         schemas: &[Value],
         names: &[String],
+        deferred_schema: Option<&Value>,
         prerequisites: &crate::agent::run::dependency_dispatch::BatchPrerequisites,
         call: &ToolCall,
     ) -> bool {
+        let form_ok = if let Some(schema) = deferred_schema {
+            call_form_error(
+                call,
+                std::slice::from_ref(schema),
+                std::slice::from_ref(&call.name),
+            )
+            .is_none()
+        } else {
+            call_form_error(call, schemas, names).is_none()
+        };
         !crate::agent::safety::hooks::wanted_for_tool(self.tool_hooks(), "pre_tool_use", &call.name)
             && !crate::agent::safety::hooks::wanted_for_tool(
                 self.tool_hooks(),
@@ -643,7 +660,7 @@ impl Agent<'_> {
                 call,
                 self.workspace.root(),
             )
-            && call_form_error(call, schemas, names).is_none()
+            && form_ok
             && prerequisites
                 .rejection(&self.workspace, self.edit_mode(), &self.ext, call)
                 .is_none()

@@ -264,21 +264,31 @@ fn bounded_preview(id: &str, messages: Vec<Value>, limit: usize) -> Result<Value
 }
 
 /// A bounded read-only preview. Oversized records don't crowd out nearby readable rows.
-fn recent_preview<'a>(id: &str, newest_first: impl Iterator<Item = std::borrow::Cow<'a, Value>>) -> Value {
+fn recent_preview<'a>(
+    id: &str,
+    newest_first: impl Iterator<Item = std::borrow::Cow<'a, Value>>,
+) -> Value {
     use std::io::{self, Write};
     struct Budget(usize);
     impl Write for Budget {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0 = self.0.checked_sub(bytes.len()).ok_or_else(|| io::Error::other("preview budget"))?;
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| io::Error::other("preview budget"))?;
             Ok(bytes.len())
         }
-        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     let mut rows = Vec::new();
     let mut remaining = 120 * 1024usize;
     for row in newest_first {
-        let Some(limit) = remaining.checked_sub(1) else { break };
+        let Some(limit) = remaining.checked_sub(1) else {
+            break;
+        };
         let mut budget = Budget(limit);
         if serde_json::to_writer(&mut budget, row.as_ref()).is_ok() {
             remaining = budget.0;

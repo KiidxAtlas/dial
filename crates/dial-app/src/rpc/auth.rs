@@ -401,7 +401,6 @@ pub(super) fn cancel_login(state: &AuthState, params: &Value) -> Result<Value> {
     Ok(json!({"provider": provider, "cancelling": true}))
 }
 
-
 /// Resolve only the opaque inventory IDs used by login and removal, never a caller's URL: a
 /// catalog endpoint, else the custom endpoint saved under that ID, whose URL comes from the
 /// saved configuration.

@@ -258,9 +258,10 @@ mod darwin_acl {
             let mut tag = 0;
             let mut mask = 0;
             // SAFETY: acl_get_entry returned a live entry; tag and mask are writable.
-            if unsafe { acl_get_tag_type(entry, &mut tag) } < 0
-                || unsafe { acl_get_permset_mask_np(entry, &mut mask) } < 0
-            {
+            if unsafe {
+                acl_get_tag_type(entry, &mut tag) < 0
+                    || acl_get_permset_mask_np(entry, &mut mask) < 0
+            } {
                 return Err(io::Error::last_os_error());
             }
             match tag {

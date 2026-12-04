@@ -95,10 +95,22 @@ pub(in crate::app) fn permission_picker(
 ) -> Option<ChoiceSpec> {
     let count = rules.len();
     if remove {
-        return (can_remove && count > 0).then(|| picker(
-            "Remove a permission rule", "permissions", "remove", None, rules,
-            ("Filter rules:", format!("{count} rule(s); Enter selects the rule to remove. {}", super::command::PERMISSION_PATH_SCOPE)),
-        ));
+        return (can_remove && count > 0).then(|| {
+            picker(
+                "Remove a permission rule",
+                "permissions",
+                "remove",
+                None,
+                rules,
+                (
+                    "Filter rules:",
+                    format!(
+                        "{count} rule(s); Enter selects the rule to remove. {}",
+                        super::command::PERMISSION_PATH_SCOPE
+                    ),
+                ),
+            )
+        });
     }
     let mut items = Vec::new();
     if can_add {
@@ -118,10 +130,21 @@ pub(in crate::app) fn permission_picker(
         ]);
     }
     items.append(&mut rules);
-    let hint = if can_remove { "Delete or x twice selects a rule for removal." } else { "Enter inspects a rule." };
+    let hint = if can_remove {
+        "Delete or x twice selects a rule for removal."
+    } else {
+        "Enter inspects a rule."
+    };
     let mut spec = picker(
-        "Permission rules", "permissions", "", can_remove.then_some("remove"), items,
-        ("Filter rules:", format!("{saved} saved · {} this session. {hint}", count - saved)),
+        "Permission rules",
+        "permissions",
+        "",
+        can_remove.then_some("remove"),
+        items,
+        (
+            "Filter rules:",
+            format!("{saved} saved · {} this session. {hint}", count - saved),
+        ),
     );
     // The two add rows are actions; Delete on them must not remove anything.
     spec.fixed = &["allow", "allow --persist"];

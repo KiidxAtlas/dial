@@ -2592,6 +2592,17 @@
         },
         {
           "type": "object",
+          "description": "Structured cross-platform host capability probe (sandbox, pty, local_inference, webview_capture, vm_hypervisor, service_manager, notifications, learn). Read-only; runs off the agent.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "platform_capabilities"},
+            "params": {"type": "object", "properties": {}, "additionalProperties": false}
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "export"},

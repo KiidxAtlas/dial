@@ -23,6 +23,19 @@ const fn task(action: &'static str) -> Route {
 }
 
 pub(super) const START_DESCRIPTION: &str = "Start live work with role, task, scope, and deliverable, or submit a tasks batch. Returns worker IDs for wait/status.";
+
+pub(super) fn action_description(route: &Route) -> Option<&'static str> {
+    match (route.public, route.action) {
+        ("agent", "start") => Some(START_DESCRIPTION),
+        ("agent", "question") => Some(
+            "Ask one fast, isolated, read-only question using a single tool-free turn (use `agent` action=run/start for tool work).",
+        ),
+        ("agent", "question_status") => Some("Check status of a background side question by id."),
+        ("agent", "question_wait") => Some("Wait for a background side question to finish by id."),
+        ("agent", "question_cancel") => Some("Cancel a running background side question by id."),
+        _ => None,
+    }
+}
 pub(super) const ROUTES: &[Route] = &[
     task("run"),
     task("start"),

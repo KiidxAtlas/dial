@@ -69,7 +69,10 @@ fn removed_google_providers_are_dropped_so_saved_configuration_still_loads() {
     assert!(role_table(&table).get("small").is_none());
     let profiles = table["model_profiles"].as_table().unwrap();
     assert_eq!(profiles.keys().collect::<Vec<_>>(), ["kept"]);
-    assert!(!table.contains_key("model_profile"), "dangling profile reference cleared");
+    assert!(
+        !table.contains_key("model_profile"),
+        "dangling profile reference cleared"
+    );
     // What remains deserializes and validates.
     let text = toml::to_string(&table).unwrap();
     resolve(&text).unwrap();

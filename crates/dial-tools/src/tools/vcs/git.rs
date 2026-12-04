@@ -11,7 +11,6 @@
 use super::gh_common::clip_with_hint;
 pub mod reviewed;
 mod worktree_carry;
-pub use worktree_carry::worktree_add_guarded_carry;
 use crate::config::types::Config;
 use crate::tools::integrations::ext::{Tool, ToolContext, ToolEvent};
 use crate::tools::{ToolOutput, Workspace, opt_bool, opt_str, opt_u64, req_str, tool_schema};
@@ -22,6 +21,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
+pub use worktree_carry::worktree_add_guarded_carry;
 
 /// Hard ceiling on captured bytes; pipes are still drained past it so git never sees SIGPIPE.
 const MAX_CAPTURE: usize = 64 * 1024 * 1024;
@@ -1636,6 +1636,7 @@ impl Tool for Git {
                 "action": {"type": "string", "enum": ["status", "diff", "log", "reflog", "show", "blame", "branches", "stash_list", "stash_show", "tags", "remotes", "rev_parse", "add", "unstage", "commit", "branch_create", "switch", "push", "pr_create", "pr_view", "pr_checks", "issue_view"]},
                 "cwd": {"type": "string", "description": "Sub-repo directory relative to workspace root"},
                 "vcs": {"type": "string", "enum": ["git", "jj"], "description": "status/diff/log/commit: force git or jj"},
+                "start": {"type": "integer", "minimum": 1, "description": "blame: first line"},
                 "end": {"type": "integer", "minimum": 1, "description": "blame: last line"},
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "status: literal scope list instead of path; add/unstage: workspace paths"},
                 "path": {"type": "string", "description": "status/diff/log: path filter; blame: file"},

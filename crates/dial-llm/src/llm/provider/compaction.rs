@@ -136,9 +136,7 @@ impl Backend {
             ApiProtocol::Anthropic | ApiProtocol::VertexAnthropic | ApiProtocol::Bedrock => {
                 Family::Anthropic
             }
-            ApiProtocol::Gemini | ApiProtocol::Vertex => {
-                Family::Google
-            }
+            ApiProtocol::Gemini | ApiProtocol::Vertex => Family::Google,
             ApiProtocol::ChatCompletions | ApiProtocol::Responses | ApiProtocol::AzureResponses => {
                 Family::OpenAi
             }

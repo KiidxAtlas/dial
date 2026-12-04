@@ -217,7 +217,7 @@ class FormulaUpdateTests(unittest.TestCase):
             updater.update_formula(REAL_FORMULA(), "0.2.0", sums)
 
 class AurUpdateTests(unittest.TestCase):
-    AUR = Path(__file__).resolve().parent.parent / "packaging" / "aur" / "dial-bin"
+    AUR = Path(__file__).resolve().parent.parent / "infra" / "packaging" / "aur" / "dial-bin"
 
     def setUp(self):
         self.updater = FormulaUpdateTests.load_updater(self)
@@ -265,11 +265,11 @@ class SourceIgnoreTests(unittest.TestCase):
     def test_source_inputs_remain_visible_but_local_outputs_stay_ignored(self):
         root = Path(__file__).resolve().parent.parent
         sources = [
-            "benchmarks/README.md",
-            "examples/benchmarks/README.md",
-            "examples/benchmarks/new-suite.toml",
-            "examples/benchmarks/test_new_suite.py",
-            "examples/benchmarks/new-fixture/input.json",
+            "examples/benchmarks/engine-tools.toml",
+            "examples/benchmarks/engine-tools-fixture/setup.py",
+            "examples/benchmarks/first_turn_cache.py",
+            "examples/benchmarks/test_first_turn_cache.py",
+            "examples/benchmarks/profile_offer_smoke.py",
         ]
         outputs = [
             "benchmarks/private-trial/journal.jsonl",

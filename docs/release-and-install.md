@@ -5,7 +5,7 @@
 - Review and commit the intended source changes before running `make preflight`: it validates
   a clean snapshot of the selected commit, not uncommitted work. Do not discard unrelated work
   to obtain a clean status. Review version-specific release notes before tagging.
-- Keep the source scaffold separate from local state. `src/`, `crates/`, `python/`, `runtimes/`
+- Keep the source scaffold separate from local state. `apps/`, `crates/`, `packages/`, `runtimes/`
   and `assets/` contain implementation and bundled resources; `tests/` and `examples/` contain
   regression coverage and runnable examples; `scripts/`, `.github/` and `Formula/` own release
   and check tooling. The root manifests, lockfile, licenses and platform packaging are required.
@@ -129,7 +129,7 @@ uv pip compile scripts/requirements-ci.txt --python-version 3.12 --generate-hash
 ```
 
 Review the lock diff and run the Python, installer and benchmark contracts after updates.
-This lock covers CI tooling, not the optional MLX worker (`python/pyproject.toml`), Laya or
+This lock covers CI tooling, not the optional MLX worker (`runtimes/python/pyproject.toml`), Laya or
 operator-installed extensions. Their separate environments must not be called fully reproducible.
 
 `flake.nix` pins nixpkgs to an immutable commit rather than a moving branch. On a Nix-enabled host,
@@ -285,7 +285,7 @@ brew install dial
 
 For Desktop and the CLI together on macOS, use `brew install --cask dial-desktop` after tapping the repository. Desktop releases update independently: publish the cask version and both archive checksums to the tap before users run `brew update && brew upgrade --cask dial-desktop`. The CLI formula is upgraded with `brew upgrade dial`.
 
-After a release is published, the release workflow verifies the signed `SHA256SUMS`, regenerates `Formula/dial.rb` and the AUR `dial-bin` metadata from it with `scripts/update-formula.py`, and opens a `release-packaging/<tag>` pull request. GitHub starts no CI for a pull request opened with the workflow's `GITHUB_TOKEN`, so `main`'s required checks never appear on it. With the optional `RELEASE_PACKAGING_TOKEN` repository secret (a fine-grained personal access token or GitHub App token with **Contents** and **Pull requests** write access to this repository), the job pushes and opens the pull request with that token, waits for the checks `main` requires and merges it, so Homebrew users get the release without a manual step; it fails if those checks fail or do not appear within 10 minutes. Without the secret the job opens the pull request, records a warning and a summary note, and succeeds: approve the pull request's waiting CI run, then merge it once the checks pass. The published release is unaffected either way. Submission-ready definitions for the AUR (`dial-bin`) and homebrew-core are in [`packaging/`](../packaging/README.md). The Nix flake is `flake.nix`; the Docker image is built from `Dockerfile` and published to `ghcr.io/kiidxatlas/dial` on releases. Pin versions or image digests for reproducible deployment. The container runs interactively or one-shot; mount the project directory and persistent Dial state explicitly. [`docs/docker.md`](docker.md) has the `docker run` and Compose recipes, the sandbox options Bubblewrap needs, and Docker Model Runner setup.
+After a release is published, the release workflow verifies the signed `SHA256SUMS`, regenerates `Formula/dial.rb` and the AUR `dial-bin` metadata from it with `scripts/update-formula.py`, and opens a `release-packaging/<tag>` pull request. GitHub starts no CI for a pull request opened with the workflow's `GITHUB_TOKEN`, so `main`'s required checks never appear on it. With the optional `RELEASE_PACKAGING_TOKEN` repository secret (a fine-grained personal access token or GitHub App token with **Contents** and **Pull requests** write access to this repository), the job pushes and opens the pull request with that token, waits for the checks `main` requires and merges it, so Homebrew users get the release without a manual step; it fails if those checks fail or do not appear within 10 minutes. Without the secret the job opens the pull request, records a warning and a summary note, and succeeds: approve the pull request's waiting CI run, then merge it once the checks pass. The published release is unaffected either way. Submission-ready definitions for the AUR (`dial-bin`) and homebrew-core are in [`infra/packaging/`](../infra/packaging/README.md). The Nix flake is `flake.nix`; the Docker image is built from `Dockerfile` and published to `ghcr.io/kiidxatlas/dial` on releases. Pin versions or image digests for reproducible deployment. The container runs interactively or one-shot; mount the project directory and persistent Dial state explicitly. [`docs/docker.md`](docker.md) has the `docker run` and Compose recipes, the sandbox options Bubblewrap needs, and Docker Model Runner setup.
 
 To build the container locally, pass the source revision explicitly because `.dockerignore`
 excludes Git metadata:

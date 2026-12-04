@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "core_tools": [
+    "read",
+    "write",
+    "edit",
+    "find",
+    "search",
+    "shell",
+    "bg",
+    "eval",
+    "verify",
+    "plan",
+    "ask",
+    "tool_search",
+    "delegate",
+    "peer",
+    "memory",
+    "skill",
+    "git",
+    "mcp",
+    "computer",
+    "image_gen"
+  ],
+  "specialist_tools": [
+    "lsp",
+    "dap",
+    "dep_source",
+    "browser",
+    "web_search",
+    "ssh",
+    "inspect"
+  ],
+  "host_tool_packs": [
+    {
+      "pack_id": "desktop.browser",
+      "owner": "apps/desktop",
+      "required_rpc_methods": ["set_host_tools", "host_tool_result"]
+    },
+    {
+      "pack_id": "desktop.vm",
+      "owner": "apps/desktop",
+      "required_rpc_methods": ["set_host_tools", "host_tool_result"]
+    },
+    {
+      "pack_id": "desktop.boards",
+      "owner": "apps/desktop",
+      "required_rpc_methods": ["set_host_tools", "host_tool_result"]
+    },
+    {
+      "pack_id": "desktop.types",
+      "owner": "apps/desktop",
+      "required_rpc_methods": ["set_host_tools", "host_tool_result"]
+    },
+    {
+      "pack_id": "external.dial-learn",
+      "owner": "KiidxAtlas/dial-learn",
+      "required_rpc_methods": ["set_host_tools", "host_tool_result"]
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 /target/
-/python/.venv/
+/runtimes/python/.venv/
 **/__pycache__/
 /.dial/
 /dial.toml
@@ -14,7 +14,9 @@
 /bin/
 .venv/
 *.pyc
-/node_modules/
+node_modules/
+/apps/desktop/dist/
+/packages/*/dist/
 /browser/
 .pytest_cache/
 .ruff_cache/

@@ -149,7 +149,7 @@ pub fn check_in_with_loadable(
 }
 
 /// The hint for a batch of lookups; `read` takes several paths and parallel calls cover the rest.
-const LOOKUP_BATCH_HINT: &str = "[hint] Use read.file, search.text and search.paths for these lookups; send them as parallel tool calls in one response (read.file takes paths for several files).";
+const LOOKUP_BATCH_HINT: &str = "[hint] Use `read` action=file, `search` action=text and `search` action=paths for these lookups; send them as parallel tool calls in one response (`read` action=file takes paths for several files).";
 
 struct BatchMatch {
     uses_workspace_file_tool: bool,
@@ -162,7 +162,7 @@ impl BatchMatch {
         if !self.uses_git && self.loadable.is_empty() {
             return LOOKUP_BATCH_HINT.to_owned();
         }
-        let mut msg = "[hint] Every command here is covered by dedicated tools (`read.file`, `search.text`, `search.paths`, `git`); send them as parallel tool calls in one response.".to_owned();
+        let mut msg = "[hint] Every command here is covered by dedicated tools (`read` action=file, `search` action=text, `search` action=paths, `git`); send them as parallel tool calls in one response.".to_owned();
         if !self.loadable.is_empty() {
             let names = self
                 .loadable

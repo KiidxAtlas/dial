@@ -684,13 +684,30 @@ impl Agent<'_> {
         if !self.hermetic
             && !output.is_error
             && matches!(call.name.as_str(), "write" | "edit" | "ast_edit")
-            && let (Some(cache), Some(path)) =
-                (self.codebase.as_ref(), call.arguments["path"].as_str())
-            && turn.reviewed_paths.len() < 4
-            && turn.reviewed_paths.insert(path.to_owned())
+            && let Some(cache) = self.codebase.as_ref()
         {
-            turn.enrichment
-                .submit(cache, vec![path.to_owned()], review_stamp);
+            let candidates: Vec<String> = if !output.execution.changed_paths.is_empty() {
+                output
+                    .execution
+                    .changed_paths
+                    .iter()
+                    .map(|path| self.workspace.rel(path))
+                    .collect()
+            } else {
+                call.arguments["path"]
+                    .as_str()
+                    .map(|path| vec![path.to_owned()])
+                    .unwrap_or_default()
+            };
+            let mut to_review = Vec::new();
+            for path in candidates {
+                if turn.reviewed_paths.len() < 4 && turn.reviewed_paths.insert(path.clone()) {
+                    to_review.push(path);
+                }
+            }
+            if !to_review.is_empty() {
+                turn.enrichment.submit(cache, to_review, review_stamp);
+            }
         }
         let is_duplicate = duplicate.is_some();
         if !is_duplicate && !controller_blocked && !recovery_blocked {
@@ -777,7 +794,7 @@ impl Agent<'_> {
         } else {
             None
         };
-        if output.is_error {
+        if output.is_error && status != tools::ToolStatus::Skipped {
             self.efficiency_metrics.failed_tool_results += 1;
             // The first failure speaks for itself; coaching starts when the same tool
             // fails again in a row, so the model is not lectured on every error. Patch
@@ -862,13 +879,28 @@ impl Agent<'_> {
         let churn_guard = self.config.reliability.edit_churn_guard;
         if churn_guard
             && output.is_error
+            && !controller_blocked
+            && !recovery_blocked
+            && status != tools::ToolStatus::Skipped
             && changed.is_empty()
             && matches!(call.name.as_str(), "edit" | "write" | "ast_edit")
-            && let Some(path) = call.arguments["path"]
-                .as_str()
-                .and_then(|path| self.workspace.resolve(path).ok())
         {
-            turn.edit_churn.observe_failed(&self.workspace.rel(&path));
+            let failed_targets: Vec<String> = match call.name.as_str() {
+                "edit" => crate::tools::editing_targets(self.edit_mode(), &call.arguments)
+                    .unwrap_or_default(),
+                "write" => {
+                    crate::tools::declared_write_targets(&call.arguments).unwrap_or_default()
+                }
+                _ => call.arguments["path"]
+                    .as_str()
+                    .map(|p| vec![p.to_owned()])
+                    .unwrap_or_default(),
+            };
+            for target in failed_targets {
+                if let Ok(path) = self.workspace.resolve(&target) {
+                    turn.edit_churn.observe_failed(&self.workspace.rel(&path));
+                }
+            }
         }
         if churn_guard && let Some(advice) = turn.edit_churn.observe(&changed, check_passed) {
             ui.event(&crate::agent::ui::ui_event::UiEvent::new(
@@ -892,21 +924,23 @@ impl Agent<'_> {
             output.text.push_str("\n\n");
             output.text.push_str(&advice);
         }
-        match turn.stall.call(call, output.is_error) {
-            crate::agent::safety::guard::Stall::Warn(advice) => {
-                if self.config.reliability.enabled {
-                    engine.arm(call, &advice);
-                    ui.diagnostic(&format!("Recovery checkpoint: `{}` keeps failing; correct its arguments or choose a different concrete action.", call.name));
-                } else {
-                    ui.event(&crate::agent::ui::ui_event::UiEvent::new(
-                        crate::agent::ui::ui_event::EventKind::Recovery,
-                        advice.as_str(),
-                    ));
+        if status != tools::ToolStatus::Skipped {
+            match turn.stall.call(call, output.is_error) {
+                crate::agent::safety::guard::Stall::Warn(advice) => {
+                    if self.config.reliability.enabled {
+                        engine.arm(call, &advice);
+                        ui.diagnostic(&format!("Recovery checkpoint: `{}` keeps failing; correct its arguments or choose a different concrete action.", call.name));
+                    } else {
+                        ui.event(&crate::agent::ui::ui_event::UiEvent::new(
+                            crate::agent::ui::ui_event::EventKind::Recovery,
+                            advice.as_str(),
+                        ));
+                    }
+                    output.text.push_str("\n\n");
+                    output.text.push_str(&advice);
                 }
-                output.text.push_str("\n\n");
-                output.text.push_str(&advice);
+                crate::agent::safety::guard::Stall::None => {}
             }
-            crate::agent::safety::guard::Stall::None => {}
         }
         Ok(SettledCall {
             call,
@@ -944,10 +978,33 @@ impl Agent<'_> {
             }
             self.step_checks.mutations += 1;
             self.behavioral_checks.clear();
-            if !self.hermetic
-                && let Some(path) = call.arguments["path"].as_str()
-            {
-                self.step_checks.visual.changed(Path::new(path));
+            // Invalidate the cached portable-rule catalog when a mutation touches a rule path.
+            let touches_rules = output.execution.changed_paths.iter().any(|path| {
+                path.components().any(|comp| {
+                    matches!(
+                        comp.as_os_str().to_str(),
+                        Some(
+                            ".dial"
+                                | ".claude"
+                                | ".cursor"
+                                | ".windsurf"
+                                | ".clinerules"
+                                | ".github"
+                        )
+                    )
+                })
+            });
+            if touches_rules {
+                self.context_rule_catalog = None;
+            }
+            if !self.hermetic {
+                if !output.execution.changed_paths.is_empty() {
+                    for path in &output.execution.changed_paths {
+                        self.step_checks.visual.changed(path);
+                    }
+                } else if let Some(path) = call.arguments["path"].as_str() {
+                    self.step_checks.visual.changed(Path::new(path));
+                }
             }
             if self.repro_first_fires(call, crate::config::types::ReproFirst::Advise) {
                 return Some(crate::agent::verify::repro_first::ADVICE);

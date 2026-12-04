@@ -27,7 +27,10 @@ fn goal_requests_refuse_invalid_inputs_and_completion_bypass() {
             .and_then(|request| goal_edit(&request).map(|_| ()))
             .unwrap_err();
         assert_eq!(
-            error.downcast_ref::<super::super::RequestError>().unwrap().code,
+            error
+                .downcast_ref::<super::super::RequestError>()
+                .unwrap()
+                .code,
             ErrorCode::InvalidParams,
             "{params}",
         );

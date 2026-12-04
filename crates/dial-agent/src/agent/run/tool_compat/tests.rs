@@ -439,6 +439,33 @@ fn quoted_keys_are_data_in_open_maps_and_must_not_break_ties_in_closed_records()
 }
 
 #[test]
+fn empty_string_aliases_are_renamed_before_empty_field_pruning() {
+    let edit_schema = crate::tools::edit::editing::schema(crate::config::types::EditMode::Replace);
+    let edit_params = &edit_schema["function"]["parameters"];
+    let mut delete_edit = json!({"file_path":"a.rs","old":"remove_me","new":""});
+    assert!(normalize("edit", edit_params, &mut delete_edit));
+    assert_eq!(
+        delete_edit,
+        json!({"path":"a.rs","old_string":"remove_me","new_string":""})
+    );
+    assert!(crate::agent::run::calls::validate(edit_params, &delete_edit).is_ok());
+
+    let write_schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "content"],
+        "properties": {
+            "path": {"type": "string"},
+            "content": {"type": "string"}
+        }
+    });
+    let mut empty_write = json!({"file_path":"empty.txt","text":""});
+    assert!(normalize("write", &write_schema, &mut empty_write));
+    assert_eq!(empty_write, json!({"path":"empty.txt","content":""}));
+    assert!(crate::agent::run::calls::validate(&write_schema, &empty_write).is_ok());
+}
+
+#[test]
 #[ignore = "local normalization timing experiment, not a CI latency threshold"]
 fn ordinary_call_normalization_timing() {
     use std::{hint::black_box, time::Instant};

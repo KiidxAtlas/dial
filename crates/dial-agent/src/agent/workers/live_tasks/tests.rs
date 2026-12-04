@@ -1230,8 +1230,10 @@ fn finished_worker_reports_tool_dispatches_and_elapsed_time() {
 fn resume_rejects_inputs_before_loading_saved_history() {
     let project = tempfile::tempdir().unwrap();
     let workspace = Workspace::new(project.path()).unwrap();
-    let mut config = Config::default();
-    config.project_root = project.path().to_owned();
+    let mut config = Config {
+        project_root: project.path().to_owned(),
+        ..Config::default()
+    };
     config.task.persist = true;
     let ext = Registry::new();
     let harness = Harness::default();
@@ -1264,8 +1266,10 @@ fn resume_rejects_inputs_before_loading_saved_history() {
 fn collaboration_start_at_capacity_only_retires_unrelated_history_after_validation() {
     let project = tempfile::tempdir().unwrap();
     let workspace = Workspace::new(project.path()).unwrap();
-    let mut config = Config::default();
-    config.project_root = project.path().to_owned();
+    let mut config = Config {
+        project_root: project.path().to_owned(),
+        ..Config::default()
+    };
     config.task.persist = false;
     let ext = Registry::new();
     let harness = Harness::default();

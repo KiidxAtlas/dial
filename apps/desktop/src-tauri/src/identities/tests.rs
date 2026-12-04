@@ -1,0 +1,318 @@
+use super::*;
+use tempfile::TempDir;
+
+fn test_store() -> (TempDir, Store) {
+    let dir = TempDir::new().unwrap();
+    let store = Store::new(Some(dir.path().to_path_buf()));
+    (dir, store)
+}
+
+#[test]
+fn create_update_duplicate_and_delete_identity() {
+    let (_tmp, store) = test_store();
+    let created = store
+        .create(
+            "Rust Lead",
+            Some("Systems design"),
+            Some("⚡"),
+            Some("#5b8def"),
+        )
+        .unwrap();
+    assert_eq!(created.def.id, "rust-lead");
+    assert_eq!(created.def.icon, "⚡");
+    assert_eq!(created.def.accent, "#5b8def");
+
+    let updated = store
+        .update_meta(
+            "rust-lead",
+            MetaPatch {
+                agents_md: Some("Prefer explicit errors and zero-copy parsing.".into()),
+                ..MetaPatch::default()
+            },
+        )
+        .unwrap();
+    assert!(updated.agents_md.contains("zero-copy"));
+
+    let list = store.list().unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].has_agents_md);
+
+    let copy = store.duplicate("rust-lead").unwrap();
+    assert_eq!(copy.def.id, "rust-lead-copy");
+    assert!(copy.agents_md.contains("zero-copy"));
+
+    store.delete("rust-lead").unwrap();
+    assert_eq!(store.list().unwrap().len(), 1);
+}
+
+#[test]
+fn files_links_docs_and_rpc_context_round_trip() {
+    let (tmp, store) = test_store();
+    let created = store.create("Stack Expert", None, None, None).unwrap();
+    let id = &created.def.id;
+
+    // Attach a fake PDF and a small markdown file
+    let pdf_src = tmp.path().join("architecture.pdf");
+    fs::write(&pdf_src, b"%PDF-1.7\nfake pdf bytes").unwrap();
+    let pdf = store
+        .import_file(id, &pdf_src, Some("Core system diagrams"))
+        .unwrap();
+    assert_eq!(pdf.kind, "pdf");
+
+    let md = store
+        .import_file_bytes(
+            id,
+            "conventions.md",
+            b"# Naming\nUse snake_case.",
+            Some("Style"),
+        )
+        .unwrap();
+    assert_eq!(md.kind, "md");
+
+    // Add a link and save fetched page content
+    let link = store
+        .add_link(
+            id,
+            "vuejs.org/guide",
+            None,
+            Some("Follow Composition API idioms"),
+        )
+        .unwrap();
+    assert_eq!(link.meta.url, "https://vuejs.org/guide");
+    store
+        .save_link_fetch(
+            id,
+            &link.meta.id,
+            Ok(fetch::FetchedPage {
+                title: Some("Vue Guide".into()),
+                content: "Use <script setup> for components.".into(),
+            }),
+        )
+        .unwrap();
+
+    // Add two docs, disable one
+    let doc1 = store
+        .add_doc(id, "Tauri IPC", Some("Desktop"), "Use invoke commands.")
+        .unwrap();
+    let doc2 = store
+        .add_doc(id, "Draft Notes", Some("WIP"), "Should be excluded.")
+        .unwrap();
+    store
+        .update_doc(
+            id,
+            &doc2.meta.id,
+            DocPatch {
+                enabled: Some(false),
+                ..DocPatch::default()
+            },
+        )
+        .unwrap();
+
+    let rpc = store.build_rpc_context(id).unwrap();
+    assert_eq!(rpc.id, "stack-expert");
+    assert_eq!(rpc.files.len(), 2);
+    assert!(rpc.files[0].excerpt.is_none()); // PDF is read via `read`, not inlined as text
+    assert!(
+        rpc.files[1]
+            .excerpt
+            .as_deref()
+            .unwrap()
+            .contains("snake_case")
+    );
+    assert_eq!(rpc.links.len(), 1);
+    assert_eq!(rpc.links[0].title.as_deref(), Some("Vue Guide"));
+    assert!(rpc.links[0].cache_path.is_some());
+    assert_eq!(rpc.docs.len(), 1);
+    assert_eq!(rpc.docs[0].title, doc1.meta.title);
+
+    let turn = store.turn_sources(id).unwrap();
+    let kinds: Vec<(&str, &str, bool)> = turn
+        .sources
+        .iter()
+        .map(|s| (s.kind, s.label.as_str(), s.in_context))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("file", "architecture.pdf", false),
+            ("file", "conventions.md", true),
+            ("link", "vuejs.org/guide", true),
+            ("doc", "Tauri IPC", true),
+        ]
+    );
+    assert!(turn.sources[0].path.as_deref().unwrap().ends_with(".pdf"));
+}
+
+#[test]
+fn busy_identity_keeps_inline_context_for_all_four_sources() {
+    let (_tmp, store) = test_store();
+    let identity = store.create("Full context", None, None, None).unwrap();
+    let id = &identity.def.id;
+    let alignment = "a".repeat(MAX_AGENTS_MD_BYTES);
+    store
+        .update_meta(
+            id,
+            MetaPatch {
+                agents_md: Some(alignment.clone()),
+                ..MetaPatch::default()
+            },
+        )
+        .unwrap();
+    store
+        .import_file_bytes(id, "guide.md", b"File signal", None)
+        .unwrap();
+    for n in 0..MAX_LINKS {
+        let link = store
+            .add_link(id, &format!("https://example.com/{n}"), None, None)
+            .unwrap();
+        store
+            .save_link_fetch(
+                id,
+                &link.meta.id,
+                Ok(fetch::FetchedPage {
+                    title: None,
+                    content: format!("Link signal {n}\n{}", "é".repeat(MAX_RPC_ITEM_BYTES)),
+                }),
+            )
+            .unwrap();
+    }
+    store
+        .add_doc(id, "Protocol", None, "Documentation signal")
+        .unwrap();
+
+    let rpc = store.build_rpc_context(id).unwrap();
+    assert_eq!(rpc.agents_md.as_deref(), Some(alignment.as_str()));
+    assert_eq!(rpc.files[0].excerpt.as_deref(), Some("File signal"));
+    assert_eq!(rpc.docs[0].content, "Documentation signal");
+    assert!(rpc.links.iter().enumerate().all(|(n, link)| {
+        link.cache_path.is_some()
+            && link
+                .content
+                .as_ref()
+                .is_some_and(|text| text.starts_with(&format!("Link signal {n}\n")))
+    }));
+    let bytes = rpc.agents_md.unwrap().len()
+        + rpc.files[0].excerpt.as_ref().unwrap().len()
+        + rpc
+            .links
+            .iter()
+            .map(|link| link.content.as_ref().unwrap().len())
+            .sum::<usize>()
+        + rpc.docs[0].content.len();
+    assert!(bytes <= MAX_RPC_TOTAL_BYTES);
+}
+
+#[test]
+fn link_excerpt_deduplicates_prose_without_mutating_the_snapshot() {
+    let (_tmp, store) = test_store();
+    let identity = store.create("Link excerpts", None, None, None).unwrap();
+    let id = &identity.def.id;
+    let link = store.add_link(id, "example.com", None, None).unwrap();
+    let prose = "A detailed paragraph explaining the source material. ".repeat(4);
+    let content = format!("{prose}\n{prose}\n```text\n{prose}\n{prose}\n```");
+    store
+        .save_link_fetch(
+            id,
+            &link.meta.id,
+            Ok(fetch::FetchedPage {
+                title: None,
+                content: content.clone(),
+            }),
+        )
+        .unwrap();
+    let rpc = store.build_rpc_context(id).unwrap();
+    let excerpt = rpc.links[0].content.as_deref().unwrap();
+    assert_eq!(excerpt.matches(prose.trim()).count(), 3);
+    assert_eq!(
+        fs::read_to_string(rpc.links[0].cache_path.as_ref().unwrap()).unwrap(),
+        content
+    );
+}
+
+#[test]
+fn html_extractor_strips_scripts_styles_and_decodes_entities() {
+    let html = r#"
+        <html>
+          <head><title>Dial &amp; Docs</title><style>body { color: red; }</style></head>
+          <body>
+            <script>alert("no")</script>
+            <nav>Site navigation</nav>
+            <h1>Getting Started</h1>
+            <p>Use <code>dial rpc</code> &mdash; fast &amp; clean.</p>
+            <ul><li>First item</li><li>Second item</li></ul>
+            <footer>Site footer</footer>
+          </body>
+        </html>
+        Trailing text <
+    "#;
+    let page = fetch::extract_html(html);
+    assert_eq!(page.title.as_deref(), Some("Dial & Docs"));
+    assert!(page.content.contains("# Getting Started"));
+    assert!(page.content.contains("dial rpc — fast & clean."));
+    assert!(page.content.contains("- First item"));
+    assert!(!page.content.contains("alert"));
+    assert!(!page.content.contains("color: red"));
+    assert!(!page.content.contains("Site navigation"));
+    assert!(!page.content.contains("Site footer"));
+    assert!(page.content.contains("Trailing text <"));
+}
+
+#[test]
+fn html_extractor_keeps_the_first_article_and_skips_related_posts() {
+    let body: String = (0..40)
+        .map(|n| format!("<p>Paragraph {n} explains the source material in detail.</p>"))
+        .collect();
+    let html = format!(
+        "<html><body><header><a>Courses</a></header><main>\
+         <article><h1>Main post</h1><section><article><p>Nested quote</p></article></section>{body}</article>\
+         <article><h2>Related post</h2><p>A short teaser for another post.</p></article></main><footer>Footer</footer></body></html>"
+    );
+    let page = fetch::extract_html(&html);
+    assert!(page.content.starts_with("# Main post"));
+    assert!(page.content.contains("Nested quote"));
+    assert!(!page.content.contains("Related post"));
+    assert!(!page.content.contains("Courses"));
+    assert_eq!(
+        page.content.matches("explains the source material").count(),
+        40
+    );
+
+    // A teaser card that holds little of main's text loses to main.
+    let html = format!(
+        "<main><article><p>{}</p></article><h1>Post</h1>{body}</main>",
+        "Teaser text for a card. ".repeat(25)
+    );
+    assert!(fetch::extract_html(&html).content.contains("# Post"));
+}
+
+#[test]
+fn reference_cleanup_removes_saved_page_chrome_but_keeps_code() {
+    let footer = "Courses\n\n- UX Design\n\n- UI Design\nAbout us\n\n- Blog\n\n- Contact us";
+    let text = format!(
+        "- Courses\n\n-\n\n- Professional diplomas\n- Blog\n- About\n- Login\n&times;\n\
+         # Title\nIntro paragraph that is long enough to count as prose.\n\
+         ```\nsame line in code\nsame line in code\n```\n\
+         ## Repeated heading section\nIntro paragraph that is long enough to count as prose.\n\
+         {footer}\n{footer}\n; ?>"
+    );
+    let cleaned = fetch::clean_reference_text(&text);
+    assert!(cleaned.starts_with("# Title"), "{cleaned}");
+    assert_eq!(cleaned.matches("Intro paragraph").count(), 1);
+    assert_eq!(cleaned.matches("same line in code").count(), 2);
+    assert_eq!(cleaned.matches("- UX Design").count(), 1);
+    assert!(!cleaned.contains("; ?>") && !cleaned.contains("&times;"));
+}
+
+#[test]
+fn url_normalizer_accepts_http_https_and_rejects_non_web_schemes() {
+    assert_eq!(
+        fetch::normalize_url("docs.rs/serde").unwrap(),
+        "https://docs.rs/serde"
+    );
+    assert_eq!(
+        fetch::normalize_url("http://localhost:3000/docs").unwrap(),
+        "http://localhost:3000/docs"
+    );
+    assert!(fetch::normalize_url("file:///etc/passwd").is_err());
+    assert!(fetch::normalize_url("javascript:alert(1)").is_err());
+}

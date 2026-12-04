@@ -47,12 +47,24 @@ fn oversized_preview_refuses_instead_of_breaking_the_resume_transport() {
 #[test]
 fn session_messages_can_read_a_bounded_recent_preview_without_opening_the_chat() {
     let (_project, _home, layout) = layout();
-    let mut session = Session::create(&layout, SessionMeta { model: "test-model".into() }).unwrap();
+    let mut session = Session::create(
+        &layout,
+        SessionMeta {
+            model: "test-model".into(),
+        },
+    )
+    .unwrap();
     for i in 0..100 {
-        session.append(json!({"role":"user", "content": format!("prompt {i}")})).unwrap();
+        session
+            .append(json!({"role":"user", "content": format!("prompt {i}")}))
+            .unwrap();
     }
-    session.append(json!({"role":"assistant", "content": "x".repeat(128 * 1024)})).unwrap();
-    session.append(json!({"role":"user", "content": "latest"})).unwrap();
+    session
+        .append(json!({"role":"assistant", "content": "x".repeat(128 * 1024)}))
+        .unwrap();
+    session
+        .append(json!({"role":"user", "content": "latest"}))
+        .unwrap();
     let id = session.id();
     let preview = messages(&layout, &json!({"session_id":id, "recent":true})).unwrap();
     assert_eq!(preview["session_id"], id);

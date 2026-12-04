@@ -87,7 +87,7 @@ impl Tool for Find {
     fn schema(&self) -> Value {
         tool_schema(
             "find",
-            "Locate code by behavior (default), exact text, or path words. Rows show matching source. Complete numbered excerpts count as reads and can support edits; path results are names only. Use search.text for known identifiers.",
+            "Locate code by behavior (default), exact text, or path words. Rows show matching source. Complete numbered excerpts count as reads and can support edits; path results are names only. Use `search` action=text for known identifiers.",
             json!({
                 "query": {"type":"string", "description":"Behavior, quoted phrases, exact text, or path words: all match the path, at least one overlaps the basename; case/order ignored"},
                 "path": {"type":"string", "description":"File/directory scope, default workspace"},
@@ -102,6 +102,30 @@ impl Tool for Find {
             }),
             &["query"],
         )
+    }
+    fn resources(
+        &self,
+        ws: &Workspace,
+        args: &Value,
+    ) -> Option<crate::tools::surface::resources::Access> {
+        if let Some(sources) = RankedSources::parse(args).ok().flatten()
+            && !sources.workspace()
+        {
+            return None;
+        }
+        let mut reads = Vec::new();
+        if let Some(path) = args.get("path").and_then(Value::as_str) {
+            reads.push(std::path::PathBuf::from(path));
+        } else {
+            reads.push(ws.root().to_path_buf());
+        }
+        if let Some(lsp_path) = args.get("lsp_path").and_then(Value::as_str) {
+            reads.push(std::path::PathBuf::from(lsp_path));
+        }
+        Some(crate::tools::surface::resources::Access {
+            reads,
+            writes: Vec::new(),
+        })
     }
     fn needs_approval(&self, args: &Value) -> bool {
         if args["mode"] == "path" {
@@ -674,9 +698,11 @@ fn path_find(ws: &Workspace, args: &Value) -> Result<String, String> {
     }
     let (query, limit) = query_and_limit(args)?;
     let mut out = crate::tools::fs::search::find_paths(ws, args, query, limit, MAX_OUTPUT)?;
-    if out.starts_with("no matches") && query.contains(['*', '?']) {
+    if (out.starts_with("no matches") || out.starts_with("no matching names"))
+        && query.contains(['*', '?'])
+    {
         out.push_str(
-            "[hint: search.ranked mode=path matches space-separated path words, not wildcards; use search.paths for glob patterns]\n",
+            "[hint: `search` action=ranked with mode=path matches space-separated path words, not wildcards; use `search` action=paths for glob patterns]\n",
         );
     }
     Ok(out)

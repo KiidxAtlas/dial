@@ -365,4 +365,3 @@ pub fn main_level(config: &Config) -> Option<String> {
 pub fn catalog_levels(provider: &str, model: &str, role: bool) -> Vec<&'static str> {
     crate::llm::catalog::documented_thinking_levels(provider, model, role)
 }
-

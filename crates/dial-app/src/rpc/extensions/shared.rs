@@ -11,16 +11,28 @@ fn entry<'a>(layer: &'a toml::Table, name: &str) -> Option<&'a toml::Value> {
 
 /// Read the locked settings layers and launch overlay without exposing raw definitions.
 /// An exact lookup also works when the bounded list has more entries than displayed.
-pub(in crate::rpc) fn inventory(layout: &Layout, overlay: &toml::Table, params: &Value) -> Result<Value> {
+pub(in crate::rpc) fn inventory(
+    layout: &Layout,
+    overlay: &toml::Table,
+    params: &Value,
+) -> Result<Value> {
     use crate::config::types::McpTransport;
     const LIMIT: usize = 200;
 
-    let invalid = || coded(ErrorCode::InvalidParams, "Expected no parameters or one exact MCP server name");
+    let invalid = || {
+        coded(
+            ErrorCode::InvalidParams,
+            "Expected no parameters or one exact MCP server name",
+        )
+    };
     let name = match params {
         Value::Null => None,
         Value::Object(fields) if fields.is_empty() => None,
         Value::Object(fields) if fields.len() == 1 => Some(
-            fields.get("name").and_then(Value::as_str).filter(|name| valid_server_name(name))
+            fields
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| valid_server_name(name))
                 .ok_or_else(invalid)?,
         ),
         _ => return Err(invalid()),

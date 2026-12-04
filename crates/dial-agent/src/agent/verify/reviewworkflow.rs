@@ -300,10 +300,22 @@ fn snapshot(root: &Path, target: &str, interrupt: &AtomicBool) -> Result<String>
         let top = Path::new(git(root, &["rev-parse", "--show-toplevel"])?.trim()).to_path_buf();
         // The per-session build directory and its lease are created by Dial, not by
         // the change under review. Tracked changes are still captured by `git diff`.
-        let cargo_target = format!("--exclude=/{}/cargo-target/", crate::workspace_copy::SCRATCH_DIR);
-        for path in git(&top, &["ls-files", "--others", "--exclude-standard", &cargo_target, "-z"])?
-            .split('\0')
-            .filter(|p| !p.is_empty())
+        let cargo_target = format!(
+            "--exclude=/{}/cargo-target/",
+            crate::workspace_copy::SCRATCH_DIR
+        );
+        for path in git(
+            &top,
+            &[
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                &cargo_target,
+                "-z",
+            ],
+        )?
+        .split('\0')
+        .filter(|p| !p.is_empty())
         {
             anyhow::ensure!(!interrupt.load(Ordering::SeqCst), "Review cancelled");
             let full = top.join(path);

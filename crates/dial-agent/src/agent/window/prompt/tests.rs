@@ -558,7 +558,7 @@ fn compact_guidance_names_only_offered_helpers_and_rules() {
         "outcome=needs_input",
         "side_request",
         "`agent`",
-        "configured LSP",
+        "code_intel",
         "project maps",
         EVIDENCE_DATA_RULE,
     ] {

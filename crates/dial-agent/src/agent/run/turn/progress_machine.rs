@@ -98,6 +98,7 @@ pub(in crate::agent::run::turn) struct HardStop {
 pub(in crate::agent::run::turn) struct RoundEvaluation {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::agent::run::turn) effective_progress: RoundProgress,
+    pub(in crate::agent::run::turn) schema_contract_failed: bool,
     pub(in crate::agent::run::turn) tool_round_failed: bool,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::agent::run::turn) hard_stop: Option<HardStop>,
@@ -158,12 +159,19 @@ pub(in crate::agent::run::turn) fn evaluate_round(
     reliability: &mut crate::reliability::Stats,
     outcome_gradient: &mut crate::agent::run::outcome_gradient::Gradient,
 ) -> RoundEvaluation {
+    // When a leading read-only inspection ran and succeeded under the single-call contract,
+    // skipping trailing siblings (`batch_contract`) is not a schema failure and should not trap
+    // the session in a self-reinforcing single-call loop or trigger recovery/escalation.
+    let schema_contract_failed = signals
+        .form_kinds
+        .iter()
+        .any(|kind| !(signals.round_succeeded && kind == "batch_contract"));
     let effective_progress = normalize_round_progress(
         signals.raw_progress,
         signals.short_circuited,
         signals.execution_failed,
         signals.observed_check_failure,
-        !signals.form_kinds.is_empty(),
+        schema_contract_failed,
     );
     let hard_stop = repeated_call_hard_stop(signals.short_circuited, signals.repeat_streak);
     let mut advisories = Vec::new();
@@ -192,9 +200,9 @@ pub(in crate::agent::run::turn) fn evaluate_round(
             advisories.push((Priority::Loop, advice));
         }
     }
-    reliability.round(!signals.form_kinds.is_empty(), signals.round_succeeded);
+    reliability.round(schema_contract_failed, signals.round_succeeded);
     let tool_round_failed = effective_progress == RoundProgress::Stalled
-        || !signals.form_kinds.is_empty()
+        || schema_contract_failed
         || signals.execution_failed
         || signals.observed_check_failure;
     if !signals.hermetic {
@@ -215,6 +223,7 @@ pub(in crate::agent::run::turn) fn evaluate_round(
     }
     RoundEvaluation {
         effective_progress,
+        schema_contract_failed,
         tool_round_failed,
         hard_stop,
         narration_event,

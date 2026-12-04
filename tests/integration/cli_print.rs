@@ -107,9 +107,15 @@ fn respond(
         }
     }
     // Only chat requests advance the script; context metadata can use POST too.
-    if first.starts_with("GET /v1/models ") && let Some(model) = model {
+    if first.starts_with("GET /v1/models ")
+        && let Some(model) = model
+    {
         let payload = json!({"object":"list","data":[{"id":model,"object":"model"}]}).to_string();
-        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
         return;
     }
     if first.starts_with("GET ") || first.starts_with("POST /api/show ") {
@@ -167,7 +173,11 @@ fn respond(
     }
     if image_request {
         let payload = delta["image_response"].to_string();
-        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
         return;
     }
     let finish = if delta.get("tool_calls").is_some() {

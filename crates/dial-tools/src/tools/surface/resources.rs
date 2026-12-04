@@ -308,7 +308,9 @@ pub fn resolve(
     let access = match name {
         "read" => Access {
             reads: match args.get("paths").filter(|v| !v.is_null()) {
-                Some(paths) if args["path"].is_null() && args.get("format").is_none() => {
+                Some(paths)
+                    if args["path"].is_null() && args.get("format").is_none_or(Value::is_null) =>
+                {
                     let paths = paths.as_array()?;
                     if paths.len() > crate::tools::fs::files::MAX_READ_PATHS {
                         return None;
@@ -320,7 +322,9 @@ pub fn resolve(
                 }
                 Some(_) => return None,
                 // Structured data mode takes a literal path, not the source reader's selectors.
-                None if args.get("format").is_some() => vec![args["path"].as_str()?.into()],
+                None if args.get("format").is_some_and(|v| !v.is_null()) => {
+                    vec![args["path"].as_str()?.into()]
+                }
                 None => vec![read_base(workspace, args["path"].as_str()?)?],
             },
             writes: Vec::new(),

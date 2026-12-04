@@ -7,6 +7,8 @@ use crate::runtime::tool_output::ToolOutput;
 use crate::storage::session::{Session, SessionMeta};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
+#[cfg(test)]
+use std::sync::OnceLock;
 use std::{
     sync::{
         Arc, Mutex,
@@ -16,8 +18,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-#[cfg(test)]
-use std::sync::OnceLock;
 
 mod actor;
 mod auth;
@@ -32,9 +32,9 @@ mod git_panel;
 mod host_tools;
 mod host_uris;
 mod images;
-mod knowledge;
 mod integrations;
 mod jobs;
+mod knowledge;
 mod live_snapshot;
 mod maintenance;
 mod models;
@@ -46,11 +46,11 @@ pub use provider_admin::run as run_provider_admin;
 mod read_jobs;
 mod reports;
 mod research;
+pub(crate) mod rule_author;
+mod session_panel;
 mod sessions;
 mod settings;
 mod shared_settings;
-pub(crate) mod rule_author;
-mod session_panel;
 mod side_control;
 mod skills;
 mod training;
@@ -59,23 +59,26 @@ mod ui;
 mod workflows;
 /// Wire vocabulary shared with clients: versions, the method table and error codes.
 pub use dial_protocol::PROTOCOL_VERSION;
-use dial_protocol::{
-    DEFAULT_PROTOCOL_VERSION, ErrorCode, METHODS, PRINT_REQUEST_BYTES, SUPPORTED_PROTOCOL_VERSIONS,
-};
+#[cfg(test)]
+use dial_protocol::{DEFAULT_PROTOCOL_VERSION, METHODS};
+use dial_protocol::{ErrorCode, PRINT_REQUEST_BYTES, SUPPORTED_PROTOCOL_VERSIONS};
 pub(crate) use framing::ready_frame;
-pub(super) use framing::{RequestError, coded, unknown_method};
 use framing::{
-    Envelope, Hello, MAX_ACP_REQUEST, MAX_REQUEST, Output, ReservedReply, Sender, check_keys,
-    known_method, read_stdio, request_limit,
+    Envelope, Hello, MAX_REQUEST, ReservedReply, Sender, check_keys, known_method, read_stdio,
+    request_limit,
 };
 #[cfg(test)]
 use framing::{
-    capability_available, hello_flag, negotiated_version, read_request, read_request_limit,
+    MAX_ACP_REQUEST, Output, capability_available, hello_flag, negotiated_version, read_request,
+    read_request_limit,
 };
-pub(crate) use ui::{tool_output_event, tool_progress_event, tool_result_event, typed_notice};
+pub(super) use framing::{RequestError, coded, unknown_method};
+pub(crate) use ui::tool_output_event;
 use ui::{PendingQuestion, RpcUi};
 #[cfg(test)]
 use ui::{ends_model_request, node_metadata};
+#[cfg(test)]
+pub(crate) use ui::{tool_progress_event, tool_result_event, typed_notice};
 /// Queued `steer` messages per active turn.
 const MAX_STEERING: usize = 8;
 const MAX_SEED_MESSAGES: usize = 200;
@@ -552,6 +555,7 @@ impl Admin {
             | "commit_preview"
             | "import_candidates"
             | "get_available_commands"
+            | "platform_capabilities"
             | "training_status" => Some(General),
             _ => None,
         }
@@ -743,6 +747,9 @@ impl Admin {
             "import_session" => integrations::import_session(&layout, params),
             "computer_status" => Ok(integrations::computer_status(&self.saved_config()?)),
             "get_available_commands" => Ok(available_commands(&layout)),
+            "platform_capabilities" => {
+                serde_json::to_value(dial_core::platform::capabilities::probe()).map_err(Into::into)
+            }
             "training_status" => training::status(&layout, &config, params),
             _ => Err(unknown_method()),
         }
@@ -889,14 +896,14 @@ fn stop_speech(state: &mut LiveState) {
 /// Reads a finished reply aloud on a detached thread while a live session is active and unmuted.
 /// `live_speech` events bracket playback (`speaking` true, then false however it ends), so a
 /// hands-free client knows when to listen again. Playback failures are reported as `live_error`.
-fn speak_reply(live: &Mutex<LiveState>, out: &Sender, text: &str) {
+fn speak_reply(live: &Mutex<LiveState>, out: &Sender, text: &str) -> bool {
     let mut state = live_state(live);
     stop_speech(&mut state);
     let Some(session) = state.session.clone() else {
-        return;
+        return false;
     };
     if session.is_muted() {
-        return;
+        return false;
     }
     let cancel = Arc::new(AtomicBool::new(false));
     state.speech = Some(cancel.clone());
@@ -908,6 +915,7 @@ fn speak_reply(live: &Mutex<LiveState>, out: &Sender, text: &str) {
             out.emit(event);
         });
     });
+    true
 }
 
 /// Reads `text` aloud, bracketed by `live_speech` events; a failure follows as `live_error`.
@@ -979,15 +987,7 @@ pub(crate) fn run_acp(
     config: Config,
     launch: crate::agent::modes::Launch,
 ) -> Result<()> {
-    run_control(
-        layout,
-        config,
-        true,
-        launch,
-        toml::Table::new(),
-        None,
-        None,
-    )
+    run_control(layout, config, true, launch, toml::Table::new(), None, None)
 }
 
 /// One-shot engine inputs resolved by the private RPC worker at launch. The prompt, inline
@@ -1327,7 +1327,8 @@ fn run_control(
                         "schedule_status" => maintenance::schedule_status,
                         _ => maintenance::schedule_list,
                     };
-                    let (params, reply, answer_id) = (request["params"].clone(), out.clone(), id.clone());
+                    let (params, reply, answer_id) =
+                        (request["params"].clone(), out.clone(), id.clone());
                     if let Err(error) = read_jobs.spawn(
                         read_jobs::ReadLane::General,
                         move |_| read(&layout, &params),
@@ -1340,8 +1341,10 @@ fn run_control(
                     let result = (|| -> Result<Value> {
                         check_keys(&request["params"], &[], "compute_status")?;
                         let user = admin.layout().user_dir;
-                        Ok(json!({"busy":crate::learn::compute_controls::lease_busy(&user)?,
-                            "background_paused":crate::learn::compute::paused(&user)}))
+                        Ok(
+                            json!({"busy":crate::learn::compute_controls::lease_busy(&user)?,
+                            "background_paused":crate::learn::compute::paused(&user)}),
+                        )
                     })();
                     out.result(&id, result);
                 }
@@ -1594,8 +1597,17 @@ fn run_control(
                     })();
                     out.result(&id, result);
                 }
-                method @ ("auth_providers" | "login" | "auth_code" | "auth_cancel" | "remove_api_key" | "logout") => {
-                    auth::setup_request(&auth_state, &out, &auth_dir, || admin.saved_config(), method, &id, &request["params"]);
+                method @ ("auth_providers" | "login" | "auth_code" | "auth_cancel"
+                | "remove_api_key" | "logout") => {
+                    auth::setup_request(
+                        &auth_state,
+                        &out,
+                        &auth_dir,
+                        || admin.saved_config(),
+                        method,
+                        &id,
+                        &request["params"],
+                    );
                 }
                 "auth_accounts" => {
                     let result = (|| -> Result<Value> {
@@ -1847,7 +1859,15 @@ fn run_control(
                     }
                 }
                 "mcp_login" if !acp => {
-                    auth::setup_request(&auth_state, &out, &auth_dir, || admin.saved_config(), "mcp_login", &id, &request["params"]);
+                    auth::setup_request(
+                        &auth_state,
+                        &out,
+                        &auth_dir,
+                        || admin.saved_config(),
+                        "mcp_login",
+                        &id,
+                        &request["params"],
+                    );
                 }
                 "mcp_logout" if !acp => {
                     let result = auth::ensure_v2(&out).and_then(|()| {
@@ -1962,13 +1982,15 @@ fn run_control(
                 | "computer_status"
                 | "read_image_artifact"
                 | "get_available_commands"
+                | "platform_capabilities"
                 | "training_status"
                     if !acp =>
                 {
                     let method = request["method"].as_str().unwrap_or_default().to_owned();
                     if method == "persistent_job_log" {
                         let layout = admin.layout();
-                        let (params, reply, answer_id) = (request["params"].clone(), out.clone(), id.clone());
+                        let (params, reply, answer_id) =
+                            (request["params"].clone(), out.clone(), id.clone());
                         if let Err(error) = read_jobs.spawn(
                             read_jobs::ReadLane::General,
                             move |_| jobs::persistent("persistent_job_log", &params, &layout),
@@ -1979,7 +2001,10 @@ fn run_control(
                         continue;
                     }
                     if method == "stop_persistent_job" {
-                        out.result(&id, jobs::persistent(&method, &request["params"], &admin.layout()));
+                        out.result(
+                            &id,
+                            jobs::persistent(&method, &request["params"], &admin.layout()),
+                        );
                         continue;
                     }
                     if matches!(method.as_str(), "list_jobs" | "stop_job") {
@@ -2018,8 +2043,7 @@ fn run_control(
                     // An unknown method is refused here, before it takes the busy slot: queued
                     // behind the agent it would make `state` report busy and refuse the next
                     // request. ACP methods are translated and checked in `acp.rs` first.
-                    if !acp && !known_method(request["method"].as_str().unwrap_or(""))
-                    {
+                    if !acp && !known_method(request["method"].as_str().unwrap_or("")) {
                         out.result(&id, Err(unknown_method()));
                         continue;
                     }

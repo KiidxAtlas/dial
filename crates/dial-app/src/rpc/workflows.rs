@@ -45,39 +45,17 @@ pub(super) fn modes(agent: &Agent<'_>) -> Value {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 enum ModeRequest {
-    Vibe {
-        enabled: Toggle,
-    },
-    Skillful {
-        enabled: Option<Toggle>,
-    },
-    Plan {
-        enabled: bool,
-    },
-    Advisor {
-        state: AdvisorState,
-    },
-    ExternalThinking {
-        enabled: bool,
-    },
-    Drafter {
-        enabled: Toggle,
-    },
-    Fast {
-        state: FastState,
-    },
-    Slow {
-        enabled: Toggle,
-    },
-    ExtendedContext {
-        enabled: Toggle,
-    },
-    Profile {
-        name: String,
-    },
-    Laya {
-        enabled: bool,
-    },
+    Vibe { enabled: Toggle },
+    Skillful { enabled: Option<Toggle> },
+    Plan { enabled: bool },
+    Advisor { state: AdvisorState },
+    ExternalThinking { enabled: bool },
+    Drafter { enabled: Toggle },
+    Fast { state: FastState },
+    Slow { enabled: Toggle },
+    ExtendedContext { enabled: Toggle },
+    Profile { name: String },
+    Laya { enabled: bool },
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,13 +170,11 @@ pub(super) fn mode_settings(
 /// Idle-only mode transition; no persistent settings or approval policy are changed.
 pub(super) fn set_mode(agent: &mut Agent<'_>, params: &Value) -> Result<Value> {
     match parse::<ModeRequest>(params)? {
-        ModeRequest::Advisor { state } => {
-            match state {
-                AdvisorState::On => agent.set_advisor(true),
-                AdvisorState::Off => agent.set_advisor(false),
-                AdvisorState::Completion => agent.set_advisor_completion_only(),
-            }
-        }
+        ModeRequest::Advisor { state } => match state {
+            AdvisorState::On => agent.set_advisor(true),
+            AdvisorState::Off => agent.set_advisor(false),
+            AdvisorState::Completion => agent.set_advisor_completion_only(),
+        },
         ModeRequest::ExternalThinking { enabled } => {
             agent.set_external_thinking(enabled);
         }
@@ -259,19 +235,32 @@ pub(super) fn is_goal_get(params: &Value) -> bool {
 pub(super) fn prepare_goal(agent: &Agent<'_>, params: &Value) -> Result<Option<PreparedEdit>> {
     let request = parse::<GoalRequest>(params)?;
     goal_edit(&request)?
-        .map(|edit| edit.prepare(&agent.modes().goal).map_err(|e| coded(ErrorCode::Refused, e)))
+        .map(|edit| {
+            edit.prepare(&agent.modes().goal)
+                .map_err(|e| coded(ErrorCode::Refused, e))
+        })
         .transpose()
 }
 
 fn goal_edit(request: &GoalRequest) -> Result<Option<Edit<'_>>> {
     let budget = |value: Option<u64>| {
-        value.map(|tokens| NonZeroU64::new(tokens).ok_or_else(|| {
-            coded(ErrorCode::InvalidParams, "token_budget must be positive or null")
-        })).transpose()
+        value
+            .map(|tokens| {
+                NonZeroU64::new(tokens).ok_or_else(|| {
+                    coded(
+                        ErrorCode::InvalidParams,
+                        "token_budget must be positive or null",
+                    )
+                })
+            })
+            .transpose()
     };
     Ok(Some(match request {
         GoalRequest::Get {} => return Ok(None),
-        GoalRequest::Set { objective, token_budget } => Edit::Set {
+        GoalRequest::Set {
+            objective,
+            token_budget,
+        } => Edit::Set {
             objective: nonempty(objective, "objective")?,
             token_budget: budget(*token_budget)?,
         },
@@ -296,7 +285,10 @@ enum SideRequest {
         thread_id: String,
     },
     Answer {},
-    Cancel { instance: Option<String>, session_id: Option<String> },
+    Cancel {
+        instance: Option<String>,
+        session_id: Option<String>,
+    },
 }
 
 /// Side operations may run while the main agent is busy, but only with its frozen snapshot.
@@ -337,11 +329,19 @@ pub(super) fn side(
         SideRequest::Answer {} => Ok(
             json!({"answer":state.last_answer().map_err(|error| coded(ErrorCode::NotFound, error))?}),
         ),
-        SideRequest::Cancel { instance, session_id } => {
+        SideRequest::Cancel {
+            instance,
+            session_id,
+        } => {
             match (session_id.as_deref(), instance.as_deref()) {
                 (None, None) => {}
                 (Some(session), Some(instance)) if state.matches_stream(session, instance) => {}
-                _ => return Err(coded(ErrorCode::Refused, "the reviewed side answer is no longer running")),
+                _ => {
+                    return Err(coded(
+                        ErrorCode::Refused,
+                        "the reviewed side answer is no longer running",
+                    ));
+                }
             }
             Ok(json!({"cancelled":state.cancel()}))
         }

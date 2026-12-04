@@ -372,12 +372,20 @@ pub fn fetch(
     result
 }
 
+pub(super) struct ArchiveSource<'a> {
+    pub url: &'a str,
+    pub digest: &'a str,
+    pub format: Format,
+}
+
 /// Replace a Dial-owned archive through a unique staging tree. Verify the digest and the expected
 /// executable before taking the old installation out of service; keep it if publishing fails.
 pub(super) fn fetch_update(
-    url: &str,
-    digest: &str,
-    format: Format,
+    ArchiveSource {
+        url,
+        digest,
+        format,
+    }: ArchiveSource<'_>,
     dest: &Path,
     binary: &Path,
     cancel: &AtomicBool,

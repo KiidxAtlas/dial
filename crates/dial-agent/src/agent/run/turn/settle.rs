@@ -235,9 +235,10 @@ impl Agent<'_> {
         }
         // A reached escalation step takes effect at the next turn, so this turn's prompt and
         // offer stay as they are.
-        self.observe_local_round(!form_kinds.is_empty() || edit_failed, ui);
+        let schema_contract_failed = eval.schema_contract_failed;
+        self.observe_local_round(schema_contract_failed || edit_failed, ui);
         let tool_round_failed = eval.tool_round_failed;
-        if !tool_round_failed && form_kinds.is_empty() && !edit_failed {
+        if !tool_round_failed && !schema_contract_failed && !edit_failed {
             self.reasoning_recovery.note_progress();
         }
         if !self.hermetic {
@@ -465,7 +466,7 @@ impl Agent<'_> {
                 .stop_turn(ui, message, step + 1)
                 .map(crate::agent::run::engine::Tick::Finished);
         }
-        if !form_kinds.is_empty() || execution_failed || observed_check_failure {
+        if schema_contract_failed || execution_failed || observed_check_failure {
             self.request_phase
                 .recover("tool round failed; correct its observed diagnostics");
         }

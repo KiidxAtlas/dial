@@ -30,7 +30,7 @@ fn shared_replica_fixture_projects_each_visible_log_exactly_once() {
         log: Vec<Value>,
     }
     let steps: Vec<Step> = serde_json::from_str(include_str!(
-        "../../../../../assets/collab-web/replica.fixture.json"
+        "../../../../../packages/viewers/src/collab-web/replica.fixture.json"
     ))
     .unwrap();
     let mut replica = Replica::default();

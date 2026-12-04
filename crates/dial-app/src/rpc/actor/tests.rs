@@ -576,54 +576,71 @@ fn move_rebuild_publishes_destination_to_queries_and_controller_administration()
 
 #[test]
 fn fork_before_checks_scope_and_releases_only_the_new_writer() {
-    with_runtime(|_| {}, |runtime| {
-        runtime.acp = false;
-        let root = runtime.layout.project_root.clone();
-        let source = runtime.agent.session().id().to_owned();
-        let marker = root.join("marker");
-        std::fs::write(&marker, "current workspace").unwrap();
-        for message in [
-            json!({"role":"user","content":"continue"}),
-            json!({"role":"assistant","content":"middle"}),
-            json!({"role":"user","content":[{"type":"text","text":"con"},{"type":"text","text":"tinue"}]}),
-            json!({"role":"user","content":"later"}),
-        ] {
-            runtime.agent.session_mut().append(message).unwrap();
-        }
-        let path = runtime.agent.session().path().unwrap().to_owned();
-        let bytes = std::fs::read(&path).unwrap();
-        let valid = json!({"method":"fork_before","params":{
-            "workspace_root": root, "session_id": source, "prompt":"continue", "occurrence":2, "matches":2,
-        }});
-        for (key, replacement, code) in [
-            ("workspace_root", json!("/elsewhere"), ErrorCode::Conflict),
-            ("session_id", json!(&source[..1]), ErrorCode::Conflict),
-            ("matches", json!(3), ErrorCode::Conflict),
-            ("occurrence", json!(0), ErrorCode::InvalidParams),
-        ] {
-            let mut request = valid.clone();
-            request["params"][key] = replacement;
-            let err = runtime.handle_request(&request).unwrap_err();
-            assert_eq!(err.downcast_ref::<RequestError>().unwrap().code, code);
-            assert_eq!(Session::list_by_activity(runtime.layout, usize::MAX).unwrap().len(), 1);
-        }
-        let receipt = runtime.handle_request(&valid).unwrap();
-        assert_eq!(receipt["forked_from"], source);
-        let copy_id = receipt["session_id"].as_str().unwrap();
-        assert_ne!(copy_id, source);
-        let sessions = Session::list_by_activity(runtime.layout, usize::MAX).unwrap();
-        assert_eq!(sessions.len(), 2);
-        let info = sessions.into_iter().find(|info| info.id == copy_id).unwrap();
-        let copy = Session::open_exact(runtime.layout, &info.path).unwrap();
-        assert_eq!(copy.client_messages(), vec![
-            json!({"role":"user","content":"continue"}),
-            json!({"role":"assistant","content":"middle"}),
-        ]);
-        assert_eq!(runtime.agent.session().id(), source);
-        assert!(Session::open_exact(runtime.layout, &path).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert_eq!(std::fs::read_to_string(marker).unwrap(), "current workspace");
-    });
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let root = runtime.layout.project_root.clone();
+            let source = runtime.agent.session().id().to_owned();
+            let marker = root.join("marker");
+            std::fs::write(&marker, "current workspace").unwrap();
+            for message in [
+                json!({"role":"user","content":"continue"}),
+                json!({"role":"assistant","content":"middle"}),
+                json!({"role":"user","content":[{"type":"text","text":"con"},{"type":"text","text":"tinue"}]}),
+                json!({"role":"user","content":"later"}),
+            ] {
+                runtime.agent.session_mut().append(message).unwrap();
+            }
+            let path = runtime.agent.session().path().unwrap().to_owned();
+            let bytes = std::fs::read(&path).unwrap();
+            let valid = json!({"method":"fork_before","params":{
+                "workspace_root": root, "session_id": source, "prompt":"continue", "occurrence":2, "matches":2,
+            }});
+            for (key, replacement, code) in [
+                ("workspace_root", json!("/elsewhere"), ErrorCode::Conflict),
+                ("session_id", json!(&source[..1]), ErrorCode::Conflict),
+                ("matches", json!(3), ErrorCode::Conflict),
+                ("occurrence", json!(0), ErrorCode::InvalidParams),
+            ] {
+                let mut request = valid.clone();
+                request["params"][key] = replacement;
+                let err = runtime.handle_request(&request).unwrap_err();
+                assert_eq!(err.downcast_ref::<RequestError>().unwrap().code, code);
+                assert_eq!(
+                    Session::list_by_activity(runtime.layout, usize::MAX)
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+            let receipt = runtime.handle_request(&valid).unwrap();
+            assert_eq!(receipt["forked_from"], source);
+            let copy_id = receipt["session_id"].as_str().unwrap();
+            assert_ne!(copy_id, source);
+            let sessions = Session::list_by_activity(runtime.layout, usize::MAX).unwrap();
+            assert_eq!(sessions.len(), 2);
+            let info = sessions
+                .into_iter()
+                .find(|info| info.id == copy_id)
+                .unwrap();
+            let copy = Session::open_exact(runtime.layout, &info.path).unwrap();
+            assert_eq!(
+                copy.client_messages(),
+                vec![
+                    json!({"role":"user","content":"continue"}),
+                    json!({"role":"assistant","content":"middle"}),
+                ]
+            );
+            assert_eq!(runtime.agent.session().id(), source);
+            assert!(Session::open_exact(runtime.layout, &path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(
+                std::fs::read_to_string(marker).unwrap(),
+                "current workspace"
+            );
+        },
+    );
 }
 
 #[test]
@@ -1103,54 +1120,75 @@ fn persisted_permission_rules_reach_the_project_store_and_leave_it_on_remove() {
 
 #[test]
 fn reviewed_permission_removal_refuses_a_stale_rule_session_or_saved_scope() {
-    with_runtime(|_| {}, |runtime| {
-        runtime.acp = false;
-        let session = runtime.agent.session().id().to_owned();
-        let list = json!({"method":"list_permission_rules","params":{"review_session":session}});
-        let store = runtime.layout.state_dir.join("permissions.toml");
-        runtime.handle_request(&json!({"method":"add_permission_rule","params":{
-            "effect":"allow","tool":"bash","command_prefix":["cargo","test"],"persist":true
-        }})).unwrap();
-        runtime.handle_request(&json!({"method":"add_permission_rule","params":{
-            "effect":"deny","tool":"read","paths":["*.pem"]
-        }})).unwrap();
-        let rules = runtime.handle_request(&list).unwrap();
-        assert_eq!(rules["session_id"], session);
-        assert_eq!(rules["rules"][0]["saved"], true);
-        assert_eq!(rules["rules"][1]["saved"], false);
-        let review = |index, listed: &Value, session: &str, persist| json!({
-            "method":"remove_permission_rule","params":{
-                "index":index,"persist":persist,
-                "expected":{"session_id":session,"rule":listed,"saved":listed["saved"]}
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let session = runtime.agent.session().id().to_owned();
+            let list =
+                json!({"method":"list_permission_rules","params":{"review_session":session}});
+            let store = runtime.layout.state_dir.join("permissions.toml");
+            runtime
+                .handle_request(&json!({"method":"add_permission_rule","params":{
+                    "effect":"allow","tool":"bash","command_prefix":["cargo","test"],"persist":true
+                }}))
+                .unwrap();
+            runtime
+                .handle_request(&json!({"method":"add_permission_rule","params":{
+                    "effect":"deny","tool":"read","paths":["*.pem"]
+                }}))
+                .unwrap();
+            let rules = runtime.handle_request(&list).unwrap();
+            assert_eq!(rules["session_id"], session);
+            assert_eq!(rules["rules"][0]["saved"], true);
+            assert_eq!(rules["rules"][1]["saved"], false);
+            let review = |index, listed: &Value, session: &str, persist| {
+                json!({
+                    "method":"remove_permission_rule","params":{
+                        "index":index,"persist":persist,
+                        "expected":{"session_id":session,"rule":listed,"saved":listed["saved"]}
+                    }
+                })
+            };
+            let contents = std::fs::read(&store).unwrap();
+            for request in [
+                review(0, &rules["rules"][0], "another-session", true),
+                review(0, &rules["rules"][1], &session, false),
+                review(1, &rules["rules"][1], &session, true),
+            ] {
+                let error = runtime.handle_request(&request).unwrap_err();
+                assert_eq!(code(&error), ErrorCode::Conflict);
+                assert_eq!(runtime.handle_request(&list).unwrap(), rules);
+                assert_eq!(std::fs::read(&store).unwrap(), contents);
             }
-        });
-        let contents = std::fs::read(&store).unwrap();
-        for request in [
-            review(0, &rules["rules"][0], "another-session", true),
-            review(0, &rules["rules"][1], &session, false),
-            review(1, &rules["rules"][1], &session, true),
-        ] {
-            let error = runtime.handle_request(&request).unwrap_err();
+
+            // Another project controller has already revoked this rule. This actor's live copy
+            // still exists, but the old review must not revoke anything or even rewrite the store.
+            std::fs::write(&store, "# independently changed\nrules = []\n").unwrap();
+            let error = runtime
+                .handle_request(&review(0, &rules["rules"][0], &session, true))
+                .unwrap_err();
             assert_eq!(code(&error), ErrorCode::Conflict);
-            assert_eq!(runtime.handle_request(&list).unwrap(), rules);
-            assert_eq!(std::fs::read(&store).unwrap(), contents);
-        }
+            assert_eq!(runtime.agent.permission_rules().len(), 2);
+            assert_eq!(
+                std::fs::read_to_string(&store).unwrap(),
+                "# independently changed\nrules = []\n"
+            );
 
-        // Another project controller has already revoked this rule. This actor's live copy
-        // still exists, but the old review must not revoke anything or even rewrite the store.
-        std::fs::write(&store, "# independently changed\nrules = []\n").unwrap();
-        let error = runtime.handle_request(&review(0, &rules["rules"][0], &session, true)).unwrap_err();
-        assert_eq!(code(&error), ErrorCode::Conflict);
-        assert_eq!(runtime.agent.permission_rules().len(), 2);
-        assert_eq!(std::fs::read_to_string(&store).unwrap(), "# independently changed\nrules = []\n");
-
-        std::fs::write(&store, contents).unwrap();
-        runtime.handle_request(&review(0, &rules["rules"][0], &session, true)).unwrap();
-        let current = runtime.handle_request(&list).unwrap();
-        assert_eq!(current["rules"][0]["tool"], "read");
-        assert_eq!(current["rules"].as_array().unwrap().len(), 1);
-        assert!(crate::agent::safety::approval::load(&store).unwrap().is_empty());
-    });
+            std::fs::write(&store, contents).unwrap();
+            runtime
+                .handle_request(&review(0, &rules["rules"][0], &session, true))
+                .unwrap();
+            let current = runtime.handle_request(&list).unwrap();
+            assert_eq!(current["rules"][0]["tool"], "read");
+            assert_eq!(current["rules"].as_array().unwrap().len(), 1);
+            assert!(
+                crate::agent::safety::approval::load(&store)
+                    .unwrap()
+                    .is_empty()
+            );
+        },
+    );
 }
 
 #[test]
@@ -1381,7 +1419,10 @@ fn available_commands_carry_their_rpc_surface() {
                 find("add-dir")["rpc"],
                 json!({"surface":"method","method":"add_dir"})
             );
-            assert_eq!(find("commit")["rpc"], json!({"surface":"method","method":"git_panel"}));
+            assert_eq!(
+                find("commit")["rpc"],
+                json!({"surface":"method","method":"git_panel"})
+            );
             assert!(
                 commands.iter().all(|row| row["rpc"].is_object()),
                 "{commands:?}"
@@ -1402,8 +1443,13 @@ fn session_knowledge_memory_never_reads_other_banks_or_changes_the_journal() {
             runtime.acp = false;
             let session = runtime.agent.session().id().to_owned();
             let store = ProvenanceMemory::open(runtime.layout).unwrap();
-            for (scope, fact) in [(Scope::Project, "project orchard"), (Scope::Global, "global orchard")] {
-                store.retain(scope, fact, "fixture", &session, None).unwrap();
+            for (scope, fact) in [
+                (Scope::Project, "project orchard"),
+                (Scope::Global, "global orchard"),
+            ] {
+                store
+                    .retain(scope, fact, "fixture", &session, None)
+                    .unwrap();
             }
             let before = runtime.agent.session().messages();
             let method = |id: &str| json!({"method":"session_knowledge","params":{"session_id":id,"view":{"action":"memory","query":"orchard"}}});
@@ -1411,7 +1457,14 @@ fn session_knowledge_memory_never_reads_other_banks_or_changes_the_journal() {
             let text = reply["text"].as_str().unwrap();
             assert!(text.contains("project orchard"), "{text}");
             assert!(!text.contains("global orchard"), "{text}");
-            assert_eq!(code(&runtime.handle_request(&method("another-session")).unwrap_err()), ErrorCode::NotFound);
+            assert_eq!(
+                code(
+                    &runtime
+                        .handle_request(&method("another-session"))
+                        .unwrap_err()
+                ),
+                ErrorCode::NotFound
+            );
             assert_eq!(runtime.agent.session().messages(), before);
         },
     );
@@ -1424,29 +1477,66 @@ fn peer_claims_can_only_change_the_active_participant() {
         |runtime| {
             runtime.acp = false;
             let session = runtime.agent.session().id().to_owned();
-            let peer = crate::storage::coordination::Participant::join(runtime.layout, "other").unwrap();
-            peer.publish("other", "idle", &["src/lib.rs".into()]).unwrap();
+            let peer =
+                crate::storage::coordination::Participant::join(runtime.layout, "other").unwrap();
+            peer.publish("other", "idle", &["src/lib.rs".into()])
+                .unwrap();
             let request = |method, params| json!({"method": method, "params": params});
-            let claimed = runtime.handle_request(&request("claim_peer_paths", json!({"session_id":session,"scopes":["src"]}))).unwrap();
+            let claimed = runtime
+                .handle_request(&request(
+                    "claim_peer_paths",
+                    json!({"session_id":session,"scopes":["src"]}),
+                ))
+                .unwrap();
             assert_eq!(claimed["session_id"], session);
             assert_eq!(claimed["overlaps"][0]["id"], peer.id());
             let participant = claimed["id"].as_str().unwrap();
             let scopes_seen_by_peer = || {
-                peer.peers().unwrap().into_iter().find(|row| row.id == participant).unwrap().scopes
+                peer.peers()
+                    .unwrap()
+                    .into_iter()
+                    .find(|row| row.id == participant)
+                    .unwrap()
+                    .scopes
             };
             assert_eq!(scopes_seen_by_peer(), ["src"]);
 
             for (method, params, expected) in [
-                ("claim_peer_paths", json!({"session_id":session,"scopes":[]}), ErrorCode::InvalidParams),
-                ("claim_peer_paths", json!({"session_id":session,"scopes":["../escape"]}), ErrorCode::Refused),
-                ("clear_peer_claims", json!({"session_id":"other"}), ErrorCode::Conflict),
-                ("clear_peer_claims", json!({"session_id":session,"to":peer.id()}), ErrorCode::InvalidParams),
+                (
+                    "claim_peer_paths",
+                    json!({"session_id":session,"scopes":[]}),
+                    ErrorCode::InvalidParams,
+                ),
+                (
+                    "claim_peer_paths",
+                    json!({"session_id":session,"scopes":["../escape"]}),
+                    ErrorCode::Refused,
+                ),
+                (
+                    "clear_peer_claims",
+                    json!({"session_id":"other"}),
+                    ErrorCode::Conflict,
+                ),
+                (
+                    "clear_peer_claims",
+                    json!({"session_id":session,"to":peer.id()}),
+                    ErrorCode::InvalidParams,
+                ),
             ] {
-                assert_eq!(code(&runtime.handle_request(&request(method, params)).unwrap_err()), expected);
+                assert_eq!(
+                    code(
+                        &runtime
+                            .handle_request(&request(method, params))
+                            .unwrap_err()
+                    ),
+                    expected
+                );
                 assert_eq!(scopes_seen_by_peer(), ["src"]);
             }
 
-            let cleared = runtime.handle_request(&request("clear_peer_claims", json!({"session_id":session}))).unwrap();
+            let cleared = runtime
+                .handle_request(&request("clear_peer_claims", json!({"session_id":session})))
+                .unwrap();
             assert_eq!(cleared["scopes"], json!([]));
             assert!(scopes_seen_by_peer().is_empty());
             let board = runtime.agent.peer_board().unwrap();
@@ -1939,10 +2029,18 @@ fn strict_slash_send_requires_a_current_custom_command_or_enabled_skill() {
                 assert!(runtime.agent.session().latest_run().is_none(), "{params}");
             }
             for (params, expected) in [
-                (json!({"text":"/triage 42", "require_slash_command":true}), "Triage issue 42 carefully."),
-                (json!({"text":"/skill:dial-slash-fixture check links", "require_slash_command":true}),
-                    "Use the \"dial-slash-fixture\" skill (load it with the skill tool first). Task: check links"),
-                (json!({"text":"/tmp/file.txt inspect"}), "/tmp/file.txt inspect"),
+                (
+                    json!({"text":"/triage 42", "require_slash_command":true}),
+                    "Triage issue 42 carefully.",
+                ),
+                (
+                    json!({"text":"/skill:dial-slash-fixture check links", "require_slash_command":true}),
+                    "Use the \"dial-slash-fixture\" skill (load it with the skill tool first). Task: check links",
+                ),
+                (
+                    json!({"text":"/tmp/file.txt inspect"}),
+                    "/tmp/file.txt inspect",
+                ),
                 (json!({"text":"/triage 42", "literal":true}), "/triage 42"),
             ] {
                 runtime.flag.store(true, Ordering::SeqCst);
@@ -1951,8 +2049,13 @@ fn strict_slash_send_requires_a_current_custom_command_or_enabled_skill() {
                     .unwrap();
                 assert_eq!(result["interrupted"], true, "{params}");
                 let messages = runtime.agent.session().messages();
-                let recorded = messages.iter().rev().find(|message| message["role"] == "user")
-                    .unwrap()["content"].as_str().unwrap();
+                let recorded = messages
+                    .iter()
+                    .rev()
+                    .find(|message| message["role"] == "user")
+                    .unwrap()["content"]
+                    .as_str()
+                    .unwrap();
                 // Turn preparation can append a skill hint after the expanded instruction.
                 assert_eq!(recorded.split("\n\n").next().unwrap(), expected, "{params}");
             }
@@ -1967,10 +2070,18 @@ fn goal_edits_acquire_local_compute_only_when_they_produce_a_prompt() {
         (json!({"action":"get"}), false, Some((Status::Active, 10))),
         (json!({"action":"pause"}), false, Some((Status::Paused, 10))),
         (json!({"action":"drop"}), false, Some((Status::Dropped, 10))),
-        (json!({"action":"budget","token_budget":20}), true, Some((Status::Paused, 20))),
+        (
+            json!({"action":"budget","token_budget":20}),
+            true,
+            Some((Status::Paused, 20)),
+        ),
         (json!({"action":"budget","token_budget":20}), false, None),
         (json!({"action":"resume"}), true, None),
-        (json!({"action":"set","objective":"replacement"}), false, None),
+        (
+            json!({"action":"set","objective":"replacement"}),
+            false,
+            None,
+        ),
     ] {
         with_runtime(
             |config| {
@@ -1980,12 +2091,15 @@ fn goal_edits_acquire_local_compute_only_when_they_produce_a_prompt() {
             |runtime| {
                 assert!(runtime.config.requires_compute_lock());
                 runtime.acp = false;
-                runtime.agent.goal_mutate(|state| {
-                    state.start("finish the task", Some(10));
-                    if paused {
-                        state.pause().unwrap();
-                    }
-                }).unwrap();
+                runtime
+                    .agent
+                    .goal_mutate(|state| {
+                        state.start("finish the task", Some(10));
+                        if paused {
+                            state.pause().unwrap();
+                        }
+                    })
+                    .unwrap();
                 let before = json!(runtime.agent.modes().goal);
                 let saved_before = runtime.agent.session().control_state();
 
@@ -2000,7 +2114,10 @@ fn goal_edits_acquire_local_compute_only_when_they_produce_a_prompt() {
                     assert_eq!(after["goal"]["token_budget"], budget);
                     assert_eq!(saved_after["modes"]["goal"], after);
                 } else {
-                    assert!(result.is_err(), "{params}: compute cancellation must precede publication");
+                    assert!(
+                        result.is_err(),
+                        "{params}: compute cancellation must precede publication"
+                    );
                     assert_eq!(after, before, "{params}");
                     assert_eq!(saved_after, saved_before, "{params}");
                 }

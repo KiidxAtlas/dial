@@ -48,6 +48,13 @@ impl Agent<'_> {
                     self.tool_hooks(),
                     "before_provider_request",
                 );
+            let standalone = reply.tool_calls.len() == 1;
+            let changes_offer = !standalone
+                && reply.tool_calls.iter().any(|raw| {
+                    let mut call = raw.clone();
+                    public_tools::decode_routed(&mut call, &sent.request_tools).is_ok()
+                        && matches!(call.name.as_str(), "tool_load" | "tool_search")
+                });
             for (index, call) in reply.tool_calls.iter_mut().enumerate() {
                 let original = call.clone();
                 let decoded = public_tools::decode_routed(call, &sent.request_tools);
@@ -65,7 +72,26 @@ impl Agent<'_> {
                         .iter()
                         .any(|s| s["function"]["name"] == *canonical)
                 {
+                    // A batch must use the offer it actually received: discovery in one
+                    // sibling cannot authorize another. Legacy aliases may prepare a retry,
+                    // but the alias itself never executes against an omitted schema.
                     if allow_deferred
+                        && standalone
+                        && !self.stable_tool_offer()
+                        && canonical != call.name
+                        && self.tool_eligible(&canonical)
+                        && !self.tool_routing.is_suppressed(&canonical)
+                        && !sent
+                            .offer
+                            .iter()
+                            .any(|s| s["function"]["name"] == *canonical)
+                    {
+                        self.activate_tools(&[canonical.to_string()])?;
+                        argument_errors.insert(index, format!("This call was not executed. Retry `{canonical}` with its schema on the next request.").into());
+                        continue;
+                    }
+                    if allow_deferred
+                        && !changes_offer
                         && let Some((lowered, schema)) = public_tools::resolve_deferred_call(
                             self,
                             &original,

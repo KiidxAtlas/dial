@@ -155,7 +155,9 @@ fn torn_tail_and_interrupted_copy_recover_idempotently_on_reopen_twice() {
     let clean = fs::read(&path).unwrap();
     // Simulate an interrupted copy / torn tail after the committed records.
     let mut torn = clean.clone();
-    torn.extend_from_slice(br#"{"type":"message","id":"m3","parent":"m2","message":{"role":"user","content":"half"#);
+    torn.extend_from_slice(
+        br#"{"type":"message","id":"m3","parent":"m2","message":{"role":"user","content":"half"#,
+    );
     fs::write(&path, &torn).unwrap();
 
     // First open repairs the torn tail without losing committed entries.
@@ -209,7 +211,9 @@ fn concurrent_writer_claim_is_fenced_without_mutating_journal() {
     let before = fs::read(&path).unwrap();
 
     // A second writer cannot claim the same journal while the first owner holds the lock.
-    let err = Session::open(&path).err().expect("second writer must be refused");
+    let err = Session::open(&path)
+        .err()
+        .expect("second writer must be refused");
     assert!(
         format!("{err:#}").contains("already open for writing"),
         "{err:#}"

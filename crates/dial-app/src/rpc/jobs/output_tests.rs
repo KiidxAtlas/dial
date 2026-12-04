@@ -2,7 +2,10 @@ use super::*;
 
 #[test]
 fn output_tail_keeps_newest_bounded_rows_without_trailing_blanks() {
-    let lines: Vec<String> = (0..300).map(|i| i.to_string()).chain(["".into(), " ".into()]).collect();
+    let lines: Vec<String> = (0..300)
+        .map(|i| i.to_string())
+        .chain(["".into(), " ".into()])
+        .collect();
     let tail = output_tail(&lines);
     assert_eq!(tail.len(), OUTPUT_LINES);
     assert_eq!(tail.last().map(String::as_str), Some("299"));

@@ -179,7 +179,7 @@ pub(super) fn recorded_match(route: &Route, arguments: &Value) -> bool {
     }
 }
 
-pub(super) fn todo_description(route: &Route) -> Option<&'static str> {
+pub(super) fn action_description(route: &Route) -> Option<&'static str> {
     match (route.public, route.owner, route.action) {
         ("plan", "todo", "create") => Some(
             r#"Plan long work once ({"action":"create","tasks":[{"content":"..."}]}). Do not pass op."#,
@@ -188,11 +188,31 @@ pub(super) fn todo_description(route: &Route) -> Option<&'static str> {
         ("plan", "todo", "update") => Some(
             "Pass op. done closes the active step and starts the next. Use 1-based indices. Pair updates with the next real tool call. Final replies never close steps. state_* retains deliverables across compaction.",
         ),
+        ("plan", "context_notes", "notes_read") => Some("Read the persistent context notebook."),
+        ("plan", "context_notes", "notes_write") => {
+            Some("Replace the persistent context notebook with text.")
+        }
         _ => None,
     }
 }
 
-pub(super) const EDIT_DESCRIPTION: &str = "Read touched source first. Prefer input in the configured grammar (hashline: [PATH#TAG] with PUT/CUT rows), or use path + edits, or path + old_string/new_string. For guarded exact replace-all pass replace_all:true and expected_sha256 from the raw read receipt. Re-read on stale or ambiguous matches.";
+pub(super) fn edit_description(source_desc: &str) -> String {
+    let trimmed = source_desc.trim();
+    let compat = if trimmed.contains("edits") && !trimmed.contains("PUT N.=M:") {
+        "Also accepts input (hashline/patch) or path + old_string/new_string."
+    } else if trimmed.contains("old_string") && !trimmed.contains("PUT N.=M:") {
+        "Also accepts input (hashline/patch) or path + edits."
+    } else if trimmed.contains("expected_sha256") {
+        "Also accepts path + edits or path + old_string/new_string."
+    } else {
+        "Also accepts path + edits or path + old_string/new_string (guarded replace_all requires replace_all:true and expected_sha256 from raw read receipt)."
+    };
+    if trimmed.is_empty() {
+        compat.to_owned()
+    } else {
+        format!("{trimmed}\n{compat}")
+    }
+}
 
 pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
     if (route.public, route.action) == ("edit", "modify") {

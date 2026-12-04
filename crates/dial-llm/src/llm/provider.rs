@@ -2238,10 +2238,12 @@ impl Backend {
                     req,
                     timeout_secs,
                     self.agy_approval.as_ref(),
-                    &mut on_text,
                     Arc::clone(&interrupt),
                     state.profile.as_ref(),
-                    on_event,
+                    llm::transports::StreamCallbacks {
+                        on_text: &mut on_text,
+                        on_event,
+                    },
                 ),
                 Wire::ChatCompletions => {
                     let req = wire_form.chat(req)?;

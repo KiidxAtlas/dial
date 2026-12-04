@@ -123,6 +123,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
     ("image_gen", &["image", "frame_count", "frame_duration_ms"]),
     ("model_weights", &["span"]),
     ("gitea_pr", &["style"]),
+    ("git", &["start"]),
     (
         "data",
         &[

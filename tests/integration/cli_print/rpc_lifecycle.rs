@@ -48,9 +48,21 @@ fn private_stdio_rejects_retired_broker_requests_without_taking_the_busy_slot() 
     assert!(methods.contains(&json!("state")));
     rpc.send(1, "hello", json!({"protocol_version":2}));
     rpc.result(1);
-    let retired = ["abort_request", "steer_request", "worker_request", "activate_import",
-        "shared_mcp_toggle", "shared_model_collections", "edit_project_model", "record_outcome",
-        "session_research", "experiment_action", "learning_action", "direct_image", "tan"];
+    let retired = [
+        "abort_request",
+        "steer_request",
+        "worker_request",
+        "activate_import",
+        "shared_mcp_toggle",
+        "shared_model_collections",
+        "edit_project_model",
+        "record_outcome",
+        "session_research",
+        "experiment_action",
+        "learning_action",
+        "direct_image",
+        "tan",
+    ];
     for (id, method) in (2..).zip(retired) {
         assert!(!methods.contains(&json!(method)));
         rpc.send(id, method, json!({}));
@@ -73,11 +85,19 @@ fn private_stdio_rejects_retired_broker_requests_without_taking_the_busy_slot() 
 fn private_stdio_lists_configured_mcp_servers_without_exposing_definitions() {
     let env = Env::new();
     let server = Server::new(vec![]);
-    std::fs::write(env.home.path().join("config.toml"),
-        "[mcp.fixture]\nenabled = false\nurl = 'https://example.invalid/not-for-the-client'\n").unwrap();
+    std::fs::write(
+        env.home.path().join("config.toml"),
+        "[mcp.fixture]\nenabled = false\nurl = 'https://example.invalid/not-for-the-client'\n",
+    )
+    .unwrap();
     let mut rpc = RpcChild::start_transport(&env, &server, "rpc");
     let ready = rpc.next();
-    assert!(ready["methods"].as_array().unwrap().contains(&json!("list_mcp_servers")));
+    assert!(
+        ready["methods"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("list_mcp_servers"))
+    );
     rpc.send(1, "hello", json!({"protocol_version":2}));
     rpc.result(1);
     rpc.send(2, "list_mcp_servers", json!({"name":"fixture"}));
@@ -917,9 +937,24 @@ fn durable_job_administration_refuses_invalid_targets_and_unconfirmed_stop() {
     rpc.send(1, "hello", json!({"protocol_version":2}));
     rpc.result(1);
     for (id, method, params, code) in [
-        (2, "persistent_job_log", json!({"name":"../outside"}), "invalid_params"),
-        (3, "persistent_job_log", json!({"name":"missing"}), "refused"),
-        (4, "stop_persistent_job", json!({"name":"missing","pin":"0123456789abcdef0123456789abcdef","confirm":false}), "refused"),
+        (
+            2,
+            "persistent_job_log",
+            json!({"name":"../outside"}),
+            "invalid_params",
+        ),
+        (
+            3,
+            "persistent_job_log",
+            json!({"name":"missing"}),
+            "refused",
+        ),
+        (
+            4,
+            "stop_persistent_job",
+            json!({"name":"missing","pin":"0123456789abcdef0123456789abcdef","confirm":false}),
+            "refused",
+        ),
     ] {
         rpc.send(id, method, params);
         let reply = error_response(&rpc, id);

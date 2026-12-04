@@ -432,6 +432,37 @@ fn termination_restores_terminal_and_stops_owned_relay() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+impl super::terminal_review::Terminal for Session {
+    fn input(&mut self, bytes: &[u8]) -> Result<()> {
+        self.write(bytes, Instant::now() + Duration::from_secs(10))
+    }
+    fn screen(&mut self, label: &str, predicate: impl Fn(&str) -> bool) -> Result<()> {
+        wait_for_pty_screen(self, label, predicate)
+    }
+}
+
+#[test]
+fn interactive_edit_review_restore() -> Result<()> {
+    use super::terminal_review;
+    let provider = terminal_review::provider();
+    let mut terminal = Session::start_with_authority(
+        std::path::Path::new(env!("CARGO_BIN_EXE_dial")),
+        &provider.url,
+        FixtureAuthority::Private,
+        "\n[assistance]\ncompact_tools = false\n[verification]\nenabled = false\n",
+        &[],
+        |_, _| Ok(()),
+    )?;
+    let project = terminal._root.path().join("project");
+    wait_for_pty_screen(&mut terminal, "interactive startup", |s| {
+        s.contains("What are we building?") || s.contains("Ask anything")
+    })?;
+    terminal_review::exercise(&mut terminal, &project)?;
+    terminal.write(b"/exit\r", Instant::now() + Duration::from_secs(10))?;
+    terminal.reap_with_pty_drain("review journey", Duration::from_secs(10))?;
+    terminal_review::check_history(&project, &terminal._root.path().join("private"))
+}
+
 #[test]
 fn interactive_turn_renders_approval_and_persists_denial() -> Result<()> {
     check_binary_approval(std::path::Path::new(env!("CARGO_BIN_EXE_dial")), false)

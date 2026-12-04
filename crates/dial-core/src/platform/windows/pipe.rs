@@ -84,12 +84,12 @@ impl PrivatePipeListener {
     pub fn bind(nonce: [u8; 16]) -> io::Result<Self> {
         // The broker bounds pending handshakes separately from attached sessions.
         let address = format!(r"\\.\pipe\dial-rpc-{}", crate::hex(&nonce));
-        let pending =
-            PendingPipeConnection::new(create_private_instance(&address, PIPE_UNLIMITED_INSTANCES, true)?)?;
-        Ok(Self {
-            address,
-            pending,
-        })
+        let pending = PendingPipeConnection::new(create_private_instance(
+            &address,
+            PIPE_UNLIMITED_INSTANCES,
+            true,
+        )?)?;
+        Ok(Self { address, pending })
     }
 
     pub fn address(&self) -> &str {

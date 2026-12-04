@@ -216,7 +216,8 @@ impl Ui for RpcUi {
         self.out.emit(json!({"event":"text","delta":text}));
     }
     fn generated_image(&mut self, reference: &Value) {
-        self.out.emit(json!({"event":"generated_image","image":reference}));
+        self.out
+            .emit(json!({"event":"generated_image","image":reference}));
     }
     fn tool_call(&mut self, name: &str, summary: &str) {
         self.out
@@ -227,18 +228,25 @@ impl Ui for RpcUi {
             .emit(json!({"event":"tool_call","call_id":call_id,"name":name,"summary":summary}));
     }
     fn tool_result(&mut self, name: &str, output: &ToolOutput) {
-        self.publish_live_feed(|layout, session| crate::cli::watch::tool_result(layout, session, name, output));
+        self.publish_live_feed(|layout, session| {
+            crate::cli::watch::tool_result(layout, session, name, output)
+        });
         self.out.emit(tool_result_event(None, name, output));
     }
     fn tool_result_with_id(&mut self, call_id: &str, name: &str, output: &ToolOutput) {
-        self.publish_live_feed(|layout, session| crate::cli::watch::tool_result(layout, session, name, output));
+        self.publish_live_feed(|layout, session| {
+            crate::cli::watch::tool_result(layout, session, name, output)
+        });
         self.out
             .emit(tool_result_event(Some(call_id), name, output));
     }
     fn image(&mut self, reference: &Value) {
-        self.publish_live_feed(|layout, session| crate::cli::watch::image(layout, session, reference));
+        self.publish_live_feed(|layout, session| {
+            crate::cli::watch::image(layout, session, reference)
+        });
         // The controller decides between an inline preview and the watch pane it already feeds.
-        self.out.emit(json!({"event":"tool_image","image":reference}));
+        self.out
+            .emit(json!({"event":"tool_image","image":reference}));
     }
     /// The terminal's card for this call, as fields a GUI renders without parsing summaries.
     fn tool_presentation(
@@ -337,11 +345,17 @@ impl Ui for RpcUi {
     }
     fn todo(&mut self, todo: &TodoList) {
         let tasks = todo.snapshot();
-        self.query_cache.lock().unwrap_or_else(|p| p.into_inner()).todo = tasks.clone();
+        self.query_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .todo = tasks.clone();
         self.out.emit(json!({"event":"todo","tasks":tasks}));
     }
     fn take_steering(&mut self) -> Vec<String> {
-        self.steering.lock().map(|mut q| q.take()).unwrap_or_default()
+        self.steering
+            .lock()
+            .map(|mut q| q.take())
+            .unwrap_or_default()
     }
     fn pending_input(&mut self) -> bool {
         self.steering.lock().is_ok_and(|q| !q.pending.is_empty())

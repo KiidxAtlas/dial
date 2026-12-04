@@ -32,7 +32,10 @@ pub(super) fn qualify_candidate() -> Result<()> {
     let (machine, hash) = identify(&path)?;
     let expected = env::var("DIAL_CANDIDATE_SHA256")
         .context("set DIAL_CANDIDATE_SHA256 to the verified lowercase executable digest")?;
-    ensure!(hash == expected, "candidate does not match expected SHA-256");
+    ensure!(
+        hash == expected,
+        "candidate does not match expected SHA-256"
+    );
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
     let (mut emulated, mut native) = (0, 0);
     // SAFETY: the pseudohandle is valid for this process; both outputs are writable u16s.
@@ -234,10 +237,39 @@ pub(super) fn exercise(bin: &Path) -> Result<()> {
     journey(bin).context("private Windows ConPTY")
 }
 
-fn journey(bin: &Path) -> Result<()> {
+impl super::super::terminal_review::Terminal for Terminal {
+    fn input(&mut self, bytes: &[u8]) -> Result<()> {
+        self.write(bytes)
+    }
+    fn screen(&mut self, label: &str, predicate: impl Fn(&str) -> bool) -> Result<()> {
+        self.until(label, predicate)
+    }
+}
+
+pub(super) fn review(bin: &Path) -> Result<()> {
+    use super::super::terminal_review;
+    let provider = terminal_review::provider();
     let root = tempfile::tempdir()?;
+    let (project, home, env) = fixture(root.path())?;
+    let args = ["--model", "scripted", "--endpoint", &provider.url].map(OsString::from);
+    let mut terminal = Terminal::open(bin, &args, &project, &env)?;
+    terminal.until("interactive startup", |s| {
+        s.contains("What are we building?") || s.contains("Ask anything")
+    })?;
+    terminal_review::exercise(&mut terminal, &project)?;
+    terminal.finish()?;
+    terminal_review::check_history(&project, &home)
+}
+
+fn fixture(
+    root: &Path,
+) -> Result<(
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Vec<(OsString, OsString)>,
+)> {
     let [project, home, profile, appdata, temp] =
-        ["project", "dial", "profile", "appdata", "temp"].map(|part| root.path().join(part));
+        ["project", "dial", "profile", "appdata", "temp"].map(|part| root.join(part));
     for dir in [&project, &home, &profile, &appdata, &temp] {
         fs::create_dir(dir)?;
     }
@@ -268,6 +300,12 @@ fn journey(bin: &Path) -> Result<()> {
     }
     env.push(("DIAL_NO_BROWSER".into(), "1".into()));
     env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+    Ok((project, home, env))
+}
+
+fn journey(bin: &Path) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (project, home, env) = fixture(root.path())?;
 
     let prompt = "Try writing the fixture file.";
     let answer = "Fixture write was declined.";

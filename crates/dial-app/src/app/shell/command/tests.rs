@@ -546,7 +546,10 @@ fn permissions_why_lists_recent_policy_decisions_newest_first() {
     shell.command(&app, &mut agent, "/permissions why").unwrap();
     assert!(shown(&mut shell).contains("No tool call has passed the approval policy"));
     use crate::agent::safety::approval::{PolicyExplanation, PolicyReason};
-    let explanation = PolicyExplanation { reason: PolicyReason::SafeCall, rule_scope: None };
+    let explanation = PolicyExplanation {
+        reason: PolicyReason::SafeCall,
+        rule_scope: None,
+    };
     shell.policy_log.record("read", &explanation);
     shell.policy_log.record("bash", &explanation);
     shell.command(&app, &mut agent, "/permissions why").unwrap();
@@ -653,7 +656,10 @@ fn mode_tool_offer_commands_leave_approval_policy_unchanged() {
         assert!(!agent.plan_mode(), "{line}");
     }
     let text = transcript_text(&shell);
-    assert!(text.to_ascii_lowercase().contains("read-only tools"), "{text}");
+    assert!(
+        text.to_ascii_lowercase().contains("read-only tools"),
+        "{text}"
+    );
 }
 
 #[test]

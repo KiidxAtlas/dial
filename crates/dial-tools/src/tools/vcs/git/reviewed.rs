@@ -162,9 +162,9 @@ impl IndexVersion {
         // ordinary index. A nonzero shared-index id is the actual on-disk dependency.
         let shared = shared.trim_end();
         if !shared.is_empty()
-            && !shared.rsplit_once("sharedindex.").is_some_and(|(_, oid)| {
-                valid_oid(oid) && oid.bytes().all(|byte| byte == b'0')
-            })
+            && !shared
+                .rsplit_once("sharedindex.")
+                .is_some_and(|(_, oid)| valid_oid(oid) && oid.bytes().all(|byte| byte == b'0'))
         {
             return Err("Reviewed Git writes do not support split indexes".into());
         }

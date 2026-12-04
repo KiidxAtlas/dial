@@ -10,8 +10,8 @@
 
 mod commands;
 pub(crate) mod direct_image;
-pub(crate) use commands::extensions::{mcp_scope_in, valid_server_name};
 pub(crate) use commands::contract_kickoff;
+pub(crate) use commands::extensions::{mcp_scope_in, valid_server_name};
 pub(crate) use commands::{cleanse_args, cleanse_run};
 
 use crate::app::bridge::Bridge;
@@ -65,11 +65,11 @@ pub(crate) mod restore;
 mod selection;
 pub(crate) use selection::main_thinking_changes;
 mod shell;
-pub(crate) use shell::context_decision::render_compaction_preflight;
-pub(crate) use shell::context_decision::render_context;
-pub(crate) use shell::command::session_cost_text;
 pub(crate) use commands::extensions::tools_report;
 pub(crate) use commands::session_info_text;
+pub(crate) use shell::command::session_cost_text;
+pub(crate) use shell::context_decision::render_compaction_preflight;
+pub(crate) use shell::context_decision::render_context;
 /// Saved unsent terminal input of a deleted session, shared with `delete_session` in `dial rpc`.
 pub(crate) use shell::remove_saved_input;
 pub(crate) use shell::turn_report::outcome as recorded_turn_outcome;

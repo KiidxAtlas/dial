@@ -1,0 +1,7 @@
+[
+  { "name": "Inkling 2 Mini IQ2_M", "description": "Apple Silicon GGUF with its DSpark draft. Pick Atomic Engine in the model menu to use both.", "format": "GGUF", "requiresAppleSilicon": true, "repo": "AtomicChat/Inkling-2-Mini-GGUF", "revision": "309509848b3151419aa26d069eb03db57fd29a00", "bytes": 9168949376, "file": "Inkling-2-Mini-AD-IQ2_M.gguf", "companions": ["dspark-Inkling-2-Mini-Q8_0.gguf"] },
+  { "name": "Qwen2.5 Coder 1.5B", "description": "Compact coding model for Apple silicon", "format": "MLX", "repo": "mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit", "revision": "b3252a2f97102b1fb1571fec2c9b27219a8536be", "bytes": 880172100, "file": null },
+  { "name": "Qwen2.5 Coder 1.5B", "description": "Compact coding model", "format": "GGUF", "repo": "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF", "revision": "f86cb2c1fa58255f8052cc32aeede1b7482d4361", "bytes": 1117320768, "file": "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf" },
+  { "name": "SmolLM2 1.7B Instruct", "description": "Small general-purpose chat model", "format": "GGUF", "repo": "bartowski/SmolLM2-1.7B-Instruct-GGUF", "revision": "1f03464768bfcc0319fc50da8ff5fb20b6417ba2", "bytes": 1055609824, "file": "SmolLM2-1.7B-Instruct-Q4_K_M.gguf" },
+  { "name": "Qwen2.5 Coder 7B", "description": "Larger coding model; needs more memory", "format": "GGUF", "repo": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", "revision": "13fb94bfda8c8cf22497dc57b78f391a9acb426a", "bytes": 4683073536, "file": "qwen2.5-coder-7b-instruct-q4_k_m.gguf" }
+]

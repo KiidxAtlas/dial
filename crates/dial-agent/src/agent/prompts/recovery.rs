@@ -144,13 +144,13 @@ pub(crate) fn filter_exit(filter: &str) -> String {
     )
 }
 pub(crate) const VERIFICATION_ENVIRONMENT: &str = "Resolve the runner prerequisite without unapproved installs or unrelated edits; rerun the check, use an available equivalent, or report the gap.";
-pub(crate) const VERIFICATION_CODE: &str = "Fix the observed failure, not the criterion; rerun the original check. Same-config `cargo check -p <package> --tests` can diagnose compilation, not prove tests pass. Verify causality before calling a failure pre-existing.";
-pub(crate) const VERIFICATION_FAILED_UNCLASSIFIED: &str = "Check failed; distinguish setup from code before editing. Use same-config `cargo check -p <package> --tests` for build errors, not a test verdict. Fix the cause and rerun without changing the criterion; verify causality before blaming pre-existing code.";
+pub(crate) const VERIFICATION_CODE: &str = "Fix the observed failure, not the criterion; rerun the original check. A fast build or typecheck can diagnose compilation, not prove tests pass. Verify causality before calling a failure pre-existing.";
+pub(crate) const VERIFICATION_FAILED_UNCLASSIFIED: &str = "Check failed; distinguish setup from code before editing. A fast build or typecheck diagnoses compile errors, not a test verdict. Fix the cause and rerun without changing the criterion; verify causality before blaming pre-existing code.";
 pub(crate) const VERIFICATION_UNAVAILABLE: &str = "No passing check or code diagnosis. Inspect termination and runner evidence; resolve or report the verification gap.";
 pub(crate) const EDIT_NOT_APPLIED: &str = "Edit not applied. Fix the cause; reuse the current header and complete rows, reading only missing anchors before retrying.";
 pub(crate) const WRITE_NOT_APPLIED: &str =
     "Write not applied. Fix the reported cause before retrying or relying on the file.";
-pub(crate) const TOOL_FAILURE: &str = "Correct the cause; retry only this call, same target.";
+pub(crate) const TOOL_FAILURE: &str = "Correct the cause before retrying; fix arguments or pivot rather than repeating an identical failing call.";
 
 pub(crate) fn shell_tool_mistake(name: &str, next: &str) -> String {
     format!(

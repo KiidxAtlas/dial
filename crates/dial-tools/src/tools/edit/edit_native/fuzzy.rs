@@ -10,7 +10,7 @@ use super::{
     error::EditError,
     text::{
         adjust_indentation, count_leading_whitespace, is_non_empty_line, js_trim, js_trim_end,
-        js_trim_start, min_indent, normalize_for_fuzzy, normalize_unicode, utf16_len,
+        js_trim_start, normalize_for_fuzzy, normalize_unicode, utf16_len,
     },
 };
 
@@ -531,34 +531,31 @@ fn find_exact_match_outcome(
     })
 }
 
-fn relative_indent_depths(lines: &[&str]) -> Vec<usize> {
-    let indents: Vec<usize> = lines
+fn relative_indent_depths_into(indents: &[Option<usize>], out: &mut Vec<usize>) {
+    out.clear();
+    let min_indent = indents.iter().flatten().copied().min().unwrap_or(0);
+    let indent_unit = indents
         .iter()
-        .map(|line| count_leading_whitespace(line))
-        .collect();
-    let non_empty_indents: Vec<usize> = lines
-        .iter()
-        .zip(&indents)
-        .filter_map(|(line, indent)| is_non_empty_line(line).then_some(*indent))
-        .collect();
-    let min_indent = min_indent(lines);
-    let indent_unit = non_empty_indents
-        .iter()
-        .filter_map(|indent| indent.checked_sub(min_indent))
-        .filter(|step| *step > 0)
+        .flatten()
+        .filter_map(|&indent| indent.checked_sub(min_indent))
+        .filter(|&step| step > 0)
         .min()
         .unwrap_or(1);
-    lines
+    out.extend(indents.iter().map(|indent| match indent {
+        None => 0,
+        Some(_) if indent_unit == 0 => 0,
+        Some(indent) => ((indent - min_indent) as f64 / indent_unit as f64).round() as usize,
+    }));
+}
+
+fn relative_indent_depths(lines: &[&str]) -> Vec<usize> {
+    let indents: Vec<Option<usize>> = lines
         .iter()
-        .zip(indents)
-        .map(|(line, indent)| {
-            if !is_non_empty_line(line) || indent_unit == 0 {
-                0
-            } else {
-                ((indent - min_indent) as f64 / indent_unit as f64).round() as usize
-            }
-        })
-        .collect()
+        .map(|line| is_non_empty_line(line).then(|| count_leading_whitespace(line)))
+        .collect();
+    let mut depths = Vec::with_capacity(lines.len());
+    relative_indent_depths_into(&indents, &mut depths);
+    depths
 }
 
 fn normalize_lines(lines: &[&str], include_depth: bool) -> Vec<String> {
@@ -598,6 +595,15 @@ struct BestFuzzyMatch {
     second_best_score: f64,
 }
 
+fn digit_count(mut n: usize) -> usize {
+    let mut digits = 1;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
 fn best_fuzzy_match_core(
     content_lines: &[&str],
     target_lines: &[&str],
@@ -607,11 +613,45 @@ fn best_fuzzy_match_core(
     excluded_ranges: &[ExcludedRange],
 ) -> BestFuzzyMatch {
     let target_normalized = normalize_lines(target_lines, include_depth);
-    // Without depth prefixes each line normalizes on its own: do it once, not once per window.
-    let content_normalized = (!include_depth).then(|| normalize_lines(content_lines, false));
-    let content_chars: Option<Vec<usize>> = content_normalized
-        .as_ref()
-        .map(|lines| lines.iter().map(|line| line.chars().count()).collect());
+    // Normalize each content line's trimmed body once up front; `include_depth` only varies the
+    // short `<depth>|` prefix per window, so both passes share O(N) normalization and exact
+    // length-difference upper-bound pruning.
+    let content_bodies: Vec<String> = content_lines
+        .iter()
+        .map(|line| {
+            let trimmed = js_trim(line);
+            if trimmed.is_empty() {
+                String::new()
+            } else {
+                normalize_for_fuzzy(trimmed)
+            }
+        })
+        .collect();
+    let content_body_chars: Vec<usize> = content_bodies
+        .iter()
+        .map(|body| body.chars().count())
+        .collect();
+    let content_indents: Vec<Option<usize>> = if include_depth {
+        content_lines
+            .iter()
+            .map(|line| is_non_empty_line(line).then(|| count_leading_whitespace(line)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut depths_buf: Vec<usize> =
+        Vec::with_capacity(if include_depth { target_lines.len() } else { 0 });
+    let content_normalized = (!include_depth).then(|| {
+        content_bodies
+            .iter()
+            .map(|body| {
+                let mut line = String::with_capacity(body.len() + 1);
+                line.push('|');
+                line.push_str(body);
+                line
+            })
+            .collect::<Vec<_>>()
+    });
     let target_chars: Vec<usize> = target_normalized
         .iter()
         .map(|line| line.chars().count())
@@ -629,34 +669,45 @@ fn best_fuzzy_match_core(
         if overlaps_excluded(start_index, end_index, excluded_ranges) {
             continue;
         }
+        let window = &content_lines[start..start + width];
+        if include_depth {
+            relative_indent_depths_into(&content_indents[start..start + width], &mut depths_buf);
+        }
         // Edit distance is at least the length difference, so this bounds the window's score from
         // above. A window that cannot reach the threshold or the second-best score cannot change
         // the best match, the second-best score or the above-threshold count: skip the full
         // Levenshtein comparison.
-        if let Some(chars) = &content_chars {
-            let bound = target_chars
-                .iter()
-                .zip(&chars[start..start + width])
-                .map(|(&a, &b)| {
-                    let longest = a.max(b);
-                    if longest == 0 {
-                        1.0
-                    } else {
-                        1.0 - a.abs_diff(b) as f64 / longest as f64
-                    }
-                })
-                .sum::<f64>()
-                / width as f64;
-            if bound + 1e-9 < threshold && bound + 1e-9 < second_best_score {
-                continue;
-            }
+        let bound = target_chars
+            .iter()
+            .enumerate()
+            .map(|(j, &a)| {
+                let prefix_len = if include_depth {
+                    digit_count(depths_buf[j]) + 1
+                } else {
+                    1
+                };
+                let b = content_body_chars[start + j] + prefix_len;
+                let longest = a.max(b);
+                if longest == 0 {
+                    1.0
+                } else {
+                    1.0 - a.abs_diff(b) as f64 / longest as f64
+                }
+            })
+            .sum::<f64>()
+            / width as f64;
+        if bound + 1e-9 < threshold && bound + 1e-9 < second_best_score {
+            continue;
         }
-        let window = &content_lines[start..start + width];
         let owned_window;
         let window_normalized: &[String] = match &content_normalized {
             Some(all) => &all[start..start + width],
             None => {
-                owned_window = normalize_lines(window, include_depth);
+                owned_window = depths_buf
+                    .iter()
+                    .enumerate()
+                    .map(|(j, &depth)| format!("{depth}|{}", content_bodies[start + j]))
+                    .collect::<Vec<_>>();
                 &owned_window
             }
         };
@@ -879,8 +930,7 @@ fn run_sequence_passes(
     from: usize,
     to: usize,
     allow_fuzzy: bool,
-    lines_normalized: &[String],
-    pattern_normalized: &[String],
+    normalized: &mut Option<(Vec<String>, Vec<String>)>,
 ) -> Option<SequenceSearchResult> {
     let exact = collect_indexed_matches(from, to, |index| {
         matches_at(lines, pattern, index, |a, b| a == b)
@@ -925,6 +975,15 @@ fn run_sequence_passes(
     if !allow_fuzzy {
         return None;
     }
+    let (lines_normalized, pattern_normalized) = normalized.get_or_insert_with(|| {
+        (
+            lines.iter().map(|line| normalize_for_fuzzy(line)).collect(),
+            pattern
+                .iter()
+                .map(|line| normalize_for_fuzzy(line))
+                .collect(),
+        )
+    });
     let prefix = collect_indexed_matches(from, to, |index| {
         matches_at(lines_normalized, pattern_normalized, index, |a, b| {
             norm_starts_with(a, b)
@@ -963,20 +1022,14 @@ pub fn seek_sequence(
     }
     let max_start = lines.len() - pattern.len();
     let search_start = if eof { max_start } else { start };
-    let lines_normalized: Vec<String> =
-        lines.iter().map(|line| normalize_for_fuzzy(line)).collect();
-    let pattern_normalized: Vec<String> = pattern
-        .iter()
-        .map(|line| normalize_for_fuzzy(line))
-        .collect();
+    let mut normalized: Option<(Vec<String>, Vec<String>)> = None;
     if let Some(result) = run_sequence_passes(
         lines,
         pattern,
         search_start,
         max_start,
         allow_fuzzy,
-        &lines_normalized,
-        &pattern_normalized,
+        &mut normalized,
     ) {
         return result;
     }
@@ -988,8 +1041,7 @@ pub fn seek_sequence(
             start,
             max_start,
             allow_fuzzy,
-            &lines_normalized,
-            &pattern_normalized,
+            &mut normalized,
         )
     {
         return result;
@@ -997,6 +1049,15 @@ pub fn seek_sequence(
     if !allow_fuzzy {
         return no_sequence_match(0.0, None);
     }
+    let (lines_normalized, pattern_normalized) = normalized.get_or_insert_with(|| {
+        (
+            lines.iter().map(|line| normalize_for_fuzzy(line)).collect(),
+            pattern
+                .iter()
+                .map(|line| normalize_for_fuzzy(line))
+                .collect(),
+        )
+    });
 
     let mut best_score = 0.0;
     let mut second_best_score = 0.0;
@@ -1008,7 +1069,7 @@ pub fn seek_sequence(
             return;
         }
         for index in from..=to {
-            let score = fuzzy_score_at(&lines_normalized, &pattern_normalized, index, fuzzy_bail);
+            let score = fuzzy_score_at(lines_normalized, pattern_normalized, index, fuzzy_bail);
             if score >= SEQUENCE_FUZZY_THRESHOLD {
                 fuzzy_matches.first_match.get_or_insert(index);
                 fuzzy_matches.match_count += 1;

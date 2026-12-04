@@ -22,11 +22,13 @@ fn grouped_history_lowers_recent_failures_to_the_archive_owner() {
     use crate::tools::integrations::ext::Registry;
 
     let home = tempfile::tempdir().unwrap();
-    let mut config = Config::default();
-    config.user_dir = home.path().join("user");
-    config.project_root = home.path().join("project");
-    config.state_dir = home.path().join("state");
-    config.integrations = vec!["archive".into()];
+    let config = Config {
+        user_dir: home.path().join("user"),
+        project_root: home.path().join("project"),
+        state_dir: home.path().join("state"),
+        integrations: vec!["archive".into()],
+        ..Config::default()
+    };
     let registry = Registry::standard(&config, Vec::new());
     let mut schemas = vec![registry.get("history").unwrap().schema()];
     project_with(&mut schemas, |_| true, Some(&registry));

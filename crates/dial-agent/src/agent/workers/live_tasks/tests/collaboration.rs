@@ -20,8 +20,10 @@ fn start(
     inputs: &[&str],
     role: &str,
 ) -> Value {
-    let mut config = Config::default();
-    config.project_root = workspace.root().to_owned();
+    let mut config = Config {
+        project_root: workspace.root().to_owned(),
+        ..Config::default()
+    };
     config.task.persist = false;
     config.task.max_concurrency = 2;
     config.subagent_max_live_jobs = 2;
@@ -194,8 +196,10 @@ fn publication_starts_the_dependent_without_parent_relay_and_supersedes_its_pin(
     assert_eq!(review["collaboration"]["queued"], true);
 
     // A different worker controller in this project can occupy the second project slot.
-    let mut slot_config = Config::default();
-    slot_config.project_root = workspace.root().to_owned();
+    let mut slot_config = Config {
+        project_root: workspace.root().to_owned(),
+        ..Config::default()
+    };
     slot_config.task.max_concurrency = 2;
     let held = crate::agent::workers::task_slots::reserve(&slot_config).unwrap();
     let draft = json!({"signal":"child-only-draft", "line":17});

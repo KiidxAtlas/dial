@@ -657,7 +657,7 @@ pub(super) fn dispatch(
         return request(&directory, ws, &forwarded);
     }
     ensure!(
-        args.get("ready").is_none(),
+        args.get("ready").is_none_or(Value::is_null),
         "durable wait does not support ready; use until for log matching"
     );
     let seconds = opt_u64(args, "timeout")

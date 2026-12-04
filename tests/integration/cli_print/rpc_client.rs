@@ -43,12 +43,16 @@ fn next(client: &mut Client) -> Message {
 #[test]
 fn provider_admin_lists_and_cancels_without_creating_a_chat() {
     let env = Env::new();
-    let layout = dial::config::paths::Layout::with_user_dir(env.project.path(), env.home.path().into()).unwrap();
+    let layout =
+        dial::config::paths::Layout::with_user_dir(env.project.path(), env.home.path().into())
+            .unwrap();
     let secret = "fixture-key-not-for-the-wire";
     let proxy = "https://global.example.invalid/v1";
-    std::fs::write(env.home.path().join("config.toml"), format!(
-        "[providers.global_fixture]\nbase_url = {proxy:?}\nlabel = 'Global fixture'\n"
-    )).unwrap();
+    std::fs::write(
+        env.home.path().join("config.toml"),
+        format!("[providers.global_fixture]\nbase_url = {proxy:?}\nlabel = 'Global fixture'\n"),
+    )
+    .unwrap();
     std::fs::create_dir_all(&layout.state_dir).unwrap();
     std::fs::write(layout.state_dir.join("config.toml"),
         "[providers.project_fixture]\nbase_url = 'https://project.example.invalid/v1'\nlabel = 'Project fixture'\n"
@@ -61,7 +65,11 @@ fn provider_admin_lists_and_cancels_without_creating_a_chat() {
             .env("DIAL_HOME", env.home.path())
             .env("DIAL_SUBSCRIPTION_AUTH_HOME", env.home.path())
             .current_dir(env.project.path());
-        let launch = if workspace { launch.arg("--dir").arg(env.project.path()) } else { launch };
+        let launch = if workspace {
+            launch.arg("--dir").arg(env.project.path())
+        } else {
+            launch
+        };
         let mut client = Client::connect(&launch, WAIT).unwrap();
         assert!(client.ready().session_id.is_empty());
         for method in ["state", "send", "new_session", "settings", "apply_settings"] {
@@ -70,8 +78,15 @@ fn provider_admin_lists_and_cancels_without_creating_a_chat() {
         let list = client.call("auth_providers", json!({}), WAIT).unwrap();
         assert!(!list.to_string().contains(secret));
         let keys = list["endpoint_keys"].as_array().unwrap();
-        assert!(keys.iter().any(|p| p["provider"] == "api-key:global_fixture" && p["key_saved"] == true));
-        assert_eq!(keys.iter().any(|p| p["provider"] == "api-key:project_fixture"), workspace);
+        assert!(
+            keys.iter()
+                .any(|p| p["provider"] == "api-key:global_fixture" && p["key_saved"] == true)
+        );
+        assert_eq!(
+            keys.iter()
+                .any(|p| p["provider"] == "api-key:project_fixture"),
+            workspace
+        );
         let provider = json!({"provider":"api-key:global_fixture"});
         let request = client.request("login", provider.clone()).unwrap();
         match next(&mut client) {
@@ -83,9 +98,16 @@ fn provider_admin_lists_and_cancels_without_creating_a_chat() {
             }
             other => panic!("expected typed auth prompt, got {other:?}"),
         }
-        assert_eq!(client.call("auth_cancel", provider, WAIT).unwrap()["cancelling"], true);
+        assert_eq!(
+            client.call("auth_cancel", provider, WAIT).unwrap()["cancelling"],
+            true
+        );
         match next(&mut client) {
-            Message::Response { id, result: Err(error), .. } => {
+            Message::Response {
+                id,
+                result: Err(error),
+                ..
+            } => {
                 assert_eq!(id, request);
                 assert!(error.message.contains("cancelled"));
             }
@@ -98,12 +120,22 @@ fn provider_admin_lists_and_cancels_without_creating_a_chat() {
     assert!(dial::llm::catalog::stored_credential_urls(env.home.path()).contains(proxy));
 
     // Parse errors can quote the source line. The auth-only path must not return it to the UI.
-    std::fs::write(env.home.path().join("config.toml"), format!("api_key = '{secret}\n")).unwrap();
-    let mut client = Client::connect(&Launch::new(env!("CARGO_BIN_EXE_dial"))
-        .arg("--provider-admin")
-        .env("DIAL_HOME", env.home.path())
-        .current_dir(env.project.path()), WAIT).unwrap();
-    let error = client.call("login", json!({"provider":"api-key:global_fixture"}), WAIT).unwrap_err();
+    std::fs::write(
+        env.home.path().join("config.toml"),
+        format!("api_key = '{secret}\n"),
+    )
+    .unwrap();
+    let mut client = Client::connect(
+        &Launch::new(env!("CARGO_BIN_EXE_dial"))
+            .arg("--provider-admin")
+            .env("DIAL_HOME", env.home.path())
+            .current_dir(env.project.path()),
+        WAIT,
+    )
+    .unwrap();
+    let error = client
+        .call("login", json!({"provider":"api-key:global_fixture"}), WAIT)
+        .unwrap_err();
     assert!(!error.to_string().contains(secret));
     assert_eq!(code(error), "invalid_params");
     assert!(client.shutdown(WAIT).unwrap().success());

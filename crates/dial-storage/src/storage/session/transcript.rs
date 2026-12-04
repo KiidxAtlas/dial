@@ -168,8 +168,16 @@ impl Session {
     }
 
     /// Recent client messages, newest first. Borrow journal rows unless they need projection.
-    pub fn recent_client_messages(&self, limit: usize) -> impl Iterator<Item = std::borrow::Cow<'_, Value>> {
-        self.active.client_messages.iter().rev().take(limit).map(|&i| self.client_message(i))
+    pub fn recent_client_messages(
+        &self,
+        limit: usize,
+    ) -> impl Iterator<Item = std::borrow::Cow<'_, Value>> {
+        self.active
+            .client_messages
+            .iter()
+            .rev()
+            .take(limit)
+            .map(|&i| self.client_message(i))
     }
 
     fn client_message(&self, index: usize) -> std::borrow::Cow<'_, Value> {

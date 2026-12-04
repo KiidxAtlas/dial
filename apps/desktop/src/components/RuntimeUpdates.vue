@@ -1,0 +1,112 @@
+<script setup lang="ts">
+// Settings › Updates › Runtime updates. Checks on open. Updating is two steps: review shows the
+// engine's exact plan (commands, destination), and nothing runs until the user confirms that plan.
+// The state belongs to the workspace and session it was made in and lives in runtimeUpdateStore.ts,
+// so an update that is running when this page closes is still shown, with its result, on return.
+import { computed, onMounted, ref, watch } from 'vue';
+import { restartForSettings, snapshot } from '../bridge';
+import { cancelRuntimeUpdate, checkRuntimes, confirmRuntimes, planText, resumeRuntimes, reviewRuntimes, runtimeBusy, runtimeSummary, scopeKey, statusLabel, statusTone } from '../runtimeUpdates';
+import { runtimeHost, runtimeReady, runtimeState, shownScope } from '../runtimeUpdateStore';
+import SGroup from './settings/SGroup.vue';
+import SRow from './settings/SRow.vue';
+
+const restarting = ref(false);
+const scope = computed(shownScope);
+const state = computed(() => runtimeState(scope.value));
+const ready = computed(runtimeReady);
+const busy = computed(() => runtimeBusy(state.value));
+const availableIds = computed(() => state.value.rows?.filter(r => r.status === 'Available').map(r => r.id) ?? []);
+const batch = computed(() => state.value.batch);
+const remaining = computed(() => batch.value?.remaining.map(p => p.id) ?? []);
+const forApproval = computed(() => batch.value?.approval.map(p => p.id) ?? []);
+const plans = computed(() => batch.value ? (remaining.value.length ? [] : batch.value.approval) : state.value.pending ?? []);
+const batchProgress = computed(() => [
+  batch.value?.completed.length ? `Completed: ${batch.value.completed.join(', ')}.` : '',
+  remaining.value.length ? `Remaining: ${remaining.value.join(', ')}.` : '',
+  forApproval.value.length ? `Needs approval: ${forApproval.value.join(', ')}.` : '',
+].filter(Boolean).join(' '));
+
+function check() {
+  if (scope.value) void checkRuntimes(state.value, runtimeHost(scope.value));
+}
+/** Review each runtime and show the plans. Nothing is installed here; the plans wait for confirm(). */
+function review(ids: string[]) {
+  if (scope.value) void reviewRuntimes(state.value, runtimeHost(scope.value), ids);
+}
+/** The one explicit confirmation of the plans shown. */
+function confirm() {
+  if (scope.value) void confirmRuntimes(state.value, runtimeHost(scope.value));
+}
+
+function resume() {
+  if (scope.value) void resumeRuntimes(state.value, runtimeHost(scope.value));
+}
+
+async function restart() {
+  const snap = snapshot.value;
+  if (!snap?.workspace || !ready.value) return;
+  restarting.value = true;
+  try {
+    await restartForSettings({ ...snap, workspace: snap.workspace });
+  } finally { restarting.value = false; }
+}
+
+// Check when the page opens or a scope becomes usable, unless it already has a batch to resume.
+function autoCheck(onlyUnchecked = false) {
+  const s = state.value;
+  if (ready.value && !busy.value && !s.batch && (!onlyUnchecked || (s.rows === null && !s.error))) check();
+}
+onMounted(() => autoCheck());
+watch(() => scopeKey(scope.value), () => autoCheck());
+watch(ready, now => { if (now) autoCheck(true); });
+
+const summary = computed(() => {
+  const s = state.value;
+  if (s.checking) return 'Checking installed runtimes…';
+  if (s.reviewing) return 'Reviewing the update…';
+  if (s.updating) return `Updating ${s.updating}… This can take a few minutes.`;
+  if (remaining.value.length) return ready.value ? 'Resume to recheck the remaining plans and continue.' : 'Return to this conversation with an idle, connected engine to resume.';
+  if (plans.value.length) return 'Review the exact plan below, then confirm to install.';
+  if (!ready.value && s.rows === null) return 'Open a project with an idle, connected engine to check.';
+  if (s.rows === null) return s.error ? 'Could not check.' : 'Not checked yet.';
+  return runtimeSummary(s.rows);
+});
+const planTitle = computed(() => plans.value.length === 1 ? `Install ${plans.value[0].id}?` : `Install ${plans.value.length} updates?`);
+</script>
+<template>
+  <SGroup title="Runtime updates" description="Local runtimes and tools Dial uses, such as model runners. These update separately from Dial itself.">
+    <SRow label="Installed runtimes" :description="summary">
+      <button v-if="availableIds.length > 1 && !batch" class="btn btn-primary" :disabled="!ready || busy" @click="review(availableIds)">Update all</button>
+      <button class="btn btn-secondary" :disabled="!ready || busy" @click="check">{{ state.checking ? 'Checking…' : 'Check again' }}</button>
+    </SRow>
+    <SRow v-for="row in state.rows ?? []" :key="row.id" :label="row.id" :description="state.updating === row.id ? 'Updating…' : state.reviewing === row.id ? 'Reviewing…' : row.detail" :status="{ text: statusLabel(row.status), kind: statusTone(row.status) }">
+      <button v-if="row.status === 'Available' || row.status === 'Failed'" class="btn" :class="row.status === 'Available' ? 'btn-primary' : 'btn-secondary'" :disabled="!ready || busy || !!batch" @click="review([row.id])">
+        {{ row.status === 'Failed' ? 'Try again' : 'Update' }}
+      </button>
+    </SRow>
+    <SRow v-if="batch" :label="state.updating ? 'Updating runtimes' : (remaining.length ? 'Runtime updates paused' : 'Runtime updates need approval')" :description="batchProgress">
+      <button v-if="remaining.length" class="btn btn-primary" :disabled="!ready || busy" @click="resume">Resume updates</button>
+      <button v-if="remaining.length" class="btn btn-secondary" :disabled="busy" @click="cancelRuntimeUpdate(state)">Cancel remaining updates</button>
+    </SRow>
+    <SRow v-if="plans.length" stacked :label="planTitle" description="These are the exact commands and destination the engine will run. Nothing is installed until you confirm.">
+      <pre v-for="plan in plans" :key="plan.id" class="ru-plan">{{ planText(plan.detail) }}</pre>
+      <div class="ru-actions">
+        <button class="btn btn-primary" :disabled="!ready || busy" @click="confirm">Confirm and update</button>
+        <button class="btn btn-secondary" :disabled="busy" @click="cancelRuntimeUpdate(state)">{{ batch ? 'Cancel remaining updates' : 'Cancel' }}</button>
+      </div>
+    </SRow>
+    <SRow v-if="state.updated.length" :label="`Updated ${state.updated.join(', ')}`" description="Restart the engine to start using the new version.">
+      <button class="btn btn-primary" :disabled="restarting || busy || !ready" @click="restart">{{ restarting ? 'Restarting…' : 'Restart engine' }}</button>
+    </SRow>
+    <template #after>
+      <p v-if="state.error" class="s-note ru-lines" role="alert">{{ state.error }}</p>
+      <p v-if="state.notice" class="s-note" role="status">{{ state.notice }}</p>
+    </template>
+  </SGroup>
+</template>
+<style scoped>
+.ru-plan { margin: 6px 0; padding: 8px; max-height: 240px; overflow: auto; white-space: pre-wrap; user-select: text; font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.ru-actions { display: flex; gap: 8px; }
+/* One line per runtime that failed in a batch. */
+.ru-lines { white-space: pre-line; }
+</style>

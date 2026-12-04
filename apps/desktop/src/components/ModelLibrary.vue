@@ -1,0 +1,1389 @@
+<script setup lang="ts">
+import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
+import catalog from "../modelLibrary.json";
+import {
+  downloadProgress,
+  formatModelBytes as size,
+} from "../modelDownloadProgress";
+import { hubDownloadOptions, weightFit as fitFor } from "../hubSizes";
+import {
+  engine,
+  modelDownloads,
+  openExternal,
+  showToast,
+  snapshot,
+  type CachedModel,
+  type CachedModelFile,
+  type DownloadStatus,
+  type HubFile,
+  type HubModel,
+  type HubSort,
+} from "../bridge";
+import { MODEL_LIBRARY_SECTIONS, ui } from "../ui";
+import { discoverEmbeddingModels, embeddingCatalog, isOllamaModelListed, setupEmbeddingModel, type EmbeddingModel } from "../embeddingModels";
+import { readable } from "../engineTools";
+import { assignDecisionModel, assignListedRole, listDecisionModels, type DecisionModel } from "../roles";
+import { roleSelectable, verifyModelRole, withReadiness, type ModelRole } from "../roleInventory";
+import ModelReadiness from "./ModelReadiness.vue";
+import { displayModelName, modelRowName } from "../modelName";
+import AvailableModels from "./AvailableModels.vue";
+const props = defineProps<{ preview: boolean }>();
+const query = ref(""),
+  format = ref("All"),
+  error = ref(""),
+  pending = ref(false);
+const status = ref<DownloadStatus | null>(null);
+const pollError = ref("");
+const progress = computed(() =>
+  pollError.value ? null : downloadProgress(status.value),
+);
+const failedStart = ref<{ repo: string; bytes: number; file?: string } | null>(
+  null,
+);
+const retry = computed(
+  () =>
+    failedStart.value ??
+    (status.value?.retryable
+      ? {
+          repo: status.value.repo,
+          bytes: status.value.expectedBytes,
+          file: status.value.file ?? undefined,
+        }
+      : null),
+);
+const settingUp = ref(false),
+  setupMessage = ref("");
+async function setupDownloads() {
+  if (props.preview || settingUp.value) return;
+  settingUp.value = true;
+  setupMessage.value = "";
+  try {
+    if ((await modelDownloads.setup()) && mounted) {
+      setupMessage.value =
+        "Model downloads are ready. Choose a model to download.";
+      error.value = "";
+      if (online.value) await searchHub();
+      else if (opened.value?.error) {
+        const repo = opened.value.repo;
+        opened.value = null;
+        await openRepo(repo);
+      }
+    }
+  } catch (e) {
+    if (mounted) setupMessage.value = String(e);
+  } finally {
+    settingUp.value = false;
+  }
+}
+const cached = ref<CachedModel[] | null>(null);
+const cacheError = ref("");
+let cacheVersion = 0;
+const matches = (text: string) =>
+  text.toLowerCase().includes(query.value.trim().toLowerCase());
+const results = computed(() =>
+  catalog
+    .filter(
+      (m) =>
+        (snapshot.value?.appleSilicon ||
+          !(m.requiresAppleSilicon || m.format === "MLX")) &&
+        (format.value === "All" || format.value === m.format) &&
+        matches(m.repo + " " + m.description + " " + m.name),
+    )
+    .sort((a, b) => a.bytes - b.bytes),
+);
+const downloaded = computed(() =>
+  (cached.value ?? []).filter(
+    (m) => matches(m.repo) || m.files.some((f) => matches(f.path)),
+  ),
+);
+const isCached = (repo: string) => !!cached.value?.some((m) => m.repo === repo);
+const suggestedCached = (m: (typeof catalog)[number]) =>
+  m.file
+    ? [m.file, ...(m.companions ?? [])].every((file) =>
+        cached.value?.some(
+          (r) =>
+            r.repo === m.repo &&
+            r.files.some((f) => f.path === file && f.revision === m.revision),
+        ),
+      )
+    : isCached(m.repo);
+async function loadCached() {
+  if (props.preview) return;
+  const id = ++cacheVersion;
+  try {
+    const list = await modelDownloads.cached();
+    if (mounted && id === cacheVersion) {
+      cached.value = list;
+      cacheError.value = "";
+    }
+  } catch (e) {
+    if (mounted && id === cacheVersion) {
+      cached.value = null;
+      cacheError.value = String(e);
+    }
+  }
+}
+const elapsed = (s: number) =>
+  s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+const count = (n: number) =>
+  n >= 1e6
+    ? `${(n / 1e6).toFixed(1)}M`
+    : n >= 1e3
+      ? `${Math.round(n / 1e3)}k`
+      : String(n);
+// The engine reports RAM once a local model is active; until then ask the host directly.
+const hostRam = ref<number | null>(null);
+const systemRam = computed(
+  () => snapshot.value?.model?.systemMemoryBytes ?? hostRam.value,
+);
+const weightFit = (bytes: number) => fitFor(bytes, systemRam.value);
+// Hugging Face search: MLX, GGUF or image models matching the words typed.
+const hubQuery = ref(""),
+  hubFormat = ref<"MLX" | "GGUF">(
+    snapshot.value?.appleSilicon ? "MLX" : "GGUF",
+  );
+const hubSort = ref<HubSort>("downloads");
+const SORTS: { value: HubSort; label: string }[] = [
+  { value: "downloads", label: "Most downloaded" },
+  { value: "trending", label: "Trending" },
+  { value: "likes", label: "Most liked" },
+  { value: "recent", label: "Recently updated" },
+];
+const section = computed(() => ui.modelLibrarySection);
+const images = computed(() => section.value === "Image models");
+const embeddings = computed(() => section.value === "Embedding models");
+const decisions = computed(() => section.value === "Decision models");
+const modelRoleRoot = computed(() =>
+  !props.preview && snapshot.value?.connection.state === "live" ? snapshot.value.workspace?.root : undefined,
+);
+const embeddingRoot = modelRoleRoot;
+const roleEngineId = computed(() => snapshot.value?.engineId);
+const roleSessionId = computed(() => snapshot.value?.sessionId);
+const decisionQuery = ref("");
+const decisionRows = ref<DecisionModel[]>([]);
+const decisionLoading = ref(false);
+const decisionError = ref("");
+const decisionNotice = ref("");
+const decisionBusy = ref(false);
+const roleVerifying = ref('');
+const embeddingNotice = ref('');
+let decisionVersion = 0;
+const decisionPicked = computed(() => decisionRows.value.find(m => m.current));
+const visibleDecisions = computed(() => {
+  const filter = decisionQuery.value.trim().toLowerCase();
+  return decisionRows.value.filter(m => `${m.label} ${m.model_id} ${m.provider_label ?? m.provider}`.toLowerCase().includes(filter))
+    .sort((a, b) => Number(!!b.decision_service) - Number(!!a.decision_service));
+});
+async function loadDecisions(refresh = false) {
+  const root = modelRoleRoot.value;
+  if (!root) return;
+  const request = ++decisionVersion;
+  const here = () => mounted && request === decisionVersion && modelRoleRoot.value === root;
+  decisionLoading.value = true;
+  decisionError.value = "";
+  try {
+    const { rows, notice } = await listDecisionModels(refresh, root);
+    if (here()) {
+      decisionRows.value = rows;
+      decisionNotice.value = notice;
+    }
+  } catch (e) {
+    if (here()) decisionError.value = readable(e);
+  } finally {
+    if (here()) decisionLoading.value = false;
+  }
+}
+async function useDecision(model: DecisionModel) {
+  const root = modelRoleRoot.value;
+  if (!root || decisionBusy.value || snapshot.value?.turnRunning) return;
+  decisionBusy.value = true;
+  try {
+    if (await assignDecisionModel(model, null, root) && mounted && modelRoleRoot.value === root)
+      await loadDecisions();
+  } finally {
+    decisionBusy.value = false;
+  }
+}
+
+async function verifyRole(role: Extract<ModelRole, 'embedding' | 'decision'>, model: EmbeddingModel | DecisionModel) {
+  const root = modelRoleRoot.value;
+  if (!root || roleVerifying.value || snapshot.value?.turnRunning) return;
+  const version = role === 'decision' ? decisionVersion : embeddingVersion;
+  const here = () => mounted && root === modelRoleRoot.value && version === (role === 'decision' ? decisionVersion : embeddingVersion);
+  const error = role === 'decision' ? decisionError : embeddingError;
+  roleVerifying.value = embeddingKey(model);
+  error.value = '';
+  try {
+    const readiness = await verifyModelRole(role, model, root);
+    if (!readiness || !here()) return;
+    if (role === 'decision') decisionRows.value = withReadiness(decisionRows.value, model, role, readiness);
+    else embeddingRows.value = withReadiness(embeddingRows.value, model, role, readiness);
+  } catch (e) {
+    if (here()) error.value = readable(e);
+  } finally {
+    roleVerifying.value = '';
+  }
+}
+const embeddingQuery = ref("");
+const embeddingRows = ref<EmbeddingModel[]>([]);
+const embeddingLoading = ref(false);
+const embeddingError = ref("");
+const embeddingBusy = ref("");
+const embeddingResult = ref("");
+let embeddingVersion = 0;
+const matchesEmbedding = (text: string) => text.toLowerCase().includes(embeddingQuery.value.trim().toLowerCase());
+const availableEmbeddings = computed(() => embeddingRows.value.filter((m) => matchesEmbedding(`${m.model_id} ${m.label} ${m.provider_label}`)));
+const suggestedEmbeddings = computed(() => embeddingCatalog.filter((m) =>
+  matchesEmbedding(`${m.name} ${m.description} Ollama`) && !isOllamaModelListed(m.name, embeddingRows.value),
+));
+async function loadEmbeddings(refresh = false) {
+  const root = embeddingRoot.value;
+  if (!root) return;
+  const request = ++embeddingVersion;
+  embeddingLoading.value = true;
+  embeddingError.value = "";
+  try {
+    const { rows, notice } = await discoverEmbeddingModels(refresh, root);
+    if (mounted && request === embeddingVersion) {
+      embeddingRows.value = rows;
+      embeddingNotice.value = notice;
+    }
+  } catch (e) {
+    if (mounted && request === embeddingVersion) embeddingError.value = readable(e);
+  } finally {
+    if (request === embeddingVersion) embeddingLoading.value = false;
+  }
+}
+const embeddingKey = (m: EmbeddingModel) => `${m.provider}/${m.model_id}`;
+async function embeddingAction(key: string, run: (root: string) => Promise<void>) {
+  const root = embeddingRoot.value;
+  if (!root || embeddingBusy.value) return;
+  embeddingBusy.value = key;
+  embeddingResult.value = "";
+  embeddingError.value = "";
+  try {
+    await run(root);
+  } catch (e) {
+    if (mounted && embeddingRoot.value === root) embeddingError.value = readable(e);
+  } finally {
+    embeddingBusy.value = "";
+  }
+}
+function downloadEmbedding(name: string) {
+  return embeddingAction(name, async (root) => {
+    const result = await setupEmbeddingModel(name, root);
+    if (!result || !mounted || embeddingRoot.value !== root) return;
+    embeddingResult.value = result;
+    await loadEmbeddings(true);
+  });
+}
+function useEmbedding(model: EmbeddingModel) {
+  return embeddingAction(embeddingKey(model), async (root) => {
+    if (!await assignListedRole("embedding", model, root)) return;
+    if (!mounted || embeddingRoot.value !== root) return;
+    await loadEmbeddings();
+  });
+}
+// Offline starting points. Fetch the current file list and size before offering a download.
+const imagePicks = ["segmind/tiny-sd", "stabilityai/sdxl-turbo"];
+// Hub results replace the offline image picks only while a search is working or has results.
+const hubShown = computed(() => online.value && !hubError.value);
+const hubRows = computed<HubModel[] | null>(() =>
+  hubShown.value
+    ? hub.value
+    : images.value
+      ? imagePicks.map((id) => ({
+          id,
+          downloads: 0,
+          likes: 0,
+          pipeline_tag: "text-to-image",
+          params: null,
+        }))
+      : null,
+);
+// File lists (and so download sizes) per repo, fetched a few at a time after each search. A lookup
+// that failed is marked so its row can say so, and is tried again whenever its repo is listed again.
+const sizes = ref<Record<string, HubFile[] | "error">>({});
+let sizeQueue: string[] = [],
+  sizeWorkers = 0;
+function queueSizes(ids: string[]) {
+  sizeQueue = ids.filter((id) => !Array.isArray(sizes.value[id]));
+  for (const id of sizeQueue) delete sizes.value[id];
+  while (sizeWorkers < 4 && sizeWorkers < sizeQueue.length) void sizeWorker();
+}
+async function sizeWorker() {
+  sizeWorkers++;
+  try {
+    for (let id = sizeQueue.shift(); id && mounted; id = sizeQueue.shift()) {
+      if (Array.isArray(sizes.value[id])) continue;
+      try {
+        const files = await modelDownloads.files(id);
+        if (mounted) sizes.value[id] = files;
+      } catch {
+        // A file list opened by hand meanwhile wins over this failure.
+        if (mounted && !Array.isArray(sizes.value[id])) sizes.value[id] = "error";
+      }
+    }
+  } finally {
+    sizeWorkers--;
+  }
+}
+const ggufMode = computed(() => !images.value && hubFormat.value === "GGUF");
+const hubViewRows = computed(() =>
+  (hubRows.value ?? []).map((model) => {
+    const files = sizes.value[model.id];
+    const options = Array.isArray(files)
+      ? hubDownloadOptions(files, ggufMode.value, systemRam.value)
+      : null;
+    return {
+      model,
+      pick: options?.pick ?? null,
+      fit: options?.fit ?? null,
+      quantCount: options?.quantCount ?? 0,
+      summary:
+        options?.summary ??
+        (files === "error"
+          ? "Couldn’t load the size. Open Files to try again."
+          : hubShown.value
+            ? "Checking size…"
+            : null),
+    };
+  }),
+);
+const params = (n: number) =>
+  n >= 1e9
+    ? `${(n / 1e9).toFixed(n < 1e10 ? 1 : 0)}B params`
+    : `${Math.round(n / 1e6)}M params`;
+const updatedOn = (iso: string) => {
+  const d = new Date(iso);
+  return isNaN(+d)
+    ? ""
+    : `updated ${d.toLocaleDateString(undefined, { year: "numeric", month: "short" })}`;
+};
+function rowFacts(m: HubModel) {
+  return [
+    hubShown.value
+      ? `${count(m.downloads)} downloads · ${count(m.likes)} likes`
+      : "",
+    m.params ? params(m.params) : "",
+    m.contextLength ? `${count(m.contextLength)} context` : "",
+    m.lastModified ? updatedOn(m.lastModified) : "",
+    m.pipeline_tag ?? "",
+    isCached(m.id) ? "in your cache" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+watch(section, (next, previous) => {
+  if (next === previous) return;
+  online.value = false;
+  ++hubVersion;
+  clearTimeout(typing);
+  // Sizes still queued belong to the results being left.
+  sizeQueue = [];
+  hubQuery.value = "";
+  hub.value = null;
+  opened.value = null;
+  hubError.value = "";
+  hubBusy.value = false;
+  if (!props.preview && next === "Language models") void searchHub();
+}, { flush: "sync" });
+const hub = ref<HubModel[] | null>(null),
+  hubBusy = ref(false),
+  hubError = ref("");
+const online = ref(false);
+const opened = ref<{
+  repo: string;
+  files: HubFile[] | null;
+  error: string;
+} | null>(null);
+let hubVersion = 0;
+async function searchHub() {
+  if (props.preview) return;
+  clearTimeout(typing);
+  online.value = true;
+  const id = ++hubVersion;
+  hubBusy.value = true;
+  hubError.value = "";
+  hub.value = null;
+  opened.value = null;
+  sizeQueue = [];
+  try {
+    const found = await modelDownloads.search(
+      hubQuery.value,
+      images.value ? "Images" : hubFormat.value,
+      hubSort.value,
+    );
+    if (mounted && id === hubVersion) {
+      hub.value = found;
+      queueSizes(found.map((m) => m.id));
+    }
+  } catch (e) {
+    if (mounted && id === hubVersion) {
+      hubError.value = String(e);
+      hub.value = null;
+    }
+  } finally {
+    if (id === hubVersion) hubBusy.value = false;
+  }
+}
+async function openRepo(repo: string) {
+  if (opened.value?.repo === repo) {
+    opened.value = null;
+    return;
+  }
+  opened.value = { repo, files: null, error: "" };
+  const request = opened.value;
+  const known = sizes.value[repo];
+  if (Array.isArray(known)) {
+    opened.value = { repo, files: known, error: "" };
+    return;
+  }
+  try {
+    const files = await modelDownloads.files(repo);
+    sizes.value[repo] = files;
+    if (opened.value === request) opened.value = { repo, files, error: "" };
+  } catch (e) {
+    if (opened.value === request)
+      opened.value = { repo, files: null, error: String(e) };
+  }
+}
+/** GGUF: each weight file is its own download. MLX: the whole repo is one. */
+const openedOptions = computed(() =>
+  hubDownloadOptions(opened.value?.files ?? [], ggufMode.value, systemRam.value),
+);
+const repoBytes = computed(() => openedOptions.value.pick?.bytes ?? 0);
+async function downloadHub(repo: string, bytes: number, file?: string) {
+  if (pending.value || settingUp.value) return;
+  pending.value = true;
+  error.value = "";
+  pollError.value = "";
+  ++version;
+  clearTimeout(timer);
+  try {
+    const next = await modelDownloads.start(
+      repo,
+      bytes ? size(bytes) : "unknown size",
+      bytes,
+      file,
+    );
+    if (next) {
+      failedStart.value = null;
+      status.value = next;
+      if (mounted && hubError.value) void searchHub();
+    }
+  } catch (e) {
+    failedStart.value = { repo, bytes, file };
+    error.value = String(e);
+  } finally {
+    pending.value = false;
+    if (mounted) void refresh();
+  }
+}
+watch([hubFormat, hubSort], () => {
+  if (online.value) void searchHub();
+});
+let typing: ReturnType<typeof setTimeout> | undefined;
+// Synchronous, so a query cleared by changeSection is seen while the Hub is still off and its one
+// search is not followed by a second.
+watch(
+  hubQuery,
+  () => {
+    if (!online.value) return;
+    ++hubVersion;
+    hub.value = null;
+    opened.value = null;
+    hubError.value = "";
+    hubBusy.value = true;
+    sizeQueue = [];
+    clearTimeout(typing);
+    typing = setTimeout(() => void searchHub(), 400);
+  },
+  { flush: "sync" },
+);
+const inventoryRevision = ref(0);
+const removing = ref("");
+async function removeCached(m: CachedModel, file?: CachedModelFile) {
+  if (removing.value) return;
+  removing.value = m.repo;
+  try {
+    const removed = file
+      ? await modelDownloads.removeFile(m.repo, file)
+      : (await modelDownloads.remove(m.repo, size(m.bytes))) !== null;
+    if (removed) {
+      showToast(`Removed ${file ? file.path : m.repo}`);
+      await loadCached();
+      inventoryRevision.value++;
+      if (snapshot.value?.connection.state === "live")
+        void engine.refreshModels();
+    }
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    removing.value = "";
+  }
+}
+const cachedTotal = computed(() =>
+  (cached.value ?? []).reduce((sum, m) => sum + m.bytes, 0),
+);
+let timer: ReturnType<typeof setTimeout> | undefined;
+let mounted = true,
+  version = 0;
+async function refresh() {
+  if (props.preview || pending.value) return;
+  const id = ++version;
+  try {
+    const next = await modelDownloads.status();
+    if (mounted && id === version) {
+      status.value = next;
+      pollError.value = "";
+    }
+  } catch (e) {
+    if (mounted && id === version) pollError.value = String(e);
+  }
+  if (mounted && id === version && (status.value?.running || pollError.value))
+    timer = setTimeout(refresh, 1000);
+}
+async function act(model?: (typeof catalog)[number]) {
+  if (model) return downloadHub(model.repo, model.bytes);
+  if (pending.value) return;
+  pending.value = true;
+  error.value = "";
+  ++version;
+  clearTimeout(timer);
+  try {
+    status.value = await modelDownloads.cancel();
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    pending.value = false;
+    if (mounted) void refresh();
+  }
+}
+watch(
+  () => status.value?.running,
+  (now, was) => {
+    if (!was || now) return;
+    void loadCached();
+    inventoryRevision.value++;
+    if (snapshot.value?.connection.state === "live")
+      void engine.refreshModels();
+  },
+);
+onMounted(() => {
+  void refresh();
+  void loadCached();
+  // Show what's available straight away; the search box narrows it.
+  if (embeddings.value) void loadEmbeddings();
+  else if (decisions.value) void loadDecisions();
+  else if (!props.preview && !images.value) void searchHub();
+  if (!props.preview)
+    modelDownloads.hostMemory().then(
+      (n) => {
+        if (mounted) hostRam.value = n;
+      },
+      () => {},
+    );
+});
+watch([embeddings, embeddingRoot, roleEngineId, roleSessionId], ([shown, root, engineId, sessionId], [wasShown, oldRoot, oldEngineId, oldSessionId]) => {
+  const changed = root !== oldRoot || engineId !== oldEngineId || sessionId !== oldSessionId;
+  if (changed) {
+    ++embeddingVersion;
+    embeddingRows.value = [];
+    embeddingLoading.value = false;
+    embeddingError.value = "";
+    embeddingNotice.value = "";
+    embeddingResult.value = "";
+  }
+  if (shown && (!wasShown || changed)) void loadEmbeddings();
+});
+watch([decisions, modelRoleRoot, roleEngineId, roleSessionId], ([shown, root, engineId, sessionId], [wasShown, oldRoot, oldEngineId, oldSessionId]) => {
+  const changed = root !== oldRoot || engineId !== oldEngineId || sessionId !== oldSessionId;
+  if (changed) {
+    ++decisionVersion;
+    decisionRows.value = [];
+    decisionLoading.value = false;
+    decisionError.value = "";
+    decisionNotice.value = "";
+  }
+  if (shown && (!wasShown || changed)) void loadDecisions();
+});
+onBeforeUnmount(() => {
+  mounted = false;
+  clearTimeout(timer);
+  clearTimeout(typing);
+});
+</script>
+<template>
+  <section class="library">
+    <h2>Model library</h2>
+    <div
+      class="segmented library-sections"
+      role="group"
+      aria-label="Model library category"
+    >
+      <button
+        v-for="s in MODEL_LIBRARY_SECTIONS"
+        :key="s"
+        :aria-pressed="section === s"
+        :class="{ on: section === s }"
+        @click="ui.modelLibrarySection = s"
+      >
+        {{ s }}
+      </button>
+    </div>
+    <AvailableModels v-if="!preview && !embeddings && !decisions" :kind="images ? 'image' : 'chat'" :inventory-revision="inventoryRevision" />
+    <p v-if="images" class="note">
+      Select an available image generator above or download a compatible checkpoint below.
+      Your chat model stays unchanged.
+    </p>
+    <p v-else-if="embeddings" class="note">
+      Embedding models turn text into vectors for code search and semantic memory.
+      Choosing one changes the embedding role, not your chat model.
+    </p>
+    <p v-else-if="decisions" class="note">
+      Decision models make typed choices for the harness. Choose a compatible chat model or a dedicated decision service without changing your conversation model.
+    </p>
+    <template v-else>
+      <p class="note">
+        Download a local model for offline use. Choose MLX for Apple silicon, or
+        GGUF for a compatible local runner. Downloading doesn’t change the model
+        in your session.
+      </p>
+      <button
+        v-if="
+          snapshot?.workspace &&
+          snapshot.connection.state === 'live' &&
+          (!ui.typeOpen || ui.typeMode === 'chat')
+        "
+        class="btn btn-secondary"
+        @click="
+          ui.modelPickerFilter = 'downloaded';
+          ui.settingsOpen = false;
+          ui.modelPickerOpen = true;
+        "
+      >
+        Choose a downloaded model for this session…
+      </button>
+      <div class="filters">
+        <input
+          aria-label="Filter downloaded and suggested models"
+          placeholder="Filter downloaded and suggested models…"
+          v-model="query"
+        /><select aria-label="Suggested model format" v-model="format">
+          <option>All</option>
+          <option v-if="snapshot?.appleSilicon">MLX</option>
+          <option>GGUF</option>
+        </select>
+      </div>
+    </template>
+    <template v-if="!decisions">
+    <p v-if="preview">
+      Preview only. Open Desktop normally to download models.
+    </p>
+    <p v-if="pending && !status?.running" role="status">
+      Preparing your download. If this is your first download, helper setup can
+      take a few minutes.
+    </p>
+    <aside v-if="status?.message && (!pending || status.running)">
+      <strong>{{ status.repo }}</strong
+      ><span v-if="status.file"> / {{ status.file }}</span>
+      <p role="status">{{ status.message }}</p>
+      <template v-if="status.running">
+        <template v-if="progress">
+          <progress
+            :aria-label="progress.label"
+            :aria-valuetext="progress.detail"
+            :max="progress.max"
+            :value="progress.value"
+          ></progress>
+          <p class="progress-detail">{{ progress.detail }}</p>
+          <p>
+            {{ elapsed(status.elapsedSecs) }} elapsed<span
+              v-if="status.expectedBytes && status.totalBytes == null"
+            >
+              · Selection about {{ size(status.expectedBytes) }}</span
+            >
+          </p>
+        </template>
+        <button class="btn btn-secondary" :disabled="pending" @click="act()">
+          Cancel download
+        </button>
+      </template>
+    </aside>
+    <aside v-if="pollError" role="alert">
+      Download status unavailable. Retrying… {{ pollError }}
+    </aside>
+    <aside v-if="error" role="alert">{{ error }}</aside>
+    <button
+      v-if="retry && !status?.running"
+      class="btn btn-secondary"
+      :disabled="pending || settingUp"
+      @click="downloadHub(retry.repo, retry.bytes, retry.file)"
+    >
+      Retry download · {{ retry.file || retry.repo }}
+    </button>
+    </template>
+    <template v-if="embeddings">
+      <div class="filters">
+        <input v-model="embeddingQuery" aria-label="Filter embedding models" placeholder="Filter embedding models…" />
+      </div>
+      <p v-if="!preview && !embeddingRoot" class="note">Open a project with a connected Dial engine to find, download, or select embedding models.</p>
+      <h3>
+        Available embedding models
+        <button v-if="embeddingRoot" class="guide reload" :disabled="embeddingLoading || !!embeddingBusy || !!roleVerifying" @click="loadEmbeddings(true)">Refresh</button>
+      </h3>
+      <aside v-if="embeddingError" role="alert">{{ embeddingError }}</aside>
+      <p v-if="embeddingNotice" class="note">{{ embeddingNotice }}</p>
+      <p v-if="embeddingLoading" role="status">Checking configured providers for embedding models…</p>
+      <p v-else-if="embeddingRoot && !embeddingError && !embeddingRows.length">No embedding models found. Download a suggested model below, or start a configured embedding server and refresh.</p>
+      <p v-else-if="embeddingRows.length && !availableEmbeddings.length">No available embedding models match.</p>
+      <article v-for="model in availableEmbeddings" :key="embeddingKey(model)">
+        <div>
+          <strong :title="model.model_id">{{ modelRowName(model) }}</strong>
+          <p>{{ model.provider_label }}<template v-if="displayModelName(model.model_id) !== modelRowName(model)"> · {{ displayModelName(model.model_id) }}</template></p>
+          <ModelReadiness :model="model" role="embedding" :disabled="embeddingLoading || !!embeddingBusy || !!roleVerifying || !!snapshot?.turnRunning"
+            :verifying="roleVerifying === embeddingKey(model)" @verify="verifyRole('embedding', model)" />
+        </div>
+        <button v-if="model.current || roleSelectable(model, 'embedding')" class="btn btn-secondary" :disabled="model.current || embeddingLoading || !!embeddingBusy || !!roleVerifying"
+          :aria-label="model.current ? 'Current embedding model' : `Use ${model.label} for embeddings`" @click="useEmbedding(model)">
+          {{ model.current ? "In use" : "Use for embeddings" }}
+        </button>
+      </article>
+      <h3>Suggested Ollama models</h3>
+      <p class="note">Ollama downloads each model to its model store. Review the setup before downloading and assigning it.</p>
+      <p v-if="embeddingBusy && suggestedEmbeddings.some(m => m.name === embeddingBusy)" role="status">Setting up {{ embeddingBusy }}. Downloads can take a few minutes.</p>
+      <aside v-if="embeddingResult" class="embedding-result" role="status">{{ embeddingResult }}</aside>
+      <article v-for="model in suggestedEmbeddings" :key="model.name">
+        <div>
+          <strong>{{ model.name }}</strong>
+          <p>{{ model.description }} · {{ model.dims }} dimensions · About {{ size(model.sizeMb * 1e6) }}</p>
+        </div>
+        <button class="btn btn-secondary" :disabled="!embeddingRoot || embeddingLoading || !!embeddingBusy"
+          :aria-label="`Download and use ${model.name}`" @click="downloadEmbedding(model.name)">
+          {{ embeddingBusy === model.name ? "Setting up…" : "Download & use" }}
+        </button>
+      </article>
+      <p v-if="!suggestedEmbeddings.length">{{ embeddingQuery.trim() ? "No suggested models match." : "All suggested models are already available." }}</p>
+    </template>
+    <template v-else-if="decisions">
+      <p v-if="!modelRoleRoot" class="note">Open a project with a connected Dial engine to discover and select decision models.</p>
+      <div v-if="modelRoleRoot" class="filters">
+        <input v-model="decisionQuery" aria-label="Filter decision models" placeholder="Filter decision models…" />
+      </div>
+      <h3>
+        Available decision models
+        <button v-if="modelRoleRoot" class="guide reload" :disabled="decisionLoading || decisionBusy || !!roleVerifying" @click="loadDecisions(true)">Refresh</button>
+      </h3>
+      <aside v-if="decisionError" role="alert">{{ decisionError }}</aside>
+      <p v-if="decisionNotice" class="note">{{ decisionNotice }}</p>
+      <p v-if="decisionLoading" role="status">Checking configured providers for decision models…</p>
+      <p v-else-if="modelRoleRoot && !decisionError && !decisionRows.length">No decision models found. Set up a compatible provider and refresh.</p>
+      <p v-else-if="decisionRows.length && !visibleDecisions.length">No decision models match.</p>
+      <article v-for="model in visibleDecisions" :key="`${model.provider}/${model.model_id}`">
+        <div>
+          <strong>{{ model.label }}</strong>
+          <p>{{ model.provider_label ?? model.provider }} · {{ model.decision_service ? 'Dedicated decision service' : 'Chat model' }}</p>
+          <ModelReadiness :model="model" role="decision" :disabled="decisionLoading || decisionBusy || !!roleVerifying || !!snapshot?.turnRunning"
+            :verifying="roleVerifying === embeddingKey(model)" @verify="verifyRole('decision', model)" />
+          <template v-if="model.role_readiness === undefined">
+            <p v-if="model.provider === 'laya' && model.enabled">Checkpoint configured or installed. Service health not checked.</p>
+            <p v-if="model.provider === 'typesafe'">Supports shared judgments, not active-message steering.</p>
+          </template>
+        </div>
+        <button v-if="model.current || roleSelectable(model, 'decision')" class="btn btn-secondary"
+          :disabled="model.current || decisionLoading || decisionBusy || !!roleVerifying || snapshot?.turnRunning"
+          :aria-label="model.current ? `Current decision model: ${model.label}` : `Use ${model.label} for decisions`"
+          @click="useDecision(model)">
+          {{ model.current ? "In use" : "Use for decisions" }}
+        </button>
+      </article>
+      <p v-if="modelRoleRoot && !decisionPicked && !decisionLoading && !decisionError" class="note">To review or clear your assignment, open Roles &amp; presets. Without an assignment Dial uses Small, then the conversation model.</p>
+    </template>
+    <template v-else>
+    <template v-if="!images">
+      <aside v-if="cacheError" role="alert">
+        Couldn’t read the local cache. {{ cacheError }}
+        <button class="guide" @click="loadCached">Retry cache scan</button>
+      </aside>
+      <template v-if="cached !== null">
+        <h3>
+          Downloaded
+          <span class="head-tools"
+            ><span v-if="cached.length"
+              >{{ cached.length }} · {{ size(cachedTotal) }}</span
+            ><button
+              class="guide reload"
+              title="Check the Hugging Face cache again"
+              @click="loadCached"
+            >
+              Reload
+            </button></span
+          >
+        </h3>
+        <p v-if="!cached.length">
+          Nothing in your Hugging Face cache yet. Choose a model below to
+          download it.
+        </p>
+        <p v-else-if="!downloaded.length">No downloaded model matches.</p>
+        <article
+          v-for="m in downloaded"
+          :key="'cached-' + m.repo"
+          class="hub-row"
+        >
+          <div class="hub-head">
+            <div>
+              <strong>{{ m.repo }}</strong>
+              <p>{{ size(m.bytes) }} cached</p>
+            </div>
+            <div class="row-actions">
+              <button
+                class="guide"
+                @click="openExternal(`https://huggingface.co/${m.repo}`)"
+              >
+                Model card ↗
+              </button>
+              <button
+                class="btn btn-secondary danger"
+                :disabled="
+                  !!removing || (status?.running && status.repo === m.repo)
+                "
+                @click="removeCached(m)"
+              >
+                Delete entire repo
+              </button>
+            </div>
+          </div>
+          <details v-if="m.files.length">
+            <summary>
+              {{ m.files.length }} cached GGUF
+              {{ m.files.length === 1 ? "file" : "files" }}
+            </summary>
+            <div
+              v-for="f in m.files"
+              :key="f.revision + '/' + f.path"
+              class="file"
+            >
+              <div>
+                {{ f.path }} · {{ size(f.bytes) }}
+                <p :title="f.revision">
+                  Revision {{ f.revision.slice(0, 12) }}
+                </p>
+              </div>
+              <button
+                class="btn btn-secondary danger"
+                :aria-label="`Remove ${f.path} at ${f.revision}`"
+                :disabled="
+                  !!removing || (status?.running && status.repo === m.repo)
+                "
+                @click="removeCached(m, f)"
+              >
+                Remove file
+              </button>
+            </div>
+          </details>
+        </article>
+      </template>
+      <h3>
+        Suggested
+        <span v-if="systemRam" class="head-tools"
+          ><span
+            >{{ Math.round(systemRam / 1024 ** 3) }} GB RAM detected</span
+          ></span
+        >
+      </h3>
+      <p class="note">
+        Smallest downloads first. File size is not a memory requirement.
+      </p>
+      <article v-for="m in results" :key="m.repo">
+        <div>
+          <strong
+            >{{ m.name }}
+            <span
+              v-if="weightFit(m.bytes)"
+              class="fit-pill"
+              :class="weightFit(m.bytes)!.tone"
+              :title="weightFit(m.bytes)!.tip"
+              >{{ weightFit(m.bytes)!.label }}</span
+            ></strong
+          >
+          <p>{{ m.description }} · {{ m.format }} · {{ size(m.bytes) }}</p>
+          <small>{{ m.repo }}</small>
+        </div>
+        <button
+          class="btn btn-secondary"
+          :aria-label="`Download ${m.name} (${m.format})`"
+          :disabled="preview || pending || status?.running"
+          @click="act(m)"
+        >
+          {{
+            status?.running && status.repo === m.repo
+              ? "Downloading…"
+              : suggestedCached(m)
+                ? "Update"
+                : "Download"
+          }}
+        </button>
+      </article>
+      <p v-if="!results.length">No matches. Try another name or format.</p>
+    </template>
+    <h3>
+      {{ images && !hubShown ? "Suggested image models" : "Browse Hugging Face" }}
+    </h3>
+    <p v-if="images" class="note">
+      Support depends on the model architecture. Whole repositories can include
+      several weight variants.
+    </p>
+    <p v-else-if="online" class="note">
+      Download gets the best fit for your RAM. To choose a different
+      quantization, open Quants.
+    </p>
+    <div
+      v-if="
+        !preview &&
+        (hubError || opened?.error || error || settingUp || setupMessage)
+      "
+    >
+      <button
+        class="btn btn-secondary"
+        :disabled="settingUp || pending || status?.running"
+        @click="setupDownloads"
+      >
+        {{
+          settingUp ? "Setting up model downloads…" : "Set up model downloads"
+        }}
+      </button>
+      <p class="note" role="status">
+        {{
+          setupMessage ||
+          (settingUp
+            ? "This can take a few minutes."
+            : "Use this if the Hugging Face helper is missing or incompatible. No terminal or administrator access needed.")
+        }}
+      </p>
+    </div>
+    <form class="filters" @submit.prevent="searchHub">
+      <input
+        v-if="online"
+        aria-label="Search Hugging Face models"
+        :placeholder="
+          images
+            ? 'Search image generators…'
+            : 'Search by name, e.g. qwen coder…'
+        "
+        v-model="hubQuery"
+        :disabled="preview"
+      />
+      <div
+        v-if="!images"
+        class="segmented"
+        role="radiogroup"
+        aria-label="Model format"
+      >
+        <button
+          v-for="f in ['MLX', 'GGUF'] as const"
+          :key="f"
+          type="button"
+          role="radio"
+          :aria-checked="hubFormat === f"
+          :class="{ on: hubFormat === f }"
+          :disabled="preview"
+          @click="hubFormat = f"
+        >
+          {{ f }}
+        </button>
+      </div>
+      <select
+        v-if="online"
+        aria-label="Sort Hugging Face results"
+        v-model="hubSort"
+        :disabled="preview"
+      >
+        <option v-for="s in SORTS" :key="s.value" :value="s.value">
+          {{ s.label }}
+        </option>
+      </select>
+      <button
+        v-if="!online"
+        class="btn btn-secondary"
+        type="submit"
+        :disabled="preview || hubBusy"
+      >
+        Show models
+      </button>
+    </form>
+    <p v-if="!hubQuery.trim() && hub?.length" class="note">
+      {{ SORTS.find((s) => s.value === hubSort)!.label }}
+      {{ images ? "image generation" : hubFormat }} models{{
+        !images && hubFormat === "MLX" ? " (Apple silicon)" : ""
+      }}<template v-if="systemRam"
+        >, sized against your {{ Math.round(systemRam / 1024 ** 3) }} GB
+        RAM</template
+      >.
+    </p>
+    <p v-if="hubBusy && !hub" class="note">Loading models…</p>
+    <aside v-if="hubError && hubError !== error" role="alert">
+      {{ hubError }}
+    </aside>
+    <p v-if="hub && !hub.length">
+      No {{ images ? "image generation" : hubFormat }} models match “{{
+        hubQuery
+      }}”.
+    </p>
+    <div v-if="hubViewRows.length" class="hub">
+      <article
+        v-for="{ model: m, summary, fit, pick, quantCount } in hubViewRows"
+        :key="m.id"
+        class="hub-row"
+      >
+        <div class="hub-head">
+          <div>
+            <strong>{{ m.id }}</strong>
+            <p>{{ rowFacts(m) }}</p>
+            <p v-if="summary" class="size-line">
+              <span>{{ summary }}</span>
+              <span v-if="fit" class="fit-pill" :class="fit.tone" :title="fit.tip"
+                >{{ fit.label }}</span
+              >
+            </p>
+          </div>
+          <div class="row-actions">
+            <button
+              v-if="pick"
+              class="btn btn-primary"
+              :aria-label="`Download ${m.id} ${pick.label}`"
+              :disabled="preview || pending || settingUp || status?.running"
+              @click="downloadHub(m.id, pick.bytes, pick.file)"
+            >
+              {{
+                status?.running && status.repo === m.id
+                  ? "Downloading…"
+                  : isCached(m.id) &&
+                      (!pick.file ||
+                        cached?.some(
+                          (r) =>
+                            r.repo === m.id &&
+                            r.files.some((c) => c.path === pick.file),
+                        ))
+                    ? "Update"
+                    : "Download"
+              }}
+              {{ pick.label }}
+            </button>
+            <button
+              class="btn btn-secondary"
+              :disabled="preview"
+              :aria-expanded="opened?.repo === m.id"
+              @click="openRepo(m.id)"
+            >
+              {{
+                opened?.repo === m.id
+                  ? "Hide"
+                  : quantCount > 1
+                    ? `Quants (${quantCount})`
+                    : "Files"
+              }}
+            </button>
+          </div>
+        </div>
+        <div v-if="opened?.repo === m.id" class="files">
+          <p v-if="opened.error" role="alert">{{ opened.error }}</p>
+          <p v-else-if="!opened.files">Loading files…</p>
+          <template v-else-if="ggufMode">
+            <p v-if="!openedOptions.quants.length">
+              No .gguf files in this repo.
+            </p>
+            <div
+              v-for="f in openedOptions.quants"
+              :key="f.path"
+              class="file"
+              :class="{ best: f.choice === 'largest' }"
+            >
+              <span :title="f.path">
+                <strong>{{ f.label }}</strong> · {{ f.downloadSize }}
+                <template v-if="f.choice && f.fit">
+                  download · {{ f.fit.estimatedMemory }} estimated RAM
+                  <span class="fit-pill" :class="f.fit.tone" :title="f.fit.tip">
+                    {{ f.choice === "largest"
+                      ? "Largest that fits (rough RAM estimate)"
+                      : "Smaller alternative" }}
+                  </span>
+                </template>
+                <span
+                  v-else-if="f.fit"
+                  class="fit-pill"
+                  :class="f.fit.tone"
+                  :title="f.fit.tip"
+                  >{{ f.fit.label }}</span
+                >
+                <small v-if="f.label !== f.path">{{ f.path }}</small>
+              </span>
+              <span v-if="f.split" class="note"
+                >Split model · not supported</span
+              >
+              <button
+                v-else
+                class="btn btn-secondary"
+                :disabled="pending || status?.running"
+                @click="downloadHub(m.id, f.size, f.path)"
+              >
+                {{
+                  cached?.some(
+                    (r) =>
+                      r.repo === m.id && r.files.some((c) => c.path === f.path),
+                  )
+                    ? "Update"
+                    : "Download"
+                }}
+              </button>
+            </div>
+          </template>
+          <div v-else class="file">
+            <span
+              >Whole repository · {{ opened.files.length }} files ·
+              {{ openedOptions.summary
+              }}<span
+                v-if="openedOptions.fit"
+                class="fit-pill"
+                :class="openedOptions.fit.tone"
+                :title="openedOptions.fit.tip"
+                >{{ openedOptions.fit.label }}</span
+              ></span
+            >
+            <button
+              class="btn btn-secondary"
+              :disabled="pending || status?.running"
+              @click="downloadHub(m.id, repoBytes)"
+            >
+              {{
+                status?.running && status.repo === m.id
+                  ? "Downloading…"
+                  : isCached(m.id)
+                    ? "Update"
+                    : "Download"
+              }}
+            </button>
+          </div>
+          <button
+            class="guide"
+            @click="openExternal(`https://huggingface.co/${m.id}`)"
+          >
+            Model card ↗
+          </button>
+        </div>
+      </article>
+    </div>
+    <p>Downloads use your Hugging Face cache.</p>
+    </template>
+  </section>
+</template>
+<style scoped>
+.library {
+  max-width: 760px;
+}
+p,
+small {
+  color: var(--text-muted);
+  line-height: 1.5;
+  margin: 4px 0;
+}
+.filters,
+article {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.filters {
+  margin: 16px 0;
+}
+input,
+select {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  color: var(--text);
+}
+input {
+  min-width: 0;
+  flex: 1;
+}
+article {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--border);
+  justify-content: space-between;
+}
+article div,
+aside {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+article button {
+  flex: none;
+}
+aside {
+  padding: 10px;
+  background: var(--raised);
+  border-radius: var(--radius-sm);
+.embedding-result {
+  white-space: pre-wrap;
+}
+}
+.guide {
+  text-decoration: underline;
+}
+.hub-row {
+  flex-direction: column;
+  align-items: stretch;
+}
+.hub-head,
+.file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0 0 12px;
+  border-left: 2px solid var(--border);
+}
+.file span {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.file small {
+  display: block;
+}
+.file button {
+  flex: none;
+}
+.files .guide {
+  align-self: flex-start;
+  color: var(--text-muted);
+}
+.library h2 {
+  margin: 0;
+  font-family: ui-serif, Georgia, "Times New Roman", serif;
+  font-size: 24px;
+  font-weight: 400;
+}
+.library .note {
+  margin: 10px 0 4px;
+  font-size: var(--text-sm);
+  color: var(--text-faint);
+}
+.library h3 {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 28px 0 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-strong);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.library h3 .reload {
+  font-size: var(--text-xs);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-muted);
+}
+.head-tools {
+  display: inline-flex;
+  gap: 12px;
+  align-items: baseline;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
+.row-actions .guide {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.danger:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.library summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+details .file {
+  margin-top: 8px;
+}
+progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.progress-detail {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.segmented {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.segmented button {
+  padding: 6px 12px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.segmented button.on {
+  background: var(--active);
+  color: var(--text);
+}
+.size-line {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.size-line .fit-pill {
+  margin-left: 6px;
+}
+.file.best > span:first-child {
+  color: var(--text);
+  font-weight: 500;
+}
+.library-sections {
+  margin-top: 12px;
+}
+.fit-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  vertical-align: middle;
+  border: 1px solid var(--border);
+}
+.fit-pill.fits {
+  color: var(--success, #2ea043);
+  border-color: color-mix(in srgb, var(--success, #2ea043) 35%, transparent);
+}
+.fit-pill.tight {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+}
+.fit-pill.wont {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+}
+</style>

@@ -618,15 +618,15 @@ fn free_port() -> Result<u16> {
 pub const SERVER_SOURCES: [(&str, &str); 3] = [
     (
         "dial_steering",
-        include_str!("../../../../python/dial_steering.py"),
+        include_str!("../../../../runtimes/python/dial_steering.py"),
     ),
     (
         "dial_tool_grammar",
-        include_str!("../../../../python/dial_tool_grammar.py"),
+        include_str!("../../../../runtimes/python/dial_tool_grammar.py"),
     ),
     (
         "dial_server",
-        include_str!("../../../../python/dial_server.py"),
+        include_str!("../../../../runtimes/python/dial_server.py"),
     ),
 ];
 

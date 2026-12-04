@@ -301,7 +301,10 @@ pub(in crate::app) fn carry_saved_input(
 
 /// Create an owner-private local state directory if needed and lock a session's store.
 pub(in crate::app) fn acquire_lease(dir: &Path, session: &str) -> Result<(PathBuf, File)> {
-    ensure!(valid_session(session), "invalid local state session identity");
+    ensure!(
+        valid_session(session),
+        "invalid local state session identity"
+    );
     atomic::private_dir(dir)?;
     let lock_path = dir.join(format!("{session}.lock"));
     let mut options = OpenOptions::new();

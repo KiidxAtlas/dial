@@ -1982,3 +1982,61 @@ fn glob_mtime_incomplete_walk_does_not_publish_a_global_cursor() {
         assert!(!result.text.contains("[page: "), "{}", result.text);
     }
 }
+
+#[test]
+fn glob_supports_semicolon_positive_lists_and_spaced_exclusions() {
+    let (dir, ws) = workspace();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::create_dir_all(dir.path().join("tests")).unwrap();
+    fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(dir.path().join("Cargo.toml"), "[package]\n").unwrap();
+    fs::write(dir.path().join("tests/skip.rs"), "fn skip() {}\n").unwrap();
+    fs::write(dir.path().join("notes.txt"), "ignore\n").unwrap();
+
+    let multi = run(&ws, "glob", json!({"pattern":"*.rs;*.toml"}));
+    assert!(!multi.is_error, "{}", multi.text);
+    assert!(multi.text.contains("src/main.rs"), "{}", multi.text);
+    assert!(multi.text.contains("Cargo.toml"), "{}", multi.text);
+    assert!(!multi.text.contains("notes.txt"), "{}", multi.text);
+
+    let spaced_excl = run(&ws, "glob", json!({"pattern":"*.rs; !tests/**"}));
+    assert!(!spaced_excl.is_error, "{}", spaced_excl.text);
+    assert!(
+        spaced_excl.text.contains("src/main.rs"),
+        "{}",
+        spaced_excl.text
+    );
+    assert!(
+        !spaced_excl.text.contains("tests/skip.rs"),
+        "{}",
+        spaced_excl.text
+    );
+
+    let inner_space_excl = run(&ws, "glob", json!({"pattern":"*.rs; ! tests/**"}));
+    assert!(!inner_space_excl.is_error, "{}", inner_space_excl.text);
+    assert!(inner_space_excl.text.contains("src/main.rs"));
+    assert!(!inner_space_excl.text.contains("tests/skip.rs"));
+
+    let leading_space_excl = run(&ws, "glob", json!({"pattern":" !tests/**"}));
+    assert!(!leading_space_excl.is_error, "{}", leading_space_excl.text);
+    assert!(leading_space_excl.text.contains("src/main.rs"));
+    assert!(!leading_space_excl.text.contains("tests/skip.rs"));
+}
+
+#[test]
+fn grep_auto_context_does_not_replay_skipped_matches_on_numeric_cursor() {
+    let (dir, ws) = workspace();
+    fs::write(
+        dir.path().join("sample.txt"),
+        "alpha\nneedle_one\nbeta\ngamma\nneedle_two\ndelta\n",
+    )
+    .unwrap();
+    let res = run(&ws, "grep", json!({"pattern": "needle_", "cursor": "1"}));
+    assert!(!res.is_error, "{}", res.text);
+    assert!(res.text.contains("needle_two"), "{}", res.text);
+    assert!(
+        !res.text.contains("needle_one"),
+        "numeric cursor skip must not be replayed by auto-context: {}",
+        res.text
+    );
+}

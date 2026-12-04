@@ -1,0 +1,26 @@
+{
+  "name": "@kiidxatlas/dial-design-system",
+  "version": "0.1.0",
+  "description": "Shared Dial brand mark, colour palettes, and design tokens for Desktop, Web, and TUI",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KiidxAtlas/dial.git",
+    "directory": "packages/design-system"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./palettes.css": "./css/palettes.css",
+    "./brand/dial-mark.svg": "./brand/dial-mark.svg"
+  },
+  "files": [
+    "src",
+    "css",
+    "brand"
+  ]
+}

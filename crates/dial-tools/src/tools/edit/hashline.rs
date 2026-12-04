@@ -436,7 +436,7 @@ impl EditStore {
         });
         match snapshot {
             None => Err(format!(
-                "{} has no current source/read witness for this revision; use a targeted read such as `{}:START-END` for the affected lines. For a hashline edit, retry with the fresh [path#TAG] header that read returns; otherwise retry the edit after the refreshed read",
+                "{} has no current source/read witness for this revision; use a targeted read such as `{}:START-END` for the affected lines; for a hashline edit, retry with the fresh [path#TAG] header that read returns; otherwise retry the edit after the refreshed read",
                 path.display(),
                 path.display()
             )),
@@ -908,19 +908,37 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
     let rows = &lines[start..end];
     // Inside a PUT body, treat non-command lines as content even when the model forgot `+`.
     // Indented lines (`  * doc`, `  - item`, `  [a, b]`, `  + 1`) stay content; only real
-    // operations, `[PATH#TAG]` headers, or unindented unified-diff markers terminate the body.
-    let bare_row = |raw: &str| {
+    // operations, `[PATH#TAG]` / tagless `[PATH]` section headers followed by an op, or
+    // unindented unified-diff markers terminate the body.
+    let is_tagless_section = |idx: usize| -> bool {
+        let raw = rows[idx];
+        if raw.starts_with([' ', '\t']) {
+            return false;
+        }
         let t = raw.trim();
-        if t.is_empty() || is_body_terminator(t) {
+        if !(t.starts_with('[') && t.ends_with(']') && t.len() > 2) {
+            return false;
+        }
+        rows[idx + 1..]
+            .iter()
+            .find(|l| !l.trim().is_empty())
+            .is_some_and(|next| is_op_line(next.trim()))
+    };
+    let bare_row = |idx: usize| {
+        let raw = rows[idx];
+        let t = raw.trim();
+        if t.is_empty() {
             return false;
         }
         let indented = raw.starts_with([' ', '\t']);
+        if indented {
+            return true;
+        }
+        if is_body_terminator(t) || is_tagless_section(idx) {
+            return false;
+        }
         // Only an unindented unified-diff marker ends the body; indented lines stay content.
-        indented
-            || !(t.starts_with('-')
-                || t.starts_with('+')
-                || t.starts_with("@@")
-                || t.starts_with("***"))
+        !(t.starts_with('-') || t.starts_with('+') || t.starts_with("@@") || t.starts_with("***"))
     };
     for (offset, raw) in rows.iter().enumerate() {
         let line_no = start + offset + 1;
@@ -930,11 +948,12 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
             let continues = t.is_empty()
                 && rows[offset + 1..]
                     .iter()
-                    .find(|l| !l.trim().is_empty())
-                    .is_some_and(|next| next.starts_with('+') || bare_row(next));
+                    .enumerate()
+                    .find(|(_, l)| !l.trim().is_empty())
+                    .is_some_and(|(rel, next)| next.starts_with('+') || bare_row(offset + 1 + rel));
             let (row, bare) = match raw.strip_prefix('+') {
                 Some(text) => (Some(text), false),
-                None if bare_row(raw) => (Some(*raw), true),
+                None if bare_row(offset) => (Some(*raw), true),
                 None if continues => (Some(""), true),
                 None => (None, false),
             };
@@ -981,11 +1000,12 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
                 parse_anchor(rest_trimmed).ok().filter(|anchor| {
                     rows[offset + 1..]
                         .iter()
-                        .find(|l| !l.trim().is_empty())
-                        .is_some_and(|next| {
+                        .enumerate()
+                        .find(|(_, l)| !l.trim().is_empty())
+                        .is_some_and(|(rel, next)| {
                             next.starts_with('+')
                                 || (matches!(anchor, Anchor::Range(..) | Anchor::Block(_))
-                                    && bare_row(next))
+                                    && bare_row(offset + 1 + rel))
                         })
                 })
             } else {
@@ -1072,12 +1092,25 @@ fn body_is_empty(section: Option<&Section>) -> bool {
     )
 }
 
+fn is_op_line(t: &str) -> bool {
+    t.starts_with("PUT ") || t.starts_with("CUT ") || t == "REM" || t.starts_with("MV ")
+}
+
 fn is_body_terminator(t: &str) -> bool {
-    t.starts_with("PUT ")
-        || t.starts_with("CUT ")
-        || t == "REM"
-        || t.starts_with("MV ")
-        || (t.starts_with('[') && t.ends_with(']') && t[1..t.len() - 1].contains('#'))
+    if is_op_line(t) {
+        return true;
+    }
+    let Some(inner) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return false;
+    };
+    let Some((path, tag)) = inner.rsplit_once('#') else {
+        return false;
+    };
+    !path.is_empty()
+        && !path.starts_with('"')
+        && !path.starts_with('\'')
+        && tag.len() == 4
+        && tag.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// A `+` row holding the `[PATH#TAG]` header of a snapshot this session read, followed by an

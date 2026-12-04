@@ -104,6 +104,14 @@ class ReleaseReadinessTests(unittest.TestCase):
         with mock.patch("subprocess.run", side_effect=AssertionError("no child commands")):
             self.assertEqual(policy.release_problems(self.root, "v0.3.0"), [])
 
+    def test_virtual_workspace_checks_members_but_not_the_package_less_root(self):
+        (self.root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/*"]\n[workspace.package]\nversion = "0.3.0"\n')
+        self.assertEqual(policy.release_problems(self.root, "v0.3.0"), [])
+        (self.root / "Cargo.lock").write_text('package = []\n')
+        self.assertEqual(policy.release_problems(self.root, "v0.3.0"),
+                         ["Cargo.lock: helper must have one local entry at 0.3.0"])
+
     def test_workspace_glob_ignores_files_but_refuses_directories_without_manifests(self):
         (self.root / "crates/.DS_Store").write_bytes(b"Finder metadata")
         (self.root / "crates/README.md").write_text("Not a workspace package")
@@ -472,12 +480,12 @@ class CandidatePromotionTests(unittest.TestCase):
         ci = (root / ".github/workflows/ci.yml").read_text()
         release = (root / ".github/workflows/release.yml").read_text()
         helper = (root / "scripts/release-candidate-run.sh").read_text()
-        validate = ci.split("\n  validate:\n", 1)[1].split("\n  release-candidates:\n", 1)[0]
-        self.assertIn("fetch-depth: 0", validate)
-        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", validate)
+        logic = ci.split("\n  logic:\n", 1)[1].split("\n  behavior:\n", 1)[0]
+        self.assertIn("fetch-depth: 0", logic)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", logic)
         # Pull requests record candidates only when the tested merge tree equals the PR head tree.
-        self.assertIn('"$(git rev-parse \'HEAD^{tree}\')" != "$(git rev-parse "$HEAD_SHA^{tree}")"', validate)
-        candidate_call = ci.split("\n  release-candidates:\n", 1)[1].split("\n  test:\n", 1)[0]
+        self.assertIn('"$(git rev-parse \'HEAD^{tree}\')" != "$(git rev-parse "$HEAD_SHA^{tree}")"', logic)
+        candidate_call = ci.split("\n  release-candidates:\n", 1)[1]
         self.assertNotIn("ref:", candidate_call)
         self.assertIn('git merge-base --is-ancestor "$head" "$commit"', helper)
         self.assertIn("--event pull_request", helper)
@@ -562,20 +570,10 @@ class CandidatePromotionTests(unittest.TestCase):
         ci = (root / 'ci.yml').read_text()
         self.assertNotIn('bash scripts/test-install.sh', candidates)
         self.assertNotIn('requirements-ci.lock', candidates.split('\n  windows-build:', 1)[0].split('\n  build:', 1)[1])
-        self.assertIn('run: make test-install', ci)
+        self.assertIn('--with-installer', ci)
         self.assertIn('python3 scripts/check-artifact.py', candidates)
         self.assertIn('Test installer under Windows PowerShell 5.1', candidates)
         self.assertIn('Test installer under PowerShell 7', candidates)
-
-    def test_linux_lint_reuses_feature_dependencies_without_competing_cache_writers(self):
-        workflows = SCRIPT.parent.parent / '.github/workflows'
-        ci = (workflows / 'ci.yml').read_text().split('\n  lint:\n', 1)[1].split('\n  musl:\n', 1)[0]
-        features = (workflows / 'linux-features.yml').read_text()
-        self.assertIn("shared-key: ${{ matrix.os == 'ubuntu-22.04' && 'features-ubuntu-22.04' || '' }}", ci)
-        self.assertIn("key: ${{ matrix.os != 'ubuntu-22.04' && format('lint-{0}', matrix.os) || '' }}", ci)
-        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' && matrix.os != 'ubuntu-22.04' }}", ci)
-        self.assertIn('shared-key: features-${{ matrix.os }}', features)
-        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' && matrix['save-cache'] }}", features)
 
 
 class ContainerStagingTests(unittest.TestCase):

@@ -1,0 +1,204 @@
+//! Host capability probing (`PlatformCapabilities`) shared by CLI/TUI, RPC, and Desktop.
+
+use dial_protocol::{CapabilityStatus, PlatformCapabilities};
+use std::env;
+use std::path::{Path, PathBuf};
+
+#[cfg(test)]
+mod tests;
+
+fn binary_on_path(name: &str) -> Option<PathBuf> {
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        {
+            let exe = dir.join(format!("{name}.exe"));
+            if exe.is_file() {
+                return Some(exe);
+            }
+        }
+    }
+    None
+}
+
+fn probe_sandbox() -> CapabilityStatus {
+    match env::consts::OS {
+        "macos" => {
+            if Path::new("/usr/bin/sandbox-exec").is_file() {
+                CapabilityStatus::available("seatbelt")
+            } else {
+                CapabilityStatus::degraded(
+                    "seatbelt",
+                    "sandbox-exec not found at /usr/bin/sandbox-exec",
+                    None,
+                )
+            }
+        }
+        "linux" => {
+            if binary_on_path("bwrap").is_some() {
+                CapabilityStatus::available("bubblewrap")
+            } else {
+                CapabilityStatus::requires_setup(
+                    "bubblewrap (bwrap) is not installed",
+                    "Install bubblewrap (e.g. apt install bubblewrap) for OS-level command sandboxing.",
+                )
+            }
+        }
+        "windows" => CapabilityStatus::available("job_object"),
+        other => CapabilityStatus::unsupported(format!("OS sandbox not supported on {other}")),
+    }
+}
+
+fn probe_pty() -> CapabilityStatus {
+    match env::consts::OS {
+        "macos" | "linux" => CapabilityStatus::available("posix_pty"),
+        "windows" => CapabilityStatus::available("conpty"),
+        other => CapabilityStatus::unsupported(format!("PTY not supported on {other}")),
+    }
+}
+
+fn probe_local_inference() -> CapabilityStatus {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("macos", "aarch64") => CapabilityStatus::available("metal_local"),
+        ("macos", _) => CapabilityStatus::available("cpu_local"),
+        ("linux" | "windows", _) => {
+            if binary_on_path("ollama").is_some() || binary_on_path("llama-server").is_some() {
+                CapabilityStatus::available("local_server")
+            } else {
+                CapabilityStatus::requires_setup(
+                    "No local inference server detected on PATH",
+                    "Install Ollama or configure a local OpenAI-compatible runtime in Settings -> Models.",
+                )
+            }
+        }
+        (other, _) => {
+            CapabilityStatus::unsupported(format!("Local inference not configured for {other}"))
+        }
+    }
+}
+
+fn probe_vm_hypervisor() -> CapabilityStatus {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("macos", "aarch64") => CapabilityStatus::available("apple_virtualization"),
+        ("macos", _) => {
+            if binary_on_path("qemu-system-x86_64").is_some() {
+                CapabilityStatus::available("qemu")
+            } else {
+                CapabilityStatus::requires_setup(
+                    "QEMU not installed",
+                    "Install QEMU (brew install qemu) to run guest VMs.",
+                )
+            }
+        }
+        ("linux", _) => {
+            if Path::new("/dev/kvm").exists() {
+                CapabilityStatus::available("kvm")
+            } else if binary_on_path("qemu-system-x86_64").is_some()
+                || binary_on_path("qemu-system-aarch64").is_some()
+            {
+                CapabilityStatus::degraded(
+                    "qemu_tcg",
+                    "/dev/kvm unavailable; falling back to software emulation",
+                    Some("Enable KVM virtualization for hardware-accelerated guest VMs.".into()),
+                )
+            } else {
+                CapabilityStatus::requires_setup(
+                    "Neither /dev/kvm nor QEMU detected",
+                    "Install qemu-system and enable KVM for guest VM previews.",
+                )
+            }
+        }
+        ("windows", _) => {
+            if binary_on_path("qemu-system-x86_64").is_some() {
+                CapabilityStatus::available("qemu_whpx")
+            } else {
+                CapabilityStatus::requires_setup(
+                    "QEMU not detected on PATH",
+                    "Install QEMU or VMware Workstation for guest VM previews.",
+                )
+            }
+        }
+        (other, _) => {
+            CapabilityStatus::unsupported(format!("VM hypervisor unsupported on {other}"))
+        }
+    }
+}
+
+fn probe_service_manager() -> CapabilityStatus {
+    match env::consts::OS {
+        "macos" => CapabilityStatus::available("launchd"),
+        "linux" => {
+            if binary_on_path("systemctl").is_some() {
+                CapabilityStatus::available("systemd")
+            } else {
+                CapabilityStatus::degraded(
+                    "background_process",
+                    "systemd not detected; daemon runs as user background process",
+                    None,
+                )
+            }
+        }
+        "windows" => CapabilityStatus::available("task_scheduler"),
+        other => CapabilityStatus::unsupported(format!("Service manager unsupported on {other}")),
+    }
+}
+
+fn probe_notifications() -> CapabilityStatus {
+    match env::consts::OS {
+        "macos" => CapabilityStatus::available("user_notifications"),
+        "linux" => CapabilityStatus::available("dbus_notifications"),
+        "windows" => CapabilityStatus::available("winrt_notifications"),
+        other => CapabilityStatus::unsupported(format!("Notifications unsupported on {other}")),
+    }
+}
+
+fn probe_learn_plugin(plugin_dirs: &[PathBuf]) -> CapabilityStatus {
+    if let Some(found) = binary_on_path("dial-learn") {
+        return CapabilityStatus::available(found.display().to_string());
+    }
+    for dir in plugin_dirs {
+        let candidate = dir.join("dial-learn");
+        if candidate.is_file() {
+            return CapabilityStatus::available(candidate.display().to_string());
+        }
+        #[cfg(windows)]
+        {
+            let exe = dir.join("dial-learn.exe");
+            if exe.is_file() {
+                return CapabilityStatus::available(exe.display().to_string());
+            }
+        }
+    }
+    CapabilityStatus::requires_setup(
+        "Optional external dial-learn plugin not installed",
+        "Install dial-learn (KiidxAtlas/dial-learn) on PATH or in $DIAL_HOME/plugins/ to enable LoRA/steering/weight workflows.",
+    )
+}
+
+/// Probes host capabilities from the engine's perspective. Desktop shells can overlay
+/// `webview_capture` and native desktop notification permission state on top of this snapshot.
+pub fn probe() -> PlatformCapabilities {
+    let mut plugin_dirs = Vec::new();
+    if let Some(dial_home) = env::var_os("DIAL_HOME") {
+        plugin_dirs.push(PathBuf::from(dial_home).join("plugins"));
+    }
+    PlatformCapabilities {
+        os: env::consts::OS.to_owned(),
+        arch: env::consts::ARCH.to_owned(),
+        sandbox: probe_sandbox(),
+        pty: probe_pty(),
+        local_inference: probe_local_inference(),
+        webview_capture: CapabilityStatus::requires_setup(
+            "Managed by Dial Desktop host shell",
+            "Open Dial Desktop to capture embedded WebView panels.",
+        ),
+        vm_hypervisor: probe_vm_hypervisor(),
+        service_manager: probe_service_manager(),
+        notifications: probe_notifications(),
+        learn: probe_learn_plugin(&plugin_dirs),
+    }
+}

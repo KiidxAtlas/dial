@@ -639,7 +639,8 @@ pub(super) fn read_request_limit_with<R: BufRead>(
     }
 }
 
-pub(super) type StdioFrames = mpsc::Receiver<std::io::Result<Option<Result<Vec<u8>, &'static str>>>>;
+pub(super) type StdioFrames =
+    mpsc::Receiver<std::io::Result<Option<Result<Vec<u8>, &'static str>>>>;
 
 pub(super) fn read_stdio(max_request: usize) -> Result<StdioFrames> {
     // Stdin can remain open after stdout breaks. A dedicated reader lets the controller observe

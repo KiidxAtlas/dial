@@ -83,7 +83,7 @@ cargo test --locked -p dial-agent --lib edit_runtime::tests
 cargo test --locked -p dial-agent --lib agent::run::dispatch::
 cargo test --locked -p dial-llm --lib codex_ws::
 cargo test --locked -p dial --bin dial cmd::benchmark::tests
-python3.12 -m unittest discover -s sdk/python/tests -q
+python3.12 -m unittest discover -s packages/sdk-python/tests -q
 ```
 
 Build the executable with `cargo build --locked --bin dial`, then run the [independent client](client-contracts.md#compatibility-policy) against it. A passing run checks only that executable. The WebSocket tests use a loopback server; the edit tests use supplied repair responses. Neither measures a provider's cache-hit rate or a model's ability to preserve the requested change.

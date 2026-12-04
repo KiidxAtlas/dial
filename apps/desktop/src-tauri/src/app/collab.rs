@@ -1,0 +1,3054 @@
+//! The companion belongs to the open project, never to the selected chat or its engine.
+
+use super::{Command, Inner, Model, PREVIEW_NOTICE, Shared, Tab, Tabs, launcher};
+use dial_desktop_companion::mind::{Board, Mind, SELF_STEPS};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use tauri::Manager;
+use tauri::{AppHandle, State, Webview};
+
+pub(crate) mod session;
+pub(super) mod web;
+
+fn check_project(webview: &Webview, shared: &Shared, workspace_root: &str) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Companion is available only in the project window".into());
+    }
+    let inner = shared.lock();
+    if inner.sessions.root() != Some(workspace_root) {
+        return Err("The project changed. Try again in the current project.".into());
+    }
+    Ok(())
+}
+
+/// Whether the current project's companion is showing.
+#[tauri::command]
+pub(super) fn collab_status(
+    app: AppHandle,
+    webview: Webview,
+    shared: State<'_, Shared>,
+    workspace_root: String,
+) -> Result<Option<bool>, String> {
+    check_project(&webview, &shared, &workspace_root)?;
+    Ok(Some(web::active(&app, &workspace_root)))
+}
+
+#[tauri::command]
+pub(super) fn collab_set(
+    webview: Webview,
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    enabled: bool,
+) -> Result<bool, String> {
+    check_project(&webview, &shared, &workspace_root)?;
+    web::set(&app, &workspace_root, enabled)
+}
+
+/// What a friend says when you show up: short, and nothing scripted.
+fn greeting(returning: bool, hour: u32) -> String {
+    let hello = match hour {
+        5..=11 => "Morning!",
+        17..=23 => "Evening!",
+        _ => "Hey!",
+    };
+    if returning {
+        format!("{hello} Good to see you.")
+    } else {
+        format!("{hello} What are we working on?")
+    }
+}
+
+/// What Companion did or still needs since the user last looked, in one or two plain sentences.
+fn news(board: &Board) -> Option<String> {
+    let mut parts = Vec::new();
+    if board.tasks.iter().any(|task| task.state == "running") {
+        parts.push("Still digging on something in the background.".to_owned());
+    }
+    match board.proposals.len() {
+        0 => {}
+        1 => parts.push("Also need your ok on one thing.".to_owned()),
+        _ => parts.push("Also need your ok on a couple things.".to_owned()),
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn local_hour() -> u32 {
+    #[cfg(unix)]
+    {
+        let now = now() as libc::time_t;
+        // SAFETY: libc::tm consists of integer and pointer fields valid when zeroed.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // SAFETY: now is initialized and tm is writable for the duration of the call.
+        if !unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+            return tm.tm_hour as u32;
+        }
+    }
+    ((now() / 3600) % 24) as u32
+}
+
+/// Local UI copy, not a user message or model turn. Let an active voice session own speech.
+fn opening_greeting(shared: &Shared, root: &str) -> (String, bool) {
+    let mut inner = shared.lock();
+    let Inner {
+        sessions,
+        collab_chats,
+        ..
+    } = &mut *inner;
+    let tabs = sessions.tabs_mut();
+    let chat = collab_chats.get_mut(root);
+    let voice_active = chat.as_ref().is_some_and(|chat| {
+        tabs.position(|tab| chat.matches(tab) && tab.model.voice.active())
+            .is_some()
+    });
+    let Some(chat) = chat else {
+        return (greeting(false, local_hour()), voice_active);
+    };
+    let returning = chat.session.is_some();
+    let text = match news(&chat.board()) {
+        Some(news) => format!("Hey! {news}"),
+        None => greeting(returning, local_hour()),
+    };
+    (text, voice_active)
+}
+
+/// Keep the board current while the companion is visible, even when nobody types.
+fn companion_opened(app: &AppHandle, root: &str) {
+    let shared = app.state::<Shared>();
+    let generation = {
+        let mut inner = shared.lock();
+        let chat = inner.collab_chats.entry(root.into()).or_default();
+        chat.companion_open = true;
+        chat.companion_generation = chat.companion_generation.wrapping_add(1);
+        chat.companion_generation
+    };
+    let (app, root) = (app.clone(), root.to_owned());
+    let _ = std::thread::Builder::new()
+        .name("collab-heartbeat".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(HEARTBEAT);
+                let shared = app.state::<Shared>();
+                let current = shared.lock().collab_chats.get(&root).is_some_and(|chat| {
+                    chat.companion_open && chat.companion_generation == generation
+                });
+                if !current {
+                    break;
+                }
+                shared.poke();
+            }
+        });
+}
+
+fn companion_closed(shared: &Shared, root: &str) {
+    if let Some(chat) = shared.lock().collab_chats.get_mut(root) {
+        chat.companion_open = false;
+    }
+}
+
+const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Republish at Unix time `at`, so a promised check-in happens while nobody types.
+pub(super) fn wake_at(app: &AppHandle, at: u64) {
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("collab-check-in".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(at.saturating_sub(now()) + 1));
+            app.state::<Shared>().poke();
+        });
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// A freshly shown companion has none of the chat's state; send the model and status again.
+fn republish(shared: &Shared, root: &str) {
+    if let Some(chat) = shared.lock().collab_chats.get_mut(root) {
+        chat.live = None;
+        chat.shown_mind = None;
+        chat.model.reshow();
+    }
+    shared.poke();
+}
+
+pub(super) fn stop(app: &AppHandle) {
+    let root = web::stop(app);
+    if let Some(root) = root {
+        let shared = app.state::<Shared>();
+        companion_closed(&shared, &root);
+        session::stop_voice(&shared, &root);
+    }
+}
+
+/// On disk we keep only the engine journal ID. The journal owns the transcript; Companion's own
+/// memory, research and proposals live in its mind database beside the binding.
+#[derive(Default)]
+pub(super) struct Chat {
+    tab: u64,
+    pub(super) session: Option<String>,
+    /// Where the binding lives, so a missing journal can be replaced.
+    binding: Option<PathBuf>,
+    creation: Option<(PathBuf, File)>,
+    pending: Option<Command>,
+    retry_resume_at: Option<u64>,
+    restored: bool,
+    last_reply: Option<(usize, String)>,
+    live: Option<session::Live>,
+    voice: session::Voice,
+    speech: session::Speech,
+    model: session::ModelPick,
+    mind: Option<Mind>,
+    board: Option<Board>,
+    shown_mind: Option<session::MindView>,
+    /// Finished research is brought to the user unprompted only while the companion shows.
+    companion_open: bool,
+    companion_generation: u64,
+    /// Research started on its own since the user last spoke.
+    self_steps: u32,
+    /// The read-only engine running Companion's current research.
+    worker: Option<Worker>,
+    /// Real Dial sessions Companion spun up in parallel and is tracking.
+    delegations: Vec<DelegatedRunner>,
+    /// The check-in a wake-up is already scheduled for.
+    wake_for: Option<u64>,
+    /// Sessions Companion started for itself: research workers, delegated work and earlier Companion
+    /// chats. Everything Companion does stays inside the Companion chat, so these never list as chats.
+    owned: BTreeSet<String>,
+}
+
+type DelegationUpdate = (i64, Option<String>, Option<(String, Option<String>)>, bool);
+
+/// A real Dial session Companion spun up for concrete work. Uses the user's normal approvals; it is
+/// reached from the Companion chat's strip, not listed among the user's chats.
+struct DelegatedRunner {
+    tab: u64,
+    delegation_id: i64,
+    prompt: String,
+    session_id: Option<String>,
+    sent: bool,
+    last_state: String,
+    since: std::time::Instant,
+}
+
+const MAX_ACTIVE_DELEGATIONS: usize = 2;
+
+/// Companion's hands: one engine per research task, locked to read-only before it gets the task.
+/// It cannot edit, run mutating commands, write memory or ask, so it runs unattended.
+struct Worker {
+    tab: u64,
+    task: i64,
+    prompt: String,
+    stage: Stage,
+    since: std::time::Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// The engine is starting.
+    Starting,
+    /// Read-only was requested; the task is sent only once the engine reports it.
+    Arming,
+    Running,
+}
+
+/// How long a worker may take to come up read-only before its task is given up.
+const WORKER_STARTUP: std::time::Duration = std::time::Duration::from_secs(90);
+const RESUME_RETRY_SECONDS: u64 = 3;
+const READ_ONLY: &str = "readonly";
+
+/// What the chat loop needs from the app to run research: an engine for the project and a
+/// wake-up at a given Unix time.
+pub(super) struct Host<'a> {
+    pub spawn: &'a dyn Fn() -> Option<crate::engine::Engine>,
+    pub wake_at: &'a dyn Fn(u64),
+    pub allow_work: bool,
+}
+
+fn text_command(text: String) -> Command {
+    Command::Send {
+        text,
+        images: vec![],
+        inline_images: vec![],
+        media: vec![],
+        type_context: None,
+        client_context: None,
+        identity_context: None,
+    }
+}
+
+impl Chat {
+    fn mind(&mut self) -> Option<&mut Mind> {
+        if self.mind.is_none()
+            && let Some(binding) = &self.binding
+        {
+            let _ = binding.parent().map(fs::create_dir_all);
+            self.mind = Mind::open(&binding.with_extension("mind.sqlite")).ok();
+        }
+        self.board = None;
+        self.mind.as_mut()
+    }
+
+    #[cfg(test)]
+    pub(super) fn queue_test_research(&mut self, binding: PathBuf) {
+        self.binding = Some(binding);
+        self.mind()
+            .unwrap()
+            .queue_research(Some("pump fixture"), 1)
+            .unwrap();
+    }
+
+    fn board(&mut self) -> Board {
+        if self.board.is_none() {
+            let board = self
+                .mind()
+                .and_then(|mind| mind.board().ok())
+                .unwrap_or_default();
+            self.board = Some(board);
+        }
+        self.board.clone().unwrap_or_default()
+    }
+
+    /// The user spoke: they are back in the loop, so Companion may start a fresh run of research.
+    pub(super) fn user_spoke(&mut self) {
+        self.self_steps = 0;
+    }
+
+    fn held(&mut self) -> bool {
+        self.mind()
+            .and_then(|mind| mind.held().ok())
+            .unwrap_or(false)
+    }
+
+    /// Record the plan block of a finished reply and return what the user should see.
+    fn record_plan(&mut self, reply: String) -> String {
+        let (visible, plan) = dial_desktop_companion::mind::split_plan(&reply);
+        if let Some(plan) = plan
+            && let Some(mind) = self.mind()
+        {
+            let _ = mind.apply(&plan, now());
+        }
+        visible
+    }
+
+    /// Give a conversation turn Companion's persona, how it works, everything it remembers,
+    /// and a live snapshot of what is happening in Dial right now.
+    /// Returns delegated updates to mark reported once the turn is sent.
+    pub(super) fn attach_identity(
+        &mut self,
+        command: &mut Command,
+        supported: bool,
+        live_summary: Option<String>,
+    ) -> Vec<i64> {
+        use crate::engine::{IdentityContext, IdentityDocRef};
+        if !supported {
+            return vec![];
+        }
+        let mut briefing = self
+            .mind()
+            .and_then(|mind| mind.briefing(now()).ok())
+            .unwrap_or_default();
+        if let Some(summary) = live_summary
+            && !summary.trim().is_empty()
+        {
+            briefing
+                .sections
+                .push(("What's happening in Dial right now".to_owned(), summary));
+        }
+        let slot = match command {
+            Command::Send {
+                identity_context, ..
+            }
+            | Command::Retry {
+                identity_context, ..
+            }
+            | Command::LiveListen {
+                identity_context, ..
+            } => identity_context,
+            _ => return vec![],
+        };
+        *slot = Some(IdentityContext {
+            id: "collab".into(),
+            name: "Companion".into(),
+            description: Some(dial_desktop_companion::mind::PERSONA.into()),
+            agents_md: Some(dial_desktop_companion::mind::PROTOCOL.into()),
+            resources_dir: None,
+            files: vec![],
+            links: vec![],
+            docs: briefing
+                .sections
+                .into_iter()
+                .map(|(title, content)| IdentityDocRef {
+                    title,
+                    topic: None,
+                    content,
+                    cache_path: None,
+                })
+                .collect(),
+        });
+        briefing.reported_delegations
+    }
+
+    pub(super) fn mark_delivered(&mut self, reported_delegations: &[i64]) {
+        if !reported_delegations.is_empty()
+            && let Some(mind) = self.mind()
+        {
+            let _ = mind.mark_delegations_reported(reported_delegations);
+        }
+    }
+
+    /// Compact summary of the user's other open Dial sessions in this project so Companion has
+    /// real-time awareness of what's running, idle, or waiting for approval/answers.
+    pub(super) fn live_sessions_summary(&self, tabs: &Tabs) -> Option<String> {
+        let active_id = tabs.active().id;
+        let worker_tab = self.worker.as_ref().map(|w| w.tab);
+        let mut lines = Vec::new();
+        for tab in tabs.iter() {
+            if self.matches(tab) || tab.id == self.tab || Some(tab.id) == worker_tab {
+                continue;
+            }
+            let Some(sid) = tab.session() else { continue };
+            let title = tab
+                .model
+                .sessions
+                .iter()
+                .find(|s| s.id == sid)
+                .map(|s| s.title.trim())
+                .filter(|t| !t.is_empty())
+                .unwrap_or("Untitled session");
+            let delegated = self
+                .delegations
+                .iter()
+                .any(|d| d.tab == tab.id || d.session_id.as_deref() == Some(sid));
+            let status = if let Some(pending) = tab.model.conversation.pending_approvals().first() {
+                format!("waiting for approval ({})", pending.request.tool)
+            } else if tab.model.conversation.question().is_some() {
+                "waiting for user answer".to_owned()
+            } else if tab.protects_work() {
+                let live = session::Live::of(&tab.model, true);
+                match live.activity {
+                    Some(act) => format!("working ({act})"),
+                    None => "working".to_owned(),
+                }
+            } else if tab.id == active_id {
+                "open on screen (idle)".to_owned()
+            } else {
+                "idle".to_owned()
+            };
+            let mut tags = Vec::new();
+            if tab.id == active_id {
+                tags.push("active");
+            }
+            if delegated {
+                tags.push("delegated");
+            }
+            let prefix = if tags.is_empty() {
+                String::new()
+            } else {
+                format!("[{}] ", tags.join(", "))
+            };
+            lines.push(format!("- {prefix}“{title}” (session {sid}): {status}"));
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// Advance the research worker, start the next task when one is due, and schedule the
+    /// next promised check-in.
+    fn drive_research(&mut self, tabs: &mut Tabs, host: &Host) {
+        if let Some(worker) = &mut self.worker {
+            let tab = tabs
+                .position(|tab| tab.id == worker.tab)
+                .and_then(|index| tabs.get_mut(index));
+            let seen = tab
+                .as_ref()
+                .and_then(|tab| tab.session())
+                .map(str::to_owned);
+            let outcome = match tab {
+                None => Some(Err(
+                    "the research worker closed before it finished".to_owned()
+                )),
+                Some(tab) if host.allow_work || worker.stage == Stage::Running => {
+                    step_worker(worker, tab)
+                }
+                Some(_) => None,
+            };
+            if let Some(outcome) = outcome {
+                let task = worker.task;
+                self.worker = None;
+                if let Some(mind) = self.mind() {
+                    let _ =
+                        mind.finish_task(task, outcome.as_deref().map_err(String::as_str), now());
+                }
+            }
+            if let Some(id) = seen {
+                self.own(&id);
+            }
+        }
+        if host.allow_work && self.worker.is_none() {
+            self.start_research(tabs, host);
+        }
+        if let Some(at) = self
+            .mind()
+            .and_then(|mind| mind.check_in_at().ok().flatten())
+            && self.wake_for != Some(at)
+        {
+            self.wake_for = Some(at);
+            (host.wake_at)(at);
+        }
+    }
+
+    fn start_research(&mut self, tabs: &mut Tabs, host: &Host) {
+        if self.held() {
+            return;
+        }
+        let Some(mind) = self.mind() else { return };
+        // A promised check-in is a fresh reason to look, not part of the run the user started.
+        let checked_in = mind.queue_due_check_in(now()).unwrap_or(false);
+        if checked_in {
+            self.self_steps = self.self_steps.saturating_sub(1);
+        }
+        if self.self_steps >= SELF_STEPS {
+            return;
+        }
+        let Some(mind) = self.mind() else { return };
+        let Some(task) = mind.start_task().ok().flatten() else {
+            return;
+        };
+        let context = mind.worker_briefing().unwrap_or_else(|_| {
+            "Saved context was unavailable. Do not claim to have audited it.\n\n".into()
+        });
+        let Some(engine) = (host.spawn)() else {
+            let _ = mind.requeue(task.id);
+            return;
+        };
+        let tab = Tab::new(Model::starting(), Some(engine));
+        self.worker = Some(Worker {
+            tab: tab.id,
+            task: task.id,
+            prompt: dial_desktop_companion::mind::worker_prompt(&task.goal, &context),
+            stage: Stage::Starting,
+            since: std::time::Instant::now(),
+        });
+        self.self_steps += 1;
+        tabs.add_background(tab);
+    }
+
+    /// Advance active delegated Dial sessions and spawn newly queued ones.
+    fn drive_delegations(&mut self, tabs: &mut Tabs, host: &Host) {
+        let mut updates: Vec<DelegationUpdate> = Vec::new();
+        for runner in &mut self.delegations {
+            let tab = tabs
+                .position(|tab| tab.id == runner.tab)
+                .and_then(|index| tabs.get_mut(index));
+            let Some(tab) = tab else {
+                updates.push((
+                    runner.delegation_id,
+                    None,
+                    Some(("failed".into(), Some("the delegated session closed".into()))),
+                    true,
+                ));
+                continue;
+            };
+            use crate::model::Connection;
+            if matches!(
+                tab.model.connection(),
+                Connection::Ended | Connection::Failed(_)
+            ) {
+                updates.push((
+                    runner.delegation_id,
+                    None,
+                    Some((
+                        "failed".into(),
+                        Some("the delegated session stopped".into()),
+                    )),
+                    true,
+                ));
+                continue;
+            }
+            if !runner.sent {
+                if !host.allow_work {
+                    continue;
+                }
+                if runner.since.elapsed() > WORKER_STARTUP {
+                    updates.push((
+                        runner.delegation_id,
+                        None,
+                        Some((
+                            "failed".into(),
+                            Some("the delegated session timed out starting".into()),
+                        )),
+                        true,
+                    ));
+                    continue;
+                }
+                let up = matches!(tab.model.connection(), Connection::Live { .. })
+                    && tab.session().is_some()
+                    && !tab.transitioning();
+                if up {
+                    let sid = tab.session().map(str::to_owned);
+                    if let Err(error) = tab.enqueue(text_command(runner.prompt.clone())) {
+                        updates.push((
+                            runner.delegation_id,
+                            sid,
+                            Some(("failed".into(), Some(error))),
+                            true,
+                        ));
+                    } else {
+                        runner.sent = true;
+                        runner.session_id = sid.clone();
+                        runner.last_state = "running".into();
+                        updates.push((runner.delegation_id, sid, None, false));
+                    }
+                }
+                continue;
+            }
+            let conversation = &tab.model.conversation;
+            if let Some(pending) = conversation.pending_approvals().first() {
+                if runner.last_state != "needs_approval" {
+                    runner.last_state = "needs_approval".into();
+                    let note = format!("Waiting for your approval on {}", pending.request.tool);
+                    updates.push((
+                        runner.delegation_id,
+                        None,
+                        Some(("needs_approval".into(), Some(note))),
+                        false,
+                    ));
+                }
+            } else if let Some(question) = conversation.question() {
+                if runner.last_state != "needs_answer" {
+                    runner.last_state = "needs_answer".into();
+                    let text = question["questions"][0]["question"]
+                        .as_str()
+                        .unwrap_or("Waiting for your answer");
+                    updates.push((
+                        runner.delegation_id,
+                        None,
+                        Some(("needs_answer".into(), Some(text.to_owned()))),
+                        false,
+                    ));
+                }
+            } else if tab.protects_work() {
+                if runner.last_state != "running" {
+                    runner.last_state = "running".into();
+                    updates.push((
+                        runner.delegation_id,
+                        None,
+                        Some(("running".into(), None)),
+                        false,
+                    ));
+                }
+            } else {
+                let summary = final_reply(conversation.entries());
+                updates.push((
+                    runner.delegation_id,
+                    None,
+                    Some(("done".into(), summary)),
+                    true,
+                ));
+            }
+        }
+        let mut finished_ids = Vec::new();
+        let ts = now();
+        let bound: Vec<String> = updates
+            .iter()
+            .filter_map(|update| update.1.clone())
+            .collect();
+        for id in &bound {
+            self.own(id);
+        }
+        if let Some(mind) = self.mind() {
+            for (id, sid, state_update, done) in updates {
+                if let Some(sid) = sid {
+                    let _ = mind.bind_delegation_session(id, &sid, ts);
+                }
+                if let Some((state, summary)) = state_update {
+                    let _ = mind.update_delegation(id, &state, summary.as_deref(), ts);
+                }
+                if done {
+                    finished_ids.push(id);
+                }
+            }
+        }
+        if !finished_ids.is_empty() {
+            self.delegations
+                .retain(|r| !finished_ids.contains(&r.delegation_id));
+        }
+        while host.allow_work && self.delegations.len() < MAX_ACTIVE_DELEGATIONS {
+            let Some(mind) = self.mind() else { break };
+            let Some(spec) = mind.start_delegation().ok().flatten() else {
+                break;
+            };
+            let Some(engine) = (host.spawn)() else {
+                let _ = mind.requeue_delegation(spec.id);
+                break;
+            };
+            let tab = Tab::new(Model::starting(), Some(engine));
+            self.delegations.push(DelegatedRunner {
+                tab: tab.id,
+                delegation_id: spec.id,
+                prompt: spec.prompt,
+                session_id: None,
+                sent: false,
+                last_state: "running".into(),
+                since: std::time::Instant::now(),
+            });
+            tabs.add_background(tab);
+        }
+    }
+
+    pub(super) fn last_mind_view(&self) -> Option<session::MindView> {
+        self.shown_mind.clone()
+    }
+
+    pub(super) fn mind_view(&mut self) -> session::MindView {
+        let held = self.held();
+        let board = self.board();
+        session::MindView {
+            tasks: board.tasks,
+            delegations: board.delegations,
+            notes: board.notes,
+            leads: board.leads,
+            proposals: board.proposals,
+            findings: board.findings,
+            check_in_at: board.check_in_at,
+            held,
+            steps_left: SELF_STEPS.saturating_sub(self.self_steps),
+        }
+    }
+}
+
+/// One step of a research worker; `Some` when it is over, with its report or why it failed.
+fn step_worker(worker: &mut Worker, tab: &mut Tab) -> Option<Result<String, String>> {
+    use crate::model::Connection;
+    if matches!(
+        tab.model.connection(),
+        Connection::Ended | Connection::Failed(_)
+    ) {
+        return Some(Err("the research worker stopped".into()));
+    }
+    let read_only = tab.model.approval.as_deref() == Some(READ_ONLY);
+    match worker.stage {
+        Stage::Starting | Stage::Arming if worker.since.elapsed() > WORKER_STARTUP => Some(Err(
+            "the research worker could not start in read-only mode".into(),
+        )),
+        Stage::Starting => {
+            let up = matches!(tab.model.connection(), Connection::Live { .. })
+                && tab.session().is_some()
+                && !tab.transitioning();
+            if up {
+                if let Err(error) = tab.enqueue(Command::SetApproval(READ_ONLY.into())) {
+                    return Some(Err(error));
+                }
+                worker.stage = Stage::Arming;
+            }
+            None
+        }
+        Stage::Arming => {
+            // The task goes out only after the engine itself reports read-only.
+            if read_only && !tab.transitioning() {
+                if let Err(error) = tab.enqueue(text_command(worker.prompt.clone())) {
+                    return Some(Err(error));
+                }
+                worker.stage = Stage::Running;
+            }
+            None
+        }
+        Stage::Running => {
+            let conversation = &tab.model.conversation;
+            if !read_only
+                || !conversation.pending_approvals().is_empty()
+                || conversation.question().is_some()
+            {
+                // Nobody is there to answer, and nothing may loosen read-only.
+                if let Some(engine) = &tab.engine {
+                    engine.send(Command::Abort);
+                }
+                return Some(Err(
+                    "the research needed something only you can give, so I stopped it".into(),
+                ));
+            }
+            if tab.protects_work() {
+                return None;
+            }
+            Some(
+                final_reply(tab.model.conversation.entries())
+                    .ok_or_else(|| "the research worker ended without a report".to_owned()),
+            )
+        }
+    }
+}
+
+/// The last non-empty answer of the latest turn.
+fn final_reply(entries: &[dial_client::Entry]) -> Option<String> {
+    use dial_client::Entry;
+    entries
+        .iter()
+        .rev()
+        .take_while(|entry| !matches!(entry, Entry::User(_)))
+        .find_map(|entry| match entry {
+            Entry::Assistant(reply)
+                if !reply.abandoned && !reply.streaming && !reply.text.trim().is_empty() =>
+            {
+                Some(reply.text.clone())
+            }
+            _ => None,
+        })
+}
+
+/// Companion preferences shared by every project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Prefs {
+    pub speak_replies: bool,
+    /// The user folded the widget; it opens folded until they unfold it.
+    pub collapsed: bool,
+}
+
+fn prefs_path(dir: &Path) -> PathBuf {
+    dir.join("collab-chats").join("prefs.json")
+}
+
+pub(super) fn load_prefs(home: Option<&Path>) -> Prefs {
+    launcher::app_dir(home)
+        .and_then(|dir| fs::read(prefs_path(&dir)).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn save_prefs(home: Option<&Path>, prefs: Prefs) -> Result<(), String> {
+    let result = (|| -> io::Result<()> {
+        let dir = launcher::app_dir(home).ok_or(ErrorKind::NotFound)?;
+        let path = prefs_path(&dir);
+        let parent = path.parent().expect("prefs directory");
+        fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(&mut file, &prefs)?;
+        file.flush()?;
+        file.persist(&path).map_err(|error| error.error)?;
+        Ok(())
+    })();
+    result.map_err(|error| format!("Could not save Companion preferences: {error}"))
+}
+
+fn home_of(shared: &Shared) -> Option<&Path> {
+    shared.home.as_deref().map(Path::new)
+}
+
+fn binding_path(dir: &Path, root: &str) -> PathBuf {
+    dir.join("collab-chats")
+        .join(format!("{:x}.json", Sha256::digest(root.as_bytes())))
+}
+
+fn owned_path(binding: &Path) -> PathBuf {
+    binding.with_extension("sessions.json")
+}
+
+fn read_owned(path: &Path) -> BTreeSet<String> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_owned(path: &Path, ids: &BTreeSet<String>) -> io::Result<()> {
+    fs::create_dir_all(path.parent().expect("binding directory"))?;
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().expect("binding directory"))?;
+    serde_json::to_writer(&mut file, ids)?;
+    file.flush()?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn read_binding(path: &Path) -> io::Result<Option<String>> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(Into::into),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_binding(path: &Path, session: &str) -> io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().expect("binding directory"))?;
+    serde_json::to_writer(&mut file, session)?;
+    file.flush()?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)?;
+    Ok(())
+}
+
+impl Chat {
+    pub(super) fn load(home: Option<&Path>, root: &str) -> Self {
+        let binding = launcher::app_dir(home).map(|dir| binding_path(&dir, root));
+        let session = binding
+            .as_deref()
+            .and_then(|path| read_binding(path).ok().flatten());
+        let owned = binding
+            .as_deref()
+            .map(|path| read_owned(&owned_path(path)))
+            .unwrap_or_default();
+        Self {
+            restored: session.is_some(),
+            session,
+            binding,
+            owned,
+            ..Self::default()
+        }
+    }
+
+    /// Remember a session Companion started for itself so it stays out of the chat list.
+    fn own(&mut self, id: &str) {
+        if !self.owned.insert(id.to_owned()) {
+            return;
+        }
+        if let Some(path) = &self.binding {
+            let _ = write_owned(&owned_path(path), &self.owned);
+        }
+    }
+
+    /// Every session that belongs inside the Companion chat rather than the chat list.
+    pub(super) fn hidden_sessions(&self) -> Vec<String> {
+        let delegated = self
+            .shown_mind
+            .iter()
+            .flat_map(|mind| &mind.delegations)
+            .filter_map(|delegation| delegation.session_id.clone());
+        let mut ids: BTreeSet<String> = self.owned.iter().cloned().chain(delegated).collect();
+        ids.extend(self.session.clone());
+        ids.into_iter().collect()
+    }
+
+    /// Tabs working for Companion in the background: their news is Companion's to report.
+    pub(super) fn background_tabs(&self) -> Vec<u64> {
+        self.worker
+            .iter()
+            .map(|worker| worker.tab)
+            .chain(self.delegations.iter().map(|delegation| delegation.tab))
+            .collect()
+    }
+
+    fn reserve(&mut self, home: Option<&Path>, root: &str) -> Result<(), String> {
+        let result = (|| -> io::Result<()> {
+            let dir = launcher::app_dir(home).ok_or(ErrorKind::NotFound)?;
+            let path = binding_path(&dir, root);
+            if let Some(id) = read_binding(&path)? {
+                self.session = Some(id);
+                self.restored = true;
+                return Ok(());
+            }
+            self.binding = Some(path.clone());
+            fs::create_dir_all(path.parent().expect("binding directory"))?;
+            let lock = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path.with_extension("lock"))?;
+            lock.try_lock().map_err(io::Error::from)?;
+            if let Some(id) = read_binding(&path)? {
+                self.session = Some(id);
+                self.restored = true;
+            } else {
+                self.creation = Some((path, lock));
+            }
+            Ok(())
+        })();
+        result.map_err(|error| format!("Could not reserve the project's Companion chat: {error}"))
+    }
+}
+
+#[tauri::command]
+pub(super) fn collab_open_chat(
+    webview: Webview,
+    shared: State<'_, Shared>,
+    workspace_root: String,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Companion chat is available in the project window".into());
+    }
+    route(&shared, &workspace_root, Request::Open)
+}
+
+/// Start the next message in a fresh Companion chat. The old journal is kept but, like everything
+/// Companion ran, stays out of the chat list.
+#[tauri::command]
+pub(super) fn collab_reset(
+    app: AppHandle,
+    webview: Webview,
+    shared: State<'_, Shared>,
+    workspace_root: String,
+) -> Result<(), String> {
+    check_project(&webview, &shared, &workspace_root)?;
+    reset(&app, &shared, &workspace_root)
+}
+
+fn reset(app: &AppHandle, shared: &Shared, root: &str) -> Result<(), String> {
+    let mut inner = shared.lock();
+    if inner.sessions.root() != Some(root) {
+        return Err("The project changed".into());
+    }
+    let Inner {
+        sessions,
+        collab_chats,
+        ..
+    } = &mut *inner;
+    let tabs = sessions.tabs_mut();
+    let chat = collab_chats.entry(root.into()).or_default();
+    let mut tab = tabs.iter_mut().find(|tab| chat.matches(tab));
+    if chat.pending.is_some()
+        || chat.creation.is_some()
+        || tab.as_ref().is_some_and(|tab| tab.protects_work())
+    {
+        return Err("Stop the Companion chat's current work before starting fresh".into());
+    }
+    chat.speech.stop(tab.as_deref_mut());
+    chat.voice.stop(tab.take());
+    let binding = chat
+        .binding
+        .clone()
+        .or_else(|| launcher::app_dir(home_of(shared)).map(|dir| binding_path(&dir, root)));
+    if let Some(path) = &binding {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Could not start a fresh Companion chat: {error}")),
+        }
+    }
+    // A fresh chat starts with a clean research queue; memory, findings and leads stay, since
+    // they are about the project and the user, not about one chat.
+    if let Some(mind) = chat.mind() {
+        let _ = mind.clear_queue();
+    }
+    let previous = std::mem::take(chat);
+    *chat = Chat {
+        binding,
+        mind: previous.mind,
+        worker: previous.worker,
+        delegations: previous.delegations,
+        companion_open: previous.companion_open,
+        companion_generation: previous.companion_generation,
+        owned: previous.owned,
+        ..Chat::default()
+    };
+    if let Some(old) = previous.session {
+        chat.own(&old);
+    }
+    drop(inner);
+    shared.poke();
+    deliver(
+        app,
+        Some((
+            root.to_owned(),
+            Update {
+                clear: true,
+                ..Update::default()
+            },
+        )),
+    );
+    Ok(())
+}
+
+fn send_prompt(
+    app: &AppHandle,
+    root: &str,
+    text: String,
+    images: Vec<String>,
+    owner: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let text = text.trim().to_owned();
+    if text.is_empty() && images.is_empty() {
+        return Err("Type a message first".into());
+    }
+    let browser = app.state::<crate::browser::Browser>().current();
+    let command = Command::Send {
+        text,
+        images,
+        inline_images: vec![],
+        media: vec![],
+        type_context: None,
+        client_context: None,
+        identity_context: None,
+    };
+    let shared = app.state::<Shared>();
+    route_with_browser(
+        &shared,
+        root,
+        Request::Send(Box::new(command)),
+        Some(browser),
+        owner,
+    )
+}
+
+/// Remove a saved Companion memory note from the main Dial window.
+#[tauri::command]
+pub(super) fn collab_remove_note(
+    webview: Webview,
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    id: i64,
+) -> Result<(), String> {
+    check_project(&webview, &shared, &workspace_root)?;
+    with_mind(&shared, &workspace_root, |chat| {
+        let mind = chat
+            .mind()
+            .ok_or("Companion has no memory for this project yet")?;
+        mind.remove_note(id).map_err(|error| error.to_string())?;
+        Ok(())
+    })
+}
+
+/// Toggle Companion's background research autonomy from the main Dial window.
+#[tauri::command]
+pub(super) fn collab_set_autonomy(
+    webview: Webview,
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    enabled: bool,
+) -> Result<(), String> {
+    check_project(&webview, &shared, &workspace_root)?;
+    set_autonomy(&shared, &workspace_root, enabled)
+}
+
+/// Start (or queue) a Companion research pass on the project or a specific topic.
+#[tauri::command]
+pub(super) fn collab_research(
+    webview: Webview,
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    topic: Option<String>,
+) -> Result<(), String> {
+    check_project(&webview, &shared, &workspace_root)?;
+    start_research_topic(&shared, &workspace_root, topic)
+}
+
+pub(super) fn is_active(inner: &Inner) -> bool {
+    inner
+        .sessions
+        .workspace()
+        .and_then(|w| inner.collab_chats.get(&w.root))
+        .is_some_and(|chat| chat.matches(inner.sessions.tabs().active()))
+}
+
+/// If the active tab is the project's Companion chat, attach Companion's context, persona, memory,
+/// and live session awareness to `commands`. Returns delegated updates to mark once queued.
+pub(super) fn prepare_active_commands(
+    inner: &mut Inner,
+    commands: &mut [Command],
+    user_spoke: bool,
+) -> Vec<i64> {
+    let Some(root) = inner.sessions.workspace().map(|w| w.root.clone()) else {
+        return vec![];
+    };
+    let client_supported = inner
+        .sessions
+        .tabs()
+        .active()
+        .model
+        .client_context_supported;
+    let identity_supported = inner
+        .sessions
+        .tabs()
+        .active()
+        .model
+        .identity_context_supported;
+    let Inner {
+        sessions,
+        collab_chats,
+        ..
+    } = inner;
+    let tabs = sessions.tabs_mut();
+    let Some(chat) = collab_chats.get_mut(&root) else {
+        return vec![];
+    };
+    if !chat.matches(tabs.active()) {
+        return vec![];
+    }
+    if user_spoke {
+        chat.user_spoke();
+    }
+    let live_summary = chat.live_sessions_summary(tabs);
+    let mut reported = Vec::new();
+    for command in commands {
+        attach_context(command, client_supported);
+        reported.extend(chat.attach_identity(command, identity_supported, live_summary.clone()));
+    }
+    reported
+}
+
+pub(super) fn mark_active_delivered(inner: &mut Inner, reported: &[i64]) {
+    if reported.is_empty() {
+        return;
+    }
+    if let Some(root) = inner.sessions.workspace().map(|w| w.root.clone())
+        && let Some(chat) = inner.collab_chats.get_mut(&root)
+    {
+        chat.mark_delivered(reported);
+    }
+}
+
+pub(super) fn attach_context(command: &mut Command, supported: bool) {
+    if !supported {
+        return;
+    }
+    let (context, voice_mode) = match command {
+        Command::Send { client_context, .. } | Command::Retry { client_context, .. } => {
+            (client_context, false)
+        }
+        Command::LiveListen { client_context, .. } => (client_context, true),
+        _ => return,
+    };
+    context
+        .get_or_insert_with(|| crate::engine::ClientContext {
+            voice_mode,
+            ..Default::default()
+        })
+        .collab_mode = true;
+}
+
+enum Request {
+    Open,
+    Send(Box<Command>),
+    Voice(bool),
+    Speak(String),
+    Model(String, String),
+}
+
+struct PendingAnswer {
+    worker: u64,
+    presentation: Option<crate::tabs::PresentationReceipt>,
+    command: Command,
+}
+
+impl PendingAnswer {
+    async fn finish(
+        self,
+        shared: &Shared,
+        root: &str,
+        owner: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        super::question_presentation_reply(self.presentation).await?;
+        // Shared → Widget: widget open/close release their lock before updating Shared.
+        let reply = {
+            let inner = shared.lock();
+            owner()?;
+            if inner.sessions.root() != Some(root) {
+                return Err(crate::tabs::SCOPE_CHANGED.into());
+            }
+            let chat = inner
+                .collab_chats
+                .get(root)
+                .ok_or(crate::tabs::SCOPE_CHANGED)?;
+            let tabs = inner.sessions.tabs();
+            let tab = tabs
+                .iter()
+                .find(|tab| tab.id == self.worker && chat.matches(tab))
+                .ok_or(crate::tabs::SCOPE_CHANGED)?;
+            tab.submit_answer(self.command)?
+        };
+        super::control_reply(reply).await
+    }
+}
+
+/// Capture the worker and question now; wait outside the app lock before submitting the answer.
+fn prepare_answer(
+    tab: &mut Tab,
+    question_id: &str,
+    choice: Option<String>,
+    text: Option<String>,
+) -> Result<PendingAnswer, String> {
+    use crate::model::{Answer, Reply};
+    let request = tab
+        .model
+        .conversation
+        .question()
+        .ok_or("That question was already answered")?;
+    let id = crate::engine::QuestionRef::of(request)
+        .map(|question| question.question_id)
+        .ok_or("Answer this question in the Companion chat")?;
+    if question_id != id {
+        return Err("That question was already answered".into());
+    }
+    let item = session::single_item(request).ok_or("Answer this question in the Companion chat")?;
+    if let Some(choice) = &choice {
+        let offered = request["questions"][0]["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|option| option["label"].as_str().map(str::trim) == Some(choice.as_str()));
+        if !offered {
+            return Err("That answer is no longer offered".into());
+        }
+    }
+    let text = text
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    if choice.is_none() && text.is_none() {
+        return Err("Type an answer first".into());
+    }
+    let answer = Answer {
+        id: item.to_owned(),
+        selected: choice.into_iter().collect(),
+        custom: text,
+        ..Answer::default()
+    };
+    let command = tab.model.answer_question(&id, Reply::Answers, &[answer])?;
+    let Command::AnswerQuestion { question, .. } = &command else {
+        unreachable!("expected an answer")
+    };
+    let presentation = tab.present_question(question)?;
+    Ok(PendingAnswer {
+        worker: tab.id,
+        presentation,
+        command,
+    })
+}
+
+fn start_answer(
+    shared: &Shared,
+    root: &str,
+    question_id: &str,
+    choice: Option<String>,
+    text: Option<String>,
+    owner: impl FnOnce() -> Result<(), String>,
+) -> Result<PendingAnswer, String> {
+    let pending = {
+        let mut inner = shared.lock();
+        owner()?;
+        let (chat, tabs) = active_chat(&mut inner, root)?;
+        let tab = tabs
+            .iter_mut()
+            .find(|tab| chat.matches(tab))
+            .ok_or("That question was already answered")?;
+        let pending = prepare_answer(tab, question_id, choice, text)?;
+        chat.user_spoke();
+        pending
+    };
+    shared.poke();
+    Ok(pending)
+}
+
+async fn answer(
+    shared: &Shared,
+    root: &str,
+    question_id: String,
+    choice: Option<String>,
+    text: Option<String>,
+    owner: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    start_answer(shared, root, &question_id, choice, text, &owner)?
+        .finish(shared, root, owner)
+        .await
+}
+
+fn toggle_voice(
+    shared: &Shared,
+    root: &str,
+    owner: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    route_with_browser(
+        shared,
+        root,
+        Request::Voice(load_prefs(home_of(shared)).speak_replies),
+        None,
+        owner,
+    )
+}
+
+fn set_speech_output(
+    shared: &Shared,
+    root: &str,
+    speak: bool,
+    current: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    let mut inner = shared.lock();
+    if current()
+        && let Ok((chat, tabs)) = active_chat(&mut inner, root)
+    {
+        chat.voice.speak_replies = speak;
+        let mut tab = tabs
+            .iter_mut()
+            .find(|tab| tab.id == chat.tab && chat.matches(tab));
+        if chat.voice.owns_session()
+            && let Some(tab) = tab.as_deref_mut()
+            && let Some(command) = tab.model.voice.mute(!speak)
+        {
+            tab.enqueue(command)?;
+        }
+        if !speak {
+            chat.speech.stop(tab);
+        }
+    }
+    drop(inner);
+    shared.poke();
+    Ok(())
+}
+
+fn speak(
+    shared: &Shared,
+    root: &str,
+    text: String,
+    owner: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    route_with_browser(shared, root, Request::Speak(text), None, owner)
+}
+
+fn choose_model(
+    shared: &Shared,
+    root: &str,
+    provider: String,
+    model_id: String,
+) -> Result<(), String> {
+    route(shared, root, Request::Model(provider, model_id))
+}
+
+fn active_chat<'a>(
+    inner: &'a mut Inner,
+    root: &str,
+) -> Result<(&'a mut Chat, &'a mut Tabs), String> {
+    if inner.sessions.root() != Some(root) {
+        return Err(crate::tabs::SCOPE_CHANGED.into());
+    }
+    let Inner {
+        sessions,
+        collab_chats,
+        ..
+    } = inner;
+    let chat = collab_chats
+        .get_mut(root)
+        .ok_or(crate::tabs::SCOPE_CHANGED)?;
+    Ok((chat, sessions.tabs_mut()))
+}
+
+fn submit_stop(
+    shared: &Shared,
+    root: &str,
+    owner: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<crate::engine::RpcReply>, String> {
+    let reply = {
+        let mut inner = shared.lock();
+        owner()?;
+        let (chat, tabs) = active_chat(&mut inner, root)?;
+        chat.pending = None;
+        chat.retry_resume_at = None;
+        tabs.iter()
+            .find(|tab| chat.matches(tab))
+            .map(|tab| {
+                tab.engine
+                    .as_ref()
+                    .ok_or("Dial is not connected")?
+                    .submit(Command::Abort)
+            })
+            .transpose()
+    };
+    shared.poke();
+    reply
+}
+
+fn submit_approval(
+    shared: &Shared,
+    root: &str,
+    approval_id: String,
+    decision: &str,
+    owner: impl FnOnce() -> Result<(), String>,
+) -> Result<crate::engine::RpcReply, String> {
+    let decision = crate::engine::parse_decision(decision)
+        .ok_or_else(|| format!("Unknown approval decision `{decision}`"))?;
+    let mut inner = shared.lock();
+    owner()?;
+    let (chat, tabs) = active_chat(&mut inner, root)?;
+    let tab = tabs
+        .iter()
+        .find(|tab| chat.matches(tab))
+        .ok_or("That approval was already answered")?;
+    if !tab
+        .model
+        .conversation
+        .pending_approvals()
+        .iter()
+        .any(|p| p.request.approval_id == approval_id)
+    {
+        return Err("That approval was already answered".into());
+    }
+    tab.engine
+        .as_ref()
+        .ok_or("Dial is not connected")?
+        .submit(Command::Approve {
+            approval_id,
+            decision,
+        })
+}
+
+async fn abort(
+    shared: &Shared,
+    root: &str,
+    owner: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    match submit_stop(shared, root, owner)? {
+        Some(reply) => super::control_reply(reply).await,
+        None => Ok(()),
+    }
+}
+
+/// Let Companion start research on its own (`true`) or hold it until the user lets it go again.
+fn set_autonomy(shared: &Shared, root: &str, enabled: bool) -> Result<(), String> {
+    with_mind(shared, root, |chat| {
+        let mind = chat
+            .mind()
+            .ok_or("Companion has no memory for this project yet")?;
+        mind.set_held(!enabled).map_err(|error| error.to_string())?;
+        if enabled {
+            chat.self_steps = 0;
+        }
+        Ok(())
+    })
+}
+
+/// Queue a project (or topic-focused) research pass, unpause autonomy, and refresh the step budget.
+fn start_research_topic(shared: &Shared, root: &str, topic: Option<String>) -> Result<(), String> {
+    let mut inner = shared.lock();
+    if inner.sessions.root() != Some(root) {
+        return Err("The project changed".into());
+    }
+    inner.sessions.allow_work()?;
+    let home = shared.home.as_deref().map(Path::new);
+    let chat = inner.collab_chats.entry(root.into()).or_default();
+    if chat.binding.is_none() {
+        chat.binding = launcher::app_dir(home).map(|dir| binding_path(&dir, root));
+    }
+    {
+        let mind = chat
+            .mind()
+            .ok_or("Companion could not open memory for this project")?;
+        mind.set_held(false).map_err(|error| error.to_string())?;
+        mind.queue_research(topic.as_deref(), now())
+            .map_err(|error| error.to_string())?;
+    }
+    chat.self_steps = 0;
+    drop(inner);
+    shared.poke();
+    Ok(())
+}
+
+fn with_mind<T>(
+    shared: &Shared,
+    root: &str,
+    act: impl FnOnce(&mut Chat) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut inner = shared.lock();
+    if inner.sessions.root() != Some(root) {
+        return Err("The project changed".into());
+    }
+    let chat = inner.collab_chats.entry(root.into()).or_default();
+    let result = act(chat);
+    drop(inner);
+    shared.poke();
+    result
+}
+
+async fn approve(
+    shared: &Shared,
+    root: &str,
+    approval_id: String,
+    decision: &str,
+    owner: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    super::control_reply(submit_approval(shared, root, approval_id, decision, owner)?).await
+}
+
+/// Show the Companion chat in the project window and bring that window forward.
+fn open_in_desktop(app: &AppHandle, root: &str) -> Result<(), String> {
+    route(&app.state::<Shared>(), root, Request::Open)?;
+    let window = app
+        .get_webview_window("main")
+        .ok_or("The project window is closed")?;
+    window
+        .show()
+        .and_then(|_| window.unminimize())
+        .and_then(|_| window.set_focus())
+        .map_err(|error| error.to_string())
+}
+
+fn route(shared: &Shared, root: &str, request: Request) -> Result<(), String> {
+    route_with_browser(shared, root, request, None, || Ok(()))
+}
+
+fn route_with_browser(
+    shared: &Shared,
+    root: &str,
+    request: Request,
+    browser: Option<crate::browser::BrowserState>,
+    owner: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut inner = shared.lock();
+    owner()?;
+    if inner.sessions.root() != Some(root) {
+        return Err("The project changed".into());
+    }
+    let existing = inner
+        .collab_chats
+        .get(root)
+        .and_then(|chat| inner.sessions.tabs().position(|tab| chat.matches(tab)));
+    // Navigating to the owner of an existing question doesn't start an engine or a turn.
+    if !matches!(request, Request::Open) || existing.is_none() {
+        inner.sessions.allow_work()?;
+    }
+    let ui_focus = inner.last_ui_focus.clone();
+    let Inner {
+        sessions,
+        collab_chats,
+        ..
+    } = &mut *inner;
+    let tabs = sessions.tabs_mut();
+    let chat = collab_chats.entry(root.into()).or_default();
+    if matches!(request, Request::Send(_)) {
+        if chat.pending.is_some() {
+            return Err("Wait for the queued Companion message or press Stop".into());
+        }
+        chat.user_spoke();
+    }
+    if let Some(index) = existing {
+        match request {
+            Request::Open => tabs.switch(index),
+            Request::Send(prompt) => {
+                let mut prompt = *prompt;
+                let live_summary = chat.live_sessions_summary(tabs);
+                let tab = tabs.get_mut(index).ok_or("Companion chat closed")?;
+                if tab.protects_work() || !tab.model.can_send() {
+                    return Err("Wait for the Companion chat to finish first".into());
+                }
+                if chat.voice.retains_tab() || tab.model.voice.prevents_restart() {
+                    return Err("Stop voice mode before sending a typed message".into());
+                }
+                if tab.model.client_context_supported
+                    && let Command::Send { client_context, .. } = &mut prompt
+                    && let Some(browser) = browser
+                {
+                    *client_context = super::build_client_context(false, ui_focus, browser);
+                }
+                attach_context(&mut prompt, tab.model.client_context_supported);
+                let reported = chat.attach_identity(
+                    &mut prompt,
+                    tab.model.identity_context_supported,
+                    live_summary,
+                );
+                tab.enqueue(prompt)?;
+                chat.mark_delivered(&reported);
+            }
+            Request::Voice(speak_replies) => {
+                if chat.pending.is_some() {
+                    return Err("Wait for the Companion chat to finish first".into());
+                }
+                let tab = tabs.get_mut(index).ok_or("Companion chat closed")?;
+                chat.tab = tab.id;
+                chat.voice.speak_replies = speak_replies;
+                chat.voice.toggle(tab)?;
+            }
+            Request::Speak(text) => {
+                let tab = tabs.get_mut(index).ok_or("Companion chat closed")?;
+                chat.tab = tab.id;
+                chat.speech.request(text);
+            }
+            Request::Model(provider, model_id) => {
+                let label = session::model_label(tabs, &provider, &model_id);
+                let tab = tabs.get_mut(index).ok_or("Companion chat closed")?;
+                chat.model.choose(tab, provider, model_id, label)?;
+            }
+        }
+    } else {
+        if chat.pending.is_some() {
+            return Err("Wait for the queued Companion message or press Stop".into());
+        }
+        if chat.session.is_none() {
+            chat.reserve(shared.home.as_deref().map(Path::new), root)?;
+        }
+        // The sidebar's open_elsewhere flag may outlive the engine that held the journal.
+        // Let Resume check ownership. A typed message can wait for the journal to unlock.
+        if !matches!(request, Request::Send(_))
+            && let Some(id) = chat.session.as_deref()
+            && tabs.route_resume(id) == crate::tabs::Route::Closing
+        {
+            return Err("Companion chat just finished. Try again in a moment.".into());
+        }
+        let Some(engine) = shared.spawn(Path::new(root)) else {
+            chat.creation = None;
+            return Err(PREVIEW_NOTICE.into());
+        };
+        let mut tab = Tab::new(Model::starting(), Some(engine));
+        if let Some(id) = &chat.session {
+            tab.enqueue(Command::Resume(id.clone()))?;
+        }
+        chat.tab = tab.id;
+        match request {
+            Request::Open => tabs.open(tab),
+            Request::Send(prompt) => {
+                let mut prompt = *prompt;
+                if let Command::Send { client_context, .. } = &mut prompt
+                    && let Some(browser) = browser
+                {
+                    *client_context = super::build_client_context(false, ui_focus, browser);
+                }
+                chat.pending = Some(prompt);
+                tabs.add_background(tab);
+            }
+            Request::Voice(speak_replies) => {
+                chat.voice.speak_replies = speak_replies;
+                chat.voice.request();
+                tabs.add_background(tab);
+            }
+            Request::Speak(text) => {
+                chat.speech.request(text);
+                tabs.add_background(tab);
+            }
+            Request::Model(provider, model_id) => {
+                let label = session::model_label(tabs, &provider, &model_id);
+                chat.model.request(provider, model_id, label);
+                tabs.add_background(tab);
+            }
+        }
+    }
+    drop(inner);
+    shared.poke();
+    Ok(())
+}
+
+impl Chat {
+    pub(super) fn matches(&self, tab: &Tab) -> bool {
+        match &self.session {
+            Some(id) => tab.owns(id),
+            None => tab.id == self.tab,
+        }
+    }
+}
+
+impl Chat {
+    /// Background tabs to keep: the conversation while it is starting or busy, the worker, and active delegations.
+    pub(super) fn retained_tabs(&self) -> Vec<u64> {
+        let retain = self.pending.is_some()
+            || self.creation.is_some()
+            || self.voice.retains_tab()
+            || self.speech.retains_tab()
+            || self.model.retains_tab();
+        retain
+            .then_some(self.tab)
+            .into_iter()
+            .chain(self.worker.as_ref().map(|worker| worker.tab))
+            .chain(self.delegations.iter().map(|d| d.tab))
+            .collect()
+    }
+
+    pub(super) fn speech_update(&mut self, tab: &Tab, update: &crate::engine::Update) {
+        if tab.id == self.tab && self.matches(tab) {
+            self.speech.engine_update(update);
+        }
+    }
+
+    // Prefer an engine that owns this session. The tab ID is only a fallback to detect a
+    // failed startup/resume, not permission to send a prompt to the wrong journal.
+
+    pub(super) fn observe(
+        &mut self,
+        tabs: &mut Tabs,
+        host: &Host,
+    ) -> Result<Option<Update>, String> {
+        self.drive_research(tabs, host);
+        self.drive_delegations(tabs, host);
+        let reply = self.observe_reply(tabs, host);
+        let live_summary = self.live_sessions_summary(tabs);
+        let index = tabs
+            .position(|tab| self.matches(tab))
+            .or_else(|| tabs.position(|tab| tab.id == self.tab));
+        let mut tab = index.and_then(|index| tabs.get_mut(index));
+        let ready = reply.is_ok()
+            && self.pending.is_none()
+            && self.session.is_some()
+            && tab.as_ref().is_some_and(|tab| {
+                self.session.as_deref() == tab.session()
+                    && !tab.opening_session()
+                    && matches!(
+                        tab.model.connection(),
+                        crate::model::Connection::Live { .. }
+                    )
+            });
+        let voice_reads_reply = tab.as_ref().is_some_and(|tab| tab.model.voice.active());
+        let live_now = tab
+            .as_ref()
+            .filter(|tab| self.session.as_deref().is_some_and(|id| tab.owns(id)))
+            .map(|tab| session::Live::of(&tab.model, tab.protects_work()))
+            .unwrap_or_else(|| session::Live {
+                working: self.pending.is_some(),
+                activity: self.pending.as_ref().map(|_| {
+                    if self.retry_resume_at.is_some() {
+                        "Message queued · waiting for Companion chat…".to_owned()
+                    } else {
+                        "Opening Companion chat…".to_owned()
+                    }
+                }),
+                ..session::Live::default()
+            });
+        let mind_now = self.mind_view();
+        let mind = (self.shown_mind.as_ref() != Some(&mind_now)).then(|| {
+            self.shown_mind = Some(mind_now.clone());
+            mind_now
+        });
+        let live = (self.live.as_ref() != Some(&live_now)).then(|| {
+            self.live = Some(live_now.clone());
+            live_now
+        });
+        let model = self
+            .model
+            .observe(tab.as_deref_mut(), ready && host.allow_work);
+        let mut delivered = Vec::new();
+        let mut voice_state = std::mem::take(&mut self.voice);
+        let voice = voice_state.observe(
+            tab.as_deref_mut(),
+            ready,
+            host.allow_work,
+            &mut |command, tab| {
+                attach_context(command, tab.model.client_context_supported);
+                delivered = self.attach_identity(
+                    command,
+                    tab.model.identity_context_supported,
+                    live_summary.clone(),
+                );
+            },
+        );
+        self.voice = voice_state;
+        self.mark_delivered(&delivered);
+        let speech_problem =
+            self.speech
+                .observe(tab, ready, host.allow_work, self.voice.retains_tab());
+        let (reply, problem) = match reply {
+            Ok(reply) => (reply, speech_problem),
+            Err(error) if voice.is_some() || speech_problem.is_some() => (None, Some(error)),
+            Err(error) => return Err(error),
+        };
+        Ok((reply.is_some()
+            || voice.is_some()
+            || problem.is_some()
+            || model.is_some()
+            || live.is_some()
+            || mind.is_some())
+        .then_some(Update {
+            reply,
+            voice,
+            voice_reads_reply,
+            problem,
+            model,
+            live,
+            mind,
+            clear: false,
+        }))
+    }
+
+    /// The saved journal is gone (deleted elsewhere): bind this engine's fresh session instead
+    /// of failing every message. The old binding is replaced, never merged.
+    fn recover_missing(&mut self, tab: &mut Tab) {
+        self.session = None;
+        self.restored = false;
+        self.last_reply = None;
+        let Some(path) = self.binding.clone() else {
+            return;
+        };
+        if let Err(error) = fs::remove_file(&path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            tab.model.toast = Some(format!(
+                "Could not replace the missing Companion chat: {error}"
+            ));
+            return;
+        }
+        if let Some(id) = tab.session().map(str::to_owned) {
+            match write_binding(&path, &id) {
+                Ok(()) => {
+                    self.session = Some(id);
+                    tab.model.toast = Some(
+                        "The saved Companion chat was missing, so Companion started a new one."
+                            .into(),
+                    );
+                }
+                Err(error) => {
+                    tab.model.toast =
+                        Some(format!("Could not save the new Companion chat: {error}"));
+                }
+            }
+        }
+    }
+
+    fn observe_reply(&mut self, tabs: &mut Tabs, host: &Host) -> Result<Option<String>, String> {
+        let live_summary = self.live_sessions_summary(tabs);
+        let collab_on_screen = self.matches(tabs.active());
+        let index = tabs
+            .position(|tab| self.matches(tab))
+            .or_else(|| tabs.position(|tab| tab.id == self.tab));
+        let Some(tab) = index.and_then(|index| tabs.get_mut(index)) else {
+            return Ok(None);
+        };
+        if tab.id == self.tab
+            && let Some(target) = tab.take_busy_refusal()
+            && self.session.as_deref() == Some(target.as_str())
+        {
+            if self.pending.is_none() {
+                return Err("The saved Companion chat is still in use".into());
+            }
+            let at = now() + RESUME_RETRY_SECONDS;
+            self.retry_resume_at = Some(at);
+            (host.wake_at)(at);
+            return Ok(None);
+        }
+        use crate::model::Connection;
+        if let Some(at) = self.retry_resume_at
+            && let Some(id) = &self.session
+            && tab.session() != Some(id.as_str())
+            && !tab.opening_session()
+            && matches!(tab.model.connection(), Connection::Live { .. })
+        {
+            if !host.allow_work || now() < at {
+                return Ok(None);
+            }
+            self.retry_resume_at = None;
+            if let Err(error) = tab.enqueue(Command::Resume(id.clone())) {
+                self.pending = None;
+                return Err(format!(
+                    "Could not reopen the saved Companion chat; no message was sent: {error}"
+                ));
+            }
+            return Ok(None);
+        }
+        self.retry_resume_at = None;
+        if let Some(missing) = tab.take_missing_resume()
+            && self.session.as_deref() == Some(missing.as_str())
+        {
+            self.recover_missing(tab);
+        }
+        if matches!(tab.model.connection(), Connection::Starting) || tab.opening_session() {
+            return Ok(None);
+        }
+        if self.session.is_none()
+            && let Some((path, _lock)) = self.creation.take()
+        {
+            let Some(id) = tab.session() else {
+                self.tab = 0;
+                self.pending = None;
+                return Err("Could not start the Companion chat".into());
+            };
+            self.session = Some(id.to_owned());
+            if let Err(error) = write_binding(&path, id) {
+                self.pending = None;
+                return Err(format!("Could not save the Companion chat: {error}"));
+            }
+        }
+        if self.session.as_deref() != tab.session()
+            || matches!(
+                tab.model.connection(),
+                Connection::Ended | Connection::Failed(_)
+            )
+        {
+            if self.pending.take().is_some() {
+                return Err("Could not open the saved Companion chat; no message was sent".into());
+            }
+            return Ok(None);
+        }
+        if tab.protects_work() || !tab.model.can_send() {
+            return Ok(None);
+        }
+        let restored = std::mem::take(&mut self.restored);
+        let reply = self.take_reply(tab.model.conversation.entries());
+        // A restored chat's old plan was recorded when it arrived; don't queue it again.
+        let reply = if restored {
+            None
+        } else {
+            reply.map(|reply| self.record_plan(reply))
+        };
+        if !host.allow_work {
+            return Ok(reply);
+        }
+        if let Some(mut prompt) = self.pending.take() {
+            if !tab.model.client_context_supported
+                && let Command::Send { client_context, .. } = &mut prompt
+            {
+                *client_context = None;
+            }
+            attach_context(&mut prompt, tab.model.client_context_supported);
+            let reported = self.attach_identity(
+                &mut prompt,
+                tab.model.identity_context_supported,
+                live_summary,
+            );
+            tab.enqueue(prompt)?;
+            self.mark_delivered(&reported);
+        } else if !restored
+            && (self.companion_open || collab_on_screen)
+            && tab.model.conversation.question().is_none()
+            && tab.model.conversation.pending_approvals().is_empty()
+            && !tab.model.voice.active()
+            // The user did not type this turn, so it may only run where changes still ask first.
+            && matches!(tab.model.approval.as_deref(), None | Some("ask" | READ_ONLY))
+        {
+            let unreported = self
+                .mind()
+                .and_then(|mind| mind.unreported_delegations().ok())
+                .unwrap_or_default();
+            if !unreported.is_empty() {
+                let mut prompt = text_command(
+                    dial_desktop_companion::mind::delegation_report_prompt(&unreported),
+                );
+                attach_context(&mut prompt, tab.model.client_context_supported);
+                let reported = self.attach_identity(
+                    &mut prompt,
+                    tab.model.identity_context_supported,
+                    live_summary,
+                );
+                if reported.is_empty() {
+                    return Ok(reply);
+                }
+                tab.enqueue(prompt)?;
+                self.mark_delivered(&reported);
+            }
+        }
+        Ok(reply)
+    }
+}
+
+impl Chat {
+    fn take_reply(&mut self, entries: &[dial_client::Entry]) -> Option<String> {
+        use dial_client::Entry;
+        let (index, reply) = entries
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, entry)| !matches!(entry, Entry::User(_)))
+            .find_map(|(index, entry)| match entry {
+                Entry::Assistant(reply) if !reply.text.trim().is_empty() => {
+                    Some((index, &reply.text))
+                }
+                _ => None,
+            })?;
+        if self
+            .last_reply
+            .as_ref()
+            .is_some_and(|(seen, text)| *seen == index && text == reply)
+        {
+            return None;
+        }
+        self.last_reply = Some((index, reply.clone()));
+        Some(reply.clone())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Update {
+    pub(super) reply: Option<String>,
+    pub(super) voice: Option<session::VoiceView>,
+    pub(super) voice_reads_reply: bool,
+    pub(super) problem: Option<String>,
+    /// The Companion chat's model label, when it changed (`None` inside: engine default).
+    pub(super) model: Option<Option<String>>,
+    pub(super) live: Option<session::Live>,
+    /// Companion's own agenda and leads, when they changed.
+    pub(super) mind: Option<session::MindView>,
+    /// The chat was reset: drop the shown reply and status.
+    pub(super) clear: bool,
+}
+
+pub(super) fn image_request(
+    shared: &Shared,
+    root: &str,
+    uri: &str,
+) -> Result<super::engine::RpcReply, String> {
+    let mut inner = shared.lock();
+    inner.sessions.allow_work()?;
+    if inner.sessions.root() != Some(root) {
+        return Err("The project changed".into());
+    }
+    let chat = inner.collab_chats.get(root).ok_or("No Companion chat")?;
+    if chat.live.as_ref().and_then(|live| live.image.as_deref()) != Some(uri) {
+        return Err("That image is no longer shown by Companion".into());
+    }
+    let index = inner
+        .sessions
+        .tabs()
+        .position(|tab| chat.matches(tab))
+        .ok_or("No Companion chat")?;
+    inner
+        .sessions
+        .tabs_mut()
+        .get_mut(index)
+        .and_then(|tab| tab.engine.as_ref())
+        .ok_or("Companion is not connected")?
+        .rpc("read_image_artifact", serde_json::json!({"uri":uri}))
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn deliver(app: &AppHandle, update: Option<(String, Update)>) {
+    let Some((root, update)) = update else { return };
+    let generation = web::generation(app, &root);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if generation.is_some() && web::generation(&handle, &root) == generation {
+            web::show(&handle, &root, update);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Chat, Model, Prefs, Tab, Tabs, binding_path, load_prefs, read_binding, save_prefs,
+        write_binding,
+    };
+    use crate::session_preview::preview_model;
+    use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn companion_answers_wait_for_presentation_during_restart_and_never_retarget() {
+        use super::super::{
+            SelectedEngine, Source, launcher, project_tests::test_shared,
+            session_host::RestartDecision,
+        };
+        use super::{Request, route, start_answer, submit_approval, submit_stop, text_command};
+        use crate::engine::Update;
+        use dial_client::{Event, Message};
+        use std::{
+            fs,
+            path::Path,
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let program = super::super::session_tests::workers::fixture_engine(dir.path());
+        let shared = test_shared(Source::Engine {
+            program: program.clone(),
+            origin: launcher::EngineOrigin::Flag,
+            args: vec![],
+        });
+        *shared.selected.lock().unwrap() = Some(SelectedEngine {
+            program,
+            browser_warning: None,
+        });
+        let (wake, events) = mpsc::channel();
+        *shared.wake.lock().unwrap() = wake;
+        shared.open(Path::new(root)).unwrap();
+        let until = |check: &dyn Fn(&super::Inner) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let mut inner = shared.lock();
+                let (_, closed, _, _) =
+                    shared.drain_sessions(&mut inner, None, None, &|| None, &|_| {});
+                let done = check(&inner);
+                drop(inner);
+                drop(closed);
+                if done {
+                    break;
+                }
+                events
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("Companion fixture stalled");
+            }
+        };
+        until(&|inner| inner.sessions.tabs().active().session() == Some("s1"));
+        let show = |tab: &mut Tab, generation, seq| {
+            tab.apply(Update::Message(Message::Event(Event { kind: "question".into(), body: json!({"seq": seq, "request": {
+                "question_id":"q1", "generation":generation, "session_id":"s1",
+                "questions":[{"id":"item", "question":"Which one?", "options":[{"label":"First"}]}]
+            }}) })));
+        };
+        {
+            let mut inner = shared.lock();
+            assert_eq!(
+                inner.sessions.reserve_restart(vec![], &[]),
+                Ok(RestartDecision::Reserved)
+            );
+            assert!(inner.sessions.allow_work().is_err());
+            let tab = inner.sessions.tabs_mut().active_mut();
+            show(tab, 1, 2);
+            inner.collab_chats.get_mut(root).unwrap().session = Some("s1".into());
+        }
+        route(&shared, root, Request::Open)
+            .expect("An existing Companion chat can be opened during restart");
+        assert!(
+            route(&shared, root, Request::Voice(false)).is_err(),
+            "Restart blocks a new voice turn"
+        );
+        assert!(
+            route(
+                &shared,
+                root,
+                Request::Send(Box::new(text_command("new work".into())))
+            )
+            .is_err()
+        );
+        let choice =
+            || start_answer(&shared, root, "q1", Some("First".into()), None, || Ok(())).unwrap();
+        let typed = || {
+            start_answer(
+                &shared,
+                root,
+                "q1",
+                None,
+                Some(" keep my draft ".into()),
+                || Ok(()),
+            )
+            .unwrap()
+        };
+        fs::write(dir.path().join("refuse-presentation"), "").unwrap();
+        let first = choice();
+        let second = typed();
+        assert!(!dir.path().join("answer-requests").exists());
+        until(&|inner| {
+            inner.sessions.tabs().active().open_question().is_some()
+                && first.presentation.as_ref().unwrap().len() == 1
+        });
+        for pending in [first, second] {
+            assert_eq!(
+                tauri::async_runtime::block_on(pending.finish(&shared, root, || Ok(()))),
+                Err("fixture refused presentation".into())
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("presentation-requests"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(!dir.path().join("answer-requests").exists());
+
+        fs::remove_file(dir.path().join("refuse-presentation")).unwrap();
+        let answer = typed();
+        until(&|_| answer.presentation.as_ref().unwrap().len() == 1);
+        let stale = typed();
+        assert_eq!(
+            tauri::async_runtime::block_on(
+                stale.finish(&shared, root, || Err("Companion closed".into()))
+            ),
+            Err("Companion closed".into())
+        );
+        assert!(!dir.path().join("answer-requests").exists());
+        tauri::async_runtime::block_on(answer.finish(&shared, root, || Ok(()))).unwrap();
+        let sent = fs::read_to_string(dir.path().join("answer-requests")).unwrap();
+        let wire: serde_json::Value = serde_json::from_str(sent.trim()).unwrap();
+        assert_eq!(
+            wire["params"]["results"],
+            json!([{"id":"item", "selectedOptions":[], "customInput":"keep my draft"}])
+        );
+
+        fs::write(dir.path().join("delay-presentation"), "").unwrap();
+        {
+            let mut inner = shared.lock();
+            show(inner.sessions.tabs_mut().active_mut(), 2, 3);
+        }
+        let delayed = choice();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dir.path().join("presentation-pending").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let started = dir.path().join("presentation-pending").exists();
+        let before_receipt = fs::read_to_string(dir.path().join("answer-requests")).unwrap();
+        fs::write(dir.path().join("release-presentation"), "").unwrap();
+        assert!(started, "fixture did not receive the presentation");
+        assert_eq!(before_receipt, sent);
+        until(&|_| delayed.presentation.as_ref().unwrap().len() == 1);
+        tauri::async_runtime::block_on(delayed.finish(&shared, root, || Ok(()))).unwrap();
+        let sent = fs::read_to_string(dir.path().join("answer-requests")).unwrap();
+        let wire: serde_json::Value = serde_json::from_str(sent.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            wire["params"]["results"],
+            json!([{"id":"item", "selectedOptions":["First"]}])
+        );
+
+        {
+            let mut inner = shared.lock();
+            show(inner.sessions.tabs_mut().active_mut(), 3, 4);
+        }
+        let old_answer = choice();
+        until(&|_| old_answer.presentation.as_ref().unwrap().len() == 1);
+        {
+            let mut inner = shared.lock();
+            inner.sessions.tabs_mut().active_mut().apply(Update::Message(Message::Event(Event {
+                kind: "approval".into(), body: json!({"seq": 5, "approval_id": "a1", "tool": "fixture", "summary": "Fixture approval"}),
+            })));
+        }
+        let approval = || submit_approval(&shared, root, "a1".into(), "deny", || Ok(())).unwrap();
+        let stop = || submit_stop(&shared, root, || Ok(())).unwrap().unwrap();
+        let receive = |reply| tauri::async_runtime::block_on(super::super::control_reply(reply));
+        receive(approval()).unwrap();
+        receive(stop()).unwrap();
+        let log = fs::read_to_string(dir.path().join("control-requests")).unwrap();
+        assert!(log.contains("\"method\":\"approve\"") && log.contains("\"method\":\"abort\""));
+        fs::write(dir.path().join("refuse-control"), "").unwrap();
+        assert_eq!(receive(approval()), Err("fixture refused control".into()));
+        assert_eq!(receive(stop()), Err("fixture refused control".into()));
+        let _old = {
+            let mut inner = shared.lock();
+            let mut model = Model::starting();
+            model.conversation.load_history(Some("s1"), &[]);
+            let mut replacement = Tab::new(model, None);
+            show(&mut replacement, 3, 4);
+            std::mem::replace(inner.sessions.tabs_mut().active_mut(), replacement)
+        };
+        assert_eq!(
+            tauri::async_runtime::block_on(old_answer.finish(&shared, root, || Ok(()))),
+            Err(crate::tabs::SCOPE_CHANGED.into())
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("answer-requests")).unwrap(),
+            sent
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("control-requests")).unwrap(),
+            log
+        );
+        assert!(
+            route(&shared, root, Request::Open).is_ok(),
+            "Existing worker does not require admission"
+        );
+        shared.lock().collab_chats.get_mut(root).unwrap().session = Some("missing".into());
+        assert!(
+            route(&shared, root, Request::Open).is_err(),
+            "Opening another worker requires admission"
+        );
+    }
+    #[test]
+    fn collab_send_does_not_trust_cached_session_ownership() {
+        use super::super::{PREVIEW_NOTICE, Preview, Source, project_tests::test_shared};
+        let dir = tempfile::tempdir().unwrap();
+        let shared = test_shared(Source::Preview(Preview::Empty));
+        shared.open(dir.path()).unwrap();
+        let root = shared.root().unwrap();
+        let root = root.to_str().unwrap();
+        {
+            let mut inner = shared.lock();
+            inner.collab_chats.get_mut(root).unwrap().session = Some("collab".into());
+            inner.sessions.tabs_mut().active_mut().model.sessions = vec![
+                crate::model::SessionSummary::from_wire(&json!({
+                    "session_id": "collab", "open_elsewhere": true,
+                }))
+                .unwrap(),
+            ];
+            assert_eq!(
+                inner.sessions.tabs().route_resume("collab"),
+                crate::tabs::Route::Elsewhere
+            );
+        }
+
+        // Preview deliberately cannot start an engine. Reaching that error proves the
+        // widget didn't refuse to try based on the stale sidebar row.
+        assert_eq!(
+            super::route(
+                &shared,
+                root,
+                super::Request::Send(Box::new(super::text_command("hello".into())))
+            ),
+            Err(PREVIEW_NOTICE.into())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn busy_collab_resume_queues_the_prompt_and_retries_the_same_journal() {
+        use crate::engine::{Command, Engine};
+        use dial_client::Launch;
+        use std::{
+            cell::Cell,
+            fs,
+            os::unix::fs::PermissionsExt,
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("dial");
+        fs::write(&script, r#"#!/bin/sh
+printf '%s\n' '{"event":"ready","session_id":"startup","model":"m","supported_protocol_versions":[1],"methods":["resume","recovery_snapshot","send","shutdown"]}'
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"resume"'*'"session_id":"collab"'*)
+      n=$((n+1))
+      printf '%s\n' resume >> "$0.log"
+      if [ "$n" = 1 ]; then
+        printf '%s\n' '{"id":1,"error":{"code":"busy","message":"journal locked"}}'
+      else
+        printf '%s\n' '{"event":"active_session","session_id":"collab"}'
+        printf '%s\n' '{"id":2,"result":{"session_id":"collab","forked_from":null}}'
+      fi ;;
+    *'"method":"recovery_snapshot"'*)
+      printf '%s\n' '{"id":3,"result":{"session_id":"collab","seq":1,"messages":[],"busy":false,"pending_approvals":[],"question":null,"todo":[]}}' ;;
+    *'"method":"send"'*'"text":"hello"'*)
+      printf '%s\n' send >> "$0.log"
+      printf '%s\n' '{"id":4,"result":{}}' ;;
+    *'"method":"shutdown"'*) exit 0 ;;
+  esac
+done
+"#).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut tab = Tab::new(
+            Model::starting(),
+            Some(Engine::spawn(Launch::new(&script), Arc::new(|| {}))),
+        );
+        tab.enqueue(Command::Resume("collab".into())).unwrap();
+        let mut chat = Chat {
+            tab: tab.id,
+            session: Some("collab".into()),
+            pending: Some(super::text_command("hello".into())),
+            ..Chat::default()
+        };
+        let woken = Cell::new(None);
+        let wake_at = |at| woken.set(Some(at));
+        let mut tabs = Tabs::new(tab);
+        let log = script.with_extension("log");
+        let mut tick = |chat: &mut Chat, allow_work| {
+            let host = super::Host {
+                spawn: &|| None,
+                wake_at: &wake_at,
+                allow_work,
+            };
+            let tab = tabs.active_mut();
+            let updates = tab.engine.as_ref().unwrap().drain();
+            let trace = format!("{updates:?}");
+            for update in updates {
+                for command in tab.apply(update) {
+                    tab.engine.as_ref().unwrap().send(command);
+                }
+            }
+            chat.observe_reply(&mut tabs, &host)
+                .unwrap_or_else(|error| panic!("{error}: {trace}"));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while chat.retry_resume_at.is_none() && Instant::now() < deadline {
+            tick(&mut chat, true);
+        }
+        assert!(woken.get().is_some());
+        assert_eq!(chat.retry_resume_at, woken.get());
+        assert!(chat.pending.is_some());
+        assert_eq!(fs::read_to_string(&log).unwrap(), "resume\n");
+        tick(&mut chat, true);
+        assert_eq!(fs::read_to_string(&log).unwrap(), "resume\n");
+
+        chat.retry_resume_at = Some(0);
+        // The retry became due while a Desktop restart was reserved. Preserve both the
+        // journal destination and the prompt; neither may run until release.
+        tick(&mut chat, false);
+        assert_eq!(chat.retry_resume_at, Some(0));
+        assert!(chat.pending.is_some());
+        assert_eq!(fs::read_to_string(&log).unwrap(), "resume\n");
+        while fs::read_to_string(&log).unwrap() != "resume\nresume\nsend\n"
+            && Instant::now() < deadline
+        {
+            tick(&mut chat, true);
+        }
+        assert_eq!(fs::read_to_string(&log).unwrap(), "resume\nresume\nsend\n");
+        assert!(chat.pending.is_none());
+    }
+
+    #[test]
+    fn greetings_are_short_and_news_is_plain() {
+        assert_eq!(
+            super::greeting(false, 9),
+            "Morning! What are we working on?"
+        );
+        assert_eq!(super::greeting(true, 14), "Hey! Good to see you.");
+        let mut board = dial_desktop_companion::mind::Board::default();
+        assert_eq!(super::news(&board), None);
+        board.tasks.push(dial_desktop_companion::mind::Task {
+            id: 1,
+            goal: "Compare posting rules".into(),
+            state: "running".into(),
+        });
+        assert_eq!(
+            super::news(&board).as_deref(),
+            Some("Still digging on something in the background.")
+        );
+    }
+
+    #[test]
+    fn research_runs_only_unheld_within_budget_and_requeues_when_no_worker_starts() {
+        use dial_desktop_companion::mind::SELF_STEPS;
+        use std::cell::Cell;
+        let dir = tempfile::tempdir().unwrap();
+        let mut chat = Chat {
+            binding: Some(dir.path().join("abc.json")),
+            ..Chat::default()
+        };
+        let reply = "Looked at three platforms.\n```collab\n{\"research\":[\"compare pricing\"],\"leads\":[{\"title\":\"Indie Hackers\",\"why\":\"our audience\"}]}\n```";
+        assert_eq!(chat.record_plan(reply.into()), "Looked at three platforms.");
+        let mut tabs = Tabs::new(Tab::new(Model::starting(), None));
+        let spawned = Cell::new(0);
+        let woken = Cell::new(None);
+        let spawn = || {
+            spawned.set(spawned.get() + 1);
+            None
+        };
+        let wake_at = |at: u64| woken.set(Some(at));
+        let host = super::Host {
+            spawn: &spawn,
+            wake_at: &wake_at,
+            allow_work: true,
+        };
+
+        // Held: nothing starts.
+        chat.mind().unwrap().set_held(true).unwrap();
+        chat.drive_research(&mut tabs, &host);
+        assert_eq!(spawned.get(), 0);
+
+        // Unheld: one worker is asked for; with none available the task goes back in line.
+        chat.mind().unwrap().set_held(false).unwrap();
+        chat.drive_research(&mut tabs, &host);
+        assert_eq!(spawned.get(), 1);
+        assert!(chat.worker.is_none());
+        let view = chat.mind_view();
+        assert_eq!(view.tasks[0].state, "queued");
+        assert_eq!(view.leads[0].lead.title, "Indie Hackers");
+        assert_eq!(view.steps_left, SELF_STEPS);
+
+        // Spent budget: nothing starts until the user speaks again.
+        chat.self_steps = SELF_STEPS;
+        chat.drive_research(&mut tabs, &host);
+        assert_eq!(spawned.get(), 1);
+        chat.user_spoke();
+        chat.drive_research(&mut tabs, &host);
+        assert_eq!(spawned.get(), 2);
+
+        // A promised check-in schedules a wake-up.
+        chat.record_plan("watching\n```collab\n{\"research\":[],\"check_in\":{\"minutes\":30,\"what\":\"replies\"}}\n```".into());
+        chat.drive_research(&mut tabs, &host);
+        assert!(woken.get().is_some());
+    }
+
+    #[test]
+    fn settled_worker_publishes_a_result_without_a_conversation_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut chat = Chat {
+            binding: Some(dir.path().join("project.json")),
+            ..Chat::default()
+        };
+        let id = chat
+            .mind()
+            .unwrap()
+            .queue_research(Some("session recovery"), 1)
+            .unwrap()
+            .id;
+        assert_eq!(chat.mind().unwrap().start_task().unwrap().unwrap().id, id);
+
+        let mut model = Model::starting();
+        model.approval = Some(super::READ_ONLY.into());
+        model.conversation.load_history(
+            Some("worker"),
+            &[
+                json!({"role":"user", "content":"Research session recovery"}),
+                json!({"role":"assistant", "content":"See client-contracts.md for recovery."}),
+            ],
+        );
+        let worker_tab = Tab::new(model, None);
+        chat.worker = Some(super::Worker {
+            tab: worker_tab.id,
+            task: id,
+            prompt: String::new(),
+            stage: super::Stage::Running,
+            since: std::time::Instant::now(),
+        });
+        let mut tabs = Tabs::new(Tab::new(Model::starting(), None));
+        tabs.add_background(worker_tab);
+        let host = super::Host {
+            spawn: &|| panic!("research completion must not spawn a conversation"),
+            wake_at: &|_| {},
+            allow_work: true,
+        };
+        let update = chat.observe(&mut tabs, &host).unwrap().unwrap();
+        assert!(update.reply.is_none());
+        assert!(chat.worker.is_none());
+        let mind = update.mind.unwrap();
+        assert!(mind.tasks.is_empty());
+        assert_eq!(mind.findings.len(), 1);
+        assert_eq!(mind.findings[0].id, id);
+        assert_eq!(
+            mind.findings[0].result,
+            "See client-contracts.md for recovery."
+        );
+        assert!(!mind.findings[0].failed);
+        assert!(chat.observe(&mut tabs, &host).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_worker_gets_its_task_only_in_read_only_mode_and_stops_if_that_changes() {
+        let mut tab = Tab::new(Model::starting(), None);
+        let mut worker = super::Worker {
+            tab: tab.id,
+            task: 1,
+            prompt: "look".into(),
+            stage: super::Stage::Arming,
+            since: std::time::Instant::now(),
+        };
+        tab.model.approval = Some("yolo".into());
+        assert_eq!(super::step_worker(&mut worker, &mut tab), None);
+        assert_eq!(
+            worker.stage,
+            super::Stage::Arming,
+            "no task before the engine reports read-only"
+        );
+
+        worker.stage = super::Stage::Running;
+        assert!(
+            super::step_worker(&mut worker, &mut tab).unwrap().is_err(),
+            "a loosened worker is stopped"
+        );
+
+        worker.stage = super::Stage::Starting;
+        worker.since =
+            std::time::Instant::now() - super::WORKER_STARTUP - std::time::Duration::from_secs(1);
+        assert!(super::step_worker(&mut worker, &mut tab).unwrap().is_err());
+    }
+
+    #[test]
+    fn collab_context_preserves_voice_and_stays_off_for_older_engines() {
+        use super::{Command, attach_context};
+        let mut voice = Command::LiveListen {
+            client_context: None,
+            identity_context: None,
+        };
+        attach_context(&mut voice, false);
+        assert!(voice.request().2.get("client_context").is_none());
+        attach_context(&mut voice, true);
+        assert_eq!(
+            voice.request().2["client_context"],
+            json!({"collab_mode": true, "voice_mode": true})
+        );
+    }
+
+    #[test]
+    fn first_collab_engine_binds_only_its_own_journal_and_never_overwrites_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = binding_path(dir.path(), "/project/a");
+        let other = binding_path(dir.path(), "/project/b");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert_eq!(read_binding(&path).unwrap(), None);
+
+        let connected = |session: &str| {
+            let mut model = Model::starting();
+            model.apply(crate::engine::Update::Connected(Box::new(
+                dial_client::Ready {
+                    session_id: session.into(),
+                    engine_version: None,
+                    model: "fixture".into(),
+                    supported_protocol_versions: vec![1],
+                    methods: vec![],
+                    capabilities: vec![],
+                    raw: json!({"event":"ready", "session_id":session}),
+                },
+            )));
+            Tab::new(model, None)
+        };
+        let mut tabs = Tabs::new(connected("ordinary"));
+        let collab = Tab::new(Model::starting(), None);
+        let mut chat = Chat {
+            tab: collab.id,
+            creation: Some((path.clone(), tempfile::tempfile().unwrap())),
+            ..Chat::default()
+        };
+        tabs.add_background(collab);
+        let host = super::Host {
+            spawn: &|| None,
+            wake_at: &|_| {},
+            allow_work: true,
+        };
+        assert!(chat.observe_reply(&mut tabs, &host).unwrap().is_none());
+        assert_eq!(read_binding(&path).unwrap(), None);
+        assert!(tabs.close_idle_except(&chat.retained_tabs()).is_empty());
+        tabs.get_mut(1).unwrap().model = connected("collab-id").model;
+        assert!(chat.observe_reply(&mut tabs, &host).unwrap().is_none());
+        assert_eq!(chat.session.as_deref(), Some("collab-id"));
+        assert!(!chat.matches(tabs.active()));
+        assert_eq!(tabs.close_idle().len(), 1);
+
+        assert!(write_binding(&path, "another-id").is_err());
+        let reopened = Chat {
+            session: read_binding(&path).unwrap(),
+            ..Chat::default()
+        };
+        assert!(reopened.matches(&connected("collab-id")));
+        assert!(!reopened.matches(&connected("another-id")));
+        assert_eq!(read_binding(&other).unwrap(), None);
+    }
+    #[test]
+    fn a_deleted_journal_is_replaced_by_the_new_engine_session_not_left_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = binding_path(dir.path(), "/project/a");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_binding(&path, "deleted-id").unwrap();
+        let mut model = Model::starting();
+        model.apply(crate::engine::Update::Connected(Box::new(
+            dial_client::Ready {
+                session_id: "fresh-id".into(),
+                engine_version: None,
+                model: "fixture".into(),
+                supported_protocol_versions: vec![1],
+                methods: vec![],
+                capabilities: vec![],
+                raw: json!({"event":"ready", "session_id":"fresh-id"}),
+            },
+        )));
+        let mut tab = Tab::new(model, None);
+        let mut chat = Chat {
+            session: Some("deleted-id".into()),
+            binding: Some(path.clone()),
+            restored: true,
+            ..Chat::default()
+        };
+        chat.recover_missing(&mut tab);
+        assert_eq!(chat.session.as_deref(), Some("fresh-id"));
+        assert!(!chat.restored);
+        assert_eq!(read_binding(&path).unwrap().as_deref(), Some("fresh-id"));
+        assert!(
+            tab.model
+                .toast
+                .take()
+                .is_some_and(|toast| toast.contains("missing"))
+        );
+    }
+
+    #[test]
+    fn companion_preferences_round_trip_and_default_off() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(load_prefs(Some(home.path())), Prefs::default());
+        save_prefs(
+            Some(home.path()),
+            Prefs {
+                speak_replies: true,
+                collapsed: false,
+            },
+        )
+        .unwrap();
+        assert!(load_prefs(Some(home.path())).speak_replies);
+        save_prefs(
+            Some(home.path()),
+            Prefs {
+                speak_replies: false,
+                collapsed: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            load_prefs(Some(home.path())),
+            Prefs {
+                speak_replies: false,
+                collapsed: true
+            }
+        );
+        // Preferences saved before folding was remembered still load.
+        std::fs::write(
+            super::prefs_path(&super::launcher::app_dir(Some(home.path())).unwrap()),
+            r#"{"speakReplies":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_prefs(Some(home.path())),
+            Prefs {
+                speak_replies: true,
+                collapsed: false
+            }
+        );
+    }
+
+    #[test]
+    fn delivers_a_reply_once_and_does_not_replay_it_after_an_unanswered_prompt() {
+        let mut messages = vec![
+            json!({"role":"user","content":"First question"}),
+            json!({"role":"assistant","content":"First reply"}),
+        ];
+        let mut chat = Chat::default();
+        let model = preview_model(&messages);
+        let entries = model.conversation.entries();
+        assert_eq!(chat.take_reply(entries).as_deref(), Some("First reply"));
+        assert_eq!(chat.take_reply(entries), None);
+
+        messages.push(json!({"role":"user","content":"Second question"}));
+        assert_eq!(
+            chat.take_reply(preview_model(&messages).conversation.entries()),
+            None
+        );
+        messages.push(json!({"role":"assistant","content":"Second reply"}));
+        assert_eq!(
+            chat.take_reply(preview_model(&messages).conversation.entries())
+                .as_deref(),
+            Some("Second reply")
+        );
+    }
+
+    #[test]
+    fn parked_collab_records_a_reply_and_republishes_status_without_replaying_it() {
+        use super::super::{Preview, Source, project_tests::test_shared};
+        use crate::model::CurrentModel;
+
+        let dir = tempfile::tempdir().unwrap();
+        let parked = dir.path().join("parked");
+        let selected = dir.path().join("selected");
+        let root = parked.to_str().unwrap();
+        let shared = test_shared(Source::Preview(Preview::Empty));
+        shared.open(&parked).unwrap();
+        shared.open(&selected).unwrap();
+        {
+            let mut inner = shared.lock();
+            let tab = inner.sessions.project_mut(root).unwrap().active_mut();
+            tab.model.apply(crate::engine::Update::Connected(Box::new(
+                dial_client::Ready {
+                    session_id: "collab".into(),
+                    engine_version: None,
+                    model: "fixture".into(),
+                    supported_protocol_versions: vec![1],
+                    methods: vec![],
+                    capabilities: vec![],
+                    raw: json!({"event":"ready", "session_id":"collab"}),
+                },
+            )));
+            tab.model.current_model = Some(CurrentModel {
+                model_id: "fixture".into(),
+                ..Default::default()
+            });
+            tab.model.conversation.load_history(Some("collab"), &[json!({
+                "role":"assistant", "content":"I found a lead.\n```collab\n{\"leads\":[{\"title\":\"Parked lead\",\"why\":\"Relevant\"}]}\n```",
+            })]);
+            let chat = inner.collab_chats.get_mut(root).unwrap();
+            chat.session = Some("collab".into());
+            chat.binding = Some(dir.path().join("binding.json"));
+        }
+        let tick = || {
+            shared
+                .drain_sessions(&mut shared.lock(), None, None, &|| None, &|_| {})
+                .3
+        };
+        assert!(tick().is_some_and(
+            |(root, update)| root == selected.to_str().unwrap() && update.reply.is_none()
+        ));
+        {
+            let mut inner = shared.lock();
+            let chat = inner.collab_chats.get_mut(root).unwrap();
+            assert_eq!(chat.board().leads[0].lead.title, "Parked lead");
+        }
+
+        shared.open(&parked).unwrap();
+        super::republish(&shared, root);
+        let (updated_root, update) = tick().expect("reopened companion needs its current status");
+        assert_eq!(updated_root, root);
+        assert!(update.reply.is_none());
+        assert_eq!(update.model, Some(Some("fixture".into())));
+        assert!(update.live.is_some_and(|live| !live.working));
+        assert_eq!(update.mind.unwrap().leads[0].lead.title, "Parked lead");
+    }
+
+    #[test]
+    fn restart_defers_the_collab_model_pick_until_work_is_allowed() {
+        let mut model = Model::starting();
+        model.apply(crate::engine::Update::Connected(Box::new(
+            dial_client::Ready {
+                session_id: "collab".into(),
+                engine_version: None,
+                model: "fixture".into(),
+                supported_protocol_versions: vec![1],
+                methods: vec![],
+                capabilities: vec![],
+                raw: json!({"event":"ready", "session_id":"collab"}),
+            },
+        )));
+        let mut tabs = Tabs::new(Tab::new(model, None));
+        let mut chat = Chat {
+            session: Some("collab".into()),
+            ..Chat::default()
+        };
+        chat.model
+            .request("test".into(), "new".into(), "New".into());
+        let host = super::Host {
+            spawn: &|| None,
+            wake_at: &|_| {},
+            allow_work: false,
+        };
+        chat.observe(&mut tabs, &host).unwrap();
+        assert!(chat.model.retains_tab());
+        assert!(tabs.active().model.toast.is_none());
+
+        chat.observe(
+            &mut tabs,
+            &super::Host {
+                allow_work: true,
+                ..host
+            },
+        )
+        .unwrap();
+        assert!(!chat.model.retains_tab());
+        assert_eq!(
+            tabs.active().model.toast.as_deref(),
+            Some("Companion could not switch models: Dial is not connected")
+        );
+    }
+
+    #[test]
+    fn a_collab_model_pick_shows_at_once_and_keeps_its_tab_until_reported() {
+        let mut tabs = Tabs::new(Tab::new(Model::starting(), None));
+        let mut chat = Chat {
+            session: Some("collab".into()),
+            ..Chat::default()
+        };
+        chat.tab = tabs.active().id;
+        // The chat is not ready yet: the pick waits, but the chip already names it.
+        chat.model.request(
+            "mlx".into(),
+            "/m/models--org--name/snapshots/a".into(),
+            "org/name".into(),
+        );
+        let host = super::Host {
+            spawn: &|| None,
+            wake_at: &|_| {},
+            allow_work: false,
+        };
+        let update = chat.observe(&mut tabs, &host).unwrap().unwrap();
+        assert_eq!(update.model, Some(Some("org/name".into())));
+        assert!(chat.model.retains_tab());
+        // The chat reports the new model: from then on its own label is shown.
+        let mut session = super::session::ModelPick::default();
+        session.request("p".into(), "m".into(), "M".into());
+        let mut tab = Tab::new(Model::starting(), None);
+        assert_eq!(
+            session.observe(Some(&mut tab), false),
+            Some(Some("M".into()))
+        );
+        tab.model.current_model = Some(crate::model::CurrentModel {
+            provider: "p".into(),
+            model_id: "m".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            session.observe(Some(&mut tab), false),
+            Some(Some("m".into()))
+        );
+        assert!(
+            session.retains_tab(),
+            "the pick is still queued for the session"
+        );
+        // Without any chat tab, the surface keeps the last label rather than reverting.
+        assert_eq!(session.observe(None, false), None);
+    }
+
+    #[test]
+    fn sessions_collab_runs_for_itself_stay_out_of_the_chat_list_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = super::binding_path(dir.path(), "/project");
+        std::fs::create_dir_all(binding.parent().unwrap()).unwrap();
+        let mut chat = Chat {
+            binding: Some(binding.clone()),
+            session: Some("collab".into()),
+            ..Chat::default()
+        };
+        chat.own("research-1");
+        chat.own("research-1");
+        chat.own("delegated-2");
+        assert_eq!(
+            chat.hidden_sessions(),
+            ["collab", "delegated-2", "research-1"]
+        );
+        let saved = super::read_owned(&super::owned_path(&binding));
+        assert_eq!(
+            saved.into_iter().collect::<Vec<_>>(),
+            ["delegated-2", "research-1"]
+        );
+        // A missing or damaged list hides nothing rather than failing.
+        std::fs::write(super::owned_path(&binding), b"not json").unwrap();
+        assert!(super::read_owned(&super::owned_path(&binding)).is_empty());
+    }
+
+    #[test]
+    fn live_sessions_summary_excludes_collab_and_worker_and_tags_active() {
+        let ready_tab = |sid: &str| {
+            let mut model = Model::starting();
+            model.apply(crate::engine::Update::Connected(Box::new(
+                dial_client::Ready {
+                    session_id: sid.into(),
+                    engine_version: None,
+                    model: "fixture".into(),
+                    supported_protocol_versions: vec![1],
+                    methods: vec![],
+                    capabilities: vec![],
+                    raw: json!({"event":"ready", "session_id": sid}),
+                },
+            )));
+            Tab::new(model, None)
+        };
+        let active = ready_tab("main-session");
+        let collab_tab = ready_tab("collab-session");
+        let worker_tab = ready_tab("worker-session");
+        let worker_id = worker_tab.id;
+        let mut tabs = Tabs::new(active);
+        tabs.add_background(collab_tab);
+        tabs.add_background(worker_tab);
+        let chat = Chat {
+            session: Some("collab-session".into()),
+            worker: Some(super::Worker {
+                tab: worker_id,
+                task: 1,
+                prompt: "check".into(),
+                stage: super::Stage::Running,
+                since: std::time::Instant::now(),
+            }),
+            ..Chat::default()
+        };
+        let summary = chat
+            .live_sessions_summary(&tabs)
+            .expect("should include active session");
+        assert!(summary.contains("main-session"));
+        assert!(summary.contains("[active]"));
+        assert!(!summary.contains("collab-session"));
+        assert!(!summary.contains("worker-session"));
+    }
+
+    #[test]
+    fn delegation_requeues_when_spawn_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = binding_path(dir.path(), "/project/deleg");
+        std::fs::create_dir_all(binding.parent().unwrap()).unwrap();
+        let mut chat = Chat {
+            binding: Some(binding),
+            ..Chat::default()
+        };
+        let visible = chat.record_plan(
+            "On it.\n```collab\n{\"delegate\":[{\"goal\":\"Refactor auth\",\"prompt\":\"Clean up auth middleware\"}]}\n```".into(),
+        );
+        assert_eq!(visible, "On it.");
+
+        let mut tabs = Tabs::new(Tab::new(Model::starting(), None));
+        let attempts = std::cell::Cell::new(0);
+        let spawn = || {
+            attempts.set(attempts.get() + 1);
+            None
+        };
+        let wake_at = |_at: u64| {};
+        let host = super::Host {
+            spawn: &spawn,
+            wake_at: &wake_at,
+            allow_work: false,
+        };
+        chat.drive_delegations(&mut tabs, &host);
+        assert_eq!(attempts.get(), 0);
+        assert_eq!(chat.board().delegations[0].state, "queued");
+        chat.drive_delegations(
+            &mut tabs,
+            &super::Host {
+                allow_work: true,
+                ..host
+            },
+        );
+        assert_eq!(attempts.get(), 1);
+
+        assert!(chat.delegations.is_empty());
+        let board = chat.board();
+        assert_eq!(board.delegations.len(), 1);
+        assert_eq!(board.delegations[0].state, "queued");
+    }
+}

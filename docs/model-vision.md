@@ -19,7 +19,7 @@ has a row for each. `/setup <id>:<repo>` previews the download size, cache state
 will set. `/setup grounding yes` (or `/setup grounding:<repo> yes`) runs the setup in the
 background:
 
-1. It installs Dial's MLX runtime first if `python/.venv` is missing (macOS arm64; uv is needed).
+1. It installs Dial's MLX runtime first if `runtimes/python/.venv` is missing (macOS arm64; uv is needed).
 2. It downloads the Hugging Face checkpoint into the shared model cache. A cached checkpoint is
    reused.
 3. It saves the feature globally (`vision.grounding` or `vision.image_embedding`, with

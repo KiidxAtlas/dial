@@ -617,7 +617,9 @@ impl Shell {
                 Ok(report) => report.clone(),
                 Err(error) => format!("{error:#}"),
             };
-            if let Err(error) = crate::cli::watch::text_event(&app.layout, &self.session_id, "Review", body) {
+            if let Err(error) =
+                crate::cli::watch::text_event(&app.layout, &self.session_id, "Review", body)
+            {
                 self.note("Live feed", format!("Could not record review: {error:#}"));
             }
         }
@@ -735,7 +737,10 @@ impl Shell {
             )
         };
         if args == "why" {
-            self.note("Permissions", crate::policy_history::text(self.policy_log.rows()));
+            self.note(
+                "Permissions",
+                crate::policy_history::text(self.policy_log.rows()),
+            );
             return Ok(Step::Done);
         }
         self.note("Permissions", PERMISSION_PATH_SCOPE);

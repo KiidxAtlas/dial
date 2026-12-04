@@ -9,6 +9,7 @@ publish = false
 anyhow.workspace = true
 ast-grep-core.workspace = true
 ast-grep-language.workspace = true
+dial-protocol.workspace = true
 ignore.workspace = true
 parking_lot.workspace = true
 regex.workspace = true

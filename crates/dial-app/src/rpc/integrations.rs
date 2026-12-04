@@ -381,7 +381,11 @@ pub(super) fn share_session(layout: &Layout, config: &Config, params: &Value) ->
     let confirmed = match params.get("confirm") {
         None => false, // Preserve legacy native stdio behavior.
         Some(Value::Bool(true)) => true,
-        Some(_) => return Err(invalid("share_session requires confirm: true when supplied")),
+        Some(_) => {
+            return Err(invalid(
+                "share_session requires confirm: true when supplied",
+            ));
+        }
     };
     let session_id = match params.get("session_id") {
         None | Some(Value::Null) => None,
@@ -412,7 +416,8 @@ pub(super) fn share_session(layout: &Layout, config: &Config, params: &Value) ->
         Some(_) => return Err(invalid("share_session params.endpoint must be a string")),
     };
     let selected = if confirmed {
-        let id = session_id.ok_or_else(|| invalid("confirmed share requires an exact session id"))?;
+        let id =
+            session_id.ok_or_else(|| invalid("confirmed share requires an exact session id"))?;
         super::sessions::find(layout, id)?
     } else if let Some(id) = session_id {
         let mut matching = crate::storage::session::Session::find_prefix(layout, id)
@@ -449,13 +454,20 @@ pub(super) fn share_session(layout: &Layout, config: &Config, params: &Value) ->
     let destination = match Destination::selected(gist, server.as_deref()) {
         Some(destination) => destination,
         None if !confirmed => Destination::Gist,
-        None => return Err(coded(ErrorCode::Refused, "configure a share server or explicitly select gist")),
+        None => {
+            return Err(coded(
+                ErrorCode::Refused,
+                "configure a share server or explicitly select gist",
+            ));
+        }
     };
-    let link = destination.upload(&fitted.share)
-    .map_err(|error| {
+    let link = destination.upload(&fitted.share).map_err(|error| {
         if confirmed {
             // The provider error may contain a credential-bearing URL or an untrusted body.
-            coded(ErrorCode::Failed, "upload could not be confirmed; inspect the destination before retrying")
+            coded(
+                ErrorCode::Failed,
+                "upload could not be confirmed; inspect the destination before retrying",
+            )
         } else {
             coded(ErrorCode::Failed, format!("{error:#}"))
         }

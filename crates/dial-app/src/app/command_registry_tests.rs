@@ -121,14 +121,7 @@ fn every_alias_resolves_to_a_registered_command_and_is_not_listed() {
 #[test]
 fn consolidated_commands_hide_compatibility_names_without_changing_turn_policy() {
     let listed = command_entries(&[], &[]);
-    for name in [
-        "clear",
-        "resume",
-        "palette",
-        "commands",
-        "tree",
-        "branch",
-    ] {
+    for name in ["clear", "resume", "palette", "commands", "tree", "branch"] {
         assert!(listed.iter().all(|entry| entry.name != name), "/{name}");
     }
     for (alias, target) in [

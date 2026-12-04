@@ -619,7 +619,7 @@ fn api_key(env_name: &str) -> Result<Option<String>> {
 /// `memory.semantic.embedding_*` overrides, which win when both base URL and model are set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmbeddingRoute {
-    catalog_selection: Option<crate::llm::model_config::ModelSelection>,
+    catalog_selection: Option<Box<crate::llm::model_config::ModelSelection>>,
     pub base_url: String,
     pub model: String,
     pub api_key_env: Option<String>,
@@ -729,7 +729,7 @@ fn build_embedder(
     let autostart = autostart_for(config, &route, user_dir);
     let revision_scope = route
         .catalog_selection
-        .map(|selection| (user_dir.to_path_buf(), selection));
+        .map(|selection| (user_dir.to_path_buf(), *selection));
     Ok(Some(Box::new(HttpEmbedder {
         url: embedding_url(route.wire, &route.base_url, route.allow_insecure, &model)?,
         wire: route.wire,
@@ -867,7 +867,7 @@ pub fn role_from_config(config: &crate::config::types::Config) -> EmbeddingRole 
         return Err("the embedding model role has no model; assign one in Alt+M".to_owned());
     }
     Ok(Some(EmbeddingSource::Http(EmbeddingRoute {
-        catalog_selection,
+        catalog_selection: catalog_selection.map(Box::new),
         base_url: endpoint.base_url,
         model: resolved.model,
         api_key_env: endpoint.api_key_env,

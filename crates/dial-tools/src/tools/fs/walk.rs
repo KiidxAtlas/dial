@@ -159,9 +159,6 @@ impl<'a> Walk<'a> {
         matcher: &mut ignore::IncrementalIgnore,
         visit: &mut dyn FnMut(&Path) -> bool,
     ) -> bool {
-        if self.ws.is_protected(path) {
-            return true;
-        }
         let kind = match std::fs::symlink_metadata(path) {
             Ok(meta) => meta.file_type(),
             Err(_) => {
@@ -169,6 +166,14 @@ impl<'a> Walk<'a> {
                 return true;
             }
         };
+        let protected = if kind.is_symlink() {
+            self.ws.is_protected(path)
+        } else {
+            self.ws.is_protected_canonical(path)
+        };
+        if protected {
+            return true;
+        }
         if depth > 0 {
             let (matched, error) = matcher.matched_with_errors(
                 path.strip_prefix(start).expect("walk descendant"),
@@ -465,7 +470,12 @@ impl<'a> SearchWalk<'a> {
         rules: &mut Vec<ignore::gitignore::Gitignore>,
         visit: &mut dyn FnMut(&Path, bool, &Self) -> bool,
     ) -> bool {
-        if self.ws.is_protected(path) {
+        let protected = if kind.is_symlink() {
+            self.ws.is_protected(path)
+        } else {
+            self.ws.is_protected_canonical(path)
+        };
+        if protected {
             self.excluded += 1;
             return true;
         }

@@ -11,13 +11,24 @@ const MAX_PENDING: usize = 64;
 const MAX_PENDING_BYTES: usize = 1024 * 1024;
 
 pub(super) fn pending(params: &Value) -> Result<Vec<Value>> {
-    let invalid = || coded(ErrorCode::InvalidParams, "pending must be at most 64 strings totalling 1 MiB");
+    let invalid = || {
+        coded(
+            ErrorCode::InvalidParams,
+            "pending must be at most 64 strings totalling 1 MiB",
+        )
+    };
     let Some(items) = params.get("pending") else {
         return Ok(Vec::new());
     };
-    let items = items.as_array().filter(|items| items.len() <= MAX_PENDING).ok_or_else(invalid)?;
+    let items = items
+        .as_array()
+        .filter(|items| items.len() <= MAX_PENDING)
+        .ok_or_else(invalid)?;
     if params["view"] != "context" && !items.is_empty() {
-        return Err(coded(ErrorCode::InvalidParams, "pending applies only to the context view"));
+        return Err(coded(
+            ErrorCode::InvalidParams,
+            "pending applies only to the context view",
+        ));
     }
     let mut total = 0;
     items
@@ -25,7 +36,9 @@ pub(super) fn pending(params: &Value) -> Result<Vec<Value>> {
         .map(|item| {
             let text = item.as_str().ok_or_else(invalid)?;
             total += text.len();
-            (total <= MAX_PENDING_BYTES).then(|| json!({"role":"user","content":text})).ok_or_else(invalid)
+            (total <= MAX_PENDING_BYTES)
+                .then(|| json!({"role":"user","content":text}))
+                .ok_or_else(invalid)
         })
         .collect()
 }
@@ -56,9 +69,15 @@ pub(super) fn render(
 }
 
 pub(super) fn status_text(agent: &Agent<'_>, state: &Value) -> String {
-    let model = state["current_model"]["model_id"].as_str().unwrap_or("unknown");
+    let model = state["current_model"]["model_id"]
+        .as_str()
+        .unwrap_or("unknown");
     let approval = state["approval"].as_str().unwrap_or("ask");
-    let plan = if state["plan_mode"] == true { "on" } else { "off" };
+    let plan = if state["plan_mode"] == true {
+        "on"
+    } else {
+        "off"
+    };
     let config = agent.effective_config();
     format!(
         "Model: {model} · Approval: {} ({approval}) · Plan: {plan}\nConfigured MCP servers: {} · Offered tools: {}\n{}",

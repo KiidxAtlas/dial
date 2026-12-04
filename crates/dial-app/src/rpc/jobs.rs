@@ -2,8 +2,8 @@
 use super::coded;
 use crate::tools::integrations::ext::Tool;
 use anyhow::Result;
-use serde::Deserialize;
 use dial_protocol::ErrorCode;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -13,7 +13,12 @@ pub(super) fn handle(
     params: &Value,
     layout: &crate::config::paths::Layout,
 ) -> Result<Value> {
-    let unavailable = || coded(ErrorCode::NotFound, "background job control is unavailable in this session");
+    let unavailable = || {
+        coded(
+            ErrorCode::NotFound,
+            "background job control is unavailable in this session",
+        )
+    };
     match method {
         "list_jobs" => {
             let mut result = if let Some(background) = background {
@@ -42,14 +47,21 @@ pub(super) fn handle(
                 .ok_or_else(|| coded(ErrorCode::InvalidParams, "stop_job requires params.name"))?;
             let background = background.ok_or_else(unavailable)?;
             let stopped = if let Some(instance) = params.get("instance") {
-                let instance = instance.as_str().and_then(|id| id.parse::<u64>().ok())
-                    .filter(|&id| id > 0).ok_or_else(|| coded(ErrorCode::InvalidParams, "invalid job instance"))?;
+                let instance = instance
+                    .as_str()
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .filter(|&id| id > 0)
+                    .ok_or_else(|| coded(ErrorCode::InvalidParams, "invalid job instance"))?;
                 background.kill_reviewed_job(name, instance)
             } else if params.get("session_id").is_none() {
                 background.kill_job(name)
             } else {
-                return Err(coded(ErrorCode::InvalidParams, "reviewed job stop requires an instance"));
-            }.map_err(|error| coded(ErrorCode::NotFound, error))?;
+                return Err(coded(
+                    ErrorCode::InvalidParams,
+                    "reviewed job stop requires an instance",
+                ));
+            }
+            .map_err(|error| coded(ErrorCode::NotFound, error))?;
             Ok(json!({"name": name, "stopped": stopped}))
         }
         _ => Err(super::unknown_method()),
@@ -79,21 +91,43 @@ pub(super) fn persistent(
     match method {
         "persistent_job_log" => {
             let args = PersistentLog::deserialize(params)
-                .ok().filter(|args| durable::valid_name(&args.name))
-                .ok_or_else(|| coded(ErrorCode::InvalidParams, "expected an exact durable job name"))?;
+                .ok()
+                .filter(|args| durable::valid_name(&args.name))
+                .ok_or_else(|| {
+                    coded(
+                        ErrorCode::InvalidParams,
+                        "expected an exact durable job name",
+                    )
+                })?;
             let log = durable::log(&layout.user_dir, &layout.project_root, &args.name)
                 .map_err(|error| coded(ErrorCode::Refused, format!("{error:#}")))?;
-            Ok(json!({"name":args.name,"text":log.text,"final_observation":log.final_observation,"is_error":log.is_error}))
+            Ok(
+                json!({"name":args.name,"text":log.text,"final_observation":log.final_observation,"is_error":log.is_error}),
+            )
         }
         "stop_persistent_job" => {
-            let args = PersistentStop::deserialize(params).ok().filter(|args| {
-                durable::valid_name(&args.name) && durable::valid_pin(&args.pin)
-            }).ok_or_else(|| coded(ErrorCode::InvalidParams, "expected exact durable job name, listed pin and confirm"))?;
+            let args = PersistentStop::deserialize(params)
+                .ok()
+                .filter(|args| durable::valid_name(&args.name) && durable::valid_pin(&args.pin))
+                .ok_or_else(|| {
+                    coded(
+                        ErrorCode::InvalidParams,
+                        "expected exact durable job name, listed pin and confirm",
+                    )
+                })?;
             if !args.confirm {
-                return Err(coded(ErrorCode::Refused, "confirm stopping this exact durable job"));
+                return Err(coded(
+                    ErrorCode::Refused,
+                    "confirm stopping this exact durable job",
+                ));
             }
-            let stop_requested = durable::stop(&layout.user_dir, &layout.project_root, &args.name, &args.pin)
-                .map_err(|error| coded(ErrorCode::Refused, format!("{error:#}")))?;
+            let stop_requested = durable::stop(
+                &layout.user_dir,
+                &layout.project_root,
+                &args.name,
+                &args.pin,
+            )
+            .map_err(|error| coded(ErrorCode::Refused, format!("{error:#}")))?;
             Ok(json!({"name":args.name,"stop_requested":stop_requested}))
         }
         _ => Err(super::unknown_method()),

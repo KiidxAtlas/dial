@@ -708,8 +708,7 @@ pub(in crate::rpc) fn verify_role(
     fresh: impl FnOnce() -> Result<(Layout, Config)>,
 ) -> Result<Value> {
     verify_with(
-        layout,
-        config,
+        (layout, config),
         current,
         scan,
         params,
@@ -720,8 +719,7 @@ pub(in crate::rpc) fn verify_role(
 }
 
 fn verify_with(
-    layout: &Layout,
-    config: &Config,
+    (layout, config): (&Layout, &Config),
     current: &ModelSelection,
     scan: &ModelScan,
     params: &Value,

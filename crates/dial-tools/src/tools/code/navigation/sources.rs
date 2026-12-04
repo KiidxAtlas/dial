@@ -47,7 +47,7 @@ impl SearchSourceFailure {
 impl RankedSources {
     /// Absent `sources` keeps the historical workspace-only contract (including exact modes).
     pub fn parse(args: &Value) -> Result<Option<Self>, String> {
-        let Some(values) = args.get("sources") else {
+        let Some(values) = args.get("sources").filter(|v| !v.is_null()) else {
             return Ok(None);
         };
         let values = values.as_array().ok_or("sources must be an array")?;
@@ -77,11 +77,15 @@ impl RankedSources {
         if !selected.workspace
             && ["path", "lsp_path", "lsp_query", "keywords", "related"]
                 .iter()
-                .any(|key| args.get(key).is_some())
+                .any(|key| args.get(key).is_some_and(|v| !v.is_null()))
         {
             return Err("path, keywords, related evidence and language-server metadata require the workspace source".into());
         }
-        if !selected.workspace && args.get("ranking").is_some_and(|v| v != "lexical") {
+        if !selected.workspace
+            && args
+                .get("ranking")
+                .is_some_and(|v| !v.is_null() && v != "lexical")
+        {
             return Err("project memory only supports local lexical ranking".into());
         }
         Ok(Some(selected))

@@ -494,7 +494,10 @@ pub fn with_locked_layers<T>(
     let files = layout.config_files();
     let _global = interactive_lock(&files[0])?;
     let _project = interactive_lock(&files[1])?;
-    read(&[load_layer(layout, Scope::Global)?, load_layer(layout, Scope::Project)?])
+    read(&[
+        load_layer(layout, Scope::Global)?,
+        load_layer(layout, Scope::Project)?,
+    ])
 }
 
 /// Build the same single-layer candidate as publication. The caller must hold both layer locks

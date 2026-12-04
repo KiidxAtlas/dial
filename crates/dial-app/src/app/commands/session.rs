@@ -225,12 +225,18 @@ fn pin_current(shell: &mut Shell, app: &App, agent: &Agent<'_>) -> Result<Step> 
 /// selector, lists stored accounts. The owner commits the validated binding for later resume.
 fn pin_account(shell: &mut Shell, agent: &mut Agent<'_>, selector: &str) -> Result<Step> {
     if shell.status.phase != crate::ui::status::Phase::Idle {
-        shell.note("Pin", "Cannot pin an account while the session is streaming.");
+        shell.note(
+            "Pin",
+            "Cannot pin an account while the session is streaming.",
+        );
         return Ok(Step::Done);
     }
     let provider = agent.effective_config().selection().provider;
     if provider != chatgpt::PROVIDER {
-        shell.note("Pin", "Only the ChatGPT subscription route supports account pinning.");
+        shell.note(
+            "Pin",
+            "Only the ChatGPT subscription route supports account pinning.",
+        );
         return Ok(Step::Done);
     }
     let (dir, _) = agent.chatgpt_pin_context()?;
@@ -710,7 +716,8 @@ pub(crate) fn session_info_text(agent: &Agent<'_>) -> String {
     let path = session.path().map_or_else(
         || "not saved (in-memory session)".to_owned(),
         |path| {
-            let home = crate::config::paths::home_dir().map(|home| home.to_string_lossy().into_owned());
+            let home =
+                crate::config::paths::home_dir().map(|home| home.to_string_lossy().into_owned());
             crate::ui::statusline::tilde(&path.display().to_string(), home.as_deref())
         },
     );

@@ -17,5 +17,6 @@ mod proposals;
 mod review;
 mod shell_sessions;
 mod terminal_lifecycle;
+mod terminal_review;
 mod terminal_windows;
 mod ui_configuration;

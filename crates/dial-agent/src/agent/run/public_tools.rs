@@ -392,10 +392,16 @@ pub(in crate::agent) fn route_schema(
     let mut params = branch(&schema, route);
     install_action(&mut params, &[route.action]);
     schema["function"]["name"] = json!(route.public);
-    if (route.public, route.action) == ("agent", "start") {
-        schema["function"]["description"] = json!(agent::START_DESCRIPTION);
-    } else if let Some(desc) = planning::todo_description(route) {
+    if let Some(desc) = agent::action_description(route)
+        .or_else(|| planning::action_description(route))
+        .or_else(|| execution::action_description(route))
+    {
         schema["function"]["description"] = json!(desc);
+    } else if (route.public, route.action) == ("edit", "modify") {
+        let raw_desc = schema["function"]["description"]
+            .as_str()
+            .unwrap_or_default();
+        schema["function"]["description"] = json!(planning::edit_description(raw_desc));
     }
     schema["function"]["parameters"] = params;
     schema
@@ -492,6 +498,34 @@ pub(in crate::agent) fn project_with(
         let mut seen_owners = BTreeSet::new();
         let mut allowed = Map::new();
         let mut compatible = BTreeSet::new();
+        let desc_owner = |route: &Route| -> &'static str {
+            research::schema_owner(route).unwrap_or_else(|| {
+                if execution_route(route) {
+                    execution::schema_owner(route)
+                } else if route.public == "memory" {
+                    memory::schema_owner(route)
+                } else if route.public == "agent" && route.action.starts_with("question") {
+                    "side_request"
+                } else {
+                    route.owner
+                }
+            })
+        };
+        let custom_desc = |route: &Route| -> Option<&'static str> {
+            agent::action_description(route)
+                .or_else(|| planning::action_description(route))
+                .or_else(|| execution::action_description(route))
+        };
+        let mut owner_actions: std::collections::HashMap<&'static str, Vec<&'static str>> =
+            std::collections::HashMap::new();
+        for (route, _) in &callable {
+            if custom_desc(route).is_none() && route.public != "search" {
+                owner_actions
+                    .entry(desc_owner(route))
+                    .or_default()
+                    .push(route.action);
+            }
+        }
         for (route, source) in callable {
             let narrow = action_source(route, source, ext);
             let params = branch(narrow.as_ref().unwrap_or(source), route);
@@ -500,20 +534,26 @@ pub(in crate::agent) fn project_with(
             } else {
                 branches.push((params, vec![route.action]));
             }
-            let description_owner = research::schema_owner(route).unwrap_or(route.owner);
-            if (route.public, route.action) == ("agent", "start") {
-                describe.push(format!("start: {}", agent::START_DESCRIPTION));
-            } else if let Some(desc) = planning::todo_description(route) {
+            let description_owner = desc_owner(route);
+            if let Some(desc) = custom_desc(route) {
                 describe.push(format!("{}: {desc}", route.action));
             } else if route.public == "search" || seen_owners.insert(description_owner) {
-                let desc = if (route.public, route.action) == ("edit", "modify") {
-                    planning::EDIT_DESCRIPTION
+                let raw_desc = narrow.as_ref().unwrap_or(source)["function"]["description"]
+                    .as_str()
+                    .unwrap_or_default();
+                let label = if route.public == "search" {
+                    route.action.to_owned()
                 } else {
-                    narrow.as_ref().unwrap_or(source)["function"]["description"]
-                        .as_str()
-                        .unwrap_or_default()
+                    owner_actions
+                        .get(description_owner)
+                        .map(|actions| actions.join("/"))
+                        .unwrap_or_else(|| route.action.to_owned())
                 };
-                describe.push(format!("{}: {desc}", route.action));
+                if (route.public, route.action) == ("edit", "modify") {
+                    describe.push(format!("{label}: {}", planning::edit_description(raw_desc)));
+                } else {
+                    describe.push(format!("{label}: {raw_desc}"));
+                }
             }
             if route.owner == public {
                 compatible.insert(route.owner);
@@ -637,7 +677,7 @@ pub(in crate::agent) fn verify_native_offer(call: &ToolCall, sent: &[Value]) -> 
         return (offers_action(sent, "plan", "create", "todo")
             && offers_action(sent, "plan", "update", "todo"))
         .then_some(())
-        .ok_or_else(|| "todo without op requires both plan.create and plan.update in this request; specify the offered action explicitly".into());
+        .ok_or_else(|| "todo without op requires both `plan` action=create and `plan` action=update in this request; specify the offered action explicitly".into());
     }
     if let Some(route) = recorded_route(&call.name, &call.arguments) {
         return offers_action(sent, route.public, route.action, route.owner)
@@ -789,10 +829,19 @@ fn decode_inner(
     let action_params = action_params.as_ref().unwrap_or(params);
     let mut arguments = call.arguments.clone();
     arguments["action"] = json!(selection);
-    // Public modify has disjoint guarded and legacy grammars. Do not strip a supplied null
-    // revision and silently select the unguarded grammar instead.
-    if (public, selection) != ("edit", "modify") {
-        crate::llm::reliability::omit_optional_nulls(&mut arguments, action_params);
+    // Public modify has disjoint guarded and legacy grammars. Preserve an explicit null
+    // `expected_sha256` so we never silently select the unguarded grammar, while still stripping
+    // optional nulls on sibling fields (`verify`, `replace_all`, `acceptance`, etc.) after alias
+    // normalization.
+    let had_null_sha = (public, selection) == ("edit", "modify")
+        && arguments.get("expected_sha256").is_some_and(Value::is_null);
+    // Strip optional nulls on canonical fields first so aliases (`file_path`, `end_line`,
+    // `patch`, etc.) are not shadowed by explicit nulls, then re-strip after aliasing.
+    crate::llm::reliability::omit_optional_nulls(&mut arguments, action_params);
+    super::tool_compat::normalize_public(route.owner, action_params, &mut arguments);
+    crate::llm::reliability::omit_optional_nulls(&mut arguments, action_params);
+    if had_null_sha {
+        arguments["expected_sha256"] = Value::Null;
     }
     crate::runtime::arguments::validate(action_params, &arguments)
         .map_err(|error| format!("{public}.{selection}: {error}"))?;

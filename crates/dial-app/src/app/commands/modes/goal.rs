@@ -6,8 +6,7 @@ use crate::app::command_registry::goal::{self, Command};
 use crate::app::{App, Shell, Step};
 use anyhow::Result;
 
-const USAGE: &str =
-    "Usage: /goal [set <objective>|<objective>|show|pause|resume|drop|budget <tokens|off>|guided <idea>|contract <task>]";
+const USAGE: &str = "Usage: /goal [set <objective>|<objective>|show|pause|resume|drop|budget <tokens|off>|guided <idea>|contract <task>]";
 
 pub(super) fn run(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
     match goal::parse(args.trim()) {

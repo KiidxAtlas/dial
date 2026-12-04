@@ -307,9 +307,11 @@ pub fn update_reviewed(
     }
     if let Some(archive) = &fresh.archive {
         super::prebuilt::fetch_update(
-            &archive.url,
-            &archive.sha256,
-            archive.format,
+            super::prebuilt::ArchiveSource {
+                url: &archive.url,
+                digest: &archive.sha256,
+                format: archive.format,
+            },
             &plan.destination,
             Path::new(archive.binary),
             cancel,
@@ -738,24 +740,40 @@ fn npm_owned(
     if !owned {
         return Ok(None);
     }
-    npm_packages(recipe, path, env, &npm, &dir, versions, private, query).map(Some)
+    npm_packages(
+        recipe,
+        path,
+        env,
+        NpmInstall {
+            npm: &npm,
+            dir: &dir,
+            private,
+        },
+        versions,
+        query,
+    )
+    .map(Some)
+}
+
+struct NpmInstall<'a> {
+    npm: &'a Path,
+    dir: &'a Path,
+    private: bool,
 }
 
 fn npm_packages(
     recipe: &Recipe,
     path: &Path,
     env: &Env,
-    npm: &Path,
-    dir: &Path,
+    NpmInstall { npm, dir, private }: NpmInstall<'_>,
     installed: Vec<(&str, String)>,
-    private: bool,
     query: &mut QueryFn<'_>,
 ) -> Result<Candidate> {
     let mut changes = Vec::new();
     let mut versions = Vec::new();
     for (package, current) in installed {
         let latest = json(query(&step(
-            &npm,
+            npm,
             &[
                 "view",
                 package,
@@ -873,8 +891,7 @@ fn package_update(
     path: &Path,
     env: &Env,
     owner: &str,
-    current: &str,
-    latest: &str,
+    (current, latest): (&str, &str),
     command: Step,
     destination: PathBuf,
 ) -> Result<Candidate> {
@@ -1001,8 +1018,7 @@ fn python_tool(
                         path,
                         env,
                         "uv tool upgrade",
-                        current,
-                        latest,
+                        (current, latest),
                         command,
                         venv,
                     )
@@ -1063,8 +1079,7 @@ fn python_tool(
             path,
             env,
             "pipx upgrade",
-            current,
-            latest,
+            (current, latest),
             command,
             venv.to_path_buf(),
         )
@@ -1241,8 +1256,7 @@ fn python_venv(
                 &real,
                 env,
                 owner,
-                current,
-                latest,
+                (current, latest),
                 command,
                 venv.to_path_buf(),
             )
@@ -1366,8 +1380,7 @@ fn go_tool(
         path,
         env,
         "Go module install",
-        current,
-        latest,
+        (current, latest),
         command,
         bin,
     )
@@ -1433,8 +1446,7 @@ fn rustup_tool(
         path,
         env,
         "Rustup stable toolchain (updates all installed components)",
-        &version(current),
-        &version(latest),
+        (&version(current), &version(latest)),
         command,
         bin.to_path_buf(),
     )

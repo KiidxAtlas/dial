@@ -133,6 +133,7 @@ impl Agent<'_> {
         self.workspace = workspace;
         self.layout = Some(target.clone());
         self.checkpoints = checkpoints;
+        self.context_rule_catalog = None;
         self.rebuild_system();
         Ok(())
     }

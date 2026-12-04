@@ -417,7 +417,11 @@ fn guarded_carry_preserves_raw_tracked_bytes_and_skips_ignored_files() {
     std::fs::write(ws.root().join("a.txt"), raw).unwrap();
     // Explicitly include the fixture scratch tree even if the developer's Git excludes it.
     let scratch_name = crate::workspace_copy::SCRATCH_DIR;
-    std::fs::write(ws.root().join(".gitignore"), format!("ignored.bin\n!/{scratch_name}/\n!/{scratch_name}/**\n")).unwrap();
+    std::fs::write(
+        ws.root().join(".gitignore"),
+        format!("ignored.bin\n!/{scratch_name}/\n!/{scratch_name}/**\n"),
+    )
+    .unwrap();
     std::fs::write(ws.root().join("ignored.bin"), "ignored").unwrap();
     let scratch = ws.root().join(crate::workspace_copy::SCRATCH_DIR);
     let leases = scratch.join("cargo-target/.leases");
@@ -434,7 +438,10 @@ fn guarded_carry_preserves_raw_tracked_bytes_and_skips_ignored_files() {
     assert!(!target.join("ignored.bin").exists());
     let target_scratch = target.join(crate::workspace_copy::SCRATCH_DIR);
     assert!(!target_scratch.join("cargo-target").exists());
-    assert_eq!(std::fs::read_to_string(target_scratch.join("ordinary.txt")).unwrap(), "ordinary untracked content");
+    assert_eq!(
+        std::fs::read_to_string(target_scratch.join("ordinary.txt")).unwrap(),
+        "ordinary untracked content"
+    );
     assert!(ws.root().join("ignored.bin").is_file());
 }
 
@@ -449,15 +456,33 @@ fn guarded_carry_refuses_untracked_links_and_filters_before_creating_a_branch() 
     std::fs::write(&outside, "outside content").unwrap();
     std::os::unix::fs::symlink(&outside, &link).unwrap();
     let error = worktree_add_guarded_carry(ws.root(), &target, "refused").unwrap_err();
-    assert!(error.contains("cannot safely carry untracked path untracked-link"), "{error}");
+    assert!(
+        error.contains("cannot safely carry untracked path untracked-link"),
+        "{error}"
+    );
     assert_eq!(std::fs::read_link(&link).unwrap(), outside);
     std::fs::remove_file(link).unwrap();
-    run_checked(ws.root(), &["config", "filter.fixture.smudge", "must-not-run"], true).unwrap();
+    run_checked(
+        ws.root(),
+        &["config", "filter.fixture.smudge", "must-not-run"],
+        true,
+    )
+    .unwrap();
     let error = worktree_add_guarded_carry(ws.root(), &target, "refused").unwrap_err();
-    assert!(error.contains("Git conversion filters are configured"), "{error}");
+    assert!(
+        error.contains("Git conversion filters are configured"),
+        "{error}"
+    );
     assert!(!target.exists());
     assert_eq!(worktree_list(ws.root()).unwrap().len(), 1);
-    assert!(run_checked(ws.root(), &["show-ref", "--verify", "refs/heads/refused"], false).is_err());
+    assert!(
+        run_checked(
+            ws.root(),
+            &["show-ref", "--verify", "refs/heads/refused"],
+            false
+        )
+        .is_err()
+    );
 }
 
 #[test]

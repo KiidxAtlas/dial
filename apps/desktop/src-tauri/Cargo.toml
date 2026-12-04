@@ -1,0 +1,77 @@
+[package]
+name = "dial-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native desktop interface for the Dial coding agent"
+publish = false
+
+[lib]
+name = "dial_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dial-desktop"
+path = "src/main.rs"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+review-smoke = ["custom-protocol"]
+
+[[example]]
+name = "review_smoke"
+required-features = ["review-smoke"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# Local workspace dependency on the versioned `dial rpc` client (single lockfile, atomic updates).
+dial-client.workspace = true
+dial-desktop-companion.workspace = true
+tauri = { version = "2", features = ["unstable", "devtools"] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+tempfile.workspace = true
+png.workspace = true
+sha2.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls.workspace = true
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+base64.workspace = true
+portable-pty = "0.9"
+serialport = { version = "4.8", default-features = false }
+nusb = "0.2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+notify.workspace = true
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
+# Signals to child processes (`scheduler::end`).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# The Browser panel's screenshot for the agent (`agent_browser::screenshot`): WebKit's own snapshot.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+block2.workspace = true
+mac-usernotifications = { version = "0.3.1", default-features = false }
+objc2-foundation = { workspace = true, features = ["std", "NSData", "NSDictionary", "NSError", "NSString", "NSValue"] }
+objc2-app-kit = { workspace = true, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSPasteboard", "NSView", "NSResponder"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKSnapshotConfiguration"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+tauri-winrt-notification = "0.8.1"
+webview2-com = "0.39"
+windows = { workspace = true, features = ["Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_UI_Shell"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = { version = "4.19", default-features = false, features = ["z-with-tokio"] }
+tokio = { workspace = true, features = ["time"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,85 @@
+[package]
+name = "dial"
+version.workspace = true
+edition.workspace = true
+description = "Local-first coding agent harness"
+license.workspace = true
+publish = false
+
+[lib]
+name = "dial"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dial"
+path = "src/main.rs"
+
+[[test]]
+name = "integration"
+path = "../../tests/integration/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = ["aws", "voice", "embedded-shell", "embedded-js", "data-formats", "desktop"]
+# AWS credential chain (env, profiles, SSO, process, web identity, ECS/IMDS) and SigV4 for Bedrock.
+# Bearer-key Bedrock works without it; SigV4 without it fails with a clear error.
+aws = ["dial-llm/aws"]
+voice = ["dial-tools/voice"]
+# Built-in POSIX shell for the `bash` tool (`shell.backend = "embedded"`); brush shell language plus coreutils builtins.
+embedded-shell = ["dial-tools/embedded-shell"]
+# Embedded JavaScript engine for `eval` when no Node runtime is installed (QuickJS-ng via rquickjs).
+embedded-js = ["dial-tools/embedded-js"]
+# `read` decoders for Parquet/Arrow IPC, RAR archives and ELF/Mach-O/PE/ar binaries (the heaviest
+# decoder dependencies: parquet and arrow alone are ~120 MB of build output).
+data-formats = ["dial-tools/data-formats"]
+# Native desktop capture, accessibility and input (crates/dial-computer). Browser automation is independent.
+desktop = ["dial-computer/desktop"]
+# Linux Wayland screencast (PipeWire); off by default.
+wayland-pipewire = ["desktop", "dial-computer/wayland-pipewire"]
+
+[dev-dependencies]
+dial-core = { workspace = true, features = ["test-support"] }
+dial-llm = { workspace = true, features = ["test-support"] }
+dial-storage = { workspace = true, features = ["test-support"] }
+dial-tools = { workspace = true, features = ["test-support"] }
+dial-agent = { workspace = true, features = ["test-support"] }
+dial-ui = { workspace = true, features = ["test-support"] }
+libc.workspace = true
+rusqlite.workspace = true
+parking_lot.workspace = true
+vt100.workspace = true
+
+[dependencies]
+dial-build-info.workspace = true
+dial-config.workspace = true
+dial-daemon.workspace = true
+dial-protocol.workspace = true
+dial-core.workspace = true
+dial-llm.workspace = true
+dial-storage.workspace = true
+dial-tools.workspace = true
+dial-computer.workspace = true
+dial-agent.workspace = true
+dial-ui.workspace = true
+dial-app.workspace = true
+dial-client.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+crossterm.workspace = true
+serde.workspace = true
+ureq.workspace = true
+base64.workspace = true
+tempfile.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ring.workspace = true
+toml.workspace = true
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
