@@ -120,6 +120,10 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+      - name: Enable pnpm and install JS workspace dependencies
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
       - name: Install Python installer test dependencies
         if: runner.os != 'Windows'
         run: python3 -m pip install --disable-pip-version-check --require-hashes -r scripts/requirements-ci.lock
@@ -135,10 +139,7 @@ jobs:
       - name: Verify Desktop behavior (${{ matrix.label }})
         run: cargo xtask test-behavior --surface desktop --os ${{ matrix.target_os }} --profile ci
       - name: Build Desktop frontend for native review smoke
-        run: |
-          corepack enable
-          pnpm install --frozen-lockfile
-          pnpm --dir apps/desktop run build:web
+        run: pnpm --dir apps/desktop run build:web
       - name: Review and restore through the native Desktop UI (${{ matrix.label }})
         shell: bash
         run: |
@@ -171,11 +172,17 @@ jobs:
             aarch64-unknown-linux-musl \
             x86_64-pc-windows-msvc \
             aarch64-apple-darwin
+      - name: Install pinned Zig cross C compiler
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/zig.tar.xz"
+          curl --proto '=https' --tlsv1.2 -fsSL https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz -o "$archive"
+          printf '%s  %s\n' 02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239 "$archive" | sha256sum -c -
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: builds-cross-ubuntu-22.04
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cross-check CLI targets and slim build
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
         run: cargo xtask test-builds --mode cross --profile ci --strict

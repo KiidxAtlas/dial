@@ -10,7 +10,7 @@ use std::{
     process,
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_IO_PENDING, ERROR_NO_TOKEN},
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_NO_TOKEN, ERROR_PIPE_BUSY},
     Storage::FileSystem::{
         ReadFile, SECURITY_ANONYMOUS, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     },
@@ -26,7 +26,13 @@ fn private_pipe_reservation_is_exclusive_and_released_on_drop() {
     let server = File::from(handle);
     assert!(fs::is_owner_only(&server).unwrap());
     let error = reserve_private_pipe(nonce).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    // Windows can reject either the first-instance flag or the one-instance limit.
+    assert!(
+        error.raw_os_error().is_some_and(|code| {
+            code == ERROR_ACCESS_DENIED as i32 || code == ERROR_PIPE_BUSY as i32
+        }),
+        "unexpected duplicate reservation error: {error:?}"
+    );
 
     drop(server);
     let (reopened, _server) = reserve_private_pipe(nonce).unwrap();
