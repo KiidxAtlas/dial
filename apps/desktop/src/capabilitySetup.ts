@@ -1,0 +1,74 @@
+import { reactive } from "vue";
+import { setupApi, snapshot, type Capability, type DoctorReport } from "./bridge";
+import { applySettingsChange } from "./engineTools";
+
+export const capabilitySetup = reactive({
+  report: null as DoctorReport | null,
+  loading: false,
+  error: "",
+  installing: "",
+});
+
+let pending: Promise<DoctorReport | null> | null = null;
+/** Share detection across Settings and in-context prompts. An explicit refresh waits out older checks. */
+export function checkCapabilities(refresh = false): Promise<DoctorReport | null> {
+  if (pending) return refresh ? pending.then(() => checkCapabilities(true)) : pending;
+  if (!refresh && capabilitySetup.report && !capabilitySetup.error) return Promise.resolve(capabilitySetup.report);
+  capabilitySetup.loading = true;
+  capabilitySetup.error = "";
+  pending = setupApi.doctor().then((report) => capabilitySetup.report = report, (error) => {
+    capabilitySetup.error = String(error);
+    return null;
+  }).finally(() => {
+    pending = null;
+    capabilitySetup.loading = false;
+  });
+  return pending;
+}
+
+/** Review every named plan first. This never runs an installer. */
+export async function reviewCapabilities(items: readonly Capability[]): Promise<string> {
+  return (await Promise.all(items.map(async (item) => {
+    if (item.setupBlocker) throw new Error(item.setupBlocker);
+    const plan = (await setupApi.fix(item.id, false)).trim();
+    if (!plan) throw new Error(`Dial couldn't review setup for ${item.name}.`);
+    return plan;
+  }))).join("\n\n");
+}
+
+/** Called only after confirmation. Stop at the first failure and recheck even after partial setup. */
+export async function installCapabilities(items: readonly Capability[]) {
+  if (capabilitySetup.installing) throw new Error("Another setup is already running.");
+  if (items.some((item) => item.setupBlocker)) throw new Error("This setup needs a manual step first.");
+  const destination = snapshot.value;
+  const workspaceRoot = destination?.workspace?.root;
+  capabilitySetup.installing = items[0]?.id ?? "";
+  const logs: string[] = [];
+  let error = "", notice = "";
+  try {
+    for (const item of items) {
+      try {
+        if (capabilitySetup.report?.capabilities.some((row) => row.id === item.id && row.installed)) continue;
+        logs.push(await setupApi.fix(item.id, true, workspaceRoot));
+      } catch (cause) {
+        error = `Could not set up ${item.name}: ${String(cause)}`;
+        break;
+      }
+    }
+    if (logs.length && destination?.workspace && destination.connection.state === "live") {
+      const applied = await applySettingsChange({ ...destination, workspace: destination.workspace });
+      if (applied === "unconfirmed") notice = "Setup was saved, but Dial couldn't confirm reloading this chat's settings.";
+      if (applied === "queued") notice = "This chat will reload settings when its current turn ends.";
+    }
+    const report = await checkCapabilities(true);
+    if (!error && !report) error = `Setup ran, but Dial couldn't verify it: ${capabilitySetup.error}`;
+    if (!error && report) {
+      const unverified = items.filter((item) => !report.capabilities.some((row) =>
+        row.installed && (row.id === item.id || (!row.id && row.name === item.name))));
+      if (unverified.length) error = `Dial couldn't verify: ${unverified.map((item) => item.name).join(", ")}.`;
+    }
+    return { log: logs.join("\n\n"), error, notice };
+  } finally {
+    capabilitySetup.installing = "";
+  }
+}

@@ -669,3 +669,35 @@ export async function toolProgressScenarios() {
     state.patch({ entries });
   }
 }
+
+export async function toolOutcomeScenarios() {
+  const { state } = preview();
+  const entries = state.snap.entries;
+  const tool = (key, activity, target, outcome, status = 'failed') => ({
+    kind: 'tool', key, activity, target, outcome, check: activity === 'verify', state: status,
+    label: activity === 'verify' ? 'Verify' : activity === 'run' ? 'Run' : 'Search',
+    progress: null, input: null, output: { caption: 'result', text: 'Example diagnostic output' },
+    facts: status === 'failed' ? ['status: error'] : [], changedPaths: [], images: [],
+  });
+  const failed = { ...tool('check-1', 'verify', 'unit tests', 'checkFailed'), retryKey: 'unit tests' };
+  const passed = { ...tool('check-2', 'verify', 'unit tests', 'checkPassed', 'succeeded'), retryKey: 'unit tests' };
+  const run = () => document.querySelector('.run:has(.line)');
+  try {
+    state.patch({ entries: [failed, tool('command', 'run', 'git diff --check', 'commandFailed'), tool('search', 'search', 'src', 'toolError')] });
+    await until(() => run()?.textContent.includes('Check failed'), 'collapsed check failure');
+    assert(run().textContent.includes('Command failed') && run().textContent.includes('Tool error'), 'Distinct failures were not visible in the collapsed run');
+    assert(!run().textContent.includes('Example diagnostic output'), 'Diagnostics are visible without expansion');
+    state.patch({ entries: [...state.snap.entries, passed] });
+    await until(() => run()?.textContent.includes('Passed on rerun'), 'collapsed rerun result');
+    assert(!run().querySelector('.line').textContent.includes('Check failed'), 'Recovered check still counted as a current failure');
+    run().querySelector('.line').click();
+    const row = await until(() => document.querySelector('[data-tool="check-1"]'), 'historical failed check');
+    assert(row.textContent.includes('Check failed') && !row.textContent.includes('status: error'), 'Original failure is missing or too noisy');
+    assert(document.querySelector('[data-tool="check-2"]').textContent.includes('Passed on rerun'), 'Passing row did not explain the rerun');
+    row.querySelector('.head').click();
+    await until(() => row.textContent.includes('Example diagnostic output'), 'expanded diagnostics');
+    return ['distinct outcomes and recovered checks stay visible without opening diagnostics'];
+  } finally {
+    state.patch({ entries });
+  }
+}

@@ -2,7 +2,7 @@
 // messages and status lines that arrive among them) on one line, including while it runs. The
 // line summarizes the burst; its rows open beneath it.
 import type { Review } from "./turnReview";
-import type { Entry, ToolActivity, ToolEntry } from "./types";
+import type { Entry, ToolActivity, ToolEntry, TranscriptOutcome } from "./types";
 
 type ReceivedEntry = Extract<Entry, { kind: "received" }>;
 type AssistantEntry = Extract<Entry, { kind: "assistant" }>;
@@ -54,6 +54,8 @@ export interface ToolRun {
   tools: ToolEntry[];
   /** The calls, received messages and status lines of the run, in transcript order. */
   items: RunItem[];
+  reruns: Set<string>;
+  recovered: Set<string>;
 }
 
 /** Status lines that are part of the work around them. Alerts and dividers (a compaction, a
@@ -91,8 +93,10 @@ export function toolRuns(entries: readonly Entry[], session: string | null = nul
   let previous: ToolRun | undefined;
   /** Reasoning-only rows and status lines since the last call or message, held until another call follows. */
   let held: RunItem[] = [];
+  const failures = new Map<string, { run: ToolRun; key: string }[]>();
   let asked = false;
   entries.forEach((entry, index) => {
+    if (entry.kind === "user") failures.clear();
     if (bookkeeping(entry)) return;
     if (entry.kind === "notice" && incidental(entry)) {
       if (previous || held.length) held.push({ index, entry });
@@ -114,14 +118,27 @@ export function toolRuns(entries: readonly Entry[], session: string | null = nul
       previous.end = index;
     } else if (!asks && held[0]?.entry.kind === "assistant") {
       const start = held[0].index;
-      previous = { start, end: index, key: `fold:${session ?? "new"}:note:${start}`, tools: [], items: [...held, { index, entry }] };
+      previous = { start, end: index, key: `fold:${session ?? "new"}:note:${start}`, tools: [], items: [...held, { index, entry }], reruns: new Set(), recovered: new Set() };
       out.set(start, previous);
     } else {
       const key = entry.kind === "tool" ? entry.key : `${session ?? "new"}:received:${index}`;
-      previous = { start: index, end: index, key: `fold:${key}`, tools: [], items: [{ index, entry }] };
+      previous = { start: index, end: index, key: `fold:${key}`, tools: [], items: [{ index, entry }], reruns: new Set(), recovered: new Set() };
       out.set(index, previous);
     }
-    if (entry.kind === "tool") previous.tools.push(entry);
+    if (entry.kind === "tool") {
+      previous.tools.push(entry);
+      if (entry.retryKey) {
+        const prior = failures.get(entry.retryKey) ?? [];
+        if (entry.outcome === "checkFailed" || entry.outcome === "commandFailed") {
+          prior.push({ run: previous, key: entry.key });
+          failures.set(entry.retryKey, prior);
+        } else if (prior.length && (entry.outcome === "checkPassed" || entry.outcome === "commandSucceeded")) {
+          previous.reruns.add(entry.key);
+          for (const { run, key } of prior) run.recovered.add(key);
+          failures.delete(entry.retryKey);
+        }
+      }
+    }
     held = [];
     asked = asks;
   });
@@ -135,9 +152,11 @@ export function toolRuns(entries: readonly Entry[], session: string | null = nul
  */
 export function keepRuns(previous: Map<number, ToolRun> | undefined, next: Map<number, ToolRun>): Map<number, ToolRun> {
   if (!previous) return next;
+  const sameKeys = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every(key => b.has(key));
   for (const [start, run] of next) {
     const old = previous.get(start);
     const same = old && old.key === run.key && old.end === run.end && old.items.length === run.items.length
+      && sameKeys(old.reruns, run.reruns) && sameKeys(old.recovered, run.recovered)
       && old.items.every((item, i) => item.index === run.items[i].index && item.entry === run.items[i].entry);
     if (same) next.set(start, old);
   }
@@ -154,6 +173,45 @@ export function runActivity(run: ToolRun) {
     else if (tool.state === "unknown") unknown++;
   }
   return { current: active ?? run.tools[run.tools.length - 1], running: !!active, failed, unknown };
+}
+
+type VisibleOutcome = TranscriptOutcome | "rerunPassed" | "rerunSucceeded";
+const OUTCOMES: Record<VisibleOutcome, { label: string; plural: string; tone: "failed" | "passed" | "neutral" }> = {
+  toolError: { label: "Tool error", plural: "tool errors", tone: "failed" },
+  commandFailed: { label: "Command failed", plural: "commands failed", tone: "failed" },
+  checkFailed: { label: "Check failed", plural: "check runs failed", tone: "failed" },
+  timedOut: { label: "Timed out", plural: "timed out", tone: "failed" },
+  aborted: { label: "Aborted", plural: "aborted", tone: "neutral" },
+  blocked: { label: "Blocked", plural: "blocked", tone: "neutral" },
+  skipped: { label: "Skipped", plural: "skipped", tone: "neutral" },
+  checkIncomplete: { label: "Check not verified", plural: "check runs not verified", tone: "neutral" },
+  checkReused: { label: "Prior pass reused", plural: "prior passes reused", tone: "neutral" },
+  checkPassed: { label: "Check passed", plural: "check runs passed", tone: "passed" },
+  commandSucceeded: { label: "Command succeeded", plural: "commands succeeded", tone: "passed" },
+  rerunPassed: { label: "Passed on rerun", plural: "check runs passed on rerun", tone: "passed" },
+  rerunSucceeded: { label: "Command succeeded on rerun", plural: "commands succeeded on rerun", tone: "passed" },
+};
+
+function visibleOutcome(tool: ToolEntry, rerun: boolean): VisibleOutcome | undefined {
+  if (tool.outcome === "commandSucceeded") return rerun ? "rerunSucceeded" : undefined;
+  if (tool.outcome === "checkPassed" && rerun) return "rerunPassed";
+  return tool.outcome ?? (tool.state === "failed" ? "toolError" : undefined);
+}
+
+export function rowOutcome(tool: ToolEntry, rerun: boolean) {
+  const kind = visibleOutcome(tool, rerun);
+  return kind ? OUTCOMES[kind] : undefined;
+}
+
+/** The folded line shows current outcomes; the expanded rows retain the original attempts. */
+export function runOutcomes(run: ToolRun) {
+  const counts = new Map<VisibleOutcome, number>();
+  for (const tool of run.tools) {
+    if (run.recovered.has(tool.key)) continue;
+    const kind = visibleOutcome(tool, run.reruns.has(tool.key));
+    if (kind) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  }
+  return [...counts].map(([kind, n]) => ({ kind, tone: OUTCOMES[kind].tone, label: n === 1 ? OUTCOMES[kind].label : `${n} ${OUTCOMES[kind].plural}` }));
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -313,7 +371,7 @@ export interface TurnSummary {
   /** Lines added and removed across those files; `null` when no call reported any. */
   added: number | null;
   removed: number | null;
-  /** Verification calls by how they ended; one still running or never reported counts as unknown. */
+  /** Verification attempts, excluding failures followed by a confirmed matching rerun. */
   passed: number;
   failed: number;
   unknown: number;
@@ -331,10 +389,15 @@ export function turnSummary(review: Review): TurnSummary {
   const total = (pick: (file: FileChange) => number | null) =>
     files.some((f) => pick(f) !== null) ? files.reduce((n, f) => n + (pick(f) ?? 0), 0) : null;
   let passed = 0, failed = 0, unknown = 0;
-  for (const { tool } of review.checks) {
-    if (tool.state === "succeeded") passed++;
-    else if (tool.state === "failed") failed++;
-    else unknown++;
+  for (const run of toolRuns(review.checks.map(({ tool }) => tool)).values()) {
+    for (const tool of run.tools) {
+      if (run.recovered.has(tool.key)) continue;
+      if (tool.outcome === "checkPassed" || tool.outcome === "commandSucceeded") passed++;
+      else if (tool.outcome === "checkFailed" || tool.outcome === "commandFailed") failed++;
+      else if (tool.outcome || tool.state === "running" || tool.state === "unknown") unknown++;
+      else if (tool.state === "succeeded") passed++;
+      else failed++;
+    }
   }
   return { files, added: total((f) => f.added), removed: total((f) => f.removed), passed, failed, unknown };
 }

@@ -17,6 +17,12 @@ fn review_receives_the_staged_diff_and_leaves_it_unchanged() {
         out.stdout
     };
     git(&["init", "--quiet"]);
+    // Dial reserves a session Cargo lease here even when the review never builds anything.
+    std::fs::write(
+        env.project.path().join(".git/info/exclude"),
+        "/.tmp/cargo-target/\n",
+    )
+    .unwrap();
     let change = "review-boundary-37926";
     let file = env.project.path().join("change.txt");
     std::fs::write(&file, change).unwrap();

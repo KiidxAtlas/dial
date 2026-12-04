@@ -5,6 +5,7 @@ import { openMenu, ui, type InspectorTab } from "../ui";
 import { addToPrompt, inspectorWidth, mention, MIN_WIDTH, projectPref, setInspectorWidth, setProjectPref, showPanel } from "../workspace";
 import { changeRows, gitLabel, inNestedRepo, otherNestedChanges, stagedCount, stageState, type GitFileStatus } from "../workspaceGit";
 import { workspaceGitApi, type CommitReview, type GitBranchInfo, type GitStashEntry } from "../workspaceGitApi";
+import { queuedRefresh } from "../queuedRefresh";
 import { folders, showToast, workspaceChange } from "../bridge";
 import { relativeTo } from "../paths";
 import { aiReviewView, gitLogView, worktreesView } from "../commandRunner";
@@ -115,31 +116,36 @@ function openNestedRepo(repo: string) {
   void folders.open(`${root}/${repo}`);
 }
 let gitRequest = 0;
-async function loadGit() {
+const queueGit = queuedRefresh();
+function loadGit() {
   const root = props.snap.workspace.root, id = ++gitRequest;
+  return queueGit(() => readGit(root, id));
+}
+async function readGit(root: string, id: number) {
+  const current = () => id === gitRequest && root === props.snap.workspace.root;
+  if (!current()) return;
   try {
     const view = await workspaceGitApi.status(root, true);
-    if (id === gitRequest && root === props.snap.workspace.root) {
-      gitFiles.value = view.files;
-      nestedRepos.value = view.nestedRepos ?? [];
-      gitRepo.value = view.repo;
-      gitBranch.value = view.branch ?? null;
-    }
+    if (!current()) return;
+    gitFiles.value = view.files;
+    nestedRepos.value = view.nestedRepos ?? [];
+    gitRepo.value = view.repo;
+    gitBranch.value = view.branch ?? null;
     if (view.repo) {
       const [branches, stashList] = await Promise.all([
         workspaceGitApi.branches(root).catch(() => null),
         workspaceGitApi.stash("list", root).catch(() => []),
       ]);
-      if (id === gitRequest && root === props.snap.workspace.root) {
+      if (current()) {
         branchInfo.value = branches;
         stashes.value = stashList;
       }
-    } else if (id === gitRequest) {
+    } else {
       branchInfo.value = null;
       stashes.value = [];
     }
   } catch {
-    if (id === gitRequest) {
+    if (current()) {
       gitFiles.value = [];
       nestedRepos.value = [];
       gitRepo.value = false;

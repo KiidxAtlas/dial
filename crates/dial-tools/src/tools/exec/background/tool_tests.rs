@@ -209,7 +209,7 @@ fn call_launch_validation_rejects_shell_fields_and_direct_execution() {
         assert!(tool_call_request(&args).is_err(), "{action}");
     }
     for call in [
-        Value::Null,
+        json!("read"),
         json!({"name":"read"}),
         json!({"name":"read","arguments":[]}),
         json!({"name":"read","arguments":{},"extra":true}),
@@ -218,6 +218,11 @@ fn call_launch_validation_rejects_shell_fields_and_direct_execution() {
         args["call"] = call;
         assert!(tool_call_request(&args).is_err());
     }
+    let mut no_call = valid.clone();
+    no_call["call"] = Value::Null;
+    assert!(tool_call_request(&no_call).unwrap().is_none());
+    let missing_call = json!({"action":"start"});
+    assert!(tool_call_request(&missing_call).unwrap().is_none());
     let (_dir, ws) = workspace();
     let tool = owner();
     let output = run(&tool, &ws, valid);

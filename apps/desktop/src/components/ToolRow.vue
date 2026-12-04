@@ -5,15 +5,16 @@ import { toggle, ui } from "../ui";
 import { snapshot } from "../bridge";
 import { addToPrompt, showFile, showPanel } from "../workspace";
 import { relativeTo } from "../paths";
-import { namesFile } from "../toolFolds";
+import { namesFile, rowOutcome } from "../toolFolds";
 import Icon from "./Icon.vue";
 import CodeBlock from "./CodeBlock.vue";
 import GeneratedImage from "./GeneratedImage.vue";
 import FindText from './FindText.vue';
 import type { TextMatch } from '../chatFind';
 
-const props = defineProps<{ tool: ToolEntry; occurrence?: TextMatch }>();
+const props = defineProps<{ tool: ToolEntry; rerun?: boolean; occurrence?: TextMatch }>();
 const open = computed(() => !!props.occurrence || ui.expanded.has(props.tool.key));
+const outcome = computed(() => rowOutcome(props.tool, !!props.rerun));
 function openDiff(path: string) {
   ui.diffPath = path;
   showPanel("changes");
@@ -21,7 +22,7 @@ function openDiff(path: string) {
 function askAboutFailure() {
   const t = props.tool;
   const detail = t.output?.text || t.progress || t.facts.join("\n");
-  addToPrompt(`Help diagnose the failed ${t.label} call (${t.target}).${detail ? `\n\nReported output:\n${detail.slice(-4000)}` : ""}`);
+  addToPrompt(`Help diagnose this ${t.label} result (${t.target}).${detail ? `\n\nReported output:\n${detail.slice(-4000)}` : ""}`);
 }
 /** The project file a read or edit call names, to open in the Files panel. */
 const file = computed(() => {
@@ -47,15 +48,15 @@ const result = computed(() => {
 </script>
 
 <template>
-  <div class="tool" :class="[tool.state, { open }]" :data-tool="tool.key">
+  <div class="tool" :class="[tool.state, outcome?.tone, { open }]" :data-tool="tool.key">
     <button class="head" :aria-expanded="open" @click="toggle(tool.key)">
-      <span class="status" :title="tool.state">
+      <span class="status" :title="outcome?.label ?? tool.state">
         <span v-if="tool.state === 'running'" class="spinner run-spin" />
         <span v-else class="dot" />
       </span>
       <span class="label"><FindText v-if="occurrence?.field === 'label'" :text="tool.label" :match="occurrence" /><template v-else>{{ tool.label }}</template></span>
       <span class="target mono" :class="{ truncate: occurrence?.field !== 'target' }"><FindText v-if="occurrence?.field === 'target'" :text="tool.target" :match="occurrence" /><template v-else>{{ tool.target }}</template></span>
-      <span v-if="tool.state === 'failed'" class="badge failed">1 failed</span>
+      <span v-if="outcome" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
       <Icon class="chevron" name="chevronRight" :size="12" />
     </button>
     <div v-if="result" class="result">
@@ -108,9 +109,9 @@ const result = computed(() => {
 .tool.succeeded {
   --tone: var(--success);
 }
-.tool.failed {
-  --tone: var(--danger);
-}
+.tool.failed { --tone: var(--danger); }
+.tool.neutral { --tone: var(--text-faint); }
+.tool.passed { --tone: var(--success); }
 .head {
   display: flex;
   align-items: center;
@@ -178,6 +179,10 @@ const result = computed(() => {
 .badge.failed {
   color: color-mix(in srgb, var(--danger) 85%, var(--text-muted));
   background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+.badge.passed {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
 }
 .chevron {
   flex: none;

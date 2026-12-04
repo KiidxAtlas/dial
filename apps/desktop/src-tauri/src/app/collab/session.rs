@@ -730,6 +730,8 @@ impl Live {
             Some("Waiting for your approval".to_owned())
         } else if question.is_some() {
             Some("Waiting for your answer".to_owned())
+        } else if model.voice.phase == Phase::Listening {
+            Some("Microphone listening".to_owned())
         } else if let Some(tool) = running_tool {
             let label = tool
                 .card
@@ -820,6 +822,7 @@ mod tests {
                     status: None,
                     effects: None,
                     changed_paths: vec![],
+                    process: None,
                     data: Some(json!({"artifact":{"uri": uri}})),
                 }),
                 ..ToolEntry::default()
@@ -841,6 +844,15 @@ mod tests {
         let busy = super::Live::of(&Model::starting(), true);
         assert!(busy.working);
         assert_eq!(busy.activity.as_deref(), Some("Thinking…"));
+    }
+
+    #[test]
+    fn companion_reports_listening_instead_of_thinking_during_capture() {
+        let mut model = Model::starting();
+        model.voice.phase = crate::voice::Phase::Listening;
+        let live = super::Live::of(&model, true);
+        assert!(live.working);
+        assert_eq!(live.activity.as_deref(), Some("Microphone listening"));
     }
 
     #[test]

@@ -4,6 +4,7 @@ import { conversationFindOpen } from "../commands";
 import { entryKey, focusComposer, toggle, ui } from "../ui";
 import { engine, showToast, workspaceChange } from "../bridge";
 import { workspaceGitApi } from "../workspaceGitApi";
+import { queuedRefresh } from "../queuedRefresh";
 import type { GitStatusView } from "../workspaceGit";
 import { engineCall } from "../engineTools";
 import { canCompact, canRetry, canUndo, copyText, editFromHere, editLastPrompt, promptOccurrence, regenerateBlocker, regenerateLast, sentImagesFor } from '../sessionActions';
@@ -48,10 +49,15 @@ const reviews = computed<Map<number, Review[]>>((previous) => keepReviews(previo
  *  the Changes panel does. Refreshed when a turn ends and when files change; null outside git. */
 const gitView = ref<GitStatusView | null>(null);
 let gitRequest = 0;
-async function loadGitView() {
+const queueGitView = queuedRefresh();
+function loadGitView() {
   const root = props.snap.workspace.root, id = ++gitRequest;
-  const view = root ? await workspaceGitApi.status(root).catch(() => null) : null;
-  if (id === gitRequest && root === props.snap.workspace.root) gitView.value = view?.repo || view?.nestedRepos?.length ? view : null;
+  const current = () => id === gitRequest && root === props.snap.workspace.root;
+  return queueGitView(async () => {
+    if (!current() || props.snap.turnRunning) return;
+    const view = root ? await workspaceGitApi.status(root).catch(() => null) : null;
+    if (current()) gitView.value = view?.repo || view?.nestedRepos?.length ? view : null;
+  });
 }
 watch([() => props.snap.workspace.root, () => props.snap.turnRunning, () => (props.snap.changes ?? []).map((c) => c.revision).join()], ([, running]) => {
   if (!running) void loadGitView();

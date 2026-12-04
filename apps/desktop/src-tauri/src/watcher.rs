@@ -235,6 +235,9 @@ pub(crate) fn should_ignore_path(root: &Path, path: &Path) -> bool {
         );
     }
     parts.iter().any(|part| IGNORED_DIRS.contains(part))
+        || parts
+            .windows(2)
+            .any(|pair| pair == [".tmp", "cargo-target"])
 }
 
 #[cfg(test)]
@@ -265,6 +268,19 @@ mod tests {
         assert!(should_ignore_path(
             root,
             Path::new("/repo/target/debug/dial")
+        ));
+        assert!(should_ignore_path(
+            root,
+            Path::new("/repo/.tmp/cargo-target/session-a/debug/dial")
+        ));
+        assert!(should_ignore_path(
+            root,
+            Path::new("/repo/nested/.tmp/cargo-target")
+        ));
+        assert!(!should_ignore_path(root, Path::new("/repo/.tmp/notes.md")));
+        assert!(!should_ignore_path(
+            root,
+            Path::new("/repo/src/cargo-target/main.rs")
         ));
         assert!(should_ignore_path(
             root,

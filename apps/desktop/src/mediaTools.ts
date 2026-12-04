@@ -1,8 +1,9 @@
 // Video and audio attachments reach the model through local tools: FFmpeg pulls frames and audio
 // clips, whisper.cpp turns speech into text. The composer says which are missing and sets them up.
-import { reactive } from "vue";
 import { isTauri } from "@tauri-apps/api/core";
-import { setupApi, showToast, type DoctorReport } from "./bridge";
+import { showToast, type DoctorReport } from "./bridge";
+import { capabilitySetup, checkCapabilities, installCapabilities, reviewCapabilities } from "./capabilitySetup";
+import { ui } from "./ui";
 import { mediaKind } from "./attachmentFormats";
 
 export { mediaKind };
@@ -24,36 +25,33 @@ export function missingMediaTools(names: readonly string[], report: Pick<DoctorR
   return needed.filter((tool) => report.capabilities.some((c) => c.id === tool.id && !c.installed));
 }
 
-export const mediaTools = reactive({
-  report: null as DoctorReport | null,
-  /** Id of the tool being set up. */
-  installing: "",
-});
+export const mediaTools = capabilitySetup;
 
-let loading: Promise<void> | null = null;
-/** Read what is installed once per app run (and after a setup). */
-export function loadMediaTools(force = false): Promise<void> {
-  if (!isTauri()) return Promise.resolve();
-  if (loading && !force) return loading;
-  loading = setupApi.doctor().then((report) => { mediaTools.report = report; }, () => { loading = null; });
-  return loading;
+export function loadMediaTools() {
+  if (isTauri()) return checkCapabilities();
 }
 
-/** Show what setting `tool` up runs, and run it once the user agrees. */
-export async function installMediaTool(tool: MediaTool): Promise<void> {
-  if (mediaTools.installing) return;
-  mediaTools.installing = tool.id;
+let reviewing = false;
+/** Review all missing steps for this feature at once; keep sending without setup available. */
+export async function installMediaTools(tools: readonly MediaTool[]) {
+  if (reviewing || capabilitySetup.installing || !tools.length) return;
+  const items = tools.flatMap((tool) => capabilitySetup.report?.capabilities.find((row) => row.id === tool.id && !row.installed) ?? []);
+  if (!items.length) return;
+  if (items.some((item) => item.setupBlocker)) {
+    ui.settingsTab = "health";
+    ui.settingsOpen = true;
+    return;
+  }
+  reviewing = true;
   try {
-    const plan = (await setupApi.fix(tool.id, false)).trim();
+    const plan = await reviewCapabilities(items);
     const { ask } = await import("@tauri-apps/plugin-dialog");
-    const ok = await ask(`${plan || `Dial will install ${tool.name}.`}\n\nDial needs ${tool.name} ${tool.why} in attached files.`, { title: `Set up ${tool.name}?`, okLabel: "Install", cancelLabel: "Not now" });
-    if (!ok) return;
-    await setupApi.fix(tool.id, true);
-    await loadMediaTools(true);
-    showToast(mediaTools.report?.capabilities.some((c) => c.id === tool.id && c.installed) ? `${tool.name} is set up` : `${tool.name} setup finished, but Dial can't find it yet. See Settings › Health & setup.`);
+    if (!await ask(plan, { title: "Set up recording support?", okLabel: "Install", cancelLabel: "Not now" })) return;
+    const result = await installCapabilities(items);
+    showToast(result.error || result.notice || "Recording support is set up and verified");
   } catch (e) {
-    showToast(`Couldn't set up ${tool.name}: ${String(e)}`);
+    showToast(`Couldn't set up recording support: ${String(e)}`);
   } finally {
-    mediaTools.installing = "";
+    reviewing = false;
   }
 }

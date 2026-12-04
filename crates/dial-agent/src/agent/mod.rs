@@ -258,6 +258,12 @@ struct StepChecks {
     shell_check_passed: Option<verify::evidence::Revision>,
     /// A foreground validation attempt exited 127. Never itself evidence of a code defect.
     validation_launch_gap: bool,
+    /// Revision at which a successful foreground `bash`, Eval or `read` call last named a file
+    /// changed this turn: the model examined its saved output on the current state.
+    output_examined: Option<verify::evidence::Revision>,
+    /// Unattended evidence gap accepted after its one reminder because the model examined the
+    /// final output; disclosed with the completion instead of leaving it incomplete.
+    accepted_evidence_gap: Option<String>,
     /// `bash` calls marked `check` that ran to an exit this turn, as `(command, passed, revision)`,
     /// so the turn report lists them beside focused checks.
     shell_check_runs: Vec<(String, bool, verify::evidence::Revision)>,

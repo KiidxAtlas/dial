@@ -476,6 +476,234 @@ fn unrelated_eval_receipt_cannot_clear_a_validation_launch_gap() {
 }
 
 #[test]
+fn docs_read_back_and_environment_probes_satisfy_unattended_verification() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut off = Config::default();
+    off.verification.completion_evidence = false;
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.modes.launch.unattended = true;
+    let state = tempfile::tempdir().unwrap();
+    let checkpoints = Arc::new(
+        Checkpoints::new(state.path().join("session"), agent.workspace.root().into()).unwrap(),
+    );
+    agent.step_checks.turn = Some(checkpoints.begin_turn("docs").unwrap());
+    agent.checkpoints = Some(checkpoints.clone());
+    // Environment-only effects: no file changed, so an assertion on the environment counts.
+    agent.step_checks.uncheckpointed_shell_commands = 1;
+    assert!(agent.unattended_verification_gap().is_some());
+    assert_eq!(
+        agent.implicit_shell_check("command -v jq && test \"$(jq --version)\" = jq-1.7"),
+        Some(Vec::new())
+    );
+    assert_eq!(agent.implicit_shell_check("jq --version"), None);
+    // A documentation-only edit is verified by reading it back on the final state.
+    let readme = agent.workspace.root().join("README.md");
+    checkpoints.before_write(&readme).unwrap();
+    std::fs::write(&readme, "# Title\n").unwrap();
+    agent.step_checks.mutations = 1;
+    assert_eq!(agent.implicit_shell_check("test -s other.txt"), None);
+    assert!(agent.implicit_shell_check("pytest -q").is_some());
+    assert!(agent.unattended_verification_gap().is_some());
+    agent.step_checks.output_examined = Some(agent.step_checks.revision());
+    assert!(agent.unattended_verification_gap().is_none());
+    // Code beside the prose still needs a check.
+    let code = agent.workspace.root().join("main.py");
+    checkpoints.before_write(&code).unwrap();
+    std::fs::write(&code, "print(1)\n").unwrap();
+    assert!(agent.unattended_verification_gap().is_some());
+    // The setting turns the evidence requirement off without disabling verification.
+    agent.config = &off;
+    assert!(agent.unattended_verification_gap().is_none());
+    assert!(agent.artifact_check_reminder().is_none());
+}
+
+#[test]
+fn assertions_that_fail_on_mismatch_name_whole_paths() {
+    use super::{asserts_on_mismatch, names_path, runs_tests};
+    for source in [
+        "grep -q '^total,15$' out.csv",
+        "grep -c x f | grep -qx 3",
+        "test -s out.csv && echo ok",
+        "[ \"$(wc -l < out.csv)\" -eq 4 ]",
+        "curl -fsS http://localhost:8080/health",
+        "curl --fail http://localhost:8080/",
+    ] {
+        assert!(asserts_on_mismatch(source), "{source}");
+    }
+    for source in [
+        "grep -n x out.csv",
+        "curl -s http://localhost:8080/",
+        "latest_test_run.sh",
+        "echo 'assert'",
+        "printf 'value\\n5\\n' > result.csv; echo 'exit 1'",
+    ] {
+        assert!(!asserts_on_mismatch(source), "{source}");
+    }
+    for command in [
+        "pytest -q tests/",
+        "cd app && npm test",
+        "python3 test_regex.py",
+        "./check_output.sh",
+        "go test ./...",
+        "npx vitest run",
+    ] {
+        assert!(runs_tests(command), "{command}");
+    }
+    for command in [
+        "cargo test --no-run",
+        "pytest --collect-only",
+        "cargo build",
+        "python3 solve.py",
+        "cat tests/test_x.py",
+    ] {
+        assert!(!runs_tests(command), "{command}");
+    }
+    for source in [
+        "python3 -c \"import csv; assert len(list(csv.reader(open('summary.csv')))) == 4\"",
+        "test \"$(wc -l < out.csv)\" = 4 || exit 1",
+        "diff <(sort out.csv) expected.csv",
+        "perl -ne 'die \"bad\" unless /ok/' out.txt",
+        "if (rows !== 4) throw new Error('rows')",
+        "if n != 4:\n    raise SystemExit(n)",
+    ] {
+        assert!(asserts_on_mismatch(source), "{source}");
+    }
+    for source in [
+        "cat out.csv",
+        "console.assert(rows === 4)",
+        "python3 test_regex.py; exit 0",
+        "wc -l out.csv",
+    ] {
+        assert!(!asserts_on_mismatch(source), "{source}");
+    }
+    assert!(names_path("cat /app/summary.csv", "summary.csv"));
+    assert!(names_path("open('summary.csv').", "summary.csv"));
+    assert!(!names_path("cat my_summary.csv", "summary.csv"));
+    assert!(!names_path("cat summary.csv.bak", "summary.csv"));
+    assert!(!names_path("cat sub.summary.csv", "summary.csv"));
+    assert!(!names_path("printf 'v\\n5\\n' > result.csv", "result.csv"));
+    assert!(!names_path(
+        "python3 gen.py >>/app/result.csv",
+        "result.csv"
+    ));
+    assert!(!names_path("cmd | tee result.csv", "result.csv"));
+    assert!(!names_path("curl -o result.csv http://x", "result.csv"));
+    assert!(names_path(
+        "python3 gen.py > result.csv && head result.csv",
+        "result.csv"
+    ));
+}
+
+#[test]
+fn an_eval_recompute_naming_the_output_clears_a_validation_launch_gap() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.step_checks.validation_launch_gap = true;
+    agent.step_checks.mutations = 1;
+    let state = tempfile::tempdir().unwrap();
+    let checkpoints = Arc::new(
+        Checkpoints::new(state.path().join("session"), agent.workspace.root().into()).unwrap(),
+    );
+    agent.step_checks.turn = Some(checkpoints.begin_turn("standalone").unwrap());
+    let output = agent.workspace.root().join("out.csv");
+    checkpoints.before_write(&output).unwrap();
+    std::fs::write(&output, "a,b").unwrap();
+    agent.checkpoints = Some(checkpoints);
+    assert!(agent.artifact_check_reminder().is_some());
+    let code = "const rows = (await dial.readText('out.csv')).split(',');\nif (rows.length !== 2) throw new Error('rows');";
+    assert_eq!(
+        agent.implicit_check_paths("console.log(await dial.readText('out.csv'))"),
+        Vec::<String>::new()
+    );
+    let paths = agent.implicit_check_paths(code);
+    assert_eq!(paths, vec!["out.csv".to_owned()]);
+    let done = ToolOutput::structured(json!({}))
+        .with_observation(crate::runtime::execution::ObservationKind::Wait, true);
+    // A cell that raised did not establish anything.
+    let mut raised = done.clone();
+    raised.is_error = true;
+    let args = json!({"code": code});
+    assert_eq!(
+        agent.step_checks.eval_checks.observe_implicit(
+            &agent.workspace,
+            &args,
+            &raised,
+            false,
+            &paths
+        ),
+        0
+    );
+    assert_eq!(
+        agent.step_checks.eval_checks.observe_implicit(
+            &agent.workspace,
+            &args,
+            &done,
+            false,
+            &paths
+        ),
+        1
+    );
+    agent.step_checks.validation_launch_gap = false;
+    assert!(agent.artifact_check_reminder().is_none());
+    std::fs::write(&output, "x,y").unwrap();
+    assert!(
+        agent.artifact_check_reminder().is_some(),
+        "a later rewrite stales the implicit receipt"
+    );
+}
+
+#[test]
+fn an_examined_output_is_accepted_with_a_disclosed_gap_after_one_reminder() {
+    use crate::agent::verify::completion::Decision;
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    let call = ToolCall {
+        id: "helper".into(),
+        name: "bash".into(),
+        malformed_arguments: false,
+        arguments: json!({"command":"python3 test_regex.py"}),
+    };
+    agent.note_verification(
+        &call,
+        &ToolOutput::err("command not found").with_process(completed_process(127)),
+        &mut NullUi,
+    );
+    std::fs::write(root.path().join("result.txt"), "value").unwrap();
+    agent.step_checks.mutations += 1;
+    let decide = |agent: &mut Agent<'_>| {
+        agent.completion_decision(
+            TurnOutcome::Completed,
+            crate::agent::verify::completion::ReplyChannel::Explicit,
+            &mut NullUi,
+        )
+    };
+    // Examined before the final edit: stale, so the gap stays incomplete after the reminder.
+    agent.step_checks.output_examined = Some(agent.step_checks.revision());
+    agent.step_checks.mutations += 1;
+    assert!(matches!(decide(&mut agent), Decision::Continue(_)));
+    assert!(matches!(decide(&mut agent), Decision::Incomplete(_)));
+    assert!(agent.step_checks.accepted_evidence_gap.is_none());
+    // Examined on the final state: accepted, and the gap is disclosed rather than hidden.
+    agent.step_checks.output_examined = Some(agent.step_checks.revision());
+    assert!(matches!(
+        decide(&mut agent),
+        Decision::Accept(TurnOutcome::Completed)
+    ));
+    let gaps = agent.disclosed_gaps();
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.starts_with("- verification:") && gap.contains("no recognized check")),
+        "{gaps:?}"
+    );
+}
+
+#[test]
 fn missing_optional_programs_and_printed_status_are_not_validation_obligations() {
     let mut call = ToolCall {
         id: "probe".into(),

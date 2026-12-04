@@ -306,6 +306,31 @@ pub fn trim_hint(config: &BashInterceptorConfig, command: &str) -> Option<String
     })
 }
 
+/// A failed batch containing a simple wildcard `ls` may be an optional lookup, not a reason
+/// to retry the batch. Do not attribute the exit to a specific segment or infer zero matches.
+pub(super) fn failed_path_lookup_hint(
+    config: &BashInterceptorConfig,
+    offered: &[&str],
+    command: &str,
+) -> Option<&'static str> {
+    if !config.enabled || !offered.contains(&"glob") {
+        return None;
+    }
+    let segments = extract_flat_shell_command_segments(command);
+    segments.iter().any(|segment| {
+        let mut words = segment.text.split_whitespace();
+        let (Some("ls"), Some(pattern)) = (words.next(), words.next()) else {
+            return false;
+        };
+        !segment.piped_stdin
+            && !pattern.starts_with(['-', '/'])
+            && pattern.contains(['*', '?'])
+            && pattern.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-*?".contains(&b))
+            && matches!(words.next(), None | Some("2>/dev/null"))
+            && words.next().is_none()
+    }).then_some("[hint] If the wildcard `ls` was only checking for optional files, use `search.paths` with `pattern` and the intended directory as `path`. No matches is a normal search result. The shell exit status above is unchanged.")
+}
+
 /// One line for a command that only prints text the model wrote itself: comment-only lines,
 /// `echo`/`printf` of literal text, or a `cat <<EOF` heredoc to stdout. Such a call runs no
 /// program and changes nothing, yet costs a round trip and re-sends the notes with every later

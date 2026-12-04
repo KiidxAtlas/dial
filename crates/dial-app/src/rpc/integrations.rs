@@ -307,11 +307,19 @@ pub(super) fn doctor(layout: &Layout, config: Option<&Config>, params: &Value) -
                 continue;
             }
         }
+        let setup_blocker = crate::setup::deps::recipe(row.id).map(|recipe| {
+            if installed {
+                String::new()
+            } else {
+                crate::setup::deps::plan::setup_blocker(recipe, &env).unwrap_or_default()
+            }
+        });
         capabilities.push(json!({
             "id": row.id,
             "name": row.title,
             "installed": installed,
             "path": installed.then_some(row.detail),
+            "setupBlocker": setup_blocker,
         }));
     }
     let mut notes = Vec::new();

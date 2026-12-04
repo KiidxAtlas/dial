@@ -348,23 +348,21 @@ impl Voice {
     }
 }
 
-const NOT_CAUGHT: &str = "Didn't catch that. Tap to talk again";
+const NOT_CAUGHT: &str = "No speech detected. Check the microphone input, then tap to try again";
 
 /// A recording failure as the next thing to try.
 fn hint(error: &str) -> String {
     let lower = error.to_lowercase();
     if lower.contains("voice.stt.enabled") {
         "Turn on Dictation in Settings → Voice to talk to Dial".into()
-    } else if lower.contains("no speech detected")
-        || lower.contains("too short")
-        || lower.contains("no text")
-    {
+    } else if lower.contains("no speech detected") || lower.contains("too short") {
         NOT_CAUGHT.into()
+    } else if lower.contains("transcription backend returned no text") {
+        "Heard speech but couldn't recognize the words. Try again or check Settings → Voice".into()
     } else if lower.contains("no microphone audio") || lower.contains("permission") {
         "No microphone audio. Check the input device and Dial's microphone permission".into()
     } else if needs_setup(&lower) {
-        "Voice needs a speech tool that is not installed. Set it up in Settings → Health & setup"
-            .into()
+        "Voice needs a working speech recognizer. Set it up in Settings → Health & setup".into()
     } else {
         error.to_owned()
     }
@@ -390,6 +388,9 @@ fn needs_setup(lower: &str) -> bool {
         "missing",
         "cannot find",
         "is not set up",
+        "does not exist",
+        "needs voice.stt.whisper_cpp_model",
+        "no speech-to-text backend:",
     ]
     .iter()
     .any(|m| lower.contains(m));
@@ -420,6 +421,9 @@ mod hint_tests {
             hint("the model file was not found"),
             "the model file was not found"
         );
-        assert!(hint("no speech detected").contains("Tap to talk"));
+        assert!(hint("no speech detected").contains("microphone input"));
+        assert!(hint("whisper.cpp model /example does not exist").contains("Health & setup"));
+        assert!(hint("whisper.cpp needs voice.stt.whisper_cpp_model").contains("Health & setup"));
+        assert!(hint("no speech-to-text backend: set whisper.cpp").contains("Health & setup"));
     }
 }

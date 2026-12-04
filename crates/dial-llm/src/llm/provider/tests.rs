@@ -2455,6 +2455,35 @@ fn a_rebuilt_backend_adopts_the_resident_server_without_reloading_the_model() {
 
 #[cfg(unix)]
 #[test]
+fn idle_managed_server_unloads_and_reloads_lazily() {
+    let root = tempfile::tempdir().unwrap();
+    let model = root.path().join("model");
+    std::fs::create_dir(&model).unwrap();
+    let mut backend = Backend::new(
+        ProviderKind::Local {
+            model_dir: model.to_string_lossy().into_owned(),
+        },
+        server::fixtures::fake_python(root.path()),
+        5,
+    );
+    assert!(!backend.release_if_idle(Duration::ZERO));
+    assert_eq!(
+        backend.chat(None, &request(), 5, None).unwrap().text,
+        "pong"
+    );
+    assert!(!backend.release_if_idle(Duration::from_secs(120)));
+    assert!(backend.has_resident_server());
+    assert!(backend.release_if_idle(Duration::ZERO));
+    assert!(!backend.has_resident_server());
+    assert_eq!(
+        backend.chat(None, &request(), 5, None).unwrap().text,
+        "pong"
+    );
+    assert!(backend.has_resident_server());
+}
+
+#[cfg(unix)]
+#[test]
 fn failed_local_inference_preserves_diagnostics_and_restarts_before_reuse() {
     let root = tempfile::tempdir().unwrap();
     let model = root.path().join("model");

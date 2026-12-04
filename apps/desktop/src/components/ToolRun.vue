@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { phaseOf, progressCounts, progressCountsLabel, progressFraction, runActivity, runFiles, runHeadline, runImages, runSummary, type RunItem, type ToolRun } from "../toolFolds";
+import { phaseOf, progressCounts, progressCountsLabel, progressFraction, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, type RunItem, type ToolRun } from "../toolFolds";
 import FileChips from "./FileChips.vue";
 import { entryKey } from "../ui";
 import ReceivedRow from "./ReceivedRow.vue";
@@ -23,6 +23,7 @@ const raw = computed(() => runActivity(props.run));
 const interrupted = computed(() => !!props.stalled && raw.value.running);
 const activity = computed(() => (interrupted.value ? { ...raw.value, running: false } : raw.value));
 const summary = computed(() => runSummary(props.run));
+const outcomes = computed(() => runOutcomes(props.run));
 const images = computed(() => runImages(props.run));
 /** Changed files, less the images already shown as thumbnails. */
 const files = computed(() =>
@@ -38,7 +39,7 @@ const counts = computed(() => (activity.value.running && activity.value.current.
 const pct = (n: number, total: number) => `${(n / total) * 100}%`;
 /** At most this many pips; the rest show as a count. */
 const PIPS = 14;
-const tone = computed(() => (interrupted.value ? "unknown" : activity.value.running ? "running" : activity.value.failed ? "mixed" : activity.value.unknown ? "unknown" : "succeeded"));
+const tone = computed(() => (interrupted.value ? "unknown" : activity.value.running ? "running" : outcomes.value.some(o => o.tone === "failed") ? "mixed" : activity.value.unknown || outcomes.value.some(o => o.tone === "neutral") ? "unknown" : "succeeded"));
 const only = computed(() => (props.run.items.length === 1 ? props.run.items[0] : null));
 const messages = computed(() => props.run.items.filter((item) => item.entry.kind === "received").length);
 const reasoning = computed(() => props.run.items.filter(({ entry }) => entry.kind === "assistant" && entry.reasoning).length);
@@ -53,6 +54,7 @@ const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.o
   <ToolRow
     v-if="only?.entry.kind === 'tool' && !activity.running && !interrupted"
     :tool="only.entry"
+    :rerun="run.reruns.has(only.entry.key)"
     :occurrence="hit(only)"
     :data-entry="run.start"
     :class="{ 'current-match': match === run.start }"
@@ -80,7 +82,7 @@ const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.o
       </span>
       <span class="summary" aria-live="polite" :title="summary">{{ headline }}</span>
       <span v-if="!open && reasoning" class="badge">Reasoning</span>
-      <!-- Pips show progress while calls run; once done, the summary and the failed count say it. -->
+      <!-- Pips show activity; compact outcome labels summarize settled calls. -->
       <span v-if="activity.running && fraction === null" class="pips" aria-hidden="true">
         <span
           v-for="t in run.tools.slice(-PIPS)"
@@ -98,8 +100,10 @@ const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.o
       <span v-else-if="activity.running && fraction !== null" class="meter" aria-hidden="true"><span :style="{ width: `${Math.round(fraction * 100)}%` }" /></span>
       <span v-if="activity.running && counts" class="current truncate" :title="activity.current.progress ?? undefined">{{ progressCountsLabel(counts) }}</span>
       <span v-else-if="activity.running" class="current truncate">{{ activity.current.progress || activity.current.target }}</span>
-      <span v-if="activity.unknown" class="badge">{{ activity.unknown }} unknown</span>
-      <span v-if="activity.failed" class="badge failed" :title="`${activity.failed} failed ${activity.failed === 1 ? 'call' : 'calls'}`">{{ activity.failed }} failed</span>
+      <span v-if="activity.unknown || outcomes.length" class="outcomes">
+        <span v-if="activity.unknown" class="badge">{{ activity.unknown }} unknown</span>
+        <span v-for="outcome in outcomes" :key="outcome.kind" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
+      </span>
       <Icon class="chevron" name="chevronRight" :size="12" />
     </button>
 
@@ -120,7 +124,7 @@ const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.o
             :class="{ 'current-match': match === item.index }"
             :data-entry="item.index"
           >
-            <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :occurrence="hit(item)" />
+            <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
             <ReceivedRow
               v-else-if="item.entry.kind === 'received'"
               :entry="item.entry"
@@ -176,9 +180,7 @@ const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.o
 }
 .status .spinner { width: 10px; height: 10px; }
 .status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
-/* While running, keep the live phase ("Verifying…") intact and let the target/progress text
-   to its right truncate first. Once finished, the headline gives way (ending in "…", full text
-   on hover) so the failure pill never runs off the edge of a narrow column. */
+/* Keep the live phase intact; let the target or settled headline truncate before outcomes. */
 .summary {
   flex: 0 1 auto;
   min-width: 0;
@@ -215,6 +217,7 @@ const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.o
 .pip.running { background: var(--text-muted); animation: pop 260ms var(--ease) both, pulse 1s ease-in-out infinite; }
 .more { font-size: var(--text-xs); color: var(--text-faint); font-variant-numeric: tabular-nums; }
 @keyframes pop { from { transform: scale(0); opacity: 0; } }
+.outcomes { display: flex; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
 .badge {
   flex: none;
   padding: 0 6px;
@@ -231,6 +234,10 @@ const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.o
   line-height: 16px;
   color: color-mix(in srgb, var(--danger) 85%, var(--text-muted));
   background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+.badge.passed {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
 }
 .current {
   flex: 0 1 auto;

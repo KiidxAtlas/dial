@@ -6,7 +6,7 @@ import { engine, files, showToast, snapshot, workspaceFiles } from "../bridge";
 import * as attachments from "../attachments";
 import { clipboardAction, MAX_ATTACHMENTS, MAX_FILE_BYTES } from '../attachmentFormats';
 import { viewAttachment } from "../imageViewer";
-import { installMediaTool, loadMediaTools, mediaKind, mediaTools, missingMediaTools } from "../mediaTools";
+import { installMediaTools, loadMediaTools, mediaKind, mediaTools, missingMediaTools } from "../mediaTools";
 import { sendsNatively } from "../attachmentFormats";
 import { openMenu, ui } from "../ui";
 import { beginSend, draftFor } from "../drafts";
@@ -681,8 +681,8 @@ onMounted(focus);
             <input type="checkbox" :checked="mediaAttached.some((a) => !a.skipMedia)" @change="setMediaPrepare(($event.target as HTMLInputElement).checked)" />
             {{ mediaLabel }}
           </label>
-          <button v-for="tool in mediaNative ? [] : mediaMissing" :key="tool.id" :disabled="!!mediaTools.installing" :title="`Install ${tool.name} ${tool.why}`" @click="installMediaTool(tool)">
-            {{ mediaTools.installing === tool.id ? `Setting up ${tool.name}…` : `Set up ${tool.name}` }}
+          <button v-if="!mediaNative && mediaMissing.length" :disabled="!!mediaTools.installing" @click="installMediaTools(mediaMissing)">
+            {{ mediaTools.installing ? 'Setting up…' : 'Set up recording support…' }}
           </button>
           <button v-if="canInvestigateRecording" type="button" title="Draft an investigation prompt using this recording and any supporting files"
             :disabled="draft.text.includes(RECORDING_INVESTIGATION)" @click="addToPrompt(RECORDING_INVESTIGATION)">

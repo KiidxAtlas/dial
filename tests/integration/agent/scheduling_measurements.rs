@@ -17,6 +17,8 @@ fn mutation_turn(grouped: bool) -> (Duration, Value) {
     let mut e = env(&server.url, "auto");
     e.config.experimental.dependency_dispatch = grouped;
     e.config.task.max_concurrency = 4;
+    // Codebase pre-edit lookups are serial; measure only independent native writes.
+    e.config.codebase.enabled = false;
     e.config.verification.enabled = false;
     let mut agent = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
     let mut ui = Recorder::default();

@@ -295,7 +295,7 @@ fn tool_result_keeps_effects_and_structured_data() {
         &mut view,
         vec![
             json!({"event":"tool_call","seq":1,"call_id":"c1","name":"bash","summary":"sleep"}),
-            json!({"event":"tool_result","seq":2,"call_id":"c1","name":"bash","text":"timed out","is_error":true,"status":"timeout","effects":"unknown","data":{"exit_code":124},"changed_paths":[]}),
+            json!({"event":"tool_result","seq":2,"call_id":"c1","name":"bash","text":"timed out","is_error":true,"status":"timeout","effects":"unknown","process":{"started":true,"timed_out":true},"data":{"exit_code":124},"changed_paths":[]}),
         ],
     );
     let Entry::Tool(tool) = &view.entries()[0] else {
@@ -303,6 +303,10 @@ fn tool_result_keeps_effects_and_structured_data() {
     };
     let result = tool.result.as_ref().expect("settled");
     assert_eq!(result.effects.as_deref(), Some("unknown"));
+    assert_eq!(
+        result.process,
+        Some(json!({"started":true,"timed_out":true}))
+    );
     assert_eq!(result.data, Some(json!({"exit_code":124})));
 }
 
@@ -319,6 +323,29 @@ fn replay_keeps_tool_paths_and_effects_from_execution_metadata() {
     let result = tool.result.as_ref().expect("settled");
     assert_eq!(result.changed_paths, ["/w/a.rs"]);
     assert_eq!(result.effects.as_deref(), Some("known"));
+}
+
+#[test]
+fn replay_keeps_controller_command_and_check_outcomes() {
+    let mut view = Conversation::new();
+    let process = json!({"started": true, "exit_code": 1});
+    let check =
+        json!({"results":[{"command":"cargo test","status":"passed","ran":true,"reused":false}]});
+    view.load_history(None, &[
+        json!({"role":"assistant","tool_calls":[
+            {"id":"c1","function":{"name":"bash","arguments":"{}"}},
+            {"id":"c2","function":{"name":"verify","arguments":"{}"}}
+        ]}),
+        json!({"role":"tool","tool_call_id":"c1","content":"command output","dial_execution_status":"error","dial_execution":{"process":process}}),
+        json!({"role":"tool","tool_call_id":"c2","content":"check output","is_error":false,"dial_verify":check}),
+    ]);
+    let [Entry::Tool(shell), Entry::Tool(verify)] = view.entries() else {
+        panic!("expected two tools")
+    };
+    let shell = shell.result.as_ref().unwrap();
+    assert_eq!(shell.succeeded(), Some(false));
+    assert_eq!(shell.process, Some(process));
+    assert_eq!(verify.result.as_ref().unwrap().data, Some(check));
 }
 
 #[test]

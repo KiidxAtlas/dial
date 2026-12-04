@@ -114,11 +114,16 @@ fn validation_launch_gap(call: &ToolCall, output: &ToolOutput) -> bool {
     if call.arguments["check"] == true {
         return true;
     }
-    let Some(words) = call.arguments["command"]
+    call.arguments["command"]
         .as_str()
         .and_then(|s| s.trim_end().lines().last())
-        .and_then(crate::agent::safety::approval::shell_words)
-    else {
+        .is_some_and(direct_test_helper)
+}
+
+/// One command line that directly invokes a test helper script (`python3 test_x.py`,
+/// `./check_out.sh`, `node foo.test.js`), recognized by the script's file name.
+fn direct_test_helper(line: &str) -> bool {
+    let Some(words) = crate::agent::safety::approval::shell_words(line) else {
         return false;
     };
     let Some((program, args)) = words.split_first() else {
@@ -1015,7 +1020,7 @@ impl<'a> Agent<'a> {
         crate::tools::exec::shell::strip_advisory_hint(
             &self.workspace,
             &check.command,
-            &mut output.text,
+            &mut output,
         );
         let args = json!({"command":check.command,"timeout":check.timeout_secs});
         let call_id = format!("focused-check:{}", check.name);
@@ -2266,6 +2271,9 @@ impl<'a> Agent<'a> {
                 self.terminal_launch_available(),
             ));
         }
+        if let Some(gap) = &self.step_checks.accepted_evidence_gap {
+            gaps.push(format!("- verification: {gap}"));
+        }
         gaps
     }
 
@@ -2309,6 +2317,7 @@ impl<'a> Agent<'a> {
 
     fn unchecked_artifacts(&self) -> Option<(Vec<String>, &'static str)> {
         if !self.config.verification.enabled
+            || !self.config.verification.completion_evidence
             || self.hermetic
             || self.plan_mode
             || self.step_checks.mutations == 0
@@ -2370,6 +2379,7 @@ impl<'a> Agent<'a> {
     pub(in crate::agent) fn unattended_verification_gap(&self) -> Option<&'static str> {
         if !self.modes.launch.unattended
             || !self.config.verification.enabled
+            || !self.config.verification.completion_evidence
             || self.hermetic
             || self.plan_mode
             || self.step_checks.effect_epoch() == 0
@@ -2412,7 +2422,76 @@ impl<'a> Agent<'a> {
                     &self.step_checks.visual,
                 )["coverage"]
                     == "declared_requirements_observed");
-        (!verified).then_some(UNATTENDED_UNVERIFIED)
+        (!(verified || self.prose_read_back())).then_some(UNATTENDED_UNVERIFIED)
+    }
+
+    /// Files changed this turn, when verification applies at all.
+    pub(in crate::agent) fn verifiable_changed_files(&self) -> Option<Vec<String>> {
+        if !self.config.verification.enabled || self.hermetic || self.plan_mode {
+            return None;
+        }
+        Some(
+            self.step_checks
+                .turn
+                .zip(self.checkpoints.as_ref())
+                .map(|(turn, checkpoints)| checkpoints.changed_files(turn))
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Files changed this turn that `source` names, when verification applies at all.
+    pub(in crate::agent) fn changed_paths_named(&self, source: &str) -> Vec<String> {
+        self.verifiable_changed_files()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|path| names_path(source, path))
+            .collect()
+    }
+
+    /// Changed files that a foreground shell command or Eval cell checks by asserting on them.
+    pub(in crate::agent) fn implicit_check_paths(&self, source: &str) -> Vec<String> {
+        if !asserts_on_mismatch(source) {
+            return Vec::new();
+        }
+        self.changed_paths_named(source)
+    }
+
+    /// Whether a foreground shell command without `check:true` still checks the current state,
+    /// and which changed files it names. It runs tests, asserts on a changed file it names, or,
+    /// when the turn's effects changed no files (installs, services, configuration), asserts on
+    /// the environment. Masking and display-only rules are applied by the caller.
+    pub(in crate::agent) fn implicit_shell_check(&self, command: &str) -> Option<Vec<String>> {
+        let changed = self.verifiable_changed_files()?;
+        let named: Vec<String> = changed
+            .iter()
+            .filter(|path| names_path(command, path))
+            .cloned()
+            .collect();
+        let asserts = asserts_on_mismatch(command);
+        (runs_tests(command)
+            || (asserts && !named.is_empty())
+            || (asserts && changed.is_empty() && self.step_checks.effect_epoch() != 0))
+            .then_some(named)
+    }
+
+    /// Documentation-only edits are verified by reading them back: every changed file is prose
+    /// and the final state of one was examined.
+    fn prose_read_back(&self) -> bool {
+        let Some(changed) = self.verifiable_changed_files() else {
+            return false;
+        };
+        !changed.is_empty()
+            && self.step_checks.output_examined == Some(self.step_checks.revision())
+            && changed.iter().all(|path| {
+                matches!(
+                    Path::new(path)
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_ascii_lowercase)
+                        .as_deref(),
+                    Some("md" | "markdown" | "mdx" | "txt" | "rst" | "adoc")
+                )
+            })
     }
 
     /// The values of a passing self-confirming shell check, when it is the only current evidence
@@ -2877,10 +2956,144 @@ impl<'a> Agent<'a> {
 }
 
 /// Shared by the completed and answered delivery paths.
-pub(in crate::agent) const UNATTENDED_UNVERIFIED: &str = "This unattended run recorded workspace or environment effects but lacks qualifying evidence on the current state. Run a configured check, use `verify`, or assert the expected result with `bash` check:true or file-bound Eval. A current native capture can count when an exact visual target is declared and all declared requirements are observed. Simply displaying a file or response is not a passing check. Report a concrete blocker if verification cannot proceed.";
+pub(in crate::agent) const UNATTENDED_UNVERIFIED: &str = "This unattended run recorded workspace or environment effects but lacks qualifying evidence on the current state. Run a configured check, use `verify`, or assert the expected result with `bash` check:true or file-bound Eval. A foreground `bash` command or Eval cell that names a changed file and fails on mismatch (`assert`, `raise`, `throw`, `exit 1`, `diff`) also counts. A current native capture can count when an exact visual target is declared and all declared requirements are observed. Simply displaying a file or response is not a passing check. Report a concrete blocker if verification cannot proceed.";
 
 /// Told once per unattended turn, on the first tool result after which verification is owed.
-pub(in crate::agent) const UNATTENDED_CHECK_HINT: &str = "[Dial] Unattended completion needs evidence on the final state, such as an assertion in a foreground `bash` check:true call that exits nonzero on mismatch (no pipe, or start with `set -o pipefail;`). An exact declared visual target can also count once all declared requirements are observed. A display or listing alone does not earn a check pass.";
+pub(in crate::agent) const UNATTENDED_CHECK_HINT: &str = "[Dial] Unattended completion needs evidence on the final state, such as an assertion in a foreground `bash` check:true call that exits nonzero on mismatch (no pipe, or start with `set -o pipefail;`). A `bash` command or Eval cell that names the changed file and fails on mismatch also counts. An exact declared visual target can also count once all declared requirements are observed. A display or listing alone does not earn a check pass.";
+
+/// Appended to a tool result that counted as an implicit check of the named saved outputs.
+pub(in crate::agent) fn implicit_check_note(paths: &[String]) -> String {
+    if paths.is_empty() {
+        return "\n[Dial] Counted as a check of the current state: it runs tests or fails on mismatch."
+            .into();
+    }
+    format!(
+        "\n[Dial] Counted as a check of {}: it names the saved output and fails on mismatch.",
+        paths
+            .iter()
+            .take(4)
+            .map(|path| format!("`{path}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+/// Whether `source` (a shell command or Eval cell) contains a construct that makes the run fail
+/// when a comparison does not hold. `console.assert` only logs, so it never qualifies.
+pub(in crate::agent) fn asserts_on_mismatch(source: &str) -> bool {
+    static ASSERTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"\bassert\b|\bthrow\b|\braise\b",
+            r"|\bexit\s*\(?\s*[1-9]",
+            r"|(?:^|[;&|(\n]|\bthen|\bdo|\bif|\bwhile|\buntil|!)\s*(?:diff|cmp|test|\[\[?)\s",
+            r"|\bdie\b[^;\n]*\b(?:unless|if)\b|\b(?:unless|if)\b[^;\n]*\bdie\b",
+            r"|\bgrep\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*[qx]",
+            r"|\bcurl\b[^;\n|]*\s(?:-[A-Za-z]*f[A-Za-z]*|--fail(?:-with-body)?)\b",
+        ))
+        .expect("valid assertion pattern")
+    });
+    let source = without_displayed_text(source);
+    ASSERTION
+        .find_iter(&source)
+        .any(|found| !(found.as_str() == "assert" && source[..found.start()].ends_with("console.")))
+}
+
+/// `source` without the arguments of `echo`/`printf`: words a command only prints (`echo
+/// 'assert'`, `printf 'cargo test'`) are not executed.
+fn without_displayed_text(source: &str) -> std::borrow::Cow<'_, str> {
+    static DISPLAY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:echo|printf)\b[^;&|\n]*").expect("valid display pattern")
+    });
+    DISPLAY.replace_all(source, "")
+}
+
+/// Whether a shell command runs tests: a conventional test runner, or a directly invoked test
+/// helper (`python3 test_regex.py`, `./check_output.sh`). Build, lint and type-check commands
+/// show the code loads, not that it behaves, and listing or collecting tests runs none.
+pub(in crate::agent) fn runs_tests(command: &str) -> bool {
+    const RUNNERS: &[&str] = &[
+        "pytest",
+        "cargo test",
+        "cargo nextest",
+        "npm test",
+        "npm run test",
+        "yarn test",
+        "pnpm test",
+        "pnpm run test",
+        "go test",
+        "make test",
+        "make check",
+        "mvn test",
+        "gradle test",
+        "unittest",
+        "swift test",
+        "dotnet test",
+        "bun test",
+        "deno test",
+        "node --test",
+        "rspec",
+        "phpunit",
+        "ctest",
+        "vitest",
+        "jest",
+    ];
+    const NOT_RUN: &[&str] = &[
+        "--no-run",
+        "--collect-only",
+        "--co ",
+        "--list",
+        "--help",
+        " -h ",
+    ];
+    let shown = without_displayed_text(command);
+    let lower = shown.to_lowercase();
+    !NOT_RUN
+        .iter()
+        .any(|flag| format!("{lower} ").contains(flag))
+        && (RUNNERS.iter().any(|runner| lower.contains(runner))
+            || shown.lines().any(direct_test_helper))
+}
+
+/// Whether `source` names `path` (workspace-relative) as a whole path, alone or as the tail of an
+/// absolute path; `my_summary.csv` or `summary.csv.bak` do not name `summary.csv`. A write target
+/// (`> path`, `>> path`, `tee path`, `-o path`) is not named: writing a file does not examine it.
+pub(in crate::agent) fn names_path(source: &str, path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    source.match_indices(path).any(|(at, _)| {
+        let before = source[..at].chars().next_back();
+        let mut after = source[at + path.len()..].chars();
+        let next = after.next();
+        !before.is_some_and(|c| part(c) || c == '.')
+            && match next {
+                Some('.') => !after.next().is_some_and(part),
+                Some(c) => !part(c),
+                None => true,
+            }
+            && !write_target(&source[..at])
+    })
+}
+
+/// Whether the token ending at the end of `prefix` is the target of a write.
+fn write_target(prefix: &str) -> bool {
+    let token_start = prefix
+        .rfind(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '>' | '='))
+        .map_or(0, |at| at + 1);
+    let lead = prefix[..token_start]
+        .trim_end_matches(['\'', '"'])
+        .trim_end();
+    lead.ends_with('>')
+        || lead.ends_with("--output=")
+        || lead.ends_with("--output")
+        || lead.ends_with(" -o")
+        || lead
+            .split_whitespace()
+            .next_back()
+            .is_some_and(|word| word == "tee")
+        || lead.ends_with("tee -a")
+}
 
 /// Why a zero-exit check is not counted, or `None` when it is real evidence: it only displays or
 /// lists files, or it excludes a test seen failing earlier in this turn (and not named by the

@@ -838,13 +838,25 @@ fn decode_inner(
     // Strip optional nulls on canonical fields first so aliases (`file_path`, `end_line`,
     // `patch`, etc.) are not shadowed by explicit nulls, then re-strip after aliasing.
     crate::llm::reliability::omit_optional_nulls(&mut arguments, action_params);
+    if public == "search" {
+        search::resolve_pattern_alias(route, action_params, &mut arguments)
+            .map_err(|error| format!("{public}.{selection}: {error}"))?;
+    }
     super::tool_compat::normalize_public(route.owner, action_params, &mut arguments);
     crate::llm::reliability::omit_optional_nulls(&mut arguments, action_params);
     if had_null_sha {
         arguments["expected_sha256"] = Value::Null;
     }
-    crate::runtime::arguments::validate(action_params, &arguments)
-        .map_err(|error| format!("{public}.{selection}: {error}"))?;
+    crate::runtime::arguments::validate(action_params, &arguments).map_err(|error| {
+        let mut message = format!("{public}.{selection}: {error}");
+        if public == "memory"
+            && let Some(hint) = memory::argument_recovery(route, &arguments)
+        {
+            message.push_str(". ");
+            message.push_str(hint);
+        }
+        message
+    })?;
     let object = arguments.as_object_mut().expect("arguments object");
     object.remove("action");
     if let Some((key, _)) = route.owner_action

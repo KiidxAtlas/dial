@@ -198,8 +198,8 @@ impl<'a> Agent<'a> {
             .as_ref()
             .is_some_and(Backend::has_resident_server)
     }
-    /// Default idle timeout before a Dial-managed local server is automatically unloaded (15 min).
-    pub const LOCAL_MODEL_IDLE_UNLOAD_SECS: u64 = 15 * 60;
+    /// RPC idle timeout for managed local servers. Keep them warm for short follow-ups only.
+    pub const LOCAL_MODEL_IDLE_UNLOAD_SECS: u64 = 2 * 60;
 
     /// Share an external `wrap_up_thinking` signal so RPC clients can steer mid-thought streams.
     pub fn set_wrap_up_flag(&mut self, flag: Arc<AtomicBool>) {

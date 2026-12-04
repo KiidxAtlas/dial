@@ -91,6 +91,29 @@ pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
     }
 }
 
+/// The compat normalizer handles a lone `glob` alias. Resolve duplicate spellings here so
+/// validation never silently chooses between two different patterns.
+pub(super) fn resolve_pattern_alias(
+    route: &Route,
+    parameters: &Value,
+    arguments: &mut Value,
+) -> Result<(), &'static str> {
+    if route.action == SEARCH_PATHS.1
+        && parameters["properties"].get("pattern").is_some()
+        && parameters["properties"].get("glob").is_none()
+        && let (Some(pattern), Some(alias)) = (arguments.get("pattern"), arguments.get("glob"))
+    {
+        if pattern != alias {
+            return Err("conflicting `pattern` and `glob`; pass only `pattern`");
+        }
+        arguments
+            .as_object_mut()
+            .expect("arguments object")
+            .remove("glob");
+    }
+    Ok(())
+}
+
 fn ranked_mode(arguments: &Value) -> bool {
     matches!(arguments.get("mode"), None | Some(Value::Null))
         || matches!(

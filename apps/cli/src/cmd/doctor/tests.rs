@@ -28,6 +28,7 @@ fn doctor_json_emits_typed_capabilities_and_notes() {
         assert!(cap["id"].as_str().is_some_and(|s| !s.is_empty()));
         assert!(cap["name"].as_str().is_some_and(|s| !s.is_empty()));
         assert!(cap["installed"].is_boolean());
+        assert!(cap["setupBlocker"].is_string());
         if cap["installed"] == true {
             assert!(cap["path"].as_str().is_some());
         } else {

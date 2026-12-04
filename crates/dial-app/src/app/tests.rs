@@ -1010,6 +1010,31 @@ fn disabling_compute_locks_releases_an_existing_session_lease() {
 #[test]
 fn coding_model_catalog_ignores_learning_records_and_never_starts_python() {
     use std::os::unix::fs::PermissionsExt;
+    // Keep this local-only scan independent of host model caches and installed providers.
+    // Set environment overrides only in the child, not in parallel tests.
+    const CHILD: &str = "DIAL_TEST_LOCAL_CATALOG_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "app::tests::coding_model_catalog_ignores_learning_records_and_never_starts_python",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("DIAL_AGY_PATH", dir.path().join("no-agy"))
+            .env("HOME", dir.path())
+            .env("HF_HUB_CACHE", dir.path().join("hub"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let (_home, project, layout, mut config) = config();
     config.endpoint = None;
     config.provider = Some("mlx".into());

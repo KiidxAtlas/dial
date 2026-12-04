@@ -77,6 +77,12 @@ pub(super) fn decode_arguments(route: &Route, arguments: &mut Value) -> bool {
     !facts_route(route) || arguments.get("store").is_none()
 }
 
+pub(super) fn argument_recovery(route: &Route, arguments: &Value) -> Option<&'static str> {
+    (route.action == "session" && arguments.get("max_bytes").is_some()).then_some(
+        "Omit `max_bytes` when retrying `memory.session`. `limit` limits the number of results, not bytes.",
+    )
+}
+
 const DEFAULT_LIMIT: usize = 8;
 const DEFAULT_MAX_BYTES: usize = 6000;
 

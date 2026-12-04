@@ -1895,7 +1895,11 @@ impl Backend {
                 } else {
                     result
                 };
-                let result = result.and_then(|reply| server.phase("loaded").map(|()| reply));
+                let result = result.and_then(|reply| {
+                    // A long generation is active time, not time spent idle after the reply.
+                    server.touch();
+                    server.phase("loaded").map(|()| reply)
+                });
                 let result = result.map_err(|error| server.abort_request(error));
                 if result.is_ok() && steering {
                     let previous = self.steering_runtime["state"].clone();

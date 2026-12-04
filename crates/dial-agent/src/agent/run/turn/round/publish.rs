@@ -127,6 +127,26 @@ impl Agent<'_> {
         {
             message["dial_question_result"] = data.clone();
         }
+        if call.name == "verify"
+            && let Some(data) = &output.data
+        {
+            // Persist only the outcome fields needed to replay transcript status, not logs or
+            // the rest of the live verification payload.
+            if data["mode"] == "plan" && data["ran"] == false {
+                message["dial_verify"] = json!({"mode":"plan","ran":false});
+            } else if let Some(results) = data["results"].as_array() {
+                let results: Vec<_> = results
+                    .iter()
+                    .map(|row| {
+                        json!({
+                            "command": row["command"], "status": row["status"],
+                            "ran": row["ran"], "reused": row["reused"],
+                        })
+                    })
+                    .collect();
+                message["dial_verify"] = json!({"results":results});
+            }
+        }
         if call.name == "task"
             && let Some(note) = crate::agent::workers::subagents::structured_result_note(&output)
         {

@@ -566,6 +566,9 @@ pub(crate) fn tool_result_event(call_id: Option<&str>, name: &str, output: &Tool
         "text_bytes":output.text.len(),"is_error":output.is_error,"data":output.data,
         "status":crate::tools::ToolStatus::from_output(output),"effects":output.execution.effects,
         "changed_paths":output.execution.changed_paths});
+    if let Some(process) = &output.execution.process {
+        event["process"] = json!(process);
+    }
     if output.text.len() > TOOL_RESULT_EVENT_BYTES {
         let mut end = crate::agent::safety::guard::middle_clip_prefix_len(
             &output.text,

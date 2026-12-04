@@ -341,7 +341,7 @@ fn a_recording_without_speech_pauses_with_a_hint_and_adds_no_error_row() {
     assert_eq!(model.voice.phase, Phase::Paused);
     assert_eq!(
         model.voice.problem.as_deref(),
-        Some("Didn't catch that. Tap to talk again")
+        Some("No speech detected. Check the microphone input, then tap to try again")
     );
     assert!(model.conversation.entries().is_empty());
     // Tapping talks again.
@@ -381,6 +381,32 @@ fn hands_free_listens_again_after_silence_once_until_requested() {
         failure(None, "no speech detected in audio from cpal"),
     );
     assert!(model.voice.listen_again().is_some());
+}
+
+#[test]
+fn hands_free_does_not_hide_recognition_failure_by_listening_again() {
+    let mut model = connected();
+    let listen = listening(&mut model, 2);
+    respond(
+        &mut model,
+        listen,
+        "live_listen",
+        failure(
+            None,
+            "speech was detected, but the transcription backend returned no text",
+        ),
+    );
+    assert_eq!(model.voice.phase, Phase::Paused);
+    assert_eq!(model.voice.listen_again(), None);
+    assert!(
+        model
+            .voice
+            .problem
+            .as_deref()
+            .unwrap()
+            .contains("recognize")
+    );
+    assert!(model.conversation.entries().is_empty());
 }
 
 #[test]

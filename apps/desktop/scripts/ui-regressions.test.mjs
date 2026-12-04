@@ -1011,6 +1011,53 @@ test(`${browserName}: Type runtime accepts DOM actions, not scripts`, async () =
   } finally { await page.close(); }
 });
 
+test(`${browserName}: health setup reviews a batch, skips manual steps, and verifies before success`, async () => {
+  const page = await browser.newPage();
+  const expected = [['ffmpeg', false], ['whisper-cpp', false], ['ffmpeg', true], ['whisper-cpp', true]];
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(async () => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      const installed = new Set();
+      window.setupCalls = [];
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'doctor_report') return { notes: [], capabilities: [
+          { id: 'ffmpeg', name: 'FFmpeg', installed: installed.has('ffmpeg'), setupBlocker: '' },
+          { id: 'whisper-cpp', name: 'Whisper', installed: installed.has('whisper-cpp'), setupBlocker: '' },
+          { id: 'hindsight', name: 'Hindsight', installed: false, setupBlocker: 'Start Docker first.' },
+        ] };
+        if (cmd === 'doctor_fix') {
+          window.setupCalls.push([args.id, args.apply]);
+          if (args.apply && (args.id === 'ffmpeg' || window.verifyWhisper)) installed.add(args.id);
+          return `${args.apply ? 'Finished' : 'Review'} ${args.id}`;
+        }
+        if (cmd === 'cli_link_status') return { engine: '/preview/dial', link: '/preview/bin/dial', linked: true, onPath: true };
+        if (cmd === 'engine_call' && args.method === 'apply_settings') return { applied: 'live' };
+        return invoke(cmd, args);
+      };
+      const { ui } = await import('/src/ui.ts');
+      ui.settingsTab = 'health';
+      ui.settingsOpen = true;
+    });
+    await page.getByText('Start Docker first.').waitFor();
+    await page.getByRole('button', { name: 'Review 2 available setups' }).click();
+    const confirm = page.getByRole('button', { name: 'Install 2 capabilities' });
+    await confirm.waitFor();
+    assert.deepEqual(await page.evaluate(() => window.setupCalls), expected.slice(0, 2));
+    await confirm.click();
+    await page.getByText("Dial couldn't verify: Whisper.").waitFor();
+    assert.equal(await page.getByText('Setup complete.', { exact: false }).count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.setupCalls), expected);
+    await page.evaluate(() => { window.verifyWhisper = true; });
+    await page.getByRole('button', { name: 'Review setup', exact: true }).click();
+    await page.getByRole('button', { name: 'Install', exact: true }).click();
+    await page.getByText('Setup complete. Dial verified the selected capabilities are ready.').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.setupCalls), [...expected, ['whisper-cpp', false], ['whisper-cpp', true]]);
+  } finally { await page.close(); }
+});
+
 for (const [name, path, expected] of [
   ['providerScenarios', '/dev/ui-preview.html?state=idle', 7],
   ['sessionScenarios', '/dev/ui-preview.html?state=idle', 8],
@@ -1019,6 +1066,7 @@ for (const [name, path, expected] of [
   ['checkpointScenarios', '/dev/ui-preview.html?state=idle', 7],
   ['permissionScenarios', '/dev/ui-preview.html?state=idle', 1],
   ['toolProgressScenarios', '/dev/ui-preview.html?state=session', 1],
+  ['toolOutcomeScenarios', '/dev/ui-preview.html?state=session', 1],
 ]) {
   test(`${browserName}: ${name}`, { timeout: 60_000 }, async t => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });

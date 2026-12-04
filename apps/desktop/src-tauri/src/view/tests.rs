@@ -27,6 +27,86 @@ fn outcome(ok: Option<bool>, changed: &[&str]) -> dial_client::ToolOutcome {
 }
 
 #[test]
+fn transcript_outcomes_require_execution_evidence() {
+    use TranscriptOutcome::*;
+    let view = |name: &str, ok, process, data| {
+        ToolView::new(
+            0,
+            &ToolEntry {
+                name: name.into(),
+                arguments: r#"{"command":"cargo test","cwd":"crate"}"#.into(),
+                result: Some(dial_client::ToolOutcome {
+                    process,
+                    data,
+                    ..outcome(Some(ok), &[])
+                }),
+                ..ToolEntry::default()
+            },
+            &workspace(),
+        )
+    };
+    assert_eq!(view("search", false, None, None).outcome, Some(ToolError));
+    assert_eq!(view("bash", false, None, None).outcome, Some(ToolError));
+    let command = |ok, exit| {
+        view(
+            "bash",
+            ok,
+            Some(json!({"started":true,"exit_code":exit})),
+            None,
+        )
+    };
+    let failed = command(false, 1);
+    assert_eq!(failed.outcome, Some(CommandFailed));
+    let passed = command(true, 0);
+    assert_eq!(passed.outcome, Some(CommandSucceeded));
+    assert_eq!(failed.retry_key, passed.retry_key);
+    assert_eq!(
+        command(true, 1).outcome,
+        None,
+        "an accepted nonzero exit is not a pass"
+    );
+
+    let verify = |ok, rows| view("verify", ok, None, Some(json!({"results":rows})));
+    let failed = verify(
+        false,
+        json!([
+            {"command":"cargo test","ran":true,"status":"code_failed"},
+            {"command":"cargo fmt --check","ran":true,"status":"passed"}
+        ]),
+    );
+    let passed = verify(
+        true,
+        json!([{"command":"cargo test","ran":true,"status":"passed"}]),
+    );
+    assert_eq!(failed.outcome, Some(CheckFailed));
+    assert_eq!(passed.outcome, Some(CheckPassed));
+    assert!(failed.retry_key.is_some());
+    assert_eq!(failed.retry_key, passed.retry_key);
+    assert_eq!(
+        verify(true, json!([{"ran":false,"reused":true,"status":"passed"}])).outcome,
+        Some(CheckReused)
+    );
+    assert_eq!(
+        verify(
+            false,
+            json!([{"ran":true,"status":"environment_unavailable"}])
+        )
+        .outcome,
+        Some(CheckIncomplete)
+    );
+    assert_eq!(
+        view(
+            "verify",
+            true,
+            None,
+            Some(json!({"mode":"plan","ran":false}))
+        )
+        .outcome,
+        None
+    );
+}
+
+#[test]
 fn an_edit_shows_its_hunks_instead_of_the_patch_and_receipt() {
     let edit = |text: &str| {
         let tool = ToolEntry {

@@ -55,6 +55,9 @@ export type ToolState = "running" | "succeeded" | "failed" | "unknown";
 export type ToolActivity = "read" | "inspect" | "search" | "write" | "edit" | "run" | "jobs"
   | "verify" | "verifyPlan" | "web" | "webSearch" | "image" | "plan" | "workers" | "ask" | "other";
 
+export type TranscriptOutcome = "toolError" | "blocked" | "skipped" | "timedOut" | "aborted"
+  | "commandFailed" | "commandSucceeded" | "checkFailed" | "checkPassed" | "checkReused" | "checkIncomplete";
+
 export interface Block {
   caption: string;
   text: string;
@@ -69,6 +72,8 @@ export interface ToolEntry {
   tone: string | null;
   check: boolean;
   state: ToolState;
+  outcome?: TranscriptOutcome | null;
+  retryKey?: string | null;
   progress: string | null;
   input: Block | null;
   output: Block | null;

@@ -89,6 +89,34 @@ fn grouped_session_preserves_owner_only_fields_and_search_cannot_select_another_
 }
 
 #[test]
+fn grouped_session_byte_budget_refusal_points_to_same_action() {
+    let mut schemas = vec![search_schema(), session_search_tool::schema_owned()];
+    project(&mut schemas);
+    let args = json!({"action":"session","query":"current-d5fe9ed4-rerun","max_bytes":1024});
+    let mut request = call(args.clone());
+    let error = decode(&mut request, &schemas).unwrap_err();
+    assert!(error.contains("Omit `max_bytes`"), "{error}");
+    assert!(
+        error.contains("`limit` limits the number of results, not bytes"),
+        "{error}"
+    );
+    assert_eq!(request.name, "memory");
+    assert_eq!(request.arguments, args);
+
+    let mut corrected = call(json!({"action":"session","query":args["query"],"limit":3}));
+    decode(&mut corrected, &schemas).unwrap();
+    assert_eq!(corrected.name, "session_search");
+    assert_eq!(
+        corrected.arguments,
+        json!({"query":args["query"],"limit":3})
+    );
+
+    let mut project_search = call(json!({"action":"search","query":"fact","max_bytes":1024}));
+    decode(&mut project_search, &schemas).unwrap();
+    assert_eq!(project_search.arguments["max_bytes"], 1024);
+}
+
+#[test]
 fn grouped_fact_save_keeps_native_nested_items_and_rejects_operation_injection() {
     let mut config = Config::default();
     config.memory.backend = crate::config::memory_backend::MemoryBackendId::Semantic;

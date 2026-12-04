@@ -403,12 +403,47 @@ or record a real prerequisite with `todo block` and report it with `finish(outco
 The separate UI notice counts retained work without adding a disclaimer to an accepted answer.
 
 With verification enabled, an unattended turn that recorded a workspace or environment effect
-needs current evidence before either `completed` or `answered`. Use a configured foreground
-check, `bash` with `check:true`, `verify`, or a passing Eval assertion bound to the current file
-contents. A command that prints `assert` or mentions a test runner is not a check receipt, and
-neither is Dial's automatic parse or compile check of a changed file (`python AST:`, `cargo
-check:`), which shows the file loads but not that it does what was asked. Pure
-lookups owe no post-edit check; diagnostic wording does not waive the gate after an effect.
+needs current evidence before either `completed` or `answered`. Any of these, run after the last
+effect, counts:
+
+- a configured foreground check, `verify`, or `bash` with `check:true`;
+- a passing Eval assertion bound to the current file contents, or a clean Eval cell that names a
+  changed file and fails on mismatch (`assert`, `raise`, `throw`);
+- a successful foreground `bash` command that runs tests (`pytest`, `cargo test`, `npm test`,
+  `go test`, `jest`/`vitest`, or a directly invoked helper such as `python3 test_regex.py` or
+  `./check_output.sh`), without `--no-run`, `--collect-only` or `--list`;
+- a successful foreground `bash` command that names a changed file (not only as a `>`, `tee` or
+  `-o` write target) and fails on mismatch: `assert`, `exit 1`, `diff`/`cmp`, `test`/`[ ]`,
+  `grep -q`/`-x`, `curl --fail`, Perl `die unless`;
+- when the effects changed no recorded file (installs, services, configuration), such an
+  assertion about the environment;
+- for documentation-only edits (`.md`, `.txt`, `.rst`, `.adoc`), reading a changed file back on
+  the final state;
+- a current native capture, when an exact visual target is declared and all declared
+  requirements are observed.
+
+The usual pipe-masking and display-only rules apply to shell commands. Words that a command only
+prints (`echo 'assert'`, `printf 'cargo test'`) and `console.assert` do not count, and neither
+does Dial's automatic parse or compile check of a changed file (`python AST:`, `cargo check:`),
+nor a build, lint or type-check run, which shows the code loads but not that it does what was
+asked. Pure lookups owe no post-edit check; diagnostic wording does not waive the gate after an
+effect. Any passing check, explicit or implicit, clears an earlier validation command that
+exited 127.
+
+Missing evidence with no failing check does not by itself end a turn `incomplete`. After the one
+verification reminder, or at a stop boundary where no reminder can follow, the completion is
+accepted when the model examined the result on the final state, and the gap is listed under
+`disclosed_gaps`. Examining means a successful `bash` or Eval call that showed output and named a
+changed file, a `read` of one, a browser inspection, or, when no file change was recorded, a
+read-only inspection. A turn still ends `incomplete` when a check fails, required work is open,
+or nothing was examined after the last change.
+
+`verification.completion_evidence` (Settings → Verification → "Require verification evidence to
+finish", default on) controls this requirement. Off, a completion without a passing check on the
+final state is accepted, including after an unlaunched validation command or a new standalone
+output, and the one-time `[Dial]` hint is not shown. Failing checks still block completion while
+`verification.enabled` is on.
+
 In an unattended run, the first successful `bash`, `eval`, `edit` or `write` result after which
 verification is owed carries a one-time `[Dial]` line saying that finishing is accepted only
 after a check passes on the final state (a foreground `bash` check:true without an unchecked

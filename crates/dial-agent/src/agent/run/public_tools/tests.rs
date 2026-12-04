@@ -33,6 +33,46 @@ fn exact_search_routes_only_to_the_owner_actually_offered() {
 }
 
 #[test]
+fn path_lookup_recovers_glob_alias_without_overriding_a_pattern() {
+    let mut tools = crate::tools::schemas(&["glob", "grep"], Default::default()).unwrap();
+    project(&mut tools);
+    for (name, args) in [
+        (
+            "search",
+            json!({"action":"paths","path":"benchmarks","glob":"**/*.sh"}),
+        ),
+        (
+            "search.paths",
+            json!({"path":"benchmarks","glob":"**/*.sh"}),
+        ),
+        (
+            "search.paths",
+            json!({"path":"benchmarks","pattern":"**/*.sh","glob":"**/*.sh"}),
+        ),
+    ] {
+        let mut request = call(name, args);
+        decode(&mut request, &tools).unwrap();
+        assert_eq!(request.name, "glob");
+        assert_eq!(
+            request.arguments,
+            json!({"path":"benchmarks","pattern":"**/*.sh"})
+        );
+    }
+    let args = json!({"pattern":"**/*.rs","glob":"**/*.sh"});
+    let mut conflicting = call("search.paths", args.clone());
+    let error = decode(&mut conflicting, &tools).unwrap_err();
+    assert!(
+        error.contains("conflicting `pattern` and `glob`"),
+        "{error}"
+    );
+    assert_eq!(conflicting.arguments, args);
+
+    let mut text = call("search.text", json!({"pattern":"needle","glob":"**/*.sh"}));
+    decode(&mut text, &tools).unwrap();
+    assert_eq!(text.arguments, json!({"pattern":"needle","glob":"**/*.sh"}));
+}
+
+#[test]
 fn factored_group_preserves_owner_types_and_closed_branches_on_the_wire() {
     let mut tools = crate::tools::schemas(&["glob", "grep"], Default::default()).unwrap();
     project(&mut tools);

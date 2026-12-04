@@ -1297,7 +1297,10 @@ fn with_bash_interceptor(
     }
     if !is_check
         && let Some((config, offered, _)) = interceptor
-        && let Some(line) = hint.or_else(|| later_hint(config, &offered, command, &output.text))
+        && let Some(line) = path_lookup_recovery(config, &offered, command, &output)
+            .map(str::to_owned)
+            .or(hint)
+            .or_else(|| later_hint(config, &offered, command, &output.text))
     {
         if !output.text.ends_with('\n') {
             output.text.push('\n');
@@ -1320,12 +1323,32 @@ fn later_hint(
         .or_else(|| bash_interceptor::notes_hint(config, command))
 }
 
+fn path_lookup_recovery(
+    config: &crate::config::tools::bash_interceptor::BashInterceptorConfig,
+    offered: &[&str],
+    command: &str,
+    output: &ToolOutput,
+) -> Option<&'static str> {
+    if !output.is_error
+        || !output
+            .execution
+            .process
+            .as_ref()?
+            .exit_code
+            .is_some_and(|code| code != 0)
+    {
+        return None;
+    }
+    crate::tools::exec::bash_interceptor::failed_path_lookup_hint(config, offered, command)
+}
+
 /// Remove the advisory usage line `bash` appended to `text` for `command`. A controller-run
 /// verification check is the operator's command, not a shell line the model wrote, so advice
 /// about which tool to call is noise in its diagnostics. Only the exact line `bash` would add
 /// is removed; program output that merely starts with `[hint]` is kept.
-pub fn strip_advisory_hint(ws: &Workspace, command: &str, text: &mut String) {
+pub fn strip_advisory_hint(ws: &Workspace, command: &str, output: &mut ToolOutput) {
     use crate::tools::exec::bash_interceptor::{self, Verdict};
+    let text = &output.text;
     let body_end = text
         .trim_end_matches('\n')
         .rfind('\n')
@@ -1343,19 +1366,23 @@ pub fn strip_advisory_hint(ws: &Workspace, command: &str, text: &mut String) {
         .iter()
         .map(String::as_str)
         .collect();
-    let expected = match bash_interceptor::check_in_with_loadable(
-        config,
-        &offered,
-        &loadable,
-        command,
-        &|path| ws.resolve(path).is_ok(),
-    ) {
-        Some(Verdict::Hint(line)) => Some(line),
-        Some(Verdict::Block(_)) => return,
-        None => later_hint(config, &offered, command, &text[..body_end]),
+    let expected = if let Some(line) = path_lookup_recovery(config, &offered, command, output) {
+        Some(line.to_owned())
+    } else {
+        match bash_interceptor::check_in_with_loadable(
+            config,
+            &offered,
+            &loadable,
+            command,
+            &|path| ws.resolve(path).is_ok(),
+        ) {
+            Some(Verdict::Hint(line)) => Some(line),
+            Some(Verdict::Block(_)) => None,
+            None => later_hint(config, &offered, command, &text[..body_end]),
+        }
     };
     if expected.as_deref() == Some(last) {
-        text.truncate(body_end);
+        output.text.truncate(body_end);
     }
 }
 

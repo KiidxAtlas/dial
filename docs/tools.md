@@ -15,6 +15,9 @@ sequence) and returns captures with source observations. Structural search accep
 their native scopes and coverage and do not search memory. Legacy `grep` still uses `ast: true`
 to select structural matching.
 
+Use `pattern` for the glob in `search.paths`. Dial also recovers the common `glob` spelling
+on that action when it does not conflict with `pattern`; `glob` remains a file filter for `search.text`.
+
 `search.image` is a separate explicit action, available only when the configured image embedding
 owner is callable. It supports `mode: "text"` (rank images against a query), `"similar"` (rank
 against a reference image), and `"score"` (score named images against a query). It never runs
@@ -30,6 +33,10 @@ and its own permission rules allow a noninteractive read. Unavailable, refused a
 sources are reported separately; one successful source can still return results. Global memory,
 chat/history, web and MCP are never searched. Legacy `find` without `sources` remains
 workspace-only.
+
+`memory.session` searches conversation history. Use `limit` to cap the number of results, not
+their byte size. If you pass `max_bytes`, Dial asks you to omit it rather than dropping the
+requested bound or searching project facts instead.
 
 To finish, call `plan` with `action: "finish"` and the requested outcome. A successful tool
 result means the engine processed the request; the terminal turn can still be `incomplete`.

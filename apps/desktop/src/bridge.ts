@@ -786,7 +786,7 @@ export const diagnosticsApi = {
   validateEngine: (path: string) => invoke<string>("engine_validate", { path }),
 };
 /** One optional capability from `dial doctor --all` (`engine_cli::Capability`). */
-export interface Capability { id: string; name: string; installed: boolean; path: string | null }
+export interface Capability { id: string; name: string; installed: boolean; path: string | null; setupBlocker?: string | null }
 export interface DoctorReport { capabilities: Capability[]; notes: string[] }
 /** One stored sign-in of an OAuth provider (`engine_cli::Account`). */
 export interface StoredAccount { key: string; detail: string; active: boolean }

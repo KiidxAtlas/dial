@@ -622,18 +622,20 @@ pub fn preview_text(id: &str, env: &Env) -> String {
     if id == "mlx-runtime" && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         let dir = crate::config::paths::python_dir(&env.user_dir);
         if super::recipe("uv").is_some_and(|uv| locate(uv, env).is_none()) {
-            lines.push("Also sets up first: uv".to_owned());
+            lines.push(format!("Also sets up first: {}", preview_text("uv", env)));
         }
         lines.push("Method: uv sync --locked (Dial private Python MLX environment)".to_owned());
         lines.push(format!("Installs into: {}", dir.join(".venv").display()));
         lines.push("Confirm with: /setup mlx-runtime yes".to_owned());
         return lines.join("\n");
     }
-    let missing = super::plan::unmet_requirements(recipe, env);
-    if !missing.is_empty() {
-        lines.push(format!("Also sets up first: {}", missing.join(", ")));
+    for required in super::plan::unmet_requirements(recipe, env) {
+        lines.push(format!(
+            "Also sets up first: {}",
+            preview_text(required, env)
+        ));
     }
-    match plan(recipe, env) {
+    match super::plan::preview_plan(recipe, env) {
         Ok(planned) => {
             lines.push(format!("Method: {}", planned.method));
             lines.push(format!("Installs into: {}", planned.destination.display()));

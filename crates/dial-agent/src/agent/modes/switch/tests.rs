@@ -271,15 +271,37 @@ fn managed_switch_rolls_back_preparation_and_journal_failures() {
     use crate::storage::session::{Session, SessionMeta};
     use std::{fs, os::unix::fs::PermissionsExt};
 
-    let root = tempfile::tempdir().unwrap();
+    // Pin a fake native runtime in a test subprocess rather than modifying global env.
+    let root = if let Some(root) = std::env::var_os("DIAL_TEST_MANAGED_SWITCH_ROOT") {
+        PathBuf::from(root)
+    } else {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agent::modes::switch::tests::managed_switch_rolls_back_preparation_and_journal_failures",
+                "--nocapture",
+            ])
+            .env("DIAL_TEST_MANAGED_SWITCH_ROOT", root.path())
+            .env("DIAL_MISTRALRS_SERVER", root.path().join("launch-server"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
     let layout = Layout {
-        project_root: root.path().into(),
-        project_dir: root.path().join(".dial"),
-        user_dir: root.path().join("user"),
-        state_dir: root.path().join("state"),
+        project_root: root.clone(),
+        project_dir: root.join(".dial"),
+        user_dir: root.join("user"),
+        state_dir: root.join("state"),
     };
     let model = |name| {
-        let dir = root.path().join(name);
+        let dir = root.join(name);
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("config.json"), "{}").unwrap();
         fs::write(dir.join("model.safetensors"), "fixture weights").unwrap();
@@ -292,15 +314,16 @@ fn managed_switch_rolls_back_preparation_and_journal_failures() {
     let old = model("old");
     let new = model("new");
     let failing = model("fail");
-    crate::llm::server::fixtures::fake_python(root.path());
-    let python = root.path().join("launch-python");
+    let python = crate::llm::server::fixtures::fake_python(&root);
+    let launcher = root.join("launch-server");
     fs::write(
-        &python,
+        &launcher,
         r#"#!/usr/bin/env python3
 import json, os, sys
 root = os.path.dirname(__file__)
 args = sys.argv[1:]
-model = next(a.removeprefix('--model=') for a in args if a.startswith('--model='))
+model = args[args.index('-m') + 1]
+port = args[args.index('--port') + 1]
 if os.path.basename(model) != 'old':
     with open(os.path.join(root, 'old', 'info.json')) as f:
         pid = json.load(f)['pid']
@@ -312,20 +335,24 @@ if os.path.basename(model) != 'old':
         sys.exit('old server still running at replacement launch')
 if os.path.basename(model) == 'fail':
     sys.exit('injected local preparation failure')
-os.execv(os.path.join(root, 'fake-python'), ['fake-python', *args])
+os.execv(os.path.join(root, 'fake-python'), ['fake-python', '--model=' + model, '--host=127.0.0.1', '--port=' + port])
 "#,
     )
     .unwrap();
-    fs::set_permissions(&python, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
     let mut config = Config {
-        python,
         worker_timeout_secs: 10,
+        python,
         project_root: layout.project_root.clone(),
         user_dir: layout.user_dir.clone(),
         state_dir: layout.state_dir.clone(),
         ..Config::default()
     };
     for (name, selection) in [("old", &old), ("new", &new), ("fail", &failing)] {
+        config.local_model_engines.insert(
+            crate::llm::local_runtime::LocalEngine::model_key(&selection.model),
+            crate::llm::local_runtime::LocalEngine::MistralRs,
+        );
         config.model_profiles.insert(
             name.into(),
             serde_json::from_value(json!({
@@ -348,7 +375,7 @@ os.execv(os.path.join(root, 'fake-python'), ['fake-python', *args])
         &config,
         crate::agent::make_backend(&config).unwrap(),
         &version,
-        root.path(),
+        &root,
         None,
         None,
     )

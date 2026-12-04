@@ -361,6 +361,9 @@ continues. Local builds without the release config do not contact Azure.
   confirmation) and sends the same prompt again. If its images are no longer available, use **Edit**
   to reattach them. If the resend isn’t confirmed, check the transcript before sending the restored
   draft. A failed turn offers Retry, and every error has **Copy error**.
+  Tool runs distinguish tool errors, command failures, and check results without opening the logs.
+  A confirmed pass on an exact rerun is shown in the transcript; expand the run to see the original
+  attempts and their output.
   Scrolling up stops following new output, and a button jumps back to the latest. Returning to a
   session restores where you were reading. In long conversations, the app can skip drawing older
   offscreen entries until they approach the view.
@@ -538,6 +541,13 @@ transcript (`view::Published`); the UI applies it, and reloads the whole snapsho
 misses one. While an answer streams, its unfinished last code block is highlighted once it is done.
 The UI keeps only its own state (draft, filter, expanded rows, inspector tab) and sends requests back
 through Tauri commands.
+
+The Changes panel and timeline queue Git refreshes instead of overlapping reads within each panel.
+The engine unloads its managed local model servers after two idle minutes when no prompt or child
+work is active. The chat stays open; the next request reloads the model.
+
+Local nextest runs default to six test threads; use `NEXTEST_TEST_THREADS` to override that without
+changing Cargo's separate compilation job limit. CI's nextest profile still uses all available CPUs.
 
 Rust unit tests live next to each module in `<module>/tests.rs`:
 

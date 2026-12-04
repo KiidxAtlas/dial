@@ -154,6 +154,50 @@ fn expected_exit_codes_preserve_raw_status_and_real_errors() {
     }
 }
 
+#[cfg(not(windows))]
+#[test]
+fn failed_script_lookup_gets_recovery_hint_without_changing_exit_status() {
+    use crate::config::tools::bash_interceptor::BashInterceptorConfig;
+    let (_dir, base) = workspace();
+    let ws = base
+        .without_sandbox()
+        .with_shell_backend(ShellBackend::System)
+        .with_bash_interceptor(BashInterceptorConfig::default(), vec!["glob".into()]);
+    let command = "ls -la && cat job.json 2>/dev/null | head -60; ls *.sh 2>/dev/null && cat *.sh";
+    fs::write(ws.root().join("job.json"), "{}\n").unwrap();
+    let out = bash_tool(&ws, &json!({"command":command}), 10).unwrap();
+    assert!(out.is_error, "{}", out.text);
+    assert_eq!(out.execution.process.as_ref().unwrap().exit_code, Some(1));
+    assert!(out.text.contains("use `search.paths`"), "{}", out.text);
+    assert!(!out.text.contains("only hides lines"), "{}", out.text);
+    let mut diagnostic = out;
+    strip_advisory_hint(&ws, command, &mut diagnostic);
+    assert!(
+        !diagnostic.text.contains("use `search.paths`"),
+        "{}",
+        diagnostic.text
+    );
+    let paths = run(&ws, "glob", json!({"pattern":"*.sh"}));
+    assert!(
+        !paths.is_error && paths.text.contains("no matches"),
+        "{}",
+        paths.text
+    );
+
+    let checked = bash_tool(&ws, &json!({"command":command,"check":true}), 10).unwrap();
+    assert!(checked.is_error, "{}", checked.text);
+    assert!(
+        !checked.text.contains("use `search.paths`"),
+        "{}",
+        checked.text
+    );
+
+    fs::write(ws.root().join("ok.sh"), "# script\n").unwrap();
+    let out = bash_tool(&ws, &json!({"command":command}), 10).unwrap();
+    assert!(!out.is_error, "{}", out.text);
+    assert!(!out.text.contains("use `search.paths`"), "{}", out.text);
+}
+
 #[test]
 fn predicate_distinguishes_exit_one_from_a_malformed_script() {
     let (_dir, base) = workspace();

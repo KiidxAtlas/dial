@@ -3,7 +3,8 @@
 // Works without a project. Nothing installs until the user has seen what would run.
 import { computed, onMounted, ref } from "vue";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { setupApi, showToast, snapshot, type Capability, type CliLink, type DoctorReport } from "../bridge";
+import { setupApi, showToast, snapshot, type Capability, type CliLink } from "../bridge";
+import { capabilitySetup, checkCapabilities, installCapabilities, reviewCapabilities } from "../capabilitySetup";
 import { needsEngineInstall, updates } from "../updates";
 import { ui } from "../ui";
 import Icon from "./Icon.vue";
@@ -14,55 +15,53 @@ const preview = computed(() => snapshot.value?.connection.state === "preview");
 
 // ── Capabilities ─────────────────────────────────────────────────────────────
 
-const report = ref<DoctorReport | null>(null);
-const loading = ref(false), error = ref(""), query = ref("");
-async function load() {
-  if (preview.value || loading.value) return;
-  loading.value = true;
-  error.value = "";
-  try {
-    report.value = await setupApi.doctor();
-  } catch (e) {
-    error.value = String(e);
-  } finally {
-    loading.value = false;
-  }
-}
+const report = computed(() => capabilitySetup.report);
+const loading = computed(() => capabilitySetup.loading);
+const error = computed(() => capabilitySetup.error);
+const query = ref("");
+const load = () => checkCapabilities(true);
 const shown = (c: Capability) => !query.value.trim() || `${c.name} ${c.id}`.toLowerCase().includes(query.value.trim().toLowerCase());
 const installed = computed(() => (report.value?.capabilities ?? []).filter((c) => c.installed && shown(c)));
 const available = computed(() => (report.value?.capabilities ?? []).filter((c) => !c.installed && shown(c)));
 const total = computed(() => report.value?.capabilities.length ?? 0);
 
-/** The capability whose setup is previewed or running, and what the engine printed. */
+const automatic = computed(() => available.value.filter((c) => c.setupBlocker === ""));
 const open = ref(""), plan = ref(""), planError = ref(""), busy = ref<"" | "preview" | "install">("");
-const log = ref("");
-async function previewFix(c: Capability) {
-  if (busy.value) return;
-  if (open.value === c.id) { open.value = ""; return; }
-  open.value = c.id;
-  plan.value = planError.value = log.value = "";
+const log = ref(""), notice = ref("");
+const verified = ref(false);
+const chosen = ref<Capability[]>([]);
+const locked = computed(() => !!busy.value || !!capabilitySetup.installing);
+async function previewFix(key: string, items: Capability[]) {
+  if (locked.value) return;
+  if (open.value === key) { open.value = ""; return; }
+  open.value = key;
+  chosen.value = items;
+  plan.value = planError.value = log.value = notice.value = "";
+  verified.value = false;
   busy.value = "preview";
   try {
-    plan.value = await setupApi.fix(c.id, false);
+    plan.value = await reviewCapabilities(items);
   } catch (e) {
     planError.value = String(e);
   } finally {
     busy.value = "";
   }
 }
-async function install(c: Capability) {
-  if (busy.value) return;
+async function install() {
+  if (locked.value || !plan.value) return;
   busy.value = "install";
   planError.value = "";
   try {
-    log.value = await setupApi.fix(c.id, true);
-    showToast(`${c.name} is set up`);
-    await load();
-    if (report.value?.capabilities.some((x) => x.id === c.id && !x.installed)) planError.value = "The setup finished, but Dial still does not find it. See the output below.";
-    else open.value = "";
+    const result = await installCapabilities(chosen.value);
+    log.value = result.log;
+    notice.value = result.notice;
+    planError.value = result.error;
+    verified.value = !result.error;
+    if (verified.value) showToast(`${chosen.value.length === 1 ? chosen.value[0].name : "Selected capabilities"} set up and verified`);
   } catch (e) {
     planError.value = String(e);
   } finally {
+    plan.value = "";
     busy.value = "";
   }
 }
@@ -181,32 +180,36 @@ onMounted(() => { void load(); void loadLink(); });
     </SGroup>
 
     <SGroup title="Optional capabilities" :description="report ? `${report.capabilities.filter((c) => c.installed).length} of ${total} set up. Language servers, voice, local runtimes and helpers Dial uses when they exist.` : 'Language servers, voice, local runtimes and helpers Dial uses when they exist.'">
-      <template #aside>
+      <div class="capability-actions">
         <input v-if="total > 8" v-model="query" class="s-input find" placeholder="Filter" aria-label="Filter capabilities" spellcheck="false" />
         <button class="btn btn-secondary" :disabled="loading" @click="load"><Icon name="refresh" :size="14" /> {{ loading ? "Checking…" : "Check again" }}</button>
-      </template>
+        <button v-if="automatic.length > 1" class="btn btn-primary" :disabled="locked || loading" @click="previewFix('batch', automatic)">Review {{ automatic.length }} {{ query.trim() ? 'matching' : 'available' }} setups</button>
+      </div>
       <SRow v-if="error" label="Could not run the check" :description="error">
         <button class="btn btn-secondary" @click="load">Try again</button>
       </SRow>
       <SRow v-else-if="!report" label="Checking what is installed…" />
-      <template v-else>
-        <template v-for="c in available" :key="c.id">
-          <SRow :label="c.name" :hint="c.id" :status="{ text: 'Not set up' }">
-            <button class="btn btn-secondary" :disabled="!!busy && open !== c.id" :aria-expanded="open === c.id" @click="previewFix(c)">{{ open === c.id ? "Close" : "Set up…" }}</button>
-            <template v-if="open === c.id" #below-text>
-              <div class="plan">
-                <p v-if="busy === 'preview'" class="s-desc">Asking the engine what it would run…</p>
-                <pre v-else-if="plan">{{ plan }}</pre>
-                <p v-if="planError" role="alert" class="s-error pre">{{ planError }}</p>
-                <pre v-if="log">{{ log }}</pre>
-                <div v-if="plan" class="plan-actions">
-                  <span class="s-desc">Nothing has run yet. Installing runs the command above on this computer.</span>
-                  <button class="btn btn-primary" :disabled="!!busy" @click="install(c)"><Icon name="download" :size="14" /> {{ busy === "install" ? "Installing…" : "Install" }}</button>
-                </div>
-              </div>
-            </template>
-          </SRow>
-        </template>
+      <section v-if="open" class="plan" aria-label="Capability setup">
+        <div class="plan-actions">
+          <strong>{{ chosen.map((c) => c.name).join(', ') }}</strong>
+          <button class="btn btn-secondary" :disabled="locked" @click="open = ''">Close review</button>
+        </div>
+        <p v-if="busy === 'preview'" role="status" class="s-desc">Checking what setup would do…</p>
+        <p v-if="busy === 'install'" role="status" class="s-desc">Setting up the selected capabilities and checking the result…</p>
+        <pre v-if="plan">{{ plan }}</pre>
+        <div v-if="plan && busy !== 'install'" class="plan-actions">
+          <span class="s-desc">Optional. Nothing installs until you confirm.</span>
+          <button class="btn btn-primary" :disabled="locked" @click="install">{{ chosen.length > 1 ? `Install ${chosen.length} capabilities` : 'Install' }}</button>
+        </div>
+        <p v-if="planError" role="alert" class="s-error pre">{{ planError }}</p>
+        <p v-if="notice" role="status" class="s-desc">{{ notice }}</p>
+        <details v-if="log"><summary>Setup output</summary><pre>{{ log }}</pre></details>
+      </section>
+      <p v-if="open && verified" role="status" class="s-desc">Setup complete. Dial verified the selected capabilities are ready.</p>
+      <template v-if="report && !error">
+        <SRow v-for="c in available" :key="c.id" class="capability-row" :label="c.name" :hint="c.id" :description="c.setupBlocker ?? undefined" :status="{ text: c.setupBlocker ? 'Manual step needed' : 'Not set up' }">
+          <button v-if="!c.setupBlocker" class="btn btn-secondary" :disabled="locked || loading" :aria-expanded="open === c.id" @click="previewFix(c.id, [c])">Review setup</button>
+        </SRow>
         <SRow v-for="c in installed" :key="c.name" :label="c.name" :status="{ text: 'Ready', kind: 'ok' }">
           <template v-if="c.path" #below-text><code class="path" :title="c.path">{{ c.path }}</code></template>
         </SRow>
@@ -221,6 +224,21 @@ onMounted(() => { void load(); void loadLink(); });
 </template>
 
 <style scoped>
+.capability-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 16px;
+}
+.capability-row {
+  flex-wrap: wrap;
+}
+.capability-row :deep(.s-row-text) {
+  flex: 1 1 180px;
+}
+.capability-row :deep(.s-label) {
+  flex-wrap: wrap;
+}
 .path {
   display: block;
   margin-top: 4px;
@@ -237,7 +255,10 @@ onMounted(() => { void load(); void loadLink(); });
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 8px;
+  margin: 8px 0 16px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
 }
 pre {
   margin: 0;
@@ -263,6 +284,7 @@ pre {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
 .pre {
   white-space: pre-wrap;

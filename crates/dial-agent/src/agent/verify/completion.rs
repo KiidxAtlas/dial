@@ -239,6 +239,9 @@ impl crate::agent::Agent<'_> {
             blocker = Some("A prerequisite is blocked, but required plan work is still open. Continue the independent work; record the concrete prerequisite for any step that also cannot proceed.".into());
         }
         let mut outstanding_checks = None;
+        // Missing evidence alone, with no failing check: the gap the model may answer by
+        // examining its saved output instead of a recognized check form.
+        let mut evidence_gap = false;
         if delivery && blocker.is_none() {
             let gate = self.gate_unverified_edits(!nudged, ui);
             // `blocking` is only ever set together with an unverified check, so the unverified set
@@ -264,8 +267,10 @@ impl crate::agent::Agent<'_> {
                 );
             } else if let Some(reminder) = self.artifact_check_reminder() {
                 blocker = Some(reminder.to_owned());
+                evidence_gap = true;
             } else if let Some(gap) = self.unattended_verification_gap() {
                 blocker = Some(gap.to_owned());
+                evidence_gap = true;
             }
         }
         // Neither an honest blocker nor an explicit request for input claims investigation.
@@ -336,6 +341,19 @@ impl crate::agent::Agent<'_> {
                 && !unfinished
                 && !(delivery && requests_workspace_investigation(prompt))
             {
+                return self.accept_completion(requested, ui);
+            }
+            // An evidence-only gap (no failing check) does not discard work whose result the model
+            // examined on the current state, once reminded or when no reminder can follow; the
+            // completion discloses it.
+            if evidence_gap
+                && (nudged || stopped)
+                && self.step_checks.output_examined == Some(self.step_checks.revision())
+            {
+                self.step_checks.accepted_evidence_gap = Some(format!(
+                    "{} The saved output was examined on the final state, but no recognized check passed.",
+                    first_sentence(reason.lines().next().unwrap_or_default()).trim_end()
+                ));
                 return self.accept_completion(requested, ui);
             }
             self.efficiency_metrics.incomplete_stops += 1;

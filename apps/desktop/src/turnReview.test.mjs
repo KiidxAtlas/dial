@@ -38,6 +38,18 @@ test("the summary adds up each file's reported lines once per call and counts ch
   assert.equal(checksLabel(summary), "3 checks: 1 failed, 1 passed, 1 unknown");
 });
 
+test("the turn summary does not count a recovered failure or a tool error as a failed check", () => {
+  const attempt = (key, state, outcome, retryKey) => ({ ...check(key, state), outcome, retryKey });
+  const entries = [user,
+    attempt("red", "failed", "checkFailed", "unit"),
+    attempt("tool", "failed", "toolError"),
+    attempt("green", "succeeded", "checkPassed", "unit"),
+    answer,
+  ];
+  const [review] = turnReviews(entries, false).get(4);
+  assert.equal(checksLabel(turnSummary(review)), "2 checks: 1 passed, 1 unknown");
+});
+
 test("one call that changed two files counts each file once, and unreported lines stay unknown", () => {
   const entries = [user, tool("m", { changedPaths: ["/p/a.rs", "/p/b.rs"], output: { caption: "result", text: "moved (+2)" } }), answer];
   const [review] = turnReviews(entries, false).get(2);

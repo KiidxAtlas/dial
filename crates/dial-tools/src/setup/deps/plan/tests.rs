@@ -75,6 +75,42 @@ fn falls_back_to_brew_when_npm_is_absent() {
 }
 
 #[test]
+fn whisper_setup_reuses_an_installed_cli_without_a_package_manager() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = fake_tools(tmp.path(), &["whisper-cli"]);
+    let whisper = recipe("whisper-cpp").unwrap();
+    let plan = plan(whisper, &env).unwrap();
+    assert_eq!(Some(plan.expected), locate(whisper, &env));
+    assert!(plan.steps.is_empty());
+    assert!(plan.fetch.is_none());
+    assert!(!super::super::is_ready(whisper, &env));
+}
+
+#[test]
+fn setup_blocker_distinguishes_available_and_manual_setup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let go = recipe("gopls").unwrap();
+    assert!(
+        setup_blocker(go, &fake_tools(tmp.path(), &[]))
+            .unwrap()
+            .contains("go")
+    );
+    assert_eq!(setup_blocker(go, &fake_tools(tmp.path(), &["go"])), None);
+}
+
+#[test]
+fn preview_accounts_for_uv_installed_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = fake_tools(tmp.path(), &["brew"]);
+    let whisper = recipe("mlx-whisper").unwrap();
+    assert!(plan(whisper, &env).is_err());
+    assert_eq!(setup_blocker(whisper, &env), None);
+    let preview = super::super::run::preview_text(whisper.id, &env);
+    assert!(preview.contains("install uv"), "{preview}");
+    assert!(preview.contains("uv tool install mlx-whisper"), "{preview}");
+}
+
+#[test]
 fn uv_tools_install_under_dial_dir() {
     let tmp = tempfile::tempdir().unwrap();
     let env = fake_tools(tmp.path(), &["uv"]);

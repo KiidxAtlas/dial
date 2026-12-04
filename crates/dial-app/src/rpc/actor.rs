@@ -938,6 +938,7 @@ impl ActorRuntime<'_> {
             std::fs::File::unlock(&lock)?;
         }
         if !self.active.load(Ordering::SeqCst)
+            && !self.worker_prompt_queued.load(Ordering::SeqCst)
             && self.agent.release_idle_local_models(Duration::from_secs(
                 crate::agent::Agent::LOCAL_MODEL_IDLE_UNLOAD_SECS,
             ))

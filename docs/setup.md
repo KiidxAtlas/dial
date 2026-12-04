@@ -3,6 +3,13 @@
 Optional features (voice, language servers, the JavaScript and browser runtimes, embeddings) need
 outside software. Dial sets it up on request, never at startup.
 
+In Desktop, **Settings → Health & setup** checks the optional capability catalog automatically. Use
+**Review setup** for a single capability or review the available setups together. Dial shows the
+installer, destination and prerequisites before you confirm, then installs, saves any settings and
+checks what is ready. If a step fails, later installs in the batch are skipped. Items that need a
+manual prerequisite show what to do first. Recording attachments also offer to set up their missing
+local tools together; you can skip setup and still send the message.
+
 ## First launch and model readiness
 
 First launch offers **Hosted provider** and **Local model** explicitly. Hosted opens the existing

@@ -97,7 +97,7 @@ fn structured_doctor_json_preserves_ids_paths_and_notes() {
         r#"{
             "capabilities": [
                 {"id": "bun", "name": "Bun", "installed": true, "path": "/opt/homebrew/bin/bun"},
-                {"id": "gopls", "name": "Go language server", "installed": false, "path": null}
+                {"id": "gopls", "name": "Go language server", "installed": false, "path": null, "setupBlocker": "Install Go first"}
             ],
             "notes": ["Memory: local"]
         }"#,
@@ -113,6 +113,11 @@ fn structured_doctor_json_preserves_ids_paths_and_notes() {
     assert_eq!(report.capabilities[1].id, "gopls");
     assert!(!report.capabilities[1].installed);
     assert_eq!(report.capabilities[1].path, None);
+    assert_eq!(
+        report.capabilities[1].setup_blocker.as_deref(),
+        Some("Install Go first")
+    );
+    assert_eq!(report.capabilities[0].setup_blocker, None);
     assert_eq!(report.notes, ["Memory: local"]);
 }
 

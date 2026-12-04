@@ -105,7 +105,6 @@ fn tool_result<'a>(request: &'a Value, id: &str) -> &'a str {
         .and_then(|message| message["content"].as_str())
         .unwrap_or_else(|| panic!("no result for {id}: {request}"))
 }
-
 // Two independent writes make the guarded call the third member of an otherwise admissible
 // native wave. The earlier writes must still run when that call closes the prefix.
 fn mutation_batch(guarded: Value) -> llm::fake::Script {
@@ -123,7 +122,7 @@ fn with_mutation_scheduler(
     test: impl FnOnce(&mut Agent<'_>),
 ) {
     let config = format!(
-        "approval='auto'\n[compaction]\nenabled=false\n[task]\nmax_concurrency=4\n[experimental]\ndependency_dispatch={waves}\n{policy}"
+        "approval='auto'\n[compaction]\nenabled=false\n[codebase]\nenabled=false\n[task]\nmax_concurrency=4\n[experimental]\ndependency_dispatch={waves}\n{policy}"
     );
     with_agent(&config, |agent| {
         connect(agent, &server.url);
@@ -181,7 +180,8 @@ fn disabled_verify_refuses_before_mutation_with_either_scheduler() {
 #[test]
 fn repro_first_gate_is_delivered_before_retry_with_either_scheduler() {
     for waves in [false, true] {
-        let write = json!({"path":"parser.py","content":"fixed = True\n","if_absent":true});
+        // Exercise source-edit policy without an unrelated inferred Python AST check.
+        let write = json!({"path":"parser.lua","content":"fixed = true\n","if_absent":true});
         let server = llm::fake::serve(vec![
             mutation_batch(write.clone()),
             llm::fake::json(200, &json!({"total_slots":1})),
@@ -197,8 +197,8 @@ fn repro_first_gate_is_delivered_before_retry_with_either_scheduler() {
                     .turn("Fix the parser bug and verify it", &mut NullUi)
                     .unwrap();
                 assert_eq!(
-                    std::fs::read_to_string(agent.workspace.root().join("parser.py")).unwrap(),
-                    "fixed = True\n"
+                    std::fs::read_to_string(agent.workspace.root().join("parser.lua")).unwrap(),
+                    "fixed = true\n"
                 );
             },
         );
@@ -215,11 +215,11 @@ fn repro_first_advice_reaches_only_the_first_applied_fix_with_either_scheduler()
             calls(&[
                 (
                     "write",
-                    json!({"path":"parser.py","content":"fixed = True\n"}),
+                    json!({"path":"parser.lua","content":"fixed = true\n"}),
                 ),
                 (
                     "write",
-                    json!({"path":"lexer.py","content":"fixed = True\n"}),
+                    json!({"path":"lexer.lua","content":"fixed = true\n"}),
                 ),
             ]),
             llm::fake::json(200, &json!({"total_slots":1})),
@@ -233,10 +233,10 @@ fn repro_first_advice_reaches_only_the_first_applied_fix_with_either_scheduler()
                 agent
                     .turn("Fix the parser bug and verify it", &mut NullUi)
                     .unwrap();
-                for path in ["parser.py", "lexer.py"] {
+                for path in ["parser.lua", "lexer.lua"] {
                     assert_eq!(
                         std::fs::read_to_string(agent.workspace.root().join(path)).unwrap(),
-                        "fixed = True\n"
+                        "fixed = true\n"
                     );
                 }
             },
@@ -347,7 +347,8 @@ fn approval_turn(
 ) -> (Value, Prompted, (u64, u64), Option<String>, Option<String>) {
     let slots = llm::fake::json(200, &json!({"total_slots":1}));
     let server = llm::fake::serve(vec![batch, slots, response("Done.", None)]);
-    with_agent("[compaction]\nenabled=false\n", |agent| {
+    let overlay = "[compaction]\nenabled=false\n[codebase]\nenabled=false\n";
+    with_agent(overlay, |agent| {
         connect(agent, &server.url);
         let root = agent.workspace.root().to_owned();
         std::fs::write(root.join("a.txt"), "alpha\n").unwrap();

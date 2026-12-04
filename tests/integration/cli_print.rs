@@ -1090,6 +1090,10 @@ impl RpcChild {
             .env("DIAL_HOME", env.home.path())
             .env_remove("DIAL_SUBSCRIPTION_AUTH_HOME")
             .env("DIAL_NO_BROWSER", "1")
+            // Keep model options independent of the host's model inventory and providers.
+            .env("HOME", env.home.path())
+            .env("HF_HUB_CACHE", env.home.path().join("hub"))
+            .env("DIAL_AGY_PATH", env.home.path().join("no-agy"))
             .current_dir(env.project.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

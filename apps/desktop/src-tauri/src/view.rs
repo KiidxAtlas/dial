@@ -288,6 +288,122 @@ impl ToolActivity {
     }
 }
 
+/// Compact transcript status; the expanded row still holds the original receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TranscriptOutcome {
+    ToolError,
+    Blocked,
+    Skipped,
+    TimedOut,
+    Aborted,
+    CommandFailed,
+    CommandSucceeded,
+    CheckFailed,
+    CheckPassed,
+    CheckReused,
+    CheckIncomplete,
+}
+
+fn transcript_outcome(
+    tool: &ToolEntry,
+    args: &Value,
+    activity: ToolActivity,
+) -> (Option<TranscriptOutcome>, Option<String>) {
+    use TranscriptOutcome::*;
+    let Some(result) = &tool.result else {
+        return (None, None);
+    };
+    let Some(ok) = result.succeeded() else {
+        return (None, None);
+    };
+    let stopped = match result.status.as_deref() {
+        Some("blocked") => Some(Blocked),
+        Some("skipped") => Some(Skipped),
+        Some("timeout") => Some(TimedOut),
+        Some("aborted") => Some(Aborted),
+        _ => None,
+    };
+    if stopped.is_some() {
+        return (stopped, None);
+    }
+    if tool.name == "verify" && activity == ToolActivity::Verify {
+        if let Some(rows) = result.data.as_ref().and_then(|d| d["results"].as_array())
+            && !rows.is_empty()
+        {
+            let ran = |row: &Value| row["ran"] == true && row["reused"] != true;
+            let failed = |row: &Value| {
+                ran(row)
+                    && matches!(
+                        row["status"].as_str(),
+                        Some("code_failed" | "failed_unknown_cause")
+                    )
+            };
+            let passed =
+                |row: &Value| row["status"] == "passed" && (ran(row) || row["reused"] == true);
+            let outcome = if rows.iter().any(failed) {
+                CheckFailed
+            } else if ok && rows.iter().all(passed) {
+                if rows.iter().any(ran) {
+                    CheckPassed
+                } else {
+                    CheckReused
+                }
+            } else {
+                CheckIncomplete
+            };
+            // `verify targets:["failed"]` reruns only the failed commands from a larger batch.
+            let key = if (outcome == CheckFailed && rows.iter().all(|r| failed(r) || passed(r)))
+                || outcome == CheckPassed
+            {
+                rows.iter()
+                    .filter(|r| {
+                        if outcome == CheckFailed {
+                            failed(r)
+                        } else {
+                            ran(r)
+                        }
+                    })
+                    .map(|r| r["command"].as_str().filter(|s| !s.is_empty()))
+                    .collect::<Option<Vec<_>>>()
+                    .map(|mut commands| {
+                        commands.sort_unstable();
+                        serde_json::json!(["verify", commands]).to_string()
+                    })
+            } else {
+                None
+            };
+            return (Some(outcome), key);
+        }
+        return (Some(if ok { CheckIncomplete } else { ToolError }), None);
+    }
+    if matches!(tool.name.as_str(), "bash" | "shell" | "run")
+        && let Some(process) = &result.process
+        && process["started"] == true
+    {
+        let exit = process["exit_code"].as_i64();
+        let key = args["command"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|cmd| {
+                serde_json::json!([
+                    "command",
+                    cmd,
+                    args["cwd"],
+                    activity == ToolActivity::Verify
+                ])
+                .to_string()
+            });
+        return match (ok, exit, process["signal"].is_number()) {
+            (true, Some(0), false) => (Some(CommandSucceeded), key),
+            (false, Some(code), _) if code != 0 => (Some(CommandFailed), key),
+            (false, _, true) => (Some(CommandFailed), key),
+            _ => ((!ok).then_some(ToolError), None),
+        };
+    }
+    ((!ok).then_some(ToolError), None)
+}
+
 /// One tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -302,6 +418,8 @@ pub struct ToolView {
     pub tone: Option<String>,
     pub check: bool,
     pub state: ToolState,
+    pub outcome: Option<TranscriptOutcome>,
+    pub retry_key: Option<String>,
     /// Live progress while running.
     pub progress: Option<String>,
     /// The card preview, else pretty-printed arguments.
@@ -392,6 +510,7 @@ impl ToolView {
                 facts.push("side effects unknown".to_owned());
             }
         }
+        let (outcome, retry_key) = transcript_outcome(tool, &args, activity);
         Self {
             key: if tool.call_id.is_empty() {
                 format!("tool:{index}")
@@ -404,6 +523,8 @@ impl ToolView {
             check: activity == ToolActivity::Verify,
             tone: card.and_then(|c| c.tone.clone()),
             state: ToolState::of(tool),
+            outcome,
+            retry_key,
             progress: tool.progress.clone().filter(|_| tool.result.is_none()),
             input,
             output,

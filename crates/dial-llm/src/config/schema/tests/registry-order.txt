@@ -384,6 +384,7 @@ verification.behavioral_checks
 verification.requirements
 verification.strict_requirements
 verification.target_evidence
+verification.completion_evidence
 verification.runners
 verification.inputs
 verification.review

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bookkeeping, keepRuns, namesFile, phaseOf, progressCounts, progressCountsLabel, progressFraction, runActivity, runFiles, runHeadline, runImages, runSummary, toolRuns } from "./toolFolds.ts";
+import { bookkeeping, keepRuns, namesFile, phaseOf, progressCounts, progressCountsLabel, progressFraction, rowOutcome, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, toolRuns } from "./toolFolds.ts";
 import { findOccurrences } from "./chatFind.ts";
 
 const tool = (key, activity, state = "succeeded", extra = {}) =>
@@ -193,4 +193,24 @@ test("a new entry keeps the runs that did not change, and replaces one that grew
   // Another session's run at the same place is not this one.
   const r = received();
   assert.notEqual(keepRuns(toolRuns([r], "s1"), toolRuns([r], "s2")).get(0).key, "fold:s1:received:0");
+});
+
+test("only a confirmed matching rerun in the same turn recovers a failed attempt", () => {
+  const failed = tool("a", "verify", "failed", { outcome: "checkFailed", retryKey: "unit" });
+  const note = { kind: "assistant", text: "Fixed the assertion." };
+  const other = tool("b", "verify", "succeeded", { outcome: "checkPassed", retryKey: "lint" });
+  const reused = tool("c", "verify", "succeeded", { outcome: "checkReused", retryKey: "unit" });
+  const passed = tool("d", "verify", "succeeded", { outcome: "checkPassed", retryKey: "unit" });
+  const before = toolRuns([failed, note, other, reused]);
+  assert.deepEqual(runOutcomes(before.get(0)).map(o => o.label), ["Check failed"]);
+  const after = keepRuns(before, toolRuns([failed, note, other, reused, passed]));
+  assert.deepEqual(runOutcomes(after.get(0)), [], "the earlier fold drops its recovered failure count");
+  assert.deepEqual(runOutcomes(after.get(2)).map(o => o.label), ["Check passed", "Prior pass reused", "Passed on rerun"]);
+  assert.equal(rowOutcome(failed, false).label, "Check failed", "the historical row stays unchanged");
+  assert.deepEqual(runOutcomes(toolRuns([failed, { kind: "user" }, passed]).get(2)).map(o => o.label), ["Check passed"]);
+  const command = { retryKey: "fmt" };
+  const cmdFailed = tool("f", "run", "failed", { ...command, outcome: "commandFailed" });
+  const cmdPassed = tool("p", "run", "succeeded", { ...command, outcome: "commandSucceeded" });
+  assert.equal(rowOutcome(cmdPassed, false), undefined, "ordinary command successes stay quiet");
+  assert.deepEqual(runOutcomes(toolRuns([cmdFailed, cmdPassed]).get(0)).map(o => o.label), ["Command succeeded on rerun"]);
 });

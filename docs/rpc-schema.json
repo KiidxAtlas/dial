@@ -4378,7 +4378,7 @@
         },
         {
           "type": "object",
-          "description": "Inspect optional capability dependencies and memory configuration, matching `dial doctor --json`. Read-only; runs off the agent. Result: {capabilities: [{id, name, installed, path}], notes}.",
+          "description": "Inspect optional capability dependencies and memory configuration, matching `dial doctor --json`. Read-only; runs off the agent. Result: {capabilities: [{id, name, installed, path, setupBlocker}], notes}. setupBlocker is empty when automatic setup is available, or contains manual instructions.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "doctor" },
@@ -5467,6 +5467,7 @@
             "status": {"enum": ["ok", "error", "blocked", "skipped", "timeout", "aborted"], "description": "Controller-owned execution status (falls back to ok/error from is_error); never derived from output text."},
             "effects": {"enum": ["none", "known", "unknown"], "description": "Whether the call's side effects are known; a timeout or abort can leave unknown effects."},
             "changed_paths": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of files the call changed, for review and diff cards."},
+            "process": {"type": "object", "description": "Optional controller-observed subprocess outcome. A tool error without a started process does not establish that a command ran.", "properties": {"started": {"type": "boolean"}, "exit_code": {"type": ["integer", "null"]}, "signal": {"type": ["integer", "null"]}, "timed_out": {"type": "boolean"}, "cancelled": {"type": "boolean"}, "output_complete": {"type": "boolean"}}},
             "data": {}
           },
           "required": [

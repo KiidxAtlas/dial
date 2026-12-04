@@ -65,7 +65,8 @@ fn repeated_failure_keeps_feedback_compact_and_success_resets_the_counter() {
     let first = settle("read", "a.rs", ToolOutput::err("missing file"));
     assert!(
         first.contains("<dial-notice kind=\"tool_failure\">")
-            && first.contains("retry only this call")
+            && first.contains("Correct the cause before retrying"),
+        "{first}"
     );
     // Another tool's failure is its own first failure.
     assert!(!settle("grep", "src", ToolOutput::err("bad regex")).contains("times in a row"));

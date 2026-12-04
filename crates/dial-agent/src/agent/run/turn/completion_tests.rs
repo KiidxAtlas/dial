@@ -1341,6 +1341,33 @@ fn a_repeated_unverified_unattended_completion_ends_incomplete() {
 }
 
 #[test]
+fn an_ordinary_assertion_on_the_output_completes_without_a_reminder() {
+    let server = llm::fake::serve(vec![
+        response("", Some(("bash", json!({"command":WRITE_RESULT})))),
+        llm::fake::json(200, &json!({"total_slots":1})),
+        response(
+            "",
+            Some((
+                "bash",
+                json!({"command":"grep -qx 5 result.csv && cat result.csv"}),
+            )),
+        ),
+        response("Wrote result.csv and checked the value.", None),
+    ]);
+    with_launch(true, |agent| {
+        connect(agent, &server.url);
+        let report = agent
+            .turn(
+                "Write the sum of 2 and 3 into result.csv with header value.",
+                &mut NullUi,
+            )
+            .unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+    });
+    assert_eq!(completion_requests(&server).len(), 3);
+}
+
+#[test]
 fn an_interactive_shell_deliverable_is_not_held_for_a_check() {
     let server = llm::fake::serve(vec![
         response("", Some(("bash", json!({"command":WRITE_RESULT})))),

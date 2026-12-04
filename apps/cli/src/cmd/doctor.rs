@@ -89,11 +89,19 @@ pub(crate) fn doctor_json(
                 continue;
             }
         }
+        let setup_blocker = dial::setup::deps::recipe(row.id).map(|recipe| {
+            if installed {
+                String::new()
+            } else {
+                dial::setup::deps::plan::setup_blocker(recipe, env).unwrap_or_default()
+            }
+        });
         capabilities.push(serde_json::json!({
             "id": row.id,
             "name": row.title,
             "installed": installed,
             "path": installed.then_some(row.detail),
+            "setupBlocker": setup_blocker,
         }));
     }
     let mut notes: Vec<String> = Vec::new();

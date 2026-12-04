@@ -33,6 +33,10 @@ cleanup remain failures.
 Acceptance checks still require the actual successful exit, not an accepted inspection result.
 For compound commands, the shell status belongs to the final executed step; split independent
 inspections and use `&&` for dependent work rather than masking errors with `|| true`.
+For optional file discovery, use `search.paths` with a `pattern` and directory `path`; zero
+matches is a normal result. With shell hints enabled and path search offered, a failed inspection
+containing a simple wildcard `ls` can suggest this lookup without rerunning the command or
+changing its status. Verification checks do not get this hint.
 
 `trace: true` (Linux with `strace` installed) runs the command under `strace -f` and appends a
 summary: programs executed, abnormal exits and fatal signals, paths looked up but not found,

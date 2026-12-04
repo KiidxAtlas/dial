@@ -33,6 +33,9 @@ pub struct Capability {
     /// Where it was found, for installed ones.
     #[serde(default)]
     pub path: Option<String>,
+    /// Empty when automatic setup is available, absent for older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_blocker: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +93,7 @@ pub fn parse_doctor(text: &str) -> DoctorReport {
                     name: name.to_owned(),
                     installed: true,
                     path: (!path.is_empty()).then(|| path.to_owned()),
+                    setup_blocker: None,
                 });
                 continue;
             }
@@ -104,6 +108,7 @@ pub fn parse_doctor(text: &str) -> DoctorReport {
                         name: name.to_owned(),
                         installed: false,
                         path: None,
+                        setup_blocker: None,
                     });
                     continue;
                 }

@@ -1122,33 +1122,48 @@ fn pip_updates_only_a_console_script_in_its_recorded_virtual_environment() {
     let bin = venv.join("bin");
     let python = bin.join("python");
     let program = bin.join("piper");
-    let site = venv.join("lib/python3.12/site-packages");
+    // Use a real interpreter: a shell script as a shebang interpreter is not portable.
+    let status = std::process::Command::new("python3")
+        .args(["-m", "venv", "--without-pip"])
+        .arg(&venv)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let site = fs::read_dir(venv.join("lib"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("site-packages"))
+        .find(|path| path.is_dir())
+        .expect("virtual environment site-packages");
     let old = site.join("piper_tts-1.0.0.dist-info");
-    let new = site.join("piper_tts-2.0.0.dist-info");
     let marker = root.path().join("applied");
-    executable(&program, &format!("#!{}\n", python.display()));
-    fs::write(venv.join("pyvenv.cfg"), "home = /not/executed").unwrap();
+    executable(
+        &program,
+        &format!(
+            "#!{}\nimport sys\nassert sys.argv[1:] == ['--help']\n",
+            python.display()
+        ),
+    );
     fs::create_dir_all(&old).unwrap();
     fs::write(old.join("INSTALLER"), "pip\n").unwrap();
     fs::write(old.join("RECORD"), "../../../bin/piper,,\n").unwrap();
     fs::create_dir_all(&env.path[0]).unwrap();
     std::os::unix::fs::symlink(&program, env.path[0].join("piper")).unwrap();
-    executable(
-        &python,
-        &format!(
-            r#"#!/bin/sh
-if [ "$1" = --help ]; then exit 0; fi
-[ "$1 $2 $3 $4 $5" = '-I -m pip --isolated --require-virtualenv' ] || exit 2
-[ "$VIRTUAL_ENV" = '{}' ] || exit 3
-case "$*" in *'piper-tts==2.0.0'*) ;; *) exit 4 ;; esac
-/bin/mv '{}' '{}'; : > '{}'
+    fs::write(
+        site.join("pip.py"),
+        r#"import os
+import sys
+from pathlib import Path
+
+venv = Path(sys.prefix)
+assert sys.flags.isolated and os.environ['VIRTUAL_ENV'] == str(venv)
+assert sys.argv[1:3] == ['--isolated', '--require-virtualenv']
+assert 'piper-tts==2.0.0' in sys.argv[3:]
+site = Path(__file__).parent
+(site / 'piper_tts-1.0.0.dist-info').rename(site / 'piper_tts-2.0.0.dist-info')
+(venv.parent / 'applied').touch()
 "#,
-            venv.canonicalize().unwrap().display(),
-            old.display(),
-            new.display(),
-            marker.display()
-        ),
-    );
+    )
+    .unwrap();
     fake_pypi(&env);
     confirm_fake("piper", &env, "piper-tts==2.0.0", &marker);
 }

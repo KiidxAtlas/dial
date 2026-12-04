@@ -1838,7 +1838,7 @@ fn todo_recovery_schema_errors_guide_done_without_appending_more_tasks() {
         Reply::Call("read", json!({"path":"source.txt"})),
         Reply::Call(
             "plan",
-            json!({"action":"update","op":"done","finding":"Found evidence","evidence":"source.txt:1"}),
+            json!({"action":"update","op":"done","finding":"Found evidence","evidence":[{"path":"source.txt"}]}),
         ),
         Reply::Call(
             "plan",

@@ -62,6 +62,14 @@ mode, keep the key held while speaking. In the default press-to-talk mode, relea
 
 ## Live voice
 
+In Desktop, Companion shows **Microphone listening** while it records. It can listen again after
+silence, but pauses with an error if it detects speech and the recognizer returns no text. Try
+another recognition program in **Settings → Voice** if that keeps happening.
+
+Attached recordings use local whisper.cpp for transcripts, even if the live mic uses a different
+recognizer. **Settings → Health & setup → whisper.cpp** prepares the model and reuses an existing
+`whisper-cli` when available.
+
 Protocol clients (not the TUI) run hands-free sessions over the RPC control channel:
 
 - `live_start` (optional `voice` and `instructions`) starts a session, replacing any previous one; `[voice.live]` supplies the defaults.

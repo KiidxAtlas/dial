@@ -49,6 +49,8 @@ impl Agent<'_> {
         } else {
             tools::ToolStatus::from_output(&output)
         };
+        // Whether the call itself showed anything, before Dial appends its own notes.
+        let printed = !output.text.trim().is_empty() && !output.text.starts_with("(no output)");
         if matches!(call.name.as_str(), "bash" | "eval") {
             self.note_preserved_input_changes(&mut output)?;
         }
@@ -123,14 +125,24 @@ impl Agent<'_> {
         if call.name == "todo" && !output.is_error {
             self.observe_local_plan_change();
         }
-        let shell_receipt = call.name == "bash"
+        let foreground_bash = call.name == "bash"
             && call.arguments["background"] != true
-            && call.arguments["pty"] != true
+            && call.arguments["pty"] != true;
+        let explicit_receipt = foreground_bash
             && crate::agent::verify::checks::classify_check_source(
                 call,
                 &self.config.verification.commands,
             )
             .is_some_and(|source| source.is_explicit_receipt());
+        // A command that runs tests, or names a file changed this turn and fails on mismatch,
+        // checks the current state as surely as one marked `check:true`; the same masking and
+        // display-only rules still apply when it is settled below.
+        let implicit = if foreground_bash && !explicit_receipt && !controller_blocked {
+            self.implicit_shell_check(call.arguments["command"].as_str().unwrap_or_default())
+        } else {
+            None
+        };
+        let shell_receipt = explicit_receipt || implicit.is_some();
         let is_check = shell_receipt || crate::agent::memory::selfplay::is_check_call(call);
         if call.name == "bash"
             && let Some(command) = call.arguments["command"].as_str()
@@ -181,11 +193,36 @@ impl Agent<'_> {
                 .step_checks
                 .eval_checks
                 .observe(&call.arguments, &output);
+            let implicit = if failed == 0 {
+                self.implicit_check_paths(call.arguments["code"].as_str().unwrap_or_default())
+            } else {
+                Vec::new()
+            };
+            let implicit_bound = if implicit.is_empty() {
+                0
+            } else {
+                self.step_checks.eval_checks.observe_implicit(
+                    &self.workspace,
+                    &call.arguments,
+                    &output,
+                    passed > 0,
+                    &implicit,
+                )
+            };
+            let passed = passed + u64::from(implicit_bound != 0);
             turn.reliability.passing_checks += passed;
             turn.reliability.failing_checks += failed;
             check_ran |= passed + failed > 0;
             eval_passed = passed > 0;
-            if passed > 0
+            if implicit_bound != 0 {
+                // A passing substitute for a validation command that could not launch.
+                self.step_checks.validation_launch_gap = false;
+                output
+                    .text
+                    .push_str(&crate::agent::verify::checks::implicit_check_note(
+                        &implicit,
+                    ));
+            } else if passed > 0
                 && failed == 0
                 && let Some(note) = self.unbound_eval_check_note()
             {
@@ -499,6 +536,15 @@ impl Agent<'_> {
         if shell_receipt && check_ran {
             self.step_checks.shell_check_passed =
                 shell_check_passed.then(|| self.step_checks.revision());
+            if shell_check_passed {
+                // A passing check after a validation command could not launch is its substitute.
+                self.step_checks.validation_launch_gap = false;
+                if let Some(paths) = &implicit {
+                    output
+                        .text
+                        .push_str(&crate::agent::verify::checks::implicit_check_note(paths));
+                }
+            }
             if self.modes.launch.unattended
                 && !self.hermetic
                 && !self.plan_mode
@@ -512,6 +558,49 @@ impl Agent<'_> {
             }
             self.step_checks.self_confirming_check =
                 self_confirming.map(|values| (self.step_checks.revision(), values));
+        }
+        // The model examined the result on the current state, by whatever means suited it: a
+        // successful command or cell that showed output and named a changed file, a read of one,
+        // a browser inspection, or, when no file changed, any probe that showed output.
+        if !output.is_error
+            && !controller_blocked
+            && matches!(call.name.as_str(), "bash" | "eval" | "read" | "browser")
+            && (printed || call.name == "read")
+            && output
+                .process_outcome()
+                .is_none_or(|process| process.exit_code == Some(0))
+        {
+            let source = match call.name.as_str() {
+                "bash" => call.arguments["command"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                "eval" => call.arguments["code"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                _ => std::iter::once(&call.arguments["path"])
+                    .chain(call.arguments["paths"].as_array().into_iter().flatten())
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            // With no recorded file change, only an inspection that cannot itself change
+            // anything examines the environment; a writing command is not its own evidence.
+            let inspection = match call.name.as_str() {
+                "bash" => !crate::agent::safety::approval::opaque_shell_effect(&source),
+                "eval" => false,
+                _ => true,
+            };
+            let examined = call.name == "browser"
+                || !self.changed_paths_named(&source).is_empty()
+                || (inspection
+                    && self
+                        .verifiable_changed_files()
+                        .is_some_and(|changed| changed.is_empty()));
+            if examined {
+                self.step_checks.output_examined = Some(self.step_checks.revision());
+            }
         }
         if committed && let Some(reminder) = self.artifact_check_reminder() {
             output.text.push('\n');
