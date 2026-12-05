@@ -243,19 +243,23 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
     }
 
     if run_section("rust") {
-        let mut arch = Command::new(cargo_bin());
-        arch.current_dir(root).args([
-            "test",
-            "--locked",
-            "--profile",
-            profile,
-            "-p",
-            "dial",
-            "--test",
-            "integration",
-            "architecture::",
-        ]);
-        run_cmd(&mut arch, "architecture boundary & layout guard")?;
+        // Locally this fails fast on layering mistakes. In CI the nextest run below includes the
+        // same `architecture::` tests, and the extra `-p dial` build cost about four minutes.
+        if !(ci_mode && has_command(&cargo_bin(), &["nextest", "--version"])) {
+            let mut arch = Command::new(cargo_bin());
+            arch.current_dir(root).args([
+                "test",
+                "--locked",
+                "--profile",
+                profile,
+                "-p",
+                "dial",
+                "--test",
+                "integration",
+                "architecture::",
+            ]);
+            run_cmd(&mut arch, "architecture boundary & layout guard")?;
+        }
 
         let host = ensure_embedded_host(root, profile)?;
         if has_command(&cargo_bin(), &["nextest", "--version"]) {

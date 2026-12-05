@@ -40,6 +40,12 @@ concurrency:
 jobs:
   docker:
     name: Container image
+    # Cargo.lock changes on every Rust dependency bump; those Dependabot PRs skip the image
+    # and main rebuilds it after merging. Docker base-image bumps still build here.
+    if: >-
+      github.event_name != 'pull_request' ||
+      !startsWith(github.head_ref, 'dependabot/') ||
+      startsWith(github.head_ref, 'dependabot/docker/')
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

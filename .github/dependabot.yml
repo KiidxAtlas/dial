@@ -1,8 +1,9 @@
 version: 2
-# Minor and patch updates are grouped into one PR per ecosystem so a weekly update wave starts
-# a few CI runs instead of one per dependency; each CI run holds three macOS jobs, which delays
-# release-bound main runs. Version updates wait seven days after publication; major and
-# security updates still open individual PRs, and security updates are not delayed.
+# Updates are grouped per ecosystem so a weekly update wave starts a few CI runs instead of one per
+# dependency; each CI run holds Linux runners for about 20 minutes. Minor and patch updates share
+# one PR that auto-merges after CI; major updates share a separate PR that needs review (one
+# breaking bump fails the group, so split it out by hand if needed). Version updates wait seven
+# days after publication; security updates are not grouped and not delayed.
 updates:
   - package-ecosystem: cargo
     directory: /
@@ -14,6 +15,8 @@ updates:
     groups:
       cargo:
         update-types: [minor, patch]
+      cargo-major:
+        update-types: [major]
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -23,6 +26,8 @@ updates:
     groups:
       github-actions:
         update-types: [minor, patch]
+      github-actions-major:
+        update-types: [major]
   - package-ecosystem: pip
     directory: /scripts
     schedule:
@@ -32,6 +37,8 @@ updates:
     groups:
       pip:
         update-types: [minor, patch]
+      pip-major:
+        update-types: [major]
   - package-ecosystem: uv
     directory: /python
     schedule:
@@ -41,6 +48,8 @@ updates:
     groups:
       mlx-runtime:
         update-types: [minor, patch]
+      mlx-runtime-major:
+        update-types: [major]
   - package-ecosystem: docker
     directory: /
     schedule:
@@ -50,3 +59,5 @@ updates:
     groups:
       docker:
         update-types: [minor, patch]
+      docker-major:
+        update-types: [major]
