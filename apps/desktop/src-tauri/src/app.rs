@@ -3963,13 +3963,18 @@ type ConfigureWindow = Box<
         ) -> WebviewWindowBuilder<'a, tauri::Wry, tauri::App>
         + Send,
 >;
-type ReviewSmoke = (ConfigureWindow, tauri::plugin::TauriPlugin<tauri::Wry>);
+type ReviewSmoke = (
+    PathBuf,
+    ConfigureWindow,
+    tauri::plugin::TauriPlugin<tauri::Wry>,
+);
 
 #[cfg(feature = "review-smoke")]
 #[doc(hidden)]
 pub fn run_review_smoke(
     source: Source,
     workspace: PathBuf,
+    app_data: PathBuf,
     configure: ConfigureWindow,
     dialog: tauri::plugin::TauriPlugin<tauri::Wry>,
 ) -> tauri::Result<i32> {
@@ -3977,7 +3982,7 @@ pub fn run_review_smoke(
         source,
         Some(workspace),
         Recents::load(None),
-        Some((configure, dialog)),
+        Some((app_data, configure, dialog)),
     )
 }
 
@@ -3988,8 +3993,14 @@ fn run_app(
     smoke: Option<ReviewSmoke>,
 ) -> tauri::Result<i32> {
     let is_review_smoke = smoke.is_some();
+    let mut context = context();
     let (configure, dialog) = match smoke {
-        Some((configure, dialog)) => (Some(configure), dialog),
+        Some((app_data, configure, dialog)) => {
+            // Windows resolves known folders independently of the fixture's environment.
+            context.config_mut().app.app_directories_override =
+                Some(tauri::utils::config::AppDirectoriesOverride::Root(app_data));
+            (Some(configure), dialog)
+        }
         None => (None, tauri_plugin_dialog::init()),
     };
     let selected = match &source {
@@ -4400,7 +4411,7 @@ fn run_app(
             webview.show()?;
             Ok(())
         })
-        .build(context())?;
+        .build(context)?;
     let on_event = move |app: &AppHandle, event| {
         match &event {
             RunEvent::WindowEvent { label, event, .. } if label == "main" => {

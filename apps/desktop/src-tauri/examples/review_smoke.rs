@@ -128,6 +128,7 @@ fn main() {
     let code = app::run_review_smoke(
         source,
         project.canonicalize().unwrap(),
+        root.path().join("desktop-data"),
         Box::new(move |builder| {
             builder
                 .on_page_load(|window, payload| {
