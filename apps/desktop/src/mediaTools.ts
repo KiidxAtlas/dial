@@ -1,6 +1,7 @@
 // Video and audio attachments reach the model through local tools: FFmpeg pulls frames and audio
 // clips, whisper.cpp turns speech into text. The composer says which are missing and sets them up.
 import { isTauri } from "@tauri-apps/api/core";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { showToast, type DoctorReport } from "./bridge";
 import { capabilitySetup, checkCapabilities, installCapabilities, reviewCapabilities } from "./capabilitySetup";
 import { ui } from "./ui";
@@ -45,7 +46,6 @@ export async function installMediaTools(tools: readonly MediaTool[]) {
   reviewing = true;
   try {
     const plan = await reviewCapabilities(items);
-    const { ask } = await import("@tauri-apps/plugin-dialog");
     if (!await ask(plan, { title: "Set up recording support?", okLabel: "Install", cancelLabel: "Not now" })) return;
     const result = await installCapabilities(items);
     showToast(result.error || result.notice || "Recording support is set up and verified");
