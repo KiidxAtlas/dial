@@ -11320,6 +11320,7 @@ dependencies = [
  "dial-protocol",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -568,6 +568,18 @@ from an older run tests that older commit. Regular CI runs the Linux, macOS, and
 Windows behavior jobs alongside logic and cross-build checks. Within a platform job,
 a failed CLI check does not hide Desktop failures if setup succeeded.
 
+Only PRs changing the root `README.md` or regular PNG files directly under
+`docs/images/readme/` can take the README route. That route checks local references
+and decodes the screenshots. Mixed changes, generated docs, uncertain diffs, pushes
+to main and manual full runs keep the full suite. For branch protection, require
+**CI result**, not the conditional jobs or **Focused smoke result**. The result
+summary says which checks ran; an unexpected skip fails it.
+
+After the first full run on the pushed workflow, compare it to the baseline from the
+same repository: `python3 scripts/ci-timings.py 47490899878 NEW_RUN_ID`. Compare
+time until the first failure, wall time and total (unweighted) runner minutes
+separately. A faster wall time alone doesn't mean the run used fewer runner minutes.
+
 ### Faster builds and optional integrations
 
 ```sh

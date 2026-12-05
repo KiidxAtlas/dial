@@ -146,6 +146,21 @@ const hash = (a: number, b: number) => {
   return x - Math.floor(x);
 };
 
+/** Where koi `k` is at path angle `th`, in world units on a `W` × `H` pond. */
+function koiAt(k: Koi, th: number, W: number, H: number): [number, number] {
+  return k.shape === "loop"
+    ? [
+        W * (k.cx + k.rx * Math.cos(th) + 0.05 * Math.sin(2.3 * th + k.wob)),
+        H * (k.cy + k.ry * Math.sin(th) + 0.05 * Math.sin(1.7 * th + k.wob)),
+      ]
+    : [W * (k.cx + k.rx * Math.sin(th)), H * (k.cy + k.ry * Math.sin(2 * th) * 0.9)];
+}
+
+/** Bubble bursts: one may start in each slot of this many seconds. */
+const BUBBLE_SLOT = 3.5;
+/** Seconds a bubble lasts from the mouth until it pops. */
+const BUBBLE_LIFE = 2.8;
+
 /** The pond at `t` seconds on a `cols` × `rows` grid. */
 export function koiFrame(cols: number, rows: number, t: number): Frame {
   const n = cols * rows;
@@ -226,13 +241,7 @@ export function koiFrame(cols: number, rows: number, t: number): Frame {
   for (const k of [...KOI].sort((a, b) => a.depth - b.depth)) drawKoi(k);
 
   function drawKoi(k: Koi) {
-    const at = (th: number): [number, number] =>
-      k.shape === "loop"
-        ? [
-            W * (k.cx + k.rx * Math.cos(th) + 0.05 * Math.sin(2.3 * th + k.wob)),
-            H * (k.cy + k.ry * Math.sin(th) + 0.05 * Math.sin(1.7 * th + k.wob)),
-          ]
-        : [W * (k.cx + k.rx * Math.sin(th)), H * (k.cy + k.ry * Math.sin(2 * th) * 0.9)];
+    const at = (th: number) => koiAt(k, th, W, H);
     const segments = 26;
     const spacing = k.len / segments;
     // Spine from head to tail, evenly spaced along the path behind the head.
@@ -302,6 +311,36 @@ export function koiFrame(cols: number, rows: number, t: number): Frame {
     for (const side of [-1, 1]) {
       const [c, r] = cellAt(head.x - head.ty * side * head.radius * 0.7, head.y + head.tx * side * head.radius * 0.7);
       put(c, r, "o", "#141418", 0.9 * dim);
+    }
+  }
+
+  // Bubbles: now and then the blue koi lets a short string of bubbles rise from its mouth.
+  for (const k of KOI) if (k.pattern === "asagi") drawBubbles(k);
+
+  function drawBubbles(k: Koi) {
+    const last = Math.floor(t / BUBBLE_SLOT);
+    // A burst starts within 0.6 slot, lasts under 2.3 s, and each bubble lives BUBBLE_LIFE.
+    const first = Math.floor((t - BUBBLE_LIFE - 2.3) / BUBBLE_SLOT) - 1;
+    for (let slot = first; slot <= last; slot++) {
+      if (hash(slot, k.seed + 41) > 0.55) continue; // some slots stay quiet
+      const count = 2 + Math.floor(hash(k.seed, slot + 9) * 4);
+      const start = (slot + hash(slot + 5, k.seed) * 0.6) * BUBBLE_SLOT;
+      for (let b = 0; b < count; b++) {
+        const born = start + b * (0.25 + 0.2 * hash(slot, b + 17));
+        const age = (t - born) / BUBBLE_LIFE;
+        if (age < 0 || age >= 1) continue;
+        // Leave from just ahead of the head where the fish was when the bubble was born.
+        const th = k.phase + k.dir * born * k.speed;
+        const [hx, hy] = koiAt(k, th, W, H);
+        const [ax, ay] = koiAt(k, th + k.dir * 0.01, W, H);
+        const fl = Math.hypot(ax - hx, ay - hy) || 1;
+        const mouth = k.width * 0.9;
+        const seed = hash(slot + b, k.seed + 3) * TAU;
+        const x = hx + ((ax - hx) / fl) * mouth + Math.sin(age * 7 + seed) * 1.1 + age * 2;
+        const y = hy + ((ay - hy) / fl) * mouth - age * 3;
+        const ch = age < 0.3 ? "." : age < 0.7 ? "o" : age < 0.93 ? "O" : "*";
+        put(...cellAt(x, y), ch, "#cfeefa", (age < 0.93 ? 0.8 : 0.5) * (1 - age * 0.35));
+      }
     }
   }
 

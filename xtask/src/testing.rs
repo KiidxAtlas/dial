@@ -422,6 +422,7 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
         for script in [
             "scripts/check-packaging.py",
             "scripts/test-packaging.py",
+            "scripts/test-ci-route.py",
             "scripts/test-prepare-node.py",
             "scripts/test-prepare-python.py",
             "scripts/test-release-policy.py",
@@ -529,7 +530,7 @@ fn target_args(target: &TargetKind) -> Vec<String> {
 // run once; validate every original filter *within its own test binary*, not just a total.
 fn validate_batch(
     list: &str,
-    output: &str,
+    log: &str,
     filters: &[&str],
     skips: &[ContractSkip],
 ) -> Result<usize> {
@@ -544,13 +545,22 @@ fn validate_batch(
         .collect();
     let mut passed = BTreeSet::new();
     let mut observed = BTreeSet::new();
-    for test in output.lines().filter_map(|line| line.strip_prefix("test ")) {
-        if let Some(name) = test.strip_suffix(" ... ok") {
-            let name = name.strip_suffix(" - should panic").unwrap_or(name);
+    for line in log.lines() {
+        let name = if let Some(name) = line.strip_prefix("ok ") {
             passed.insert(name);
-            observed.insert(name);
-        } else if let Some((name, _)) = test.split_once(" ... ignored") {
-            observed.insert(name.strip_suffix(" - should panic").unwrap_or(name));
+            name
+        } else if let Some(name) = line.strip_prefix("ignored ") {
+            name
+        } else if let Some(reason_and_name) = line.strip_prefix("ignored: ") {
+            reason_and_name
+                .rsplit_once(' ')
+                .context("missing ignored test name")?
+                .1
+        } else {
+            bail!("unrecognized libtest record: {line}");
+        };
+        if !observed.insert(name) {
+            bail!("duplicate libtest record: {name}");
         }
     }
     if observed != expected {
@@ -558,19 +568,6 @@ fn validate_batch(
             "libtest selection differs from contract: missing {:?}, unexpected {:?}",
             expected.difference(&observed).collect::<Vec<_>>(),
             observed.difference(&expected).collect::<Vec<_>>()
-        );
-    }
-    let summary = output.lines().find_map(|line| {
-        line.strip_prefix("test result: ok. ")?
-            .split_once(" passed;")?
-            .0
-            .parse::<usize>()
-            .ok()
-    });
-    if summary != Some(passed.len()) {
-        bail!(
-            "could not account for libtest results: {summary:?}, {} names",
-            passed.len()
         );
     }
     for filter in filters {
@@ -633,7 +630,11 @@ fn execute_contract(
                 String::from_utf8_lossy(&list.stderr)
             );
         }
-        cmd.args(&filters);
+        // Child-process fixtures can print their own harness output to our stdout. The
+        // pinned libtest's result file belongs only to the outer harness.
+        let temp = tempfile::tempdir()?;
+        let log = temp.path().join("tests.log");
+        cmd.arg("--logfile").arg(&log).args(&filters);
         for skip in &manifest.skips {
             cmd.args(["--skip", &skip.test_path]);
         }
@@ -651,7 +652,7 @@ fn execute_contract(
         }
         let passed = validate_batch(
             &String::from_utf8_lossy(&list.stdout),
-            &stdout,
+            &fs::read_to_string(&log).context("reading libtest result file")?,
             &filters,
             &manifest.skips,
         )

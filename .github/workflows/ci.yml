@@ -22,10 +22,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  route:
+    name: Select CI checks
+    runs-on: ubuntu-22.04
+    outputs:
+      scope: ${{ steps.select.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          scope=$(python3 scripts/ci_route.py select)
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+
+  readme:
+    name: README links and screenshots
+    needs: route
+    if: inputs.scope != 'windows-review-smoke'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y python3-markdown-it python3-pil
+      - run: |
+          /usr/bin/python3 scripts/test-check-readme.py
+          /usr/bin/python3 scripts/check-readme.py
+
   # Pillar 1: Unified OS-agnostic logic, contracts, frontend, SDK, and Python tests (runs once on Linux).
   logic:
     name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused mode (no logic checks)' || 'Logic & contracts' }}
-    if: inputs.scope != 'windows-review-smoke'
+    needs: route
+    if: needs.route.outputs.scope == 'full' && inputs.scope != 'windows-review-smoke'
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -91,6 +120,8 @@ jobs:
   # Pillar 2: Native cross-platform behavior verification (CLI + Desktop on Linux, macOS, Windows).
   behavior:
     name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused Windows Desktop review smoke' || format('Behavior ({0})', matrix.label) }}
+    needs: route
+    if: needs.route.outputs.scope == 'full'
     strategy:
       fail-fast: false
       matrix:
@@ -171,7 +202,8 @@ jobs:
   # Pillar 3: Linux cross-compile verification. Apple and MSVC checks run on native runners above.
   builds-cross:
     name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused mode (no cross checks)' || 'Build check (cross targets)' }}
-    if: inputs.scope != 'windows-review-smoke'
+    needs: route
+    if: needs.route.outputs.scope == 'full' && inputs.scope != 'windows-review-smoke'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -197,3 +229,26 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cross-check Linux CLI targets and slim build
         run: cargo xtask test-builds --mode cross --os linux --profile ci --strict
+
+  result:
+    name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused smoke result' || 'CI result' }}
+    if: always()
+    needs: [route, readme, logic, behavior, builds-cross]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Report and enforce selected checks
+        env:
+          SELECTED: ${{ needs.route.outputs.scope }}
+          SELECT_RESULT: ${{ needs.route.result }}
+          FOCUSED: ${{ inputs.scope == 'windows-review-smoke' }}
+          README: ${{ needs.readme.result }}
+          LOGIC: ${{ needs.logic.result }}
+          BEHAVIOR: ${{ needs.behavior.result }}
+          CROSS: ${{ needs.builds-cross.result }}
+        run: |
+          scope=$SELECTED
+          if [[ $FOCUSED == true && $scope == full ]]; then scope=focused; fi
+          echo "Route: $scope ($SELECT_RESULT); README: $README; logic: $LOGIC; native behavior: $BEHAVIOR; cross builds: $CROSS" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$SELECT_RESULT" = success
+          python3 scripts/ci_route.py result "$scope" "$README" "$LOGIC" "$BEHAVIOR" "$CROSS"

@@ -2,7 +2,7 @@ use super::*;
 
 const LIST: &str =
     "a::one: test\na::two: test\na::ignored: test\na::skip: test\nb::one: test\nother: test\n";
-const RUN: &str = "test a::one ... ok\ntest a::two - should panic ... ok\ntest b::one ... ok\ntest a::ignored ... ignored, fixture\ntest result: ok. 3 passed; 0 failed; 1 ignored;";
+const RUN: &str = "ok a::one\nok a::two\nok b::one\nignored: fixture needs network a::ignored\n";
 
 #[test]
 fn overlapping_filters_select_the_same_names_once_and_keep_skips() {
@@ -21,26 +21,60 @@ fn overlapping_filters_select_the_same_names_once_and_keep_skips() {
 
 #[test]
 fn equal_totals_cannot_hide_a_missing_or_unexpected_test() {
-    let wrong = RUN.replace("a::two - should panic", "other");
-    assert!(validate_batch(LIST, &wrong, &["a::", "::one"], &[]).is_err());
+    let wrong = RUN.replace("a::two", "other");
+    assert!(
+        validate_batch(
+            &LIST.replace("a::skip: test\n", ""),
+            &wrong,
+            &["a::", "::one"],
+            &[]
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn native_contract_driver_runs_the_real_libtest_harness() {
-    // Exercise Cargo's real multi-filter/skip arguments and output on each host, without
-    // recursing into xtask or relying on a simulated Cargo executable.
-    let root = crate::workspace_root().unwrap();
-    let path = std::env::temp_dir().join(format!("dial-xtask-contract-{}.txt", std::process::id()));
-    let filters = "test-lib dial-daemon tests::session_hub_enforces_single_writer_and_clean_handoff\ntest-lib dial-daemon tests::lockfile_round_trips_and_detects_upgrade_mismatch\n";
-    fs::write(&path, filters).unwrap();
-    let valid = execute_contract(&root, "fixture", &path, "dev", None, false);
+    // A tiny isolated crate exercises Cargo's real target selection and libtest arguments
+    // without rebuilding Dial or competing for the outer test suite's Cargo lock.
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("src")).unwrap();
     fs::write(
-        &path,
-        format!("{filters}skip tests::lockfile_round_trips\n"),
+        root.join("Cargo.toml"),
+        "[package]\nname='fixture'\nversion='0.0.0'\nedition='2024'\n[workspace]\n",
     )
     .unwrap();
-    let skipped = execute_contract(&root, "fixture", &path, "dev", None, false);
-    fs::remove_file(path).unwrap();
-    valid.unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        "#[test] fn shared() {}\n#[test] fn only_lib() {}",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() {}\n#[test] fn shared() {}",
+    )
+    .unwrap();
+    run_cmd(
+        Command::new(cargo_bin())
+            .current_dir(root)
+            .args(["generate-lockfile", "--offline"]),
+        "fixture lockfile",
+    )
+    .unwrap();
+    let path = root.join("contract.txt");
+    let filters =
+        "test-lib fixture shared\ntest-lib fixture only_lib\ntest-bin fixture fixture shared\n";
+    fs::write(&path, filters).unwrap();
+    execute_contract(root, "fixture", &path, "dev", None, false).unwrap();
+    fs::write(&path, format!("{filters}skip only_lib\n")).unwrap();
+    let skipped = execute_contract(root, "fixture", &path, "dev", None, false);
     assert!(format!("{:#}", skipped.unwrap_err()).contains("matched 0 executed tests"));
+    fs::write(
+        &path,
+        format!("{filters}test-bin fixture fixture only_lib\n"),
+    )
+    .unwrap();
+    let missing = execute_contract(root, "fixture", &path, "dev", None, false);
+    assert!(format!("{:#}", missing.unwrap_err()).contains("matched 0 executed tests"));
 }
