@@ -19,6 +19,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [0.4.4] - 2026-12-04
 
+- Small local models on lean routes now see a short signature for key loadable tools (`web_search`, `web_fetch`, background `jobs`, `browser` and `ask`) in the system prompt: the parameters or actions each takes, what it is for, and the exact name to load. They can reach these tools before needing them instead of guessing. Hosted routes and context-overflow fallbacks keep the plain names-only inventory.
+
 - Fixed live voice closing the microphone while Dial worked on a spoken request, so you couldn't speak until the reply ended. The microphone now stays open while Dial works and reads the reply. Speaking stops playback but never the request; what you said shows as queued in the voice panel and is sent once the request finishes, in order. Cancel and Stop still stop the request and drop queued speech. Muted voice keeps the microphone closed, and the talk-over setting and the Bluetooth headset microphone choice still apply. Over RPC, `live_listen` during a running turn is accepted and reports `{"monitoring": true}` instead of a busy error, with new `live_queued` and `live_monitor` events.
 
 - Companion's automatic status updates about delegated jobs now get the session's normal tools, so Companion can check a job's real state before reporting instead of relying on the saved status alone. Normal approvals still apply.
