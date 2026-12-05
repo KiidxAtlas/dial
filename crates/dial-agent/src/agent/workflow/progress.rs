@@ -20,6 +20,11 @@ impl RequestProgress {
     }
 
     pub fn observe(&mut self, mut value: ModelProgress, now: Instant) {
+        if self.value.phase == InferencePhase::Generating
+            && value.phase != InferencePhase::Generating
+        {
+            return;
+        }
         value.normalize();
         let previous_tokens = self.value.output_tokens;
         if value.phase != self.value.phase {

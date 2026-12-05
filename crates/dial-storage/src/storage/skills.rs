@@ -499,8 +499,8 @@ pub fn catalog_block(skills: &[Skill]) -> String {
 /// "test") occur in most requests, so they never count as description overlap: an ordinary bug
 /// report shares them with a debugging skill, and the hint would cost a skill load on a small fix.
 /// Deterministic word overlap only: the model still decides whether a skill applies. Returns
-/// `None` when nothing matches, so ordinary prompts get no hint. `skill_offered` says whether the
-/// request offers the `skill` tool; otherwise the hint says to load that tool with `tool_load` first.
+/// `None` when nothing matches, so ordinary prompts get no hint. `skill_offered` distinguishes a
+/// directly callable skill loader from one that needs an explicit tools load first.
 pub fn match_hint(skills: &[Skill], text: &str, skill_offered: bool) -> Option<String> {
     const STOP: &[&str] = &[
         "with", "this", "that", "from", "when", "your", "into", "about", "should", "will", "need",
@@ -539,9 +539,9 @@ pub fn match_hint(skills: &[Skill], text: &str, skill_offered: bool) -> Option<S
         .map(|(_, skill)| skill.name.as_str())
         .collect();
     let how = if skill_offered {
-        "load it with the `skill` tool in the same response as your first reads, not as a round of its own"
+        "use `skill` action=load in the same response as your first reads when batching is allowed"
     } else {
-        "load the `skill` tool with `tool_search` names:[\"skill\"] alongside your first reads, then load the skill with it"
+        "use `tools` action=load with names:[\"skill\"] alongside your first reads when batching is allowed, then use `skill` action=load in the next request"
     };
     Some(format!(
         "Skill hint: {} may match this request. If a matching skill covers substantial multi-step work, {how}.",

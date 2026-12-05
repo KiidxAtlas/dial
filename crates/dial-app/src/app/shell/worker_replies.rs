@@ -3,6 +3,7 @@
 //! The engine answers these with the structured values protocol clients consume. The terminal
 //! shows the same facts as text, through one projection for the idle and the busy route.
 
+use crate::ui::subagent_model::WorkerCollaboration;
 use crate::ui::text::{duration_label, one_line};
 use serde_json::Value;
 
@@ -11,7 +12,7 @@ const EXCERPT_CHARS: usize = 400;
 
 /// Readable form of a worker command's reply. A shape this projection does not know keeps every
 /// field as indented JSON instead of a guessed summary.
-pub(super) fn text(value: &Value) -> String {
+pub(super) fn text(value: &Value, panel: bool) -> String {
     if let Some(rows) = value["receipts"].as_array() {
         return receipts(rows);
     }
@@ -28,7 +29,7 @@ pub(super) fn text(value: &Value) -> String {
         return jobs.iter().map(headline).collect::<Vec<_>>().join("\n");
     }
     if value["status"].is_string() {
-        return status(value);
+        return status(value, panel);
     }
     if value["items"].is_array() && value["counts"].is_object() {
         return pool(value);
@@ -71,11 +72,14 @@ fn headline(job: &Value) -> String {
     };
     let mut parts = vec![field("id").unwrap_or_else(|| "worker".to_owned())];
     parts.extend(field("name"));
-    parts.push(
+    let queued = job["collaboration"]["queued"] == true;
+    parts.push(if queued {
+        "queued".to_owned()
+    } else {
         field("status")
             .or_else(|| field("state"))
-            .unwrap_or_else(|| "status unknown".to_owned()),
-    );
+            .unwrap_or_else(|| "status unknown".to_owned())
+    });
     if job["status"] == "running" {
         parts.extend(field("phase"));
     }
@@ -83,7 +87,7 @@ fn headline(job: &Value) -> String {
 }
 
 /// One worker: identity, progress, the controller's acceptance receipt, then task and result.
-fn status(job: &Value) -> String {
+fn status(job: &Value, panel: bool) -> String {
     let field = |key: &str| job[key].as_str().filter(|value| !value.is_empty());
     let mut lines = vec![headline(job)];
 
@@ -113,6 +117,19 @@ fn status(job: &Value) -> String {
         lines.push(facts.join(" · "));
     }
 
+    let collaboration = WorkerCollaboration::from_data(&job["collaboration"]);
+    for (label, refs) in [
+        ("Waiting for drafts", collaboration.waiting),
+        ("Stale inputs", collaboration.stale),
+        ("Unconsumed inputs", collaboration.unconsumed),
+        ("Blocked inputs", collaboration.blocked),
+        ("Draft outputs", collaboration.outputs),
+    ] {
+        if !refs.is_empty() {
+            lines.push(format!("{label}: {}", refs.join(", ")));
+        }
+    }
+
     if let Some(state) = job["acceptance"]["state"].as_str() {
         let mut line = format!("Acceptance: {state}");
         if let Some(reason) = job["acceptance"]["reason"]
@@ -137,7 +154,9 @@ fn status(job: &Value) -> String {
     if let Some(artifact) = field("artifact") {
         lines.push(format!("Full report: {}", one_line(artifact)));
     }
-    lines.push("Open /workers for the full transcript and controls.".to_owned());
+    if panel {
+        lines.push("Open /workers for the full transcript and controls.".to_owned());
+    }
     lines.join("\n")
 }
 

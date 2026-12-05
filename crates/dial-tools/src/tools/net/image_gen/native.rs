@@ -54,6 +54,10 @@ impl<'a> Client<'a> {
         }
     }
 
+    pub(super) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+
     pub(super) fn endpoint(&self, path: &str) -> String {
         format!(
             "{}/{}",

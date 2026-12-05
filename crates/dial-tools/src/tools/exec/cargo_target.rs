@@ -67,18 +67,33 @@ fn lease_file(root: &Path, session: &str) -> Result<File> {
     Ok(file)
 }
 
-pub(crate) fn session_lease(root: &Path, session: &str) -> Result<Arc<File>> {
+#[derive(Debug)]
+pub(crate) struct TargetLease {
+    file: File,
+}
+
+impl Drop for TargetLease {
+    fn drop(&mut self) {
+        // A concurrent spawn can inherit the open-file description until exec, even with
+        // CLOEXEC. Explicitly unlock here so closing only our descriptor cannot delay release.
+        if let Err(error) = self.file.unlock() {
+            eprintln!("dial: could not release Cargo target lease: {error}");
+        }
+    }
+}
+
+pub(crate) fn session_lease(root: &Path, session: &str) -> Result<Arc<TargetLease>> {
     let file = lease_file(root, session)?;
     file.try_lock_shared()
         .map_err(std::io::Error::from)
         .context("Cargo session target is being maintained; retry after maintenance")?;
-    Ok(Arc::new(file))
+    Ok(Arc::new(TargetLease { file }))
 }
 
-fn maintenance_lease(root: &Path, session: &str) -> Option<File> {
+fn maintenance_lease(root: &Path, session: &str) -> Option<TargetLease> {
     let file = lease_file(root, session).ok()?;
     file.try_lock().ok()?;
-    Some(file)
+    Some(TargetLease { file })
 }
 
 /// Chooses the directory to export: none when the inherited environment already names one.

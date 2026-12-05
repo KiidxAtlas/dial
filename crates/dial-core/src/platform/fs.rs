@@ -86,6 +86,13 @@ pub fn open_dir_nofollow_write(path: &Path) -> io::Result<File> {
     super::imp::fs::open_dir_nofollow_write(path)
 }
 
+/// Pin an existing Windows authority home without resolving remote paths or reparse points.
+#[cfg(windows)]
+pub fn open_local_ipc_dir_write(path: &Path) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE};
+    dial_local_ipc::open_local_dir(path, FILE_GENERIC_READ | FILE_GENERIC_WRITE)
+}
+
 #[cfg(windows)]
 pub use super::imp::fs::{open_project_dir, open_project_dir_beneath};
 
@@ -105,7 +112,9 @@ pub fn create_new_beneath(root: &File, relative: &Path, owner_only: bool) -> io:
 }
 
 #[cfg(windows)]
-pub use super::imp::fs::FileDacl;
+pub use super::imp::fs::{
+    FileDacl, create_private_credential_beneath, open_private_credential_beneath,
+};
 
 /// Create a workspace stage with the existing file's DACL, or inherit the containing
 /// directory's DACL for a new file. Private state must use `create_new_beneath` instead.
@@ -204,6 +213,13 @@ pub fn read_dir_beneath(root: &File) -> io::Result<Vec<std::ffi::OsString>> {
     super::imp::fs::read_dir_beneath(root)
 }
 
+/// Stable text naming the owner this process gives new files (Unix: the effective uid; Windows:
+/// the token's default owner SID, which differs between elevated and normal tokens). Shared
+/// private directories keyed by it are never created by a process that cannot also own them.
+pub fn default_owner_key() -> io::Result<String> {
+    super::imp::fs::default_owner_key()
+}
+
 /// Whether the open file belongs to the current user (Unix: `st_uid == geteuid()`; Windows:
 /// the owner SID is the token user or the token's default owner).
 pub fn owned_by_current_user(file: &File) -> io::Result<bool> {
@@ -239,6 +255,56 @@ pub fn identity(file: &File) -> io::Result<FileIdentity> {
     super::imp::fs::identity(file)
 }
 
+/// Filesystem creation time of the open object. Unsupported filesystems are not
+/// approximated by mutable modification or change timestamps.
+pub fn creation_time(file: &File) -> io::Result<std::time::SystemTime> {
+    #[cfg(not(all(target_os = "linux", target_env = "musl")))]
+    return file.metadata()?.created();
+
+    // Rust's metadata omits statx birth time on musl, even when the kernel provides it.
+    #[cfg(all(target_os = "linux", target_env = "musl"))]
+    {
+        use std::{
+            mem::MaybeUninit,
+            os::fd::AsRawFd,
+            time::{Duration, UNIX_EPOCH},
+        };
+        let mut stat = MaybeUninit::<libc::statx>::zeroed();
+        // SAFETY: the borrowed file owns the fd, the empty path denotes the fd itself,
+        // and stat points to writable statx storage for the duration of the syscall.
+        if unsafe {
+            libc::syscall(
+                libc::SYS_statx,
+                file.as_raw_fd(),
+                c"".as_ptr(),
+                libc::AT_EMPTY_PATH,
+                libc::STATX_BTIME,
+                stat.as_mut_ptr(),
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the successful syscall initialized the requested statx fields.
+        let stat = unsafe { stat.assume_init() };
+        if stat.stx_mask & libc::STATX_BTIME == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "filesystem has no creation time",
+            ));
+        }
+        let secs = u64::try_from(stat.stx_btime.tv_sec).map_err(io::Error::other)?;
+        UNIX_EPOCH
+            .checked_add(Duration::new(secs, stat.stx_btime.tv_nsec))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "filesystem creation time out of range",
+                )
+            })
+    }
+}
+
 /// Identity of `path` itself (a final symlink is not followed, like `lstat`).
 pub fn path_identity(path: &Path) -> io::Result<FileIdentity> {
     super::imp::fs::path_identity(path)
@@ -248,6 +314,14 @@ pub fn path_identity(path: &Path) -> io::Result<FileIdentity> {
 /// every allow ACE names the current user, SYSTEM or Administrators).
 pub fn is_owner_only(file: &File) -> io::Result<bool> {
     super::imp::fs::is_owner_only(file)
+}
+
+/// Darwin extended ACLs can grant access notwithstanding owner-only mode bits. Verify their
+/// absence on the opened object; refuse even a deny-only ACL and propagate inspection errors.
+/// This explicit check does not change the legacy private-storage mode/repair policy.
+#[cfg(target_os = "macos")]
+pub fn has_no_extended_acl(file: &File) -> io::Result<bool> {
+    dial_local_ipc::unix_path::has_no_extended_acl(file)
 }
 
 /// Restrict `path` to its owner: Unix `0o600` for files and `0o700` for directories (symlinks

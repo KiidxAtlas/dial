@@ -1,0 +1,1402 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, nextTick, reactive, ref, watch } from "vue";
+import type { Change, OpenSnapshot, ToolEntry } from "../types";
+import { openMenu, ui, type InspectorTab } from "../ui";
+import { addToPrompt, inspectorWidth, mention, MIN_WIDTH, projectPref, setInspectorWidth, setProjectPref, showPanel } from "../workspace";
+import { changeRows, gitLabel, inNestedRepo, otherNestedChanges, stagedCount, stageState, type GitFileStatus } from "../workspaceGit";
+import { workspaceGitApi, type CommitReview, type GitBranchInfo, type GitStashEntry } from "../workspaceGitApi";
+import { queuedRefresh } from "../queuedRefresh";
+import { folders, showToast, workspaceChange } from "../bridge";
+import { relativeTo } from "../paths";
+import { aiReviewView, gitLogView, worktreesView } from "../commandRunner";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { needsGitIdentity, paneErrorText } from "../paneErrors";
+import Icon from "./Icon.vue";
+// Each panel (and the terminal emulator, editor and browser code behind it) loads on first visit.
+const BrowserPane = defineAsyncComponent(() => import("./workspace/BrowserPane.vue"));
+const DiffPane = defineAsyncComponent(() => import("./workspace/DiffPane.vue"));
+const FilesPane = defineAsyncComponent(() => import("./workspace/FilesPane.vue"));
+const TerminalPane = defineAsyncComponent(() => import("./workspace/TerminalPane.vue"));
+const BoardsPane = defineAsyncComponent(() => import("./workspace/BoardsPane.vue"));
+const AppPane = defineAsyncComponent(() => import("./workspace/AppPane.vue"));
+import JobDiscovery from './JobDiscovery.vue';
+import ActivityWatch from './ActivityWatch.vue';
+import { toolFiles } from "../toolFolds";
+
+const props = defineProps<{ snap: OpenSnapshot; open: boolean }>();
+
+const pinned = [
+  { id: "plan", label: "Plan", icon: "list" },
+  { id: "changes", label: "Changes", icon: "diff" },
+] as const;
+const rosters = [
+  { id: "workers", label: "Workers", icon: "chip" },
+  { id: "peers", label: "Peers", icon: "chat" },
+] as const;
+/** Workspace tools: one click each, shown as icons beside the two main tabs. */
+const toolTabs = [
+  { id: "files", label: "Files", icon: "files" },
+  { id: "terminal", label: "Terminal", icon: "terminal" },
+  { id: "browser", label: "Browser", icon: "globe" },
+] as const;
+/** Less used panels, in the overflow menu. */
+const auxiliary = [
+  { id: "activity", label: "Activity", icon: "activity" },
+  ...rosters,
+  { id: "app", label: "App", icon: "monitor" },
+  { id: "boards", label: "Boards", icon: "chip" },
+] as const;
+const watchKind = computed(() => ui.inspectorTab === "workers" ? "worker" : ui.inspectorTab === "peers" ? "peer" : null);
+const modifier = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
+const hints: Partial<Record<InspectorTab, string>> = { files: `${modifier}⇧E`, terminal: modifier === "⌘" ? "⌃`" : "Ctrl+`", browser: `${modifier}⇧B` };
+const panelButton = ref<HTMLButtonElement>();
+function panelMenu(event: MouseEvent) {
+  openMenu(event, auxiliary.map(tab => ({ label: tab.label, icon: tab.icon, hint: hints[tab.id], run: () => showPanel(tab.id) })), event.currentTarget as HTMLElement);
+}
+
+/** Heavy panels mount on first visit and stay mounted, so a shell or a page survives tab switches. */
+const visited = reactive(new Set<InspectorTab>());
+watch(
+  () => [ui.inspectorTab, props.open, ui.terminalDocked] as const,
+  ([tab, open, docked]) => {
+    if (!open) return;
+    visited.add(tab);
+    if (docked) visited.add("terminal");
+  },
+  { immediate: true },
+);
+const shown = (tab: InspectorTab) => props.open && !ui.settingsOpen && ui.inspectorTab === tab;
+/** A docked terminal shows below every other panel; undocked it is a panel like the rest. */
+const terminalShown = computed(() => ui.inspectorTab === "terminal" || ui.terminalDocked);
+const otherPanel = ref<InspectorTab>("changes");
+watch(() => ui.inspectorTab, (tab) => { if (tab !== "terminal") otherPanel.value = tab; }, { immediate: true });
+/** Docking from the terminal's own panel returns to the panel before it, so both show at once. */
+function toggleDock() {
+  ui.terminalDocked = !ui.terminalDocked;
+  if (!ui.terminalDocked) showPanel("terminal");
+  else if (ui.inspectorTab === "terminal") showPanel(otherPanel.value);
+}
+
+const done = computed(() => props.snap.plan.filter((t) => t.status === "completed").length);
+const progress = computed(() => (props.snap.plan.length ? (done.value / props.snap.plan.length) * 100 : 0));
+/** Activity shows the newest calls first, a page at a time. */
+const ACTIVITY_PAGE = 50;
+const activityLimit = ref(ACTIVITY_PAGE);
+const allTools = computed(() => props.snap.entries.filter((e): e is ToolEntry => e.kind === "tool").reverse());
+const tools = computed(() => allTools.value.slice(0, activityLimit.value));
+watch(() => props.snap.workspace.root, () => { activityLimit.value = ACTIVITY_PAGE; });
+
+/** Git status with +/- counts for the Changes list; refreshed when it is shown or a file changes. */
+const gitFiles = ref<GitFileStatus[]>([]);
+/** Whether the project is a git repository; `false` until a status says so. */
+const gitRepo = ref(false);
+const nestedRepos = ref<string[]>([]);
+/** The checked-out branch from the latest status. */
+/** The checked-out branch from the latest status. */
+const gitBranch = ref<string | null>(null);
+const branchInfo = ref<GitBranchInfo | null>(null);
+const stashes = ref<GitStashEntry[]>([]);
+const syncing = ref(false);
+/** Files with something staged, across the whole project (a commit takes them all). */
+const staged = computed(() => stagedCount(gitFiles.value.filter(f => !inNestedRepo(f.path, nestedRepos.value))));
+const commitMessage = ref("");
+/** A stage, unstage or commit is running; the controls wait for it. */
+const gitBusy = ref(false);
+const review = ref<CommitReview | null>(null);
+let reviewRevision = 0;
+function dismissReview() {
+  reviewRevision++;
+  review.value = null;
+}
+watch([() => props.snap.workspace.root, () => props.snap.sessionId, commitMessage, () => shown("changes")], dismissReview, { flush: "sync" });
+watch(() => props.snap.workspace.root, () => { commitMessage.value = ""; author.value = null; branchInfo.value = null; stashes.value = []; });
+/** Open a nested repository as the project: the explicit choice Git actions need. */
+function openNestedRepo(repo: string) {
+  const root = props.snap.workspace.root.replace(/[\\/]+$/, "");
+  void folders.open(`${root}/${repo}`);
+}
+let gitRequest = 0;
+const queueGit = queuedRefresh();
+function loadGit() {
+  const root = props.snap.workspace.root, id = ++gitRequest;
+  return queueGit(() => readGit(root, id));
+}
+async function readGit(root: string, id: number) {
+  const current = () => id === gitRequest && root === props.snap.workspace.root;
+  if (!current()) return;
+  try {
+    const view = await workspaceGitApi.status(root, true);
+    if (!current()) return;
+    gitFiles.value = view.files;
+    nestedRepos.value = view.nestedRepos ?? [];
+    gitRepo.value = view.repo;
+    gitBranch.value = view.branch ?? null;
+    if (view.repo) {
+      const [branches, stashList] = await Promise.all([
+        workspaceGitApi.branches(root).catch(() => null),
+        workspaceGitApi.stash("list", root).catch(() => []),
+      ]);
+      if (current()) {
+        branchInfo.value = branches;
+        stashes.value = stashList;
+      }
+    } else {
+      branchInfo.value = null;
+      stashes.value = [];
+    }
+  } catch {
+    if (current()) {
+      gitFiles.value = [];
+      nestedRepos.value = [];
+      gitRepo.value = false;
+      gitBranch.value = null;
+      branchInfo.value = null;
+      stashes.value = [];
+    }
+  }
+}
+
+async function switchBranch(name: string, create = false) {
+  const target = name.trim();
+  if (!target || gitBusy.value || syncing.value) return;
+  const root = props.snap.workspace.root;
+  gitBusy.value = true;
+  try {
+    const active = await workspaceGitApi.checkout(target, create, root);
+    showToast(create ? `Created and switched to ${active}` : `Switched to ${active}`);
+  } catch (e) {
+    showToast(paneErrorText(e));
+  } finally {
+    gitBusy.value = false;
+    if (root === props.snap.workspace.root) await loadGit();
+  }
+}
+
+function newBranchMenu(event: MouseEvent) {
+  openMenu(
+    event,
+    [
+      {
+        label: "Create branch",
+        icon: "plus",
+        prompt: {
+          label: "New branch name",
+          placeholder: "feat/my-change",
+          maxLength: 120,
+          confirm: "Create & switch",
+          submit: (value) => void switchBranch(value, true),
+        },
+      },
+    ],
+    event.currentTarget as HTMLElement,
+  );
+}
+
+async function syncGit(action: "fetch" | "pull" | "push") {
+  if (gitBusy.value || syncing.value) return;
+  const root = props.snap.workspace.root;
+  syncing.value = true;
+  try {
+    const summary = await workspaceGitApi.sync(action, root);
+    showToast(summary.split("\n")[0] || `git ${action} complete`);
+  } catch (e) {
+    showToast(paneErrorText(e));
+  } finally {
+    syncing.value = false;
+    if (root === props.snap.workspace.root) await loadGit();
+  }
+}
+
+async function cancelSyncGit() {
+  if (!syncing.value) return;
+  try {
+    await workspaceGitApi.cancelSync(props.snap.workspace.root);
+  } catch (e) {
+    showToast(paneErrorText(e));
+  }
+}
+
+async function runStash(action: "push" | "pop") {
+  if (gitBusy.value || syncing.value) return;
+  const root = props.snap.workspace.root;
+  gitBusy.value = true;
+  try {
+    stashes.value = await workspaceGitApi.stash(action, root);
+    showToast(action === "push" ? "Stashed uncommitted changes" : "Restored latest stash");
+  } catch (e) {
+    showToast(paneErrorText(e));
+  } finally {
+    gitBusy.value = false;
+    if (root === props.snap.workspace.root) await loadGit();
+  }
+}
+
+/** Stage a file whose changes are not all staged; unstage it otherwise. */
+async function toggleStaged(path: string, git: GitFileStatus) {
+  const root = props.snap.workspace.root;
+  dismissReview();
+  gitBusy.value = true;
+  try {
+    await workspaceGitApi.stage([path], stageState(git) !== true, root);
+  } catch (e) {
+    showToast(paneErrorText(e));
+  } finally {
+    gitBusy.value = false;
+    if (root === props.snap.workspace.root) await loadGit();
+  }
+}
+
+/** Session files Git can stage here: still changed, and not inside a nested repository. */
+const stageable = computed(() => rows.value.filter(r => r.git && !inNestedRepo(r.git.path, nestedRepos.value)));
+const allStaged = computed(() => stageable.value.length > 0 && stageable.value.every(r => stageState(r.git) === true));
+const someStaged = computed(() => stageable.value.some(r => stageState(r.git) !== false));
+/** The list's own box: stage every session file, or unstage them all when they already are. */
+async function stageAll() {
+  const root = props.snap.workspace.root, stage = !allStaged.value;
+  const paths = stageable.value.map(r => sessionPath(r.item));
+  if (!paths.length) return;
+  dismissReview();
+  gitBusy.value = true;
+  try {
+    await workspaceGitApi.stage(paths, stage, root);
+  } catch (e) {
+    showToast(paneErrorText(e));
+  } finally {
+    gitBusy.value = false;
+    if (root === props.snap.workspace.root) await loadGit();
+  }
+}
+
+/** Read the entire index, including paths untouched by this session. Confirmation is separate. */
+async function reviewStaged() {
+  if (gitBusy.value || !commitMessage.value.trim()) return;
+  const root = props.snap.workspace.root, revision = ++reviewRevision;
+  gitBusy.value = true;
+  try {
+    const result = await workspaceGitApi.review(root);
+    if (revision === reviewRevision) review.value = result;
+  } catch (e) {
+    if (revision === reviewRevision) showToast(paneErrorText(e));
+  } finally {
+    gitBusy.value = false;
+  }
+}
+
+async function commitStaged() {
+  const reviewed = review.value;
+  if (gitBusy.value || !reviewed || !commitMessage.value.trim()) return;
+  const root = props.snap.workspace.root, message = commitMessage.value;
+  gitBusy.value = true;
+  try {
+    const sha = await workspaceGitApi.commit(message, root, reviewed);
+    if (root === props.snap.workspace.root && commitMessage.value === message) commitMessage.value = "";
+    showToast(`Committed ${sha}`);
+  } catch (e) {
+    if (needsGitIdentity(e)) void askAuthor(root);
+    else showToast(paneErrorText(e));
+  } finally {
+    dismissReview();
+    gitBusy.value = false;
+    if (root === props.snap.workspace.root) await loadGit();
+  }
+}
+
+/** Fill the message box with the engine's message for what is staged (`dial commit --dry-run`). */
+const writing = ref(false);
+const aiWarning = ref("");
+watch(commitMessage, () => { if (!writing.value) aiWarning.value = ""; });
+async function writeMessage() {
+  if (writing.value || gitBusy.value || !staged.value) return;
+  if (commitMessage.value.trim() && !(await ask("Replace the message you wrote with one from Dial?", { title: "Write with AI", kind: "warning", okLabel: "Replace" }))) return;
+  const root = props.snap.workspace.root;
+  writing.value = true;
+  try {
+    const preview = await workspaceGitApi.aiMessage(root);
+    if (root !== props.snap.workspace.root) return;
+    commitMessage.value = preview.message;
+    aiWarning.value = preview.warning ?? "";
+  } catch (e) {
+    showToast(`Could not write a message: ${paneErrorText(e)}`);
+  } finally {
+    writing.value = false;
+  }
+}
+
+/** Git refused a commit for want of an author: asked for under the message, then commit again. */
+const author = ref<{ name: string; email: string; everywhere: boolean; saving: boolean; error: string } | null>(null);
+async function askAuthor(root: string) {
+  const known = await workspaceGitApi.identity(root).catch(() => ({ name: "", email: "" }));
+  if (root === props.snap.workspace.root) author.value = { ...known, everywhere: true, saving: false, error: "" };
+}
+async function saveAuthor() {
+  const form = author.value, root = props.snap.workspace.root;
+  if (!form || form.saving || !form.name.trim() || !form.email.trim()) return;
+  form.saving = true;
+  form.error = "";
+  try {
+    const saved = await workspaceGitApi.setIdentity(form.name, form.email, form.everywhere, root);
+    if (author.value === form) author.value = null;
+    showToast(`Commits are now recorded as ${saved.name} <${saved.email}>. Review and commit again.`);
+  } catch (e) {
+    form.error = String(e).replace(/^Error:\s*/, "");
+  } finally {
+    form.saving = false;
+  }
+}
+watch(
+  [() => shown("changes"), () => props.snap.workspace.root, () => props.snap.changes.map((c) => c.revision).join()],
+  ([visible]) => { if (visible) void loadGit(); },
+  { immediate: true },
+);
+watch(workspaceChange, ({ root }) => {
+  if (shown("changes") && root && root === props.snap.workspace.root) void loadGit();
+});
+/** Session-touched files; those git no longer reports as changed (committed or reverted) last. */
+const sessionPath = (c: Change) => (c.dir + c.name).replaceAll("\\", "/");
+/** Without a repository, Dial's checkpoints for this chat are what the file is compared with. */
+const checkpointScope = computed(() => {
+  const path = ui.diffPath && relativeTo(props.snap.workspace.root, ui.diffPath);
+  if (gitRepo.value || !props.snap.sessionId || (path && inNestedRepo(path, nestedRepos.value))) return null;
+  return { sessionId: props.snap.sessionId, engineId: props.snap.engineId };
+});
+const rows = computed(() => changeRows(props.snap.changes, sessionPath, gitFiles.value, gitRepo.value, nestedRepos.value));
+const nestedChanges = computed(() => otherNestedChanges(gitFiles.value, nestedRepos.value, props.snap.changes.map(sessionPath)));
+/** Other nested-repository changes, one group per repository, each row split into name and folder. */
+const nestedGroups = computed(() => {
+  const groups = new Map<string, { repo: string; files: { git: GitFileStatus; name: string; dir: string }[] }>();
+  for (const git of nestedChanges.value) {
+    const repo = [...nestedRepos.value].sort((a, b) => b.length - a.length).find((r) => git.path.startsWith(r + "/")) ?? "";
+    const rest = git.path.slice(repo.length + 1);
+    const cut = rest.lastIndexOf("/");
+    const group = groups.get(repo) ?? { repo, files: [] };
+    group.files.push({ git, name: rest.slice(cut + 1), dir: cut < 0 ? "" : rest.slice(0, cut + 1) });
+    groups.set(repo, group);
+  }
+  return [...groups.values()];
+});
+/** Line counts Dial's own calls reported, for rows git has no numbers for (no repository yet). */
+const reported = computed(() => toolFiles([...allTools.value].reverse()));
+function reportedFor(change: Change) {
+  const path = sessionPath(change);
+  return reported.value.find((f) => { const p = f.path.replaceAll("\\", "/"); return p === path || p.endsWith(`/${path}`) || path.endsWith(`/${p}`); });
+}
+const width = computed(() => inspectorWidth());
+/** Show a tool call in the conversation, opened, and flash it. */
+async function reveal(key: string) {
+  ui.expanded.add(key);
+  await nextTick();
+  const row = document.querySelector<HTMLElement>(`[data-tool="${CSS.escape(key)}"]`);
+  if (!row) return;
+  row.scrollIntoView({ block: "center", behavior: "smooth" });
+  row.classList.remove("flash");
+  void row.offsetWidth;
+  row.classList.add("flash");
+}
+const expanded = computed(() => shown("changes") && !!ui.diffPath && ui.diffExpanded);
+// Opening a diff restores this project's last Expand/Shrink choice.
+watch(
+  () => ui.diffPath,
+  (path, before) => {
+    if (path && !before) ui.diffExpanded = projectPref<boolean>("diffExpanded", props.snap.workspace.root) === true;
+  },
+  { immediate: true },
+);
+function toggleExpanded() {
+  ui.diffExpanded = !ui.diffExpanded;
+  setProjectPref("diffExpanded", props.snap.workspace.root, ui.diffExpanded);
+}
+// Step through the same rows the user picked from, including nested repository changes.
+const diffFiles = computed(() => [
+  ...rows.value.map(({ item }) => ({ path: item.path, revision: item.revision })),
+  ...nestedChanges.value.map(({ path }) => ({ path, revision: undefined })),
+]);
+const fileIndex = computed(() => {
+  const root = props.snap.workspace.root, path = ui.diffPath && relativeTo(root, ui.diffPath);
+  return diffFiles.value.findIndex(file => relativeTo(root, file.path) === path);
+});
+function moveFile(step: -1 | 1) {
+  if (fileIndex.value < 0) return;
+  const file = diffFiles.value[fileIndex.value + step];
+  if (file) ui.diffPath = file.path;
+}
+
+function taskClass(status: string) {
+  if (["abandoned", "cancelled", "blocked"].includes(status)) return "dropped";
+  return status;
+}
+
+/** `text` split on backticks: odd parts were code spans. An unmatched backtick stays literal. */
+function codeParts(text: string): { text: string; code: boolean }[] {
+  const parts = text.split("`");
+  if (parts.length % 2 === 0) return [{ text, code: false }];
+  return parts.map((part, i) => ({ text: part, code: i % 2 === 1 })).filter((p) => p.text);
+}
+
+/** Drag the left edge to resize. */
+function startResize(event: PointerEvent) {
+  event.preventDefault();
+  const handle = event.currentTarget as HTMLElement;
+  handle.setPointerCapture(event.pointerId);
+  const move = (e: PointerEvent) => setInspectorWidth(window.innerWidth - e.clientX);
+  const stop = () => {
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", stop);
+    document.body.classList.remove("resizing");
+  };
+  document.body.classList.add("resizing");
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", stop);
+}
+
+/** Arrow keys on the focused edge resize too: Left widens, Right narrows; Shift takes bigger steps. */
+function resizeByKey(event: KeyboardEvent) {
+  const step = event.shiftKey ? 64 : 16;
+  if (event.key === "ArrowLeft") setInspectorWidth(width.value + step);
+  else if (event.key === "ArrowRight") setInspectorWidth(width.value - step);
+  else if (event.key === "Home") setInspectorWidth(MIN_WIDTH);
+  else if (event.key === "End") setInspectorWidth(Number.MAX_SAFE_INTEGER);
+  else return;
+  event.preventDefault();
+}
+</script>
+
+<template>
+  <aside class="inspector" :class="{ 'wide-review': expanded }" :style="{ '--inspector-width': `${width}px` }">
+    <div
+      v-if="!expanded"
+      class="resize"
+      role="separator"
+      tabindex="0"
+      aria-orientation="vertical"
+      aria-label="Resize the panel"
+      :aria-valuenow="width"
+      :aria-valuemin="MIN_WIDTH"
+      title="Drag or use the arrow keys to resize"
+      @pointerdown="startResize"
+      @keydown="resizeByKey"
+    />
+    <div class="drag" data-tauri-drag-region />
+    <div class="tabs" role="group" aria-label="Workspace panels">
+      <button
+        v-for="tab in pinned"
+        :key="tab.id"
+        :title="tab.label"
+        :aria-label="tab.label"
+        :aria-pressed="ui.inspectorTab === tab.id"
+        :class="{ active: ui.inspectorTab === tab.id }"
+        @click="showPanel(tab.id)"
+      >
+        {{ tab.label }}
+        <span v-if="tab.id === 'changes' && snap.changes.length" class="badge">{{ snap.changes.length }}</span>
+      </button>
+      <span class="grow" />
+      <button
+        v-for="tab in toolTabs"
+        :key="tab.id"
+        class="tool"
+        :title="hints[tab.id] ? `${tab.label} (${hints[tab.id]})` : tab.label"
+        :aria-label="tab.label"
+        :aria-pressed="ui.inspectorTab === tab.id"
+        :class="{ active: ui.inspectorTab === tab.id }"
+        @click="showPanel(tab.id)"
+      >
+        <Icon :name="tab.icon" :size="15" />
+        <span v-if="ui.inspectorTab === tab.id" class="name">{{ tab.label }}</span>
+      </button>
+      <button class="tool" title="More panels" aria-label="More panels" aria-haspopup="menu" :aria-expanded="ui.menu?.anchor === panelButton" ref="panelButton" :class="{ active: auxiliary.some(t => t.id === ui.inspectorTab) }" @click="panelMenu">
+        <span v-if="auxiliary.some(t => t.id === ui.inspectorTab)" class="menu-name">{{ auxiliary.find(t => t.id === ui.inspectorTab)?.label }}</span>
+        <Icon class="more-icon" name="more" :size="15" />
+      </button>
+    </div>
+
+    <div v-show="['files', 'browser', 'app', 'boards'].includes(ui.inspectorTab)" class="panel">
+      <FilesPane v-if="visited.has('files')" v-show="ui.inspectorTab === 'files'" :snap="snap" />
+      <BrowserPane v-if="visited.has('browser')" v-show="ui.inspectorTab === 'browser'" :active="shown('browser')" />
+      <AppPane v-if="visited.has('app')" v-show="ui.inspectorTab === 'app'" :root="snap.workspace.root" :active="shown('app')" />
+      <BoardsPane v-if="visited.has('boards')" v-show="ui.inspectorTab === 'boards'" :key="snap.workspace.root" :root="snap.workspace.root" :active="shown('boards')" />
+    </div>
+
+    <div v-if="ui.inspectorTab === 'changes' && ui.diffPath" class="panel">
+      <DiffPane
+        :path="ui.diffPath" :root="snap.workspace.root" :expanded="expanded"
+        :revision="diffFiles[fileIndex]?.revision"
+        :position="fileIndex < 0 ? null : { index: fileIndex, total: diffFiles.length }"
+        :session="checkpointScope"
+        @back="ui.diffPath = null" @expand="toggleExpanded" @move="moveFile"
+      />
+    </div>
+
+    <div v-else-if="watchKind || ['plan', 'changes', 'activity'].includes(ui.inspectorTab)" :key="ui.inspectorTab" class="body">
+      <!-- Plan -->
+      <template v-if="ui.inspectorTab === 'plan'">
+        <div v-if="!snap.plan.length" class="empty">
+          <strong>No plan yet</strong>
+          <span>Dial shares its task list here as it works.</span>
+        </div>
+        <template v-else>
+          <!-- The tab already says "Plan": the head carries only the progress. -->
+          <div class="head progress-head">
+            <div class="bar"><span :style="{ width: `${progress}%` }" /></div>
+            <span class="faint">{{ done }} of {{ snap.plan.length }} done</span>
+          </div>
+          <ul class="tasks">
+            <li v-for="(task, i) in snap.plan" :key="i" :class="taskClass(task.status)">
+              <span class="mark">
+                <Icon v-if="task.status === 'completed'" name="check" :size="14" />
+                <span v-else-if="task.status === 'in_progress'" class="spinner" />
+                <Icon v-else-if="taskClass(task.status) === 'dropped'" name="cross" :size="14" />
+              </span>
+              <span class="text"><template v-for="(part, j) in codeParts(task.text)" :key="j"><code v-if="part.code">{{ part.text }}</code><template v-else>{{ part.text }}</template></template></span>
+            </li>
+          </ul>
+        </template>
+      </template>
+
+      <!-- Changes -->
+      <template v-else-if="ui.inspectorTab === 'changes'">
+        <!-- Turn results live in the conversation, under the turn they describe.
+             Order follows the daily flow: where you are (branch), what changed, then commit it. -->
+        <section v-if="gitRepo" class="git-bar top" aria-label="Branch and remote actions">
+          <div class="git-bar-row">
+            <select
+              v-if="branchInfo?.local.length"
+              class="s-input git-branch-select mono"
+              aria-label="Current Git branch"
+              :value="branchInfo.current ?? ''"
+              :disabled="gitBusy || syncing"
+              @change="switchBranch(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-if="!branchInfo.current" value="" disabled>{{ gitBranch || "detached HEAD" }}</option>
+              <option v-for="b in branchInfo.local" :key="b" :value="b">{{ b }}</option>
+            </select>
+            <span v-else-if="gitBranch" class="git-branch-name mono truncate" :title="gitBranch">{{ gitBranch }}</span>
+            <span v-if="branchInfo?.upstream && (branchInfo.ahead || branchInfo.behind)" class="faint mono git-sync-counts" :title="`${branchInfo.ahead} to push, ${branchInfo.behind} to pull · tracking ${branchInfo.upstream}`">
+              <template v-if="branchInfo.ahead">↑{{ branchInfo.ahead }}</template>
+              <template v-if="branchInfo.ahead && branchInfo.behind"> </template>
+              <template v-if="branchInfo.behind">↓{{ branchInfo.behind }}</template>
+            </span>
+            <button type="button" class="icon-btn" :disabled="gitBusy || syncing" title="Create and switch to a new branch" aria-label="New branch" @click="newBranchMenu"><Icon name="plus" :size="14" /></button>
+          </div>
+          <div class="git-actions" role="group" aria-label="Sync and stash">
+            <button type="button" :disabled="gitBusy || syncing" title="Fetch remote branches and prune deleted refs" @click="syncGit('fetch')">Fetch</button>
+            <button type="button" :disabled="gitBusy || syncing" title="Fast-forward pull from upstream" @click="syncGit('pull')">Pull<template v-if="branchInfo?.behind"> {{ branchInfo.behind }}</template></button>
+            <button type="button" :disabled="gitBusy || syncing" title="Push current branch to remote" @click="syncGit('push')">Push<template v-if="branchInfo?.ahead"> {{ branchInfo.ahead }}</template></button>
+            <button type="button" :disabled="gitBusy || syncing || !gitFiles.length" title="Stash uncommitted changes (including untracked files)" @click="runStash('push')">Stash</button>
+            <button v-if="stashes.length" type="button" :disabled="gitBusy || syncing" :title="`Pop latest stash (${stashes[0]?.summary ?? ''})`" @click="runStash('pop')">Pop ({{ stashes.length }})</button>
+            <button v-if="syncing" type="button" title="Cancel the running Git sync" @click="cancelSyncGit">Cancel</button>
+          </div>
+        </section>
+        <div v-if="!snap.changes.length && !nestedChanges.length" class="empty">
+          <strong>No changes yet</strong>
+          <span>Files Dial edits in this session appear here.</span>
+        </div>
+        <template v-if="snap.changes.length">
+          <div class="head files-head" :title="gitRepo ? 'Files Dial edited in this session. Diffs show every current change to a file, not just Dial’s.' : 'Files Dial edited in this session, compared with how they were before Dial’s first edit. No Git repository needed.'">
+            <label v-if="stageable.length" class="stage">
+              <input
+                type="checkbox"
+                :checked="allStaged"
+                :indeterminate="someStaged && !allStaged"
+                :disabled="gitBusy"
+                :aria-label="allStaged ? 'Unstage all files' : 'Stage all files'"
+                :title="allStaged ? 'Unstage all these files' : 'Stage all these files for the next commit'"
+                @change="stageAll"
+              />
+            </label>
+            <span class="section-label">{{ snap.changes.length }} {{ snap.changes.length === 1 ? "file" : "files" }} edited</span>
+            <button class="s-link head-link" title="Ask Dial to review these files for bugs and missing tests" @click="addToPrompt('Review the changes to these files for bugs and missing tests:\n' + snap.changes.map(c => mention(c.path)).join('\n'))"><Icon name="sparkle" :size="12" />Review</button>
+          </div>
+          <div v-for="{ item: change, git, settled } in rows" :key="change.path" class="file-row">
+            <label v-if="git && !inNestedRepo(git.path, nestedRepos)" class="stage">
+              <input
+                type="checkbox"
+                :checked="stageState(git) === true"
+                :indeterminate="stageState(git) === 'mixed'"
+                :disabled="gitBusy"
+                :aria-label="`${stageState(git) === true ? 'Unstage' : 'Stage'} ${change.path}`"
+                :title="stageState(git) === true ? 'Staged for the next commit; click to unstage' : stageState(git) === 'mixed' ? 'Partly staged; click to stage all of it' : 'Stage for the next commit'"
+                @change="toggleStaged((change.dir + change.name).replaceAll('\\', '/'), git)"
+              />
+            </label>
+            <span v-else class="stage" />
+            <button
+              class="file"
+              :class="{ settled }"
+              :title="settled ? `${change.path}: no uncommitted changes (committed or reverted since)` : change.path"
+              @click="ui.diffPath = change.path"
+            >
+              <Icon name="file" :size="14" />
+              <div class="file-text">
+                <div class="mono truncate">{{ change.name }}</div>
+                <div class="faint truncate">{{ change.dir || "./" }}</div>
+              </div>
+              <span v-if="git" class="change-stat" :title="gitLabel(git.status)">
+                <template v-if="git.added !== undefined"><b v-if="git.added || !git.removed" class="add">+{{ git.added }}</b> <b v-if="git.removed" class="del">−{{ git.removed }}</b></template>
+                <span class="code" :class="'code-' + git.status">{{ git.status }}</span>
+              </span>
+              <span v-else-if="settled" class="change-stat faint">no changes</span>
+              <span v-else-if="reportedFor(change)?.added != null" class="change-stat">
+                <b v-if="reportedFor(change)!.added || !reportedFor(change)!.removed" class="add">+{{ reportedFor(change)!.added }}</b> <b v-if="reportedFor(change)!.removed" class="del">−{{ reportedFor(change)!.removed }}</b>
+              </span>
+              <Icon name="chevronRight" :size="13" />
+            </button>
+          </div>
+        </template>
+        <section v-if="nestedGroups.length" class="nested-changes" aria-label="Other changes in nested repositories">
+          <div class="head" title="Uncommitted changes Dial did not make in this session, by repository">
+            <span class="section-label">Other changes</span>
+          </div>
+          <details v-for="group in nestedGroups" :key="group.repo" class="nested-group" :open="nestedChanges.length <= 8">
+            <summary :title="`${group.files.length} uncommitted ${group.files.length === 1 ? 'change' : 'changes'} in ${group.repo}`">
+              <Icon name="chevronRight" :size="12" class="nested-chevron" />
+              <span class="mono truncate">{{ group.repo }}</span>
+              <span class="faint nested-count">{{ group.files.length }}</span>
+              <button v-if="!gitRepo" type="button" class="nested-open" :title="`Open ${group.repo} as the project to use its Git actions`" :aria-label="`Open ${group.repo} as the project`" @click.stop.prevent="openNestedRepo(group.repo)"><Icon name="external" :size="12" /></button>
+            </summary>
+            <div v-for="{ git, name, dir } in group.files" :key="git.path" class="file-row">
+              <span class="stage" />
+              <button class="file" :title="git.path" @click="ui.diffPath = git.path">
+                <Icon name="file" :size="14" />
+                <div class="file-text">
+                  <div class="mono truncate">{{ name }}</div>
+                  <div class="faint truncate">{{ dir || "./" }}</div>
+                </div>
+                <span class="change-stat" :title="gitLabel(git.status)">
+                  <template v-if="git.added !== undefined"><b v-if="git.added || !git.removed" class="add">+{{ git.added }}</b> <b v-if="git.removed" class="del">−{{ git.removed }}</b></template>
+                  <span class="code" :class="'code-' + git.status">{{ git.status }}</span>
+                </span>
+                <Icon name="chevronRight" :size="13" />
+              </button>
+            </div>
+          </details>
+        </section>
+        <div v-if="!gitRepo && nestedRepos.length" class="nested-repos" aria-label="Git repositories in this folder">
+          <span class="section-label">Repositories</span>
+          <p class="faint">This folder is not a repository itself. Open one as the project to use its Git actions; Dial never picks between several for you.</p>
+          <div v-for="repo in nestedRepos.filter((r) => !nestedGroups.some((g) => g.repo === r))" :key="repo" class="file-row">
+            <button type="button" class="file" :title="repo" @click="openNestedRepo(repo)">
+              <Icon name="folder" :size="14" />
+              <span class="file-text mono truncate">{{ repo }}</span>
+              <Icon name="chevronRight" :size="13" />
+            </button>
+          </div>
+        </div>
+        <form v-if="gitRepo" class="commit" @submit.prevent="!review && reviewStaged()">
+          <div class="commit-head">
+            <span class="section-label">Commit</span>
+            <button type="button" class="s-link" :disabled="gitBusy || writing || !staged" :title="staged ? 'Dial reads the staged changes and writes a message here; nothing is committed until you review it' : 'Stage files first'" @click="writeMessage">{{ writing ? "Writing…" : "Write with AI" }}</button>
+          </div>
+          <textarea
+            v-model="commitMessage"
+            class="commit-message"
+            rows="2"
+            aria-label="Commit message"
+            placeholder="Commit message"
+            spellcheck="true"
+            @keydown.meta.enter.prevent="!review && reviewStaged()"
+            @keydown.ctrl.enter.prevent="!review && reviewStaged()"
+          />
+          <p v-if="aiWarning" class="faint commit-warning">Dial’s check of this message: {{ aiWarning }}</p>
+          <div v-if="author" class="author" role="group" aria-label="Commit author">
+            <strong>Git needs your name and email</strong>
+            <span class="faint">Git records them on each commit you make. They are saved in Git’s own settings on this computer.</span>
+            <input v-model="author.name" class="s-input" aria-label="Your name" placeholder="Your name" autocomplete="name" @keydown.enter.prevent="saveAuthor" />
+            <input v-model="author.email" class="s-input" type="email" aria-label="Email address" placeholder="you@example.com" autocomplete="email" spellcheck="false" @keydown.enter.prevent="saveAuthor" />
+            <label class="author-scope faint"><input v-model="author.everywhere" type="checkbox" /> Use for all my repositories</label>
+            <p v-if="author.error" role="alert" class="s-error">{{ author.error }}</p>
+            <div class="commit-foot">
+              <button type="button" class="btn btn-secondary" :disabled="author.saving" @click="author = null">Not now</button>
+              <button type="button" class="btn btn-primary" :disabled="author.saving || !author.name.trim() || !author.email.trim()" @click="saveAuthor">{{ author.saving ? "Saving…" : "Save author" }}</button>
+            </div>
+          </div>
+          <template v-if="review">
+            <strong>Review {{ review.paths.length }} staged {{ review.paths.length === 1 ? 'path' : 'paths' }}<template v-if="review.branch"> on {{ review.branch }}</template></strong>
+            <span class="faint">Includes files staged outside this session. Only staged changes will be committed.</span>
+            <ul aria-label="Staged paths" class="staged-paths mono"><li v-for="path in review.paths" :key="path"><bdi>{{ /[\u0000-\u001f\u007f]/.test(path) ? JSON.stringify(path) : path }}</bdi></li></ul>
+            <div class="commit-foot">
+              <button type="button" class="btn btn-secondary" :disabled="gitBusy" @click="dismissReview">Cancel</button>
+              <button type="button" class="btn btn-primary" :disabled="gitBusy" @click="commitStaged">Commit staged</button>
+            </div>
+          </template>
+          <div v-else class="commit-foot">
+            <span class="faint">{{ staged ? `${staged} ${staged === 1 ? "file" : "files"} staged in the project` : "Tick files to stage them" }}</span>
+            <button type="submit" class="btn btn-primary" :disabled="gitBusy || !commitMessage.trim()">Review staged files</button>
+          </div>
+        </form>
+        <nav v-if="gitRepo" class="git-tools" aria-label="Repository views">
+          <span class="section-label">Repository</span>
+          <div class="file-row">
+            <button type="button" class="file" title="Dial reads your uncommitted changes with the current model and reports; nothing is changed" @click="aiReviewView()">
+              <Icon name="sparkle" :size="14" /><span class="file-text">AI review</span><Icon name="chevronRight" :size="13" />
+            </button>
+          </div>
+          <div class="file-row">
+            <button type="button" class="file" title="Recent commits on this branch" @click="gitLogView()">
+              <Icon name="list" :size="14" /><span class="file-text">History</span><Icon name="chevronRight" :size="13" />
+            </button>
+          </div>
+          <div class="file-row">
+            <button type="button" class="file" title="Branches checked out in other folders" @click="worktreesView()">
+              <Icon name="folder" :size="14" /><span class="file-text">Worktrees</span><Icon name="chevronRight" :size="13" />
+            </button>
+          </div>
+        </nav>
+      </template>
+
+      <template v-else-if="watchKind">
+        <ActivityWatch
+          v-if="shown(ui.inspectorTab) && snap.connection.state === 'live' && snap.sessionId"
+          :key="JSON.stringify([watchKind, snap.workspace.root, snap.sessionId])"
+          :kind="watchKind" :root="snap.workspace.root" :session-id="snap.sessionId"
+        />
+        <div v-else-if="shown(ui.inspectorTab)" class="empty">
+          <strong>{{ watchKind === 'worker' ? 'Session workers' : 'Project peers' }}</strong>
+          <span>Connect to a live session to see {{ watchKind === 'worker' ? 'its workers' : 'other sessions on this project' }}.</span>
+        </div>
+      </template>
+
+      <template v-else>
+        <JobDiscovery v-if="shown('activity') && snap.connection.state === 'live' && snap.sessionId"
+          :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])"
+          :root="snap.workspace.root" :scope="{ sessionId: snap.sessionId, engineId: snap.engineId }" />
+        <!-- The counts are of tool calls, not of the background jobs listed above them. -->
+        <div class="head tools-head">
+          <span class="section-label">Tool calls</span>
+          <span class="stats" aria-label="Tool call counts">
+            <span v-if="snap.stats.running" class="stat"><span class="dot running" />{{ snap.stats.running }} running</span>
+            <span class="stat"><span class="dot ok" />{{ snap.stats.succeeded }} done</span>
+            <span v-if="snap.stats.failed" class="stat bad-text"><span class="dot bad" />{{ snap.stats.failed }} failed</span>
+          </span>
+        </div>
+        <div v-if="!tools.length" class="empty">
+          <strong>No tool calls yet</strong>
+          <span>Every command, edit and search Dial runs is listed here.</span>
+        </div>
+        <template v-else>
+          <button v-for="tool in tools" :key="tool.key" class="activity" :title="`Show in conversation: ${tool.target}`" @click="reveal(tool.key)">
+            <span
+              class="dot"
+              :class="{
+                running: tool.state === 'running',
+                ok: tool.state === 'succeeded',
+                bad: tool.state === 'failed',
+              }"
+            />
+            <span class="activity-label">{{ tool.label }}</span>
+            <span class="mono faint truncate">{{ tool.target }}</span>
+          </button>
+          <button v-if="allTools.length > tools.length" class="btn btn-secondary more" @click="activityLimit += ACTIVITY_PAGE">
+            Show more ({{ allTools.length - tools.length }} older)
+          </button>
+        </template>
+        <!-- /watch opens Activity; the two rosters are their own panels, listed like Repository views. -->
+        <nav class="git-tools rosters" aria-label="Coordination panels">
+          <span class="section-label">Coordination</span>
+          <div v-for="tab in rosters" :key="tab.id" class="file-row">
+            <button type="button" class="file" @click="showPanel(tab.id)">
+              <Icon :name="tab.icon" :size="14" /><span class="file-text">{{ tab.label }}</span><Icon name="chevronRight" :size="13" />
+            </button>
+          </div>
+        </nav>
+      </template>
+    </div>
+
+    <!-- After the other panels: docked, the terminal sits below whichever of them shows. -->
+    <div v-if="visited.has('terminal')" v-show="terminalShown" class="panel" :class="{ dock: ui.inspectorTab !== 'terminal' }">
+      <KeepAlive>
+        <TerminalPane
+          :key="snap.workspace.root"
+          :snap="snap"
+          :active="open && !ui.settingsOpen && terminalShown"
+          :docked="ui.terminalDocked"
+          @dock="toggleDock"
+        />
+      </KeepAlive>
+    </div>
+  </aside>
+</template>
+
+<style scoped>
+.inspector {
+  position: relative;
+  width: var(--inspector-width);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar);
+  border-left: 1px solid var(--border);
+  padding: 0 var(--space-lg) var(--space-md);
+  transition: width 160ms var(--ease);
+}
+.inspector.wide-review {
+  width: min(68%, calc(100% - 320px));
+}
+:global(body.resizing) .inspector {
+  transition: none;
+}
+:global(body.resizing) {
+  cursor: col-resize;
+  user-select: none;
+}
+.resize {
+  position: absolute;
+  left: -3px;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 2;
+}
+.resize:hover {
+  background: var(--border-strong);
+}
+.panel {
+  flex: 1;
+  min-height: 0;
+  padding-top: var(--space-md);
+}
+.panel > * {
+  height: 100%;
+}
+.panel.dock {
+  flex: 0 0 42%;
+  min-height: 180px;
+  margin-top: var(--space-md);
+  border-top: 1px solid var(--border);
+}
+/* Centres the 32px tab row on the title bar's line (--topbar is 48px). */
+.drag {
+  height: 8px;
+  flex: none;
+}
+.tabs {
+  display: flex;
+  gap: 2px;
+  height: 32px;
+  flex: none;
+  container-type: inline-size;
+}
+.tabs button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-base);
+  color: var(--text-faint);
+  white-space: nowrap;
+  transition:
+    background 120ms var(--ease),
+    color 120ms var(--ease);
+}
+.tabs button:hover {
+  color: var(--text);
+}
+.tabs button.active {
+  background: var(--active);
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.tabs .grow {
+  flex: 1;
+}
+.tabs button.tool {
+  min-width: 30px;
+  justify-content: center;
+  padding: 0 7px;
+}
+.tabs button.tool.active {
+  box-shadow: none;
+}
+/* The open tool is named beside its icon when the bar has room, as a panel from the menu is.
+   In a bar too narrow for both, a menu panel's name stands in for the menu's dots and the
+   icons sit a little closer, instead of the name running over the icons beside it. */
+.tabs .tool .name,
+.tabs .tool.active .more-icon { display: none; }
+.tabs:has(.tool.active .more-icon) button.tool {
+  min-width: 26px;
+  padding: 0 4px;
+}
+@container (min-width: 320px) {
+  .tabs .tool .name,
+  .tabs .tool.active .more-icon { display: inline; }
+  .tabs:has(.tool.active .more-icon) button.tool {
+    min-width: 30px;
+    padding: 0 7px;
+  }
+}
+/* The bar never runs past the panel: a long panel name truncates, and the pinned tabs tighten. */
+.tabs button { min-width: 0; }
+.tabs .menu-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 300px) {
+  .tabs { gap: 0; }
+  .tabs > button:not(.tool) { padding: 0 6px; gap: 4px; }
+}
+.badge {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+.live {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+/* A scroller clips at its own edge, so it reaches 8px into the panel's padding on both sides:
+   rows hang out by that much (hover backgrounds, the staging boxes) and must not be cut. */
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-top: var(--space-lg);
+  margin: 0 -8px;
+  padding-right: 8px;
+  padding-left: 8px;
+}
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin-top: var(--space-xl);
+  text-align: center;
+}
+.empty strong {
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.empty span {
+  font-size: var(--text-sm);
+  color: var(--text-faint);
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.faint {
+  font-size: var(--text-sm);
+  color: var(--text-faint);
+}
+.bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--raised);
+  overflow: hidden;
+  margin-bottom: var(--space-md);
+}
+.progress-head { gap: 12px; margin-bottom: var(--space-md); }
+.progress-head .bar { flex: 1; margin-bottom: 0; }
+.progress-head .faint { flex: none; }
+.bar span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-soft));
+  transition: width 300ms var(--ease);
+}
+.tasks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tasks li {
+  display: flex;
+  gap: 10px;
+  font-size: var(--text-ui);
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.mark {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 50%;
+  flex: none;
+  border: 1.4px solid var(--border-strong);
+}
+.completed .mark {
+  border: none;
+  color: var(--success);
+}
+.in_progress .mark {
+  border: none;
+  color: var(--accent);
+}
+.in_progress .text {
+  color: var(--text);
+}
+.dropped .mark {
+  border: none;
+  color: var(--text-faint);
+}
+.dropped .text {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+.tasks code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  padding: 0.1em 0.36em;
+  border-radius: 5px;
+  background: var(--active);
+  color: var(--code-inline);
+}
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 -8px;
+}
+.file-row .stage {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+}
+/* Drawn here: the native box is a grey block on the dark panel and ignores the theme's edges. */
+.stage input {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1.4px solid color-mix(in srgb, var(--text-faint) 80%, transparent);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease);
+}
+.stage input:hover:not(:disabled) { border-color: var(--text-muted); }
+.stage input:checked,
+.stage input:indeterminate {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.stage input::after {
+  content: "";
+  width: 9px;
+  height: 9px;
+  background: var(--on-accent);
+  opacity: 0;
+}
+.stage input:checked::after {
+  opacity: 1;
+  clip-path: polygon(12% 48%, 0 62%, 40% 100%, 100% 22%, 86% 10%, 38% 72%);
+}
+.stage input:indeterminate::after {
+  opacity: 1;
+  clip-path: inset(38% 0);
+}
+.stage input:disabled { opacity: 0.5; cursor: default; }
+.file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px 6px 4px;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  text-align: left;
+}
+/* Changes below the file list: three headed sections (Branch, Commit, Repository), each under
+   a rule. Things that act on the repository are buttons; things that open a view are rows. */
+.commit,
+.git-bar,
+.git-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: var(--space-md);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border);
+}
+.git-tools { gap: 2px; }
+.git-tools .section-label { margin-bottom: 4px; }
+.git-tools .file { padding-left: 8px; }
+.nested-changes,
+.nested-repos {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--space-md);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border);
+}
+.nested-changes > .head { margin-bottom: 4px; }
+.nested-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0 -8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  list-style: none;
+}
+.nested-group > summary::-webkit-details-marker { display: none; }
+.nested-group > summary:hover { background: var(--hover); color: var(--text); }
+.nested-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.nested-chevron { flex: none; transition: transform 120ms var(--ease); }
+.nested-group[open] > summary .nested-chevron { transform: rotate(90deg); }
+.nested-count { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
+.nested-open {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin: -3px -4px -3px 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+}
+.nested-open:hover { background: var(--hover); color: var(--text); }
+.nested-repos > p { margin: 0 0 4px; line-height: 1.45; }
+@media (prefers-reduced-motion: reduce) { .nested-chevron { transition: none; } }
+/* The branch bar heads the Changes panel: the context for every file and commit below it. */
+.git-bar.top {
+  margin: 0 0 var(--space-md);
+  padding: 0 0 var(--space-md);
+  border-top: 0;
+  border-bottom: 1px solid var(--border);
+}
+.git-bar.top .git-sync-counts { margin-left: 0; flex: none; }
+.git-bar.top .icon-btn { width: 28px; height: 28px; }
+/* The list's own stage box lines up with the boxes on its rows. */
+.files-head {
+  justify-content: flex-start;
+  gap: 4px;
+  margin-left: -8px;
+}
+.files-head .stage {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+}
+.files-head .section-label { flex: none; white-space: nowrap; }
+.files-head > .section-label:first-child { margin-left: 8px; }
+.files-head .head-link { flex: none; }
+.files-head .head-link { margin-left: auto; }
+.git-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.git-branch-select,
+.git-branch-name {
+  flex: 1 1 90px;
+  min-width: 0;
+  max-width: none;
+  font-size: var(--text-sm);
+}
+.git-branch-select {
+  height: 28px;
+  padding: 0 6px;
+}
+.git-bar .btn {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  font-size: var(--text-sm);
+}
+/* Sync and stash: one joined control strip, so four peers don't read as four primary actions. */
+.git-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px;
+  padding: 1px;
+  border-radius: var(--radius-sm);
+  background: var(--border);
+}
+.git-actions button {
+  flex: 1 1 auto;
+  height: 28px;
+  padding: 0 10px;
+  background: var(--sidebar);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+.git-actions button:first-child { border-radius: calc(var(--radius-sm) - 1px) 0 0 calc(var(--radius-sm) - 1px); }
+.git-actions button:last-child { border-radius: 0 calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0; }
+.git-actions button:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 7%, var(--sidebar)); color: var(--text); }
+.git-actions button:disabled { color: var(--text-faint); opacity: 0.6; }
+.head-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  color: var(--accent);
+  font-size: var(--text-sm);
+}
+.git-sync-counts {
+  font-size: var(--text-xs);
+  margin-left: auto;
+}
+.commit-head,
+.commit-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+.commit-head { min-height: 24px; }
+.commit-head .s-link {
+  flex: none;
+  min-height: 24px;
+  color: var(--accent);
+  font-size: var(--text-sm);
+}
+.commit-head .s-link:disabled { color: var(--text-faint); cursor: default; }
+/* The hint takes its own line above the button when both do not fit on one. */
+.commit-foot { flex-wrap: wrap; }
+.commit-foot > .btn:last-child { margin-left: auto; }
+.commit-warning { margin: 0; font-size: var(--text-xs); }
+.staged-paths { overflow: auto; max-height: 12rem; padding-left: 1.4rem; overflow-wrap: anywhere; font-size: var(--text-sm); }
+.author { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: var(--text-sm); }
+.author .s-input { width: 100%; max-width: 100%; }
+.author-scope { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.commit-message {
+  width: 100%;
+  min-height: 44px;
+  resize: vertical;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+  outline: none;
+}
+.commit-message:focus {
+  border-color: var(--focus-border);
+}
+.resize:focus-visible {
+  outline: none;
+  background: var(--accent);
+}
+.file:hover {
+  background: var(--surface);
+}
+.file.settled .file-text {
+  color: var(--text-faint);
+}
+.file-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-base);
+  line-height: 1.4;
+}
+.rosters { margin-top: var(--space-lg); }
+.tools-head { margin-top: var(--space-md); gap: 8px; }
+.tools-head .section-label { flex: none; white-space: nowrap; }
+/* The counts sit on the section's own line: a summary, not three tiles. */
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.stat.bad-text { color: var(--danger); }
+/* A new panel settles in rather than snapping. */
+.body { animation: panel-in 160ms var(--ease) both; }
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .body { animation: none; }
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  flex: none;
+}
+.dot.running {
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.dot.ok {
+  background: var(--success);
+}
+.dot.bad {
+  background: var(--danger);
+}
+.activity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% + 16px);
+  height: 28px;
+  margin: 0 -8px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  text-align: left;
+  transition: background 120ms var(--ease);
+}
+.activity:hover {
+  background: var(--hover);
+}
+.activity-label {
+  white-space: nowrap;
+}
+.more {
+  margin-top: 6px;
+}
+.change-stat {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.change-stat .add {
+  color: var(--success);
+}
+.change-stat .del {
+  color: var(--danger);
+}
+.change-stat .code {
+  font-family: var(--font-mono);
+  color: var(--warning);
+}
+.change-stat .code-A,
+.change-stat .code-U {
+  color: var(--success);
+}
+.change-stat .code-D,
+.change-stat .code-C {
+  color: var(--danger);
+}
+</style>

@@ -51,6 +51,31 @@ fn call(ws: &Workspace, args: Value) -> ToolOutput {
 }
 
 #[test]
+fn status_paths_never_widens_the_requested_scope() {
+    let (dir, ws) = repo();
+    for name in ["a.txt", "file[1].txt", "file1.txt"] {
+        std::fs::write(dir.path().join(name), "changed\n").unwrap();
+    }
+    let result = call(
+        &ws,
+        json!({"action":"status", "paths":["a.txt", "file[1].txt"]}),
+    );
+    assert!(!result.is_error, "{}", result.text);
+    assert!(result.text.contains("a.txt") && result.text.contains("file[1].txt"));
+    assert!(!result.text.contains("file1.txt"), "{}", result.text);
+    for fields in [
+        json!({"paths":[]}),
+        json!({"paths":["a.txt", 3]}),
+        json!({"paths":[""]}),
+        json!({"path":"a.txt","paths":["file1.txt"]}),
+    ] {
+        let mut args = fields;
+        args["action"] = json!("status");
+        assert!(call(&ws, args.clone()).is_error, "{args}");
+    }
+}
+
+#[test]
 fn read_and_write_flow() {
     let (dir, ws) = repo();
     std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
@@ -311,6 +336,156 @@ fn worktree_remove_refuses_dirty_without_force() {
 }
 
 #[test]
+fn shared_worktrees_leave_source_edits_and_refuse_all_destination_changes() {
+    let (_dir, ws) = repo();
+    let holder = tempfile::tempdir().unwrap();
+    let worktree = holder.path().join("target with space");
+    std::fs::create_dir(&worktree).unwrap();
+    std::fs::write(ws.root().join("a.txt"), "source edit\n").unwrap();
+    std::fs::write(ws.root().join(".git/info/exclude"), "ignored.tmp\n").unwrap();
+    worktree_add_clean(ws.root(), &worktree, "new/branch").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("a.txt")).unwrap(),
+        "one\n"
+    );
+    for (name, restored) in [
+        ("a.txt", Some("one\n")),
+        ("untracked.txt", None),
+        ("ignored.tmp", None),
+    ] {
+        let file = worktree.join(name);
+        std::fs::write(&file, "destination edit\n").unwrap();
+        assert!(
+            worktree_remove_clean(ws.root(), &worktree).is_err(),
+            "{name}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "destination edit\n"
+        );
+        match restored {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+    }
+    worktree_remove_clean(ws.root(), &worktree).unwrap();
+    assert!(!worktree.exists());
+    assert_eq!(
+        std::fs::read_to_string(ws.root().join("a.txt")).unwrap(),
+        "source edit\n"
+    );
+    assert!(
+        run_checked(
+            ws.root(),
+            &["show-ref", "--verify", "refs/heads/new/branch"],
+            false
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn shared_worktree_mutation_refuses_executable_checkout_filters() {
+    let (_dir, ws) = repo();
+    let holder = tempfile::tempdir().unwrap();
+    run_checked(
+        ws.root(),
+        &["config", "filter.fixture.smudge", "must-not-run"],
+        true,
+    )
+    .unwrap();
+    let error =
+        worktree_add_clean(ws.root(), &holder.path().join("target"), "no-filters").unwrap_err();
+    assert!(error.contains("Git conversion filters are configured"));
+    assert_eq!(worktree_list(ws.root()).unwrap().len(), 1);
+    assert!(
+        run_checked(
+            ws.root(),
+            &["show-ref", "--verify", "refs/heads/no-filters"],
+            false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn guarded_carry_preserves_raw_tracked_bytes_and_skips_ignored_files() {
+    let (_dir, ws) = repo();
+    let holder = tempfile::tempdir().unwrap();
+    let target = holder.path().canonicalize().unwrap().join("carried");
+    let raw = b"not UTF-8 \xff\n";
+    std::fs::write(ws.root().join("a.txt"), raw).unwrap();
+    // Explicitly include the fixture scratch tree even if the developer's Git excludes it.
+    let scratch_name = crate::workspace_copy::SCRATCH_DIR;
+    std::fs::write(
+        ws.root().join(".gitignore"),
+        format!("ignored.bin\n!/{scratch_name}/\n!/{scratch_name}/**\n"),
+    )
+    .unwrap();
+    std::fs::write(ws.root().join("ignored.bin"), "ignored").unwrap();
+    let scratch = ws.root().join(crate::workspace_copy::SCRATCH_DIR);
+    let leases = scratch.join("cargo-target/.leases");
+    std::fs::create_dir_all(&leases).unwrap();
+    std::fs::File::create(leases.join("owner"))
+        .unwrap()
+        .set_len(MAX_CAPTURE as u64 + 1)
+        .unwrap();
+    std::fs::write(scratch.join("ordinary.txt"), "ordinary untracked content").unwrap();
+    assert!(worktree_add_guarded_carry(ws.root(), &target, "carried").unwrap());
+    assert_eq!(std::fs::read(target.join("a.txt")).unwrap(), raw);
+    assert_eq!(std::fs::read(ws.root().join("a.txt")).unwrap(), raw);
+    assert!(target.join(".gitignore").is_file());
+    assert!(!target.join("ignored.bin").exists());
+    let target_scratch = target.join(crate::workspace_copy::SCRATCH_DIR);
+    assert!(!target_scratch.join("cargo-target").exists());
+    assert_eq!(
+        std::fs::read_to_string(target_scratch.join("ordinary.txt")).unwrap(),
+        "ordinary untracked content"
+    );
+    assert!(ws.root().join("ignored.bin").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn guarded_carry_refuses_untracked_links_and_filters_before_creating_a_branch() {
+    let (_dir, ws) = repo();
+    let holder = tempfile::tempdir().unwrap();
+    let target = holder.path().canonicalize().unwrap().join("not-created");
+    let outside = holder.path().join("outside");
+    let link = ws.root().join("untracked-link");
+    std::fs::write(&outside, "outside content").unwrap();
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let error = worktree_add_guarded_carry(ws.root(), &target, "refused").unwrap_err();
+    assert!(
+        error.contains("cannot safely carry untracked path untracked-link"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_link(&link).unwrap(), outside);
+    std::fs::remove_file(link).unwrap();
+    run_checked(
+        ws.root(),
+        &["config", "filter.fixture.smudge", "must-not-run"],
+        true,
+    )
+    .unwrap();
+    let error = worktree_add_guarded_carry(ws.root(), &target, "refused").unwrap_err();
+    assert!(
+        error.contains("Git conversion filters are configured"),
+        "{error}"
+    );
+    assert!(!target.exists());
+    assert_eq!(worktree_list(ws.root()).unwrap().len(), 1);
+    assert!(
+        run_checked(
+            ws.root(),
+            &["show-ref", "--verify", "refs/heads/refused"],
+            false
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn worktree_add_keep_changes_carries_tracked_and_untracked_edits() {
     let (_dir, ws) = repo();
     std::fs::write(ws.root().join("a.txt"), "edited\n").unwrap();
@@ -332,29 +507,47 @@ fn worktree_add_keep_changes_carries_tracked_and_untracked_edits() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn worktree_add_keep_changes_keeps_untracked_symlinks_as_links() {
     let (_dir, ws) = repo();
     let outside = tempfile::tempdir().unwrap();
-    std::fs::write(outside.path().join("secret.txt"), "outside\n").unwrap();
-    std::os::unix::fs::symlink(
-        outside.path().join("secret.txt"),
-        ws.root().join("file-link"),
-    )
-    .unwrap();
-    std::os::unix::fs::symlink(outside.path(), ws.root().join("dir-link")).unwrap();
+    let target = outside.path().join("secret.txt");
+    std::fs::write(&target, "outside\n").unwrap();
+    let file = ws.root().join("file-link");
+    let dir = ws.root().join("dir-link");
+    // A dangling directory link tests that Windows uses the stored type, not target metadata.
+    let missing = outside.path().join("missing-dir");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        std::os::unix::fs::symlink(&missing, &dir).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        if let Err(error) = symlink_file(&target, &file) {
+            // Windows needs Developer Mode or SeCreateSymbolicLinkPrivilege to make the fixture.
+            assert_eq!(error.raw_os_error(), Some(1314), "{error}");
+            eprintln!("worktree symlink fixture unavailable: {error}");
+            return;
+        }
+        symlink_dir(&missing, &dir).unwrap();
+        run_checked(ws.root(), &["config", "core.symlinks", "true"], true).unwrap();
+    }
     let holder = tempfile::tempdir().unwrap();
     let wt = holder.path().join("links");
     assert!(worktree_add_keep_changes(ws.root(), &wt, "links").unwrap());
-    for name in ["file-link", "dir-link"] {
-        let meta = std::fs::symlink_metadata(wt.join(name)).unwrap();
-        assert!(meta.file_type().is_symlink(), "{name} stays a link");
+    for source in [file, dir] {
+        let copied = wt.join(source.file_name().unwrap());
+        let original_kind = std::fs::symlink_metadata(&source).unwrap().file_type();
+        let copied_kind = std::fs::symlink_metadata(&copied).unwrap().file_type();
+        assert_eq!(copied_kind, original_kind, "{}", copied.display());
+        assert_eq!(
+            std::fs::read_link(copied).unwrap(),
+            std::fs::read_link(source).unwrap()
+        );
     }
-    assert_eq!(
-        std::fs::read_link(wt.join("file-link")).unwrap(),
-        outside.path().join("secret.txt")
-    );
 }
 
 #[test]
@@ -545,7 +738,7 @@ fn host_worktree_reads_disable_executable_filters_without_running_them() {
 }
 
 #[test]
-fn object_only_reads_run_with_filter_drivers_configured_without_executing_them() {
+fn history_and_ref_reads_disable_filters_through_the_shared_guard() {
     let (dir, ws) = repo();
     let canary = dir.path().join("filter-ran");
     for key in [
@@ -571,6 +764,13 @@ fn object_only_reads_run_with_filter_drivers_configured_without_executing_them()
     ] {
         let result = call(&ws, args.clone());
         assert!(!result.is_error, "{args}: {}", result.text);
+        assert!(
+            result
+                .text
+                .contains("filter drivers not run on this read: audit"),
+            "{args}: {}",
+            result.text
+        );
         assert!(!canary.exists(), "{args} executed a filter");
     }
 }

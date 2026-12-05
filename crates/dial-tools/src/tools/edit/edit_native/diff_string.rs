@@ -144,7 +144,9 @@ pub fn normalize_create_content(content: &str) -> String {
 #[derive(Debug)]
 struct UnifiedHunkHeader {
     old_start_line: u32,
+    old_count: Option<u32>,
     new_start_line: u32,
+    new_count: Option<u32>,
     change_context: Option<String>,
 }
 
@@ -164,7 +166,9 @@ static NUMBERED_LINE_REGEX: LazyLock<Regex> =
 fn parse_unified_hunk_header(line: &str) -> Option<UnifiedHunkHeader> {
     let captures = UNIFIED_HUNK_HEADER_REGEX.captures(line)?;
     let old_start_line = captures.get(1)?.as_str().parse().ok()?;
+    let old_count = captures.get(2).and_then(|m| m.as_str().parse().ok());
     let new_start_line = captures.get(3)?.as_str().parse().ok()?;
+    let new_count = captures.get(4).and_then(|m| m.as_str().parse().ok());
     let change_context = captures
         .get(5)
         .map(|value| value.as_str().trim())
@@ -172,7 +176,9 @@ fn parse_unified_hunk_header(line: &str) -> Option<UnifiedHunkHeader> {
         .map(str::to_owned);
     Some(UnifiedHunkHeader {
         old_start_line,
+        old_count,
         new_start_line,
+        new_count,
         change_context,
     })
 }
@@ -256,7 +262,13 @@ fn parse_one_hunk(
     {
         start_index = 1;
     } else if let Some(unified_header) = unified_header {
-        if unified_header.old_start_line < 1 || unified_header.new_start_line < 1 {
+        // Standard unified diffs emit `-0,0` for empty-file additions and `+0,0` for delete-all
+        // hunks; reject line 0 only when the corresponding count is non-zero.
+        let old_empty = unified_header.old_start_line == 0 && unified_header.old_count == Some(0);
+        let new_empty = unified_header.new_start_line == 0 && unified_header.new_count == Some(0);
+        if (!old_empty && unified_header.old_start_line < 1)
+            || (!new_empty && unified_header.new_start_line < 1)
+        {
             return Err(parse_error(
                 "Line numbers in @@ header must be >= 1",
                 line_number,
@@ -265,8 +277,8 @@ fn parse_one_hunk(
         if let Some(change_context) = unified_header.change_context {
             change_contexts.push(change_context);
         }
-        old_start_line = Some(unified_header.old_start_line);
-        new_start_line = Some(unified_header.new_start_line);
+        old_start_line = (!old_empty).then_some(unified_header.old_start_line);
+        new_start_line = (!new_empty).then_some(unified_header.new_start_line);
         start_index = 1;
     } else if is_header_line && header_trimmed.starts_with(CHANGE_CONTEXT_MARKER) {
         let context_value = &header_trimmed[CHANGE_CONTEXT_MARKER.len()..];

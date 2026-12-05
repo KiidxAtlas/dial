@@ -28,6 +28,9 @@ const ERROR_TAIL_BYTES: usize = 2048;
 /// Port races are retried; model-load failures are not.
 const PORT_ATTEMPTS: usize = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// After a managed server exits, an exchange may still be reading a reply the server already
+/// wrote. A closed socket ends that read on its own; only one that stays open is interrupted.
+const EXIT_DRAIN: Duration = Duration::from_secs(2);
 /// Share of physical memory the server's prompt (KV prefix) cache may hold. mlx_lm keeps up to ten
 /// caches with no byte limit by default; a few long-context caches next to the weights push unified
 /// memory into swap, which costs far more than the occasional re-prefill an evicted cache causes.
@@ -169,6 +172,72 @@ impl Supervised {
     /// `stop` signals the group.
     fn exited(&self) -> io::Result<bool> {
         crate::platform::process::exited(&self.child)
+    }
+
+    /// Observe the process during a cancellable HTTP exchange, including a response that
+    /// never closes (for example if another process holds the listening socket).
+    fn while_running<T>(
+        &self,
+        interrupt: &AtomicBool,
+        activity: &str,
+        exchange: impl FnOnce(Arc<AtomicBool>) -> Result<T>,
+    ) -> Result<T> {
+        let observe_exit = || -> Result<()> {
+            ensure!(
+                !self
+                    .exited()
+                    .context("observing managed model server exit")?,
+                "managed model server exited {activity}"
+            );
+            Ok(())
+        };
+        observe_exit()?;
+        let request_interrupt = Arc::new(AtomicBool::new(interrupt.load(Ordering::SeqCst)));
+        let (done, running) = std::sync::mpsc::channel::<()>();
+        let (result, liveness) = std::thread::scope(|scope| {
+            let watch_interrupt = Arc::clone(&request_interrupt);
+            let watcher = scope.spawn(move || {
+                let timed_out = |wait| {
+                    running.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                };
+                while timed_out(POLL_INTERVAL) {
+                    if interrupt.load(Ordering::SeqCst) {
+                        watch_interrupt.store(true, Ordering::SeqCst);
+                        return Ok(());
+                    }
+                    let liveness = observe_exit();
+                    if liveness.is_err() {
+                        // Let the exchange finish with what the server wrote before it died.
+                        let exited = Instant::now();
+                        while exited.elapsed() < EXIT_DRAIN && !interrupt.load(Ordering::SeqCst) {
+                            if !timed_out(POLL_INTERVAL) {
+                                return liveness;
+                            }
+                        }
+                        watch_interrupt.store(true, Ordering::SeqCst);
+                        return liveness;
+                    }
+                }
+                Ok(())
+            });
+            // Move `done` into this stack frame so unwinding the exchange also stops the watcher.
+            let done = done;
+            let result = exchange(request_interrupt);
+            drop(done);
+            (
+                result,
+                watcher.join().expect("model server watcher panicked"),
+            )
+        });
+        if interrupt.load(Ordering::SeqCst) {
+            return Err(llm::Interrupted.into());
+        }
+        // A committed reply is still usable if the child exits while optional usage drains.
+        if result.is_err() {
+            liveness?;
+            observe_exit()?;
+        }
+        result
     }
 
     pub(super) fn stop(&mut self) -> Option<std::process::ExitStatus> {
@@ -374,7 +443,16 @@ impl ModelServer {
         self.last_used.elapsed()
     }
 
-    /// Start a new diagnostic window so a failed request cannot quote a previous request's error.
+    pub(super) fn while_running<T>(
+        &self,
+        interrupt: &AtomicBool,
+        exchange: impl FnOnce(Arc<AtomicBool>) -> Result<T>,
+    ) -> Result<T> {
+        self.process
+            .while_running(interrupt, "during the request", exchange)
+    }
+
+    /// Start a diagnostic window so a failed request cannot quote a past request's error.
     pub fn begin_request(&mut self) -> Result<()> {
         self.touch();
         self.stderr
@@ -540,15 +618,15 @@ fn free_port() -> Result<u16> {
 pub const SERVER_SOURCES: [(&str, &str); 3] = [
     (
         "dial_steering",
-        include_str!("../../../../python/dial_steering.py"),
+        include_str!("../../../../runtimes/python/dial_steering.py"),
     ),
     (
         "dial_tool_grammar",
-        include_str!("../../../../python/dial_tool_grammar.py"),
+        include_str!("../../../../runtimes/python/dial_tool_grammar.py"),
     ),
     (
         "dial_server",
-        include_str!("../../../../python/dial_server.py"),
+        include_str!("../../../../runtimes/python/dial_server.py"),
     ),
 ];
 
@@ -1504,34 +1582,41 @@ fn wait_ready(
             .as_secs()
             .max(1)
     });
-    let warmed = if model.embedding {
-        warm_embedding(base_url, warmup_model, remaining, interrupt.clone())
-    } else {
-        let warmup = Chat {
-            messages: vec![json!({"role": "user", "content": "ping"})],
-            tools: Vec::new(),
-            temperature: 0.0,
-            max_tokens: 1,
-            seed: None,
-        };
-        llm::chat_at_controlled(
-            llm::Endpoint {
-                headers: &[],
-                url: &llm::completions_url(base_url),
-                auth: None,
-                model: warmup_model,
-            },
-            &warmup,
-            remaining,
-            llm::Control {
-                interrupt: interrupt.clone(),
-                profile: None,
-                reasoning_guard: None,
-                on_event: &mut |_| true,
-            },
-        )
-        .map(|_| ())
-    };
+    let no_interrupt = AtomicBool::new(false);
+    let warmed = process.while_running(
+        interrupt.as_deref().unwrap_or(&no_interrupt),
+        "while loading the model",
+        |request_interrupt| {
+            if model.embedding {
+                warm_embedding(base_url, warmup_model, remaining, Some(request_interrupt))
+            } else {
+                let warmup = Chat {
+                    messages: vec![json!({"role": "user", "content": "ping"})],
+                    tools: Vec::new(),
+                    temperature: 0.0,
+                    max_tokens: 1,
+                    seed: None,
+                };
+                llm::chat_at_controlled(
+                    llm::Endpoint {
+                        headers: &[],
+                        url: &llm::completions_url(base_url),
+                        auth: None,
+                        model: warmup_model,
+                    },
+                    &warmup,
+                    remaining,
+                    llm::Control {
+                        interrupt: Some(request_interrupt),
+                        profile: None,
+                        reasoning_guard: None,
+                        on_event: &mut |_| true,
+                    },
+                )
+                .map(|_| ())
+            }
+        },
+    );
     if let Err(error) = warmed {
         if interrupt
             .as_ref()

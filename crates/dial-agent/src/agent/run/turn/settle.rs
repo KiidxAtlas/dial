@@ -92,11 +92,11 @@ impl Agent<'_> {
             return Ok(crate::agent::run::engine::Tick::Finished(report));
         }
         if let Some(check) = self.auto_registered_checks(ui) {
-            if let Some(results) = check
+            let results = check
                 .data
                 .as_ref()
-                .and_then(|data| data["results"].as_array())
-            {
+                .and_then(|data| data["results"].as_array());
+            if let Some(results) = results {
                 let verdict = results
                     .iter()
                     .map(|result| result["status"].as_str().unwrap_or("unverified"))
@@ -104,12 +104,28 @@ impl Agent<'_> {
                     .join(",");
                 engine.note_check_verdict(&verdict);
             }
+            let receipts: Vec<_> = results
+                .into_iter()
+                .flatten()
+                .map(|result| {
+                    let mut receipt = json!({
+                        "name": result["name"],
+                        "status": result["status"],
+                        "evidence_ref": result["evidence_ref"],
+                    });
+                    if result["status"] != "passed" {
+                        receipt["command"] = result["command"].clone();
+                        receipt["process"] = result["process"].clone();
+                    }
+                    receipt
+                })
+                .collect();
             self.push(crate::agent::run::guidance::note(
                 crate::agent::run::guidance::Priority::Review,
                 format!(
                     "<dial-notice kind=\"registered_acceptance\">{}\n{}</dial-notice>",
                     check.text,
-                    check.data.unwrap_or(Value::Null)
+                    serde_json::to_string(&receipts)?,
                 ),
             ))?;
         }
@@ -188,6 +204,7 @@ impl Agent<'_> {
                 repeat_streak: repeat_streak.as_ref(),
                 form_kinds: &form_kinds,
                 execution_failed,
+                edit_failed,
                 observed_check_failure,
                 round_checked,
                 mutations: self.step_checks.mutations,
@@ -218,9 +235,10 @@ impl Agent<'_> {
         }
         // A reached escalation step takes effect at the next turn, so this turn's prompt and
         // offer stay as they are.
-        self.observe_local_round(!form_kinds.is_empty() || edit_failed, ui);
+        let schema_contract_failed = eval.schema_contract_failed;
+        self.observe_local_round(schema_contract_failed || edit_failed, ui);
         let tool_round_failed = eval.tool_round_failed;
-        if !tool_round_failed && form_kinds.is_empty() && !edit_failed {
+        if !tool_round_failed && !schema_contract_failed && !edit_failed {
             self.reasoning_recovery.note_progress();
         }
         if !self.hermetic {
@@ -405,7 +423,7 @@ impl Agent<'_> {
                 // Durable: the next reply follows this message in history, so it keeps the
                 // user/assistant alternation that providers require.
                 self.push(json!({"role":"user","content":format!(
-                        "<dial-notice kind=\"auto_continue\">\n{}\n\nDial is continuing the turn because the last round stopped short. Take a different concrete step toward the most recent request rather than repeating the unchanged call. If a decision or permission that only the user can give is genuinely needed, ask for it.\n</dial-notice>",
+                        "<dial-notice kind=\"auto_continue\">\n{}\nTake a different concrete step toward the latest request; ask only for needed user input or permission.\n</dial-notice>",
                         message.replace("</dial-notice", "<\\/dial-notice")
                     )}))?;
 
@@ -448,7 +466,7 @@ impl Agent<'_> {
                 .stop_turn(ui, message, step + 1)
                 .map(crate::agent::run::engine::Tick::Finished);
         }
-        if !form_kinds.is_empty() || execution_failed || observed_check_failure {
+        if schema_contract_failed || execution_failed || observed_check_failure {
             self.request_phase
                 .recover("tool round failed; correct its observed diagnostics");
         }
@@ -483,12 +501,9 @@ impl Agent<'_> {
             turn.steering_pending = true;
         }
         if form_kinds.is_empty() && !execution_failed && self.capture_training_requests() {
-            self.training_capture.record(
-                &context_before,
-                &request_tools,
-                llm::assistant_message(&reply),
-                reply.wire_form,
-            );
+            let target = self.training_target(&reply);
+            self.training_capture
+                .record(&context_before, &request_tools, target, reply.wire_form);
         }
         if !form_kinds.is_empty() {
             let failed = turn
@@ -501,21 +516,26 @@ impl Agent<'_> {
         } else if !execution_failed
             && let (Some(failed), Some(store), Some((id, _, _))) =
                 (turn.pending.take(), self.store, &self.trajectory)
+            && let Some(sample) = failed.recovery_sample(
+                &request_tools,
+                self.training_target(&reply),
+                &self.workspace.root().to_string_lossy(),
+            )
         {
             // Corrected turn: every call validated and ran without error.
-            match store.tool_recovery(*id, self.version.id, &json!({
-                        "context": failed.context, "tools": request_tools, "corrected": llm::assistant_message(&reply),
-                        "failure_kinds": failed.kinds, "rejected": failed.rejected,
-                        "project_root": self.workspace.root().to_string_lossy(),
-                    })) {
-                    Ok(true) => {
-                        if self.record(step, "tool_recovery", json!({"failure_kinds":failed.kinds})).is_err() {
-                            ui.diagnostic("Tool recovery was captured, but its optional learning event could not be recorded; continuing.");
-                        }
+            match store.tool_recovery(*id, self.version.id, &sample) {
+                Ok(true) => {
+                    if self
+                        .record(step, "tool_recovery", json!({"failure_kinds":failed.kinds}))
+                        .is_err()
+                    {
+                        ui.diagnostic("Tool recovery was captured, but its optional learning event could not be recorded; continuing.");
                     }
-                    Ok(false) => {} // Duplicate or oversized learning sample, not a failed tool call.
-                    Err(_) => ui.diagnostic("Optional tool-recovery capture unavailable; continuing the task."),
                 }
+                Ok(false) => {} // Duplicate or oversized learning sample, not a failed tool call.
+                Err(_) => ui
+                    .diagnostic("Optional tool-recovery capture unavailable; continuing the task."),
+            }
         }
 
         Ok(crate::agent::run::engine::Tick::Again)

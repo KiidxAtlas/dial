@@ -58,16 +58,13 @@ fn skill_catalog_and_matched_hint_follow_the_callable_route() {
         agent.parts.skills = super::skills::catalog_block(&super::skills::discover(layout));
         agent.rebuild_system();
         let prefix = agent.system_messages();
-        let deferred = "`tool_search` names:[\"skill\"]";
+        let deferred = "`tools` action=load with names:[\"skill\"]";
         assert!(agent.system.contains(deferred));
         assert!(agent.skill_hint(name).unwrap().contains(deferred));
         agent.select_tools(&["skill".to_owned()], &[]).unwrap();
-        assert!(
-            agent
-                .skill_hint(name)
-                .unwrap()
-                .contains("with the `skill` tool")
-        );
+        let direct = agent.skill_hint(name).unwrap();
+        assert!(direct.contains("`skill` action=load"), "{direct}");
+        assert!(!direct.contains(deferred), "{direct}");
         assert_eq!(agent.system_messages(), prefix);
 
         // `skill_manage` exposes the same public controller but cannot load a skill's body.

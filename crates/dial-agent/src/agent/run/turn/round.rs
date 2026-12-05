@@ -24,9 +24,11 @@ struct RoundRequest<'a> {
     single_call: bool,
     planning_required: bool,
     reply: &'a llm::Reply,
-    compatibility_loaded: &'a HashSet<String>,
-    argument_routes: &'a std::collections::HashMap<String, (Vec<String>, Vec<String>)>,
-    file_handle_errors: &'a std::collections::HashMap<String, String>,
+    deferred_calls: &'a std::collections::HashMap<usize, Value>,
+    argument_routes: &'a std::collections::HashMap<usize, (Vec<String>, Vec<String>)>,
+    argument_errors:
+        &'a std::collections::HashMap<usize, crate::agent::run::public_tools::DecodeRefusal>,
+    request_tools: &'a [Value],
 }
 
 /// Operational batch state, not a second copy of the round's outcome.
@@ -34,16 +36,18 @@ struct RoundRequest<'a> {
 struct BatchState {
     narration_warning: Option<String>,
     duplicates: Option<Vec<crate::agent::safety::guard::DuplicateAnswer>>,
-    parallel: std::collections::VecDeque<(ToolOutput, f64)>,
+    parallel: std::collections::BTreeMap<usize, (ToolOutput, f64)>,
     prerequisites: crate::agent::run::dependency_dispatch::BatchPrerequisites,
     launch_sources:
-        std::collections::BTreeMap<String, crate::agent::verify::targets::LaunchSnapshot>,
+        std::collections::BTreeMap<usize, crate::agent::verify::targets::LaunchSnapshot>,
     boundary: Option<String>,
+    single_call_first_ran: bool,
 }
 
 /// Facts captured before or during execution, consumed once by settlement.
 struct ExecutedCall<'a> {
     call: &'a ToolCall,
+    index: usize,
     output: ToolOutput,
     image: Option<Value>,
     contract_failed: bool,
@@ -89,6 +93,35 @@ impl Agent<'_> {
         }
         engine.research_round();
         self.settle_round(turn, engine, backend, schemas, ui, round)
+    }
+
+    /// Read-only check for whether `native_edit_preflight` could block or advise on `call`.
+    /// Used during speculative dependency-wave admission so `turn.prechecked_paths` and
+    /// `turn.notices` are never mutated (and `pre_edit_context` text is never discarded) before
+    /// the call actually reaches serial dispatch.
+    fn may_need_native_edit_preflight(&self, turn: &TurnState<'_>, call: &ToolCall) -> bool {
+        if call.name == "write" {
+            let mut expanded = call.clone();
+            if crate::agent::window::file_handles::expand(&self.workspace, &mut expanded).is_ok()
+                && let (Some(path), Some(content)) = (
+                    expanded.arguments["path"].as_str(),
+                    expanded.arguments["content"].as_str(),
+                )
+                && let Ok(path) = self.workspace.resolve(path)
+                && turn
+                    .edit_churn
+                    .rewrite_rejection(&self.workspace.rel(&path), content.len())
+                    .is_some()
+            {
+                return true;
+            }
+        }
+        !self.hermetic
+            && matches!(call.name.as_str(), "write" | "edit" | "ast_edit")
+            && self.codebase.is_some()
+            && call.arguments["path"]
+                .as_str()
+                .is_some_and(|path| !turn.revalidated_paths.contains(path))
     }
 
     /// Pre-edit context for one native write/edit. The lookup runs on a scoped thread only so the
@@ -210,9 +243,10 @@ impl Agent<'_> {
             single_call: round.single_call,
             planning_required: round.planning_required,
             reply: &round.reply,
-            compatibility_loaded: &round.compatibility_loaded,
+            deferred_calls: &round.deferred_calls,
             argument_routes: &round.argument_routes,
-            file_handle_errors: &round.file_handle_errors,
+            argument_errors: &round.argument_errors,
+            request_tools: &round.request_tools,
         };
         let mut context = DispatchContext {
             engine,
@@ -268,7 +302,7 @@ impl Agent<'_> {
                 continue;
             }
             if self.interrupt.load(Ordering::SeqCst) {
-                self.close_interrupted_batch(&reply.tool_calls[index..], parallel)?;
+                self.close_interrupted_batch(&reply.tool_calls, index, parallel)?;
                 return Ok(ControlFlow::Break(
                     crate::agent::run::engine::Tick::Finished(TurnReport::interrupted(step + 1)),
                 ));
@@ -428,10 +462,20 @@ impl Agent<'_> {
             let result_cap = crate::tools::model_output_limit(self.context_window());
             let pending = crate::agent::run::dispatch::result_budget::pending_sizes(
                 &reply.tool_calls[index + 1..],
-                batch.parallel.iter().map(|(output, _)| output),
+                (index + 1..)
+                    .map_while(|later| batch.parallel.get(&later).map(|(output, _)| output)),
                 result_cap,
             );
-            self.publish_call_result(turn, &mut context, step, settled, &mut budget, &pending)?;
+            let sync_boundary = !batch.parallel.contains_key(&(index + 1));
+            self.publish_call_result(
+                turn,
+                &mut context,
+                step,
+                settled,
+                &mut budget,
+                &pending,
+                sync_boundary,
+            )?;
         }
         self.verify_batch.end();
         if let Some(stream) = round.streamed.take() {
@@ -448,12 +492,15 @@ impl Agent<'_> {
     /// `repair_incomplete_tools` stays the backstop for anything still unanswered.
     fn close_interrupted_batch(
         &mut self,
-        pending: &[ToolCall],
-        parallel: &mut std::collections::VecDeque<(ToolOutput, f64)>,
+        calls: &[ToolCall],
+        start: usize,
+        parallel: &mut std::collections::BTreeMap<usize, (ToolOutput, f64)>,
     ) -> Result<()> {
-        for call in pending {
-            let message = match parallel.pop_front() {
+        for (index, call) in calls.iter().enumerate().skip(start) {
+            let message = match parallel.remove(&index) {
                 Some((output, _)) => {
+                    self.step_checks.effects_unknown |=
+                        output.execution.effects == tools::surface::outcome::Effects::Unknown;
                     let limit = crate::agent::workflow::efficiency::preview_limit(
                         &self.config.efficiency,
                         self.context_window(),
@@ -474,7 +521,8 @@ impl Agent<'_> {
             };
             self.push(message)?;
         }
-        self.session.repair_incomplete_tools()?;
+        self.session.sync_tool_boundary()?;
+        self.step_checks.interrupted_batch_settled = self.session.repair_incomplete_tools()? == 0;
         Ok(())
     }
 }

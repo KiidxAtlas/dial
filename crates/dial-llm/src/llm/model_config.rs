@@ -29,10 +29,6 @@ pub enum ApiProtocol {
     AzureResponses,
     /// GitHub Copilot chat surface (OAuth).
     Copilot,
-    /// Google Gemini CLI Cloud Code Assist.
-    CloudCodeAssist,
-    /// Google Antigravity's agent request protocol over Cloud Code Assist.
-    Antigravity,
     /// GitLab Duo AI-gateway proxy (OAuth or GITLAB_TOKEN).
     GitlabDuo,
     FactoryDroid,
@@ -42,6 +38,8 @@ pub enum ApiProtocol {
     Cursor,
     /// GitLab Duo Agent Platform: workflow sessions over WebSocket (OAuth or GITLAB_TOKEN).
     GitlabDuoAgent,
+    /// Antigravity CLI (`agy acp`): Agent Client Protocol over a local process's stdio.
+    AgyAcp,
 }
 impl ApiProtocol {
     pub fn as_str(self) -> &'static str {
@@ -56,13 +54,12 @@ impl ApiProtocol {
             Self::VertexAnthropic => "vertex-anthropic",
             Self::AzureResponses => "azure-responses",
             Self::Copilot => "copilot",
-            Self::CloudCodeAssist => "cloud-code-assist",
-            Self::Antigravity => "antigravity",
             Self::GitlabDuo => "gitlab-duo",
             Self::FactoryDroid => "factory-droid",
             Self::DevinAgent => "devin-agent",
             Self::Cursor => "cursor",
             Self::GitlabDuoAgent => "gitlab-duo-agent",
+            Self::AgyAcp => "agy-acp",
         }
     }
     pub fn builtin(provider: &str) -> Self {
@@ -512,6 +509,16 @@ impl Default for ProviderSpec {
 }
 
 impl ProviderSpec {
+    /// An enabled Ollama entry without an endpoint or credential override uses its built-in URL.
+    pub(crate) fn uses_default_ollama_url(&self, provider: &str) -> bool {
+        provider == "ollama"
+            && self.enabled
+            && self.base_url.is_empty()
+            && self.headers.is_none()
+            && self.api_key_env.is_none()
+            && self.api_key_envs.is_empty()
+    }
+
     /// An empty disabled record remembers an explicit reset, suppressing auto-discovery.
     pub fn is_reset(&self) -> bool {
         !self.enabled && self.label.is_empty() && self.base_url.is_empty()
@@ -731,6 +738,7 @@ pub const ROLES: &[(&str, &str)] = &[
         "task",
         "Implementation tasks and workers; fallback for scout, custom read-only, reviewer, test-runner and planner workers when their preferred role is unassigned",
     ),
+    crate::config::schema::COMPANION_MODEL,
     (
         "coach",
         "Stronger advisor: escalate tool, automatic escalation, feedback proposals, experience teacher, advisor mode",
@@ -745,7 +753,7 @@ pub const ROLES: &[(&str, &str)] = &[
     ),
     (
         "decision",
-        "Typed choices for automatic thinking, judged rules and message routing; chat model or Laya; unassigned follows small, then main",
+        "Typed choices for judged rules and message routing; auto thinking only looks up cached choices. Unassigned follows small, then main",
     ),
     (
         "embedding",
@@ -770,6 +778,7 @@ pub fn role_label(role: &str) -> &str {
         "main" => "Conversation",
         "small" => "Fast helpers",
         "task" => "Task workers",
+        crate::config::schema::COMPANION_ROLE => "Companion conversation",
         "coach" => "Advisor",
         "tester" => "Review & tests",
         "memory" => "Memory",
@@ -861,10 +870,11 @@ pub const LEGACY_ROLE_MIGRATIONS: &[(&str, &str)] = &[
 ];
 
 impl ModelSelection {
-    pub fn display_name(&self) -> String {
+    /// The model's readable name without its provider: `org/name` for a Hugging Face cache
+    /// path, the file or folder name for another absolute path, and the ID itself otherwise.
+    pub fn model_name(&self) -> String {
         let path = std::path::Path::new(&self.model);
-        let name = path
-            .components()
+        path.components()
             .find_map(|part| {
                 part.as_os_str()
                     .to_str()
@@ -879,7 +889,11 @@ impl ModelSelection {
                 } else {
                     self.model.clone()
                 }
-            });
+            })
+    }
+
+    pub fn display_name(&self) -> String {
+        let name = self.model_name();
         match &self.account_id {
             Some(id) => format!("{}/{} [account {id}]", self.provider, name),
             None => format!("{}/{}", self.provider, name),

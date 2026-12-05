@@ -17,7 +17,7 @@ use std::{
 
 pub(super) struct Server {
     pub(super) url: String,
-    requests: Arc<Mutex<Vec<Value>>>,
+    pub(super) requests: Arc<Mutex<Vec<Value>>>,
     stop: Arc<AtomicBool>,
     address: SocketAddr,
     stopped: mpsc::Sender<()>,
@@ -26,6 +26,10 @@ pub(super) struct Server {
 }
 impl Server {
     pub(super) fn new(replies: Vec<Value>) -> Self {
+        Self::with_catalog(replies, None)
+    }
+
+    pub(super) fn with_catalog(replies: Vec<Value>, model: Option<&'static str>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let url = format!("http://{address}/v1");
@@ -41,7 +45,7 @@ impl Server {
                 if done.load(Ordering::Relaxed) {
                     break;
                 }
-                respond(stream, &mut replies, &seen, &stopping, &arrived);
+                respond(stream, &mut replies, &seen, &stopping, &arrived, model);
             }
         });
         Self {
@@ -54,8 +58,12 @@ impl Server {
             worker: Some(worker),
         }
     }
-    fn wait_for_request(&self, timeout: Duration) -> Result<(), mpsc::RecvTimeoutError> {
+    pub(super) fn wait_for_request(&self, timeout: Duration) -> Result<(), mpsc::RecvTimeoutError> {
         self.received.recv_timeout(timeout)
+    }
+
+    pub(super) fn release_stalled_response(&self) {
+        self.stopped.send(()).expect("release scripted response");
     }
 }
 impl Drop for Server {
@@ -73,6 +81,7 @@ fn respond(
     requests: &Mutex<Vec<Value>>,
     stopping: &mpsc::Receiver<()>,
     arrived: &mpsc::Sender<()>,
+    model: Option<&str>,
 ) {
     stream.set_nonblocking(false).unwrap();
     stream
@@ -98,6 +107,17 @@ fn respond(
         }
     }
     // Only chat requests advance the script; context metadata can use POST too.
+    if first.starts_with("GET /v1/models ")
+        && let Some(model) = model
+    {
+        let payload = json!({"object":"list","data":[{"id":model,"object":"model"}]}).to_string();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        return;
+    }
     if first.starts_with("GET ") || first.starts_with("POST /api/show ") {
         let _ = write!(
             stream,
@@ -107,13 +127,42 @@ fn respond(
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    let request: Value = serde_json::from_slice(&body).unwrap();
+    let image_request = first.starts_with("POST /v1/images/");
+    let request: Value = if image_request {
+        let request = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| {
+            use base64::Engine as _;
+            json!({"multipart":base64::engine::general_purpose::STANDARD.encode(&body)})
+        });
+        json!({"route":first.split_whitespace().nth(1),"image_request":request})
+    } else {
+        serde_json::from_slice(&body).unwrap()
+    };
     let streaming = request["stream"] == true;
     requests.lock().push(request);
     arrived.send(()).expect("notify provider request arrival");
-    let delta = replies
+    let mut delta = replies
         .pop_front()
         .unwrap_or_else(|| json!({"role":"assistant", "content":"done"}));
+    if let Some(reply) = delta
+        .as_object_mut()
+        .and_then(|obj| obj.remove("reply_after_release"))
+    {
+        if stopping.recv().is_err() {
+            return;
+        }
+        delta = reply;
+    }
+    if streaming && let Some(parts) = delta["split_after_release"].as_array() {
+        let first = json!({"choices":[{"index":0,"delta":text(parts[0].as_str().unwrap()),"finish_reason":null}]});
+        let rest = json!({"choices":[{"index":0,"delta":text(parts[1].as_str().unwrap()),"finish_reason":"stop"}]});
+        let first = format!("data: {first}\n\n");
+        let rest = format!("data: {rest}\n\ndata: [DONE]\n\n");
+        if write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}", first.len() + rest.len()).is_ok()
+            && stream.flush().is_ok() && stopping.recv().is_ok() {
+            let _ = stream.write_all(rest.as_bytes());
+        }
+        return;
+    }
     if delta["wait_for_interrupt"] == true {
         let _ = write!(
             stream,
@@ -129,6 +178,15 @@ fn respond(
         let _ = write!(
             stream,
             "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        return;
+    }
+    if image_request {
+        let payload = delta["image_response"].to_string();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
             payload.len()
         );
         return;
@@ -218,12 +276,13 @@ impl Env {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        // A run that refuses oversized stdin exits before reading it all, so a broken pipe is expected.
+        match input.write_all(stdin.as_bytes()) {
+            Ok(()) => {}
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}"),
+        }
+        drop(input);
         child.wait_with_output().unwrap()
     }
 }
@@ -267,7 +326,7 @@ fn events(output: &Output) -> Vec<Value> {
 fn private_chat_uses_stdin_and_never_journals_the_exchange() {
     let env = Env::new();
     let server = Server::new(vec![text("private-answer-marker")]);
-    let out = env.run(&server, &["private"], "private-question-marker");
+    let out = env.run_args(&server, &["private"], "private-question-marker");
     assert!(
         out.status.success(),
         "{}",
@@ -320,10 +379,20 @@ fn print_results_distinguish_completed_blocked_and_unfinished_work() {
     ] {
         let e = Env::new();
         let server = Server::new(vec![call(
-            "finish",
-            json!({"outcome":outcome,"summary":"Finished.","reason":"Which destination?"}),
+            "plan",
+            json!({"action":"finish","outcome":outcome,"summary":"Finished.","reason":"Which destination?"}),
         )]);
-        let output = e.run(&server, &["--output-format", "json", "status"], "");
+        let output = e.run(
+            &server,
+            &[
+                "--tools",
+                "plan.finish",
+                "--output-format",
+                "json",
+                "status",
+            ],
+            "",
+        );
         assert_eq!(
             output.status.code(),
             Some(expected_code),
@@ -333,20 +402,34 @@ fn print_results_distinguish_completed_blocked_and_unfinished_work() {
         let result = &events(&output)[0];
         assert_eq!(result["outcome"], outcome);
         assert_eq!(result["ok"], outcome == "completed");
-        assert!(result["text"].as_str().unwrap().contains(expected_text));
+        assert!(
+            result["text"].as_str().unwrap().contains(expected_text),
+            "{}",
+            result["text"]
+        );
     }
     let e = Env::new();
     let server = Server::new(vec![
         call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"create marker"}]}),
+            "plan",
+            json!({"action":"create","tasks":[{"content":"create marker"}]}),
         ),
         text("I will get started."),
         text("Working on it."),
         text("Working on it."),
         text("Working on it."),
     ]);
-    let output = e.run(&server, &["--output-format", "json", "create marker"], "");
+    let output = e.run(
+        &server,
+        &[
+            "--tools",
+            "todo",
+            "--output-format",
+            "json",
+            "create marker",
+        ],
+        "",
+    );
     assert_eq!(output.status.code(), Some(2));
     let result = &events(&output)[0];
     assert_eq!(result["outcome"], "incomplete");
@@ -373,6 +456,16 @@ fn ordinary_print_turn_keeps_disabled_learning_and_internal_policy_out_of_output
     assert_eq!(output.status.code(), Some(0));
     let frames = events(&output);
     assert_eq!(frames.last().unwrap()["text"], "4");
+    let requests = server.requests.lock();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| { tool["function"]["name"] != "ask" }),
+        "private print has no human question channel"
+    );
     // Native sleep-inhibition failure is an operational warning, not disabled-learning or
     // internal-policy chatter. Headless Linux need not have logind/system D-Bus; reject every
     // other notice and keep the exact answer, JSON-only stdout and empty-stderr contracts.
@@ -548,6 +641,18 @@ fn stdin_is_prompt_or_fenced_context_and_resume_reuses_conversation() {
 }
 
 #[test]
+fn oversized_piped_prompt_fails_before_any_request() {
+    let e = Env::new();
+    let server = Server::new(vec![text("unused")]);
+    // One byte over the 4 MiB piped-prompt limit (`MAX_PIPED_TEXT_BYTES` in src/chat.rs).
+    let oversized = "x".repeat(4 * 1024 * 1024 + 1);
+    let out = e.run(&server, &["--output-format", "json"], &oversized);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("piped stdin exceeds the 4 MiB limit"));
+    assert!(server.requests.lock().is_empty());
+}
+
+#[test]
 fn implicit_one_shot_honors_continue_and_output_file() {
     let e = Env::new();
     let server = Server::new(vec![text("saved answer")]);
@@ -638,12 +743,14 @@ fn schema_blocker_is_delivered_without_a_retry_or_an_output_file_write() {
         let output_file = env.project.path().join("answer.json");
         std::fs::write(&output_file, "previous valid answer").unwrap();
         let server = Server::new(vec![call(
-            "finish",
-            json!({"outcome":outcome,"summary":"No answer yet.","reason":"Which destination?"}),
+            "plan",
+            json!({"action":"finish","outcome":outcome,"summary":"No answer yet.","reason":"Which destination?"}),
         )]);
         let output = env.run(
             &server,
             &[
+                "--tools",
+                "plan.finish",
                 "--output-format",
                 "json",
                 "--output-schema",
@@ -662,7 +769,7 @@ fn schema_blocker_is_delivered_without_a_retry_or_an_output_file_write() {
         );
         let rows = events(&output);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["outcome"], outcome);
+        assert_eq!(rows[0]["outcome"], outcome, "{}", rows[0]["text"]);
         assert!(
             rows[0]["text"]
                 .as_str()
@@ -796,6 +903,36 @@ fn rejected_print_launch_does_not_create_a_fork() {
         1,
         "invalid invocation left a fork behind"
     );
+    assert!(server.requests.lock().is_empty());
+}
+
+#[test]
+fn text_only_print_route_rejects_image_input_before_starting_a_session() {
+    use dial::config::paths::Layout;
+    use dial::storage::session::Session;
+
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    let saved = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!(
+        "model_profile = 'text_only'\n{saved}\n[model_profiles.text_only]\nprovider = 'endpoint'\nmodel = 'scripted'\n[model_profiles.text_only.capabilities]\nvision = false\n"
+    )).unwrap();
+    let layout = Layout::with_user_dir(env.project.path(), env.home.path().into()).unwrap();
+    let server = Server::new(vec![]);
+    for image in ["picture.png", "-"] {
+        let output = env.run(
+            &server,
+            &["--image", image, "Describe this"],
+            "stdin payload",
+        );
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("--image needs a vision-capable model"),
+            "{error}"
+        );
+        assert_eq!(Session::count_for_picker(&layout, false).unwrap(), 0);
+    }
     assert!(server.requests.lock().is_empty());
 }
 
@@ -951,6 +1088,9 @@ impl RpcChild {
         Self::start_transport(env, server, "acp")
     }
     fn start_transport(env: &Env, server: &Server, transport: &str) -> Self {
+        Self::start_with_companion_kind(env, server, transport, "")
+    }
+    fn start_with_companion_kind(env: &Env, server: &Server, transport: &str, kind: &str) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_dial"))
             .args([
                 transport,
@@ -962,8 +1102,13 @@ impl RpcChild {
                 "off",
             ])
             .env("DIAL_HOME", env.home.path())
+            .env("DIAL_COMPANION_SESSION", kind)
             .env_remove("DIAL_SUBSCRIPTION_AUTH_HOME")
             .env("DIAL_NO_BROWSER", "1")
+            // Keep model options independent of the host's model inventory and providers.
+            .env("HOME", env.home.path())
+            .env("HF_HUB_CACHE", env.home.path().join("hub"))
+            .env("DIAL_AGY_PATH", env.home.path().join("no-agy"))
             .current_dir(env.project.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1127,6 +1272,50 @@ fn rpc_projects_shared_results_and_exposes_a_resolvable_execution_tree() {
 }
 
 #[test]
+fn rpc_changes_approval_during_a_turn_without_resolving_the_pending_prompt() {
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    let original = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(config, format!("approval = \"ask\"\n{original}")).unwrap();
+    let server = Server::new(vec![
+        call("write", json!({"path":"first.txt","content":"first"})),
+        call("write", json!({"path":"second.txt","content":"second"})),
+        text("finished"),
+    ]);
+    let mut rpc = RpcChild::start(&env, &server);
+    // Back-to-back selections while idle must both apply, in request order.
+    rpc.send(5, "set_approval", json!({"mode":"readonly"}));
+    rpc.send(6, "set_approval", json!({"mode":"ask"}));
+    assert_eq!(rpc.result(5)["approval"], "readonly");
+    assert_eq!(rpc.result(6)["approval"], "ask");
+    rpc.send(1, "send", json!({"text":"write two files"}));
+    let pending = loop {
+        let event = rpc.next();
+        if event["event"] == "approval" {
+            break event["approval_id"].clone();
+        }
+    };
+    rpc.send(2, "set_approval", json!({"mode":"readonly"}));
+    assert_eq!(rpc.result(2)["approval"], "readonly");
+    rpc.send(3, "state", json!({}));
+    let state = rpc.result(3);
+    assert_eq!(state["busy"], true);
+    assert_eq!(state["approval"], "readonly");
+    rpc.send(
+        4,
+        "approve",
+        json!({"approval_id":pending,"decision":"deny"}),
+    );
+    rpc.result(4);
+    let (result, events) = rpc.result_with_events(1);
+    assert_eq!(result["text"], "finished");
+    assert!(!events.iter().any(|event| event["event"] == "approval"));
+    for file in ["first.txt", "second.txt"] {
+        assert!(!env.project.path().join(file).exists());
+    }
+}
+
+#[test]
 fn rpc_keeps_conversation_state_and_approval_does_not_bypass_policy() {
     let env = Env::new();
     // These tests exercise the approval round trip; the default `write` tier would run the write unprompted.
@@ -1226,6 +1415,75 @@ fn rpc_abort_interrupts_silent_inference_and_leaves_session_usable() {
 }
 
 #[test]
+fn rpc_reports_worker_status_during_a_turn_without_tree_events() {
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "approval = \"auto\"\n{}",
+            std::fs::read_to_string(&config).unwrap()
+        ),
+    )
+    .unwrap();
+    let draft = "payload-for-collaborating-workers-only";
+    let server = Server::new(vec![
+        call(
+            "message",
+            json!({"output":{"publish":"notes","data":draft}}),
+        ),
+        text("scout finished"),
+        json!({"wait_for_interrupt":true}),
+    ]);
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(
+        1,
+        "hello",
+        json!({"protocol_version":2,"tree_events":false}),
+    );
+    assert_eq!(rpc.result(1)["tree_events"], false);
+    rpc.send(
+        6,
+        "task_start",
+        json!({"agent":"scout","task":"Publish a draft","solution_space":"fixture","inputs":[]}),
+    );
+    let started = rpc.result(6);
+    let worker = started[0]["id"].as_str().unwrap();
+    let reference = format!("{worker}/notes@1");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        rpc.send(7, "task_status", json!({"id":worker}));
+        let status = rpc.result(7);
+        if status["status"] != "running" {
+            assert_eq!(status["status"], "done", "{status}");
+            assert_eq!(status["collaboration"]["outputs"], json!([reference]));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{status}");
+        thread::sleep(Duration::from_millis(10));
+    }
+    for _ in 0..2 {
+        server.wait_for_request(Duration::from_secs(10)).unwrap();
+    }
+    rpc.send(2, "send", json!({"text":"wait"}));
+    server
+        .wait_for_request(Duration::from_secs(10))
+        .expect("provider request before live status query");
+    rpc.send(3, "task_status", json!({}));
+    let live = rpc.result(3);
+    let rows = live.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{live}");
+    assert_eq!(rows[0]["id"], worker);
+    assert_eq!(rows[0]["collaboration"]["outputs"], json!([reference]));
+    assert!(!live.to_string().contains(draft));
+    rpc.send(4, "abort", json!({}));
+    rpc.result(4);
+    assert_eq!(rpc.result(2)["interrupted"], true);
+    rpc.send(5, "shutdown", json!({}));
+    rpc.result(5);
+}
+
+#[test]
 fn rpc_cancels_live_worker_while_its_write_is_waiting_for_approval() {
     let env = Env::new();
     // These tests exercise the approval round trip; the default `write` tier would run the write unprompted.
@@ -1289,17 +1547,26 @@ fn rpc_cancels_live_worker_while_its_write_is_waiting_for_approval() {
         thread::sleep(Duration::from_millis(5));
     }
     assert!(!env.project.path().join("forbidden.txt").exists());
-    rpc.send(6, "state", json!({}));
-    let tree = rpc.result(6);
-    let worker = tree["tree"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["kind"] == "worker")
-        .unwrap();
-    assert_eq!(worker["result"]["phase"], "interrupted");
-    assert_eq!(worker["result"]["data"]["id"], id);
-    assert_eq!(worker["result"]["data"]["status"], "cancelled");
+    // Live status can observe the worker exit before the actor republishes its tree.
+    loop {
+        rpc.send(6, "state", json!({}));
+        let tree = rpc.result(6);
+        let worker = tree["tree"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["kind"] == "worker" && n["result"]["data"]["id"] == id);
+        if let Some(worker) = worker.filter(|n| n["result"]["phase"] != "running") {
+            assert_eq!(worker["result"]["phase"], "interrupted");
+            assert_eq!(worker["result"]["data"]["status"], "cancelled");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cancelled worker not projected: {worker:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     rpc.send(5, "shutdown", json!({}));
     rpc.result(5);
 }
@@ -1365,7 +1632,7 @@ fn understanding_cli_needs_no_model_and_exports_all_saved_entries() {
 fn reliability_status_is_available_without_a_model_request() {
     let server = Server::new(vec![]);
     let e = Env::new();
-    let output = e.run(&server, &["reliability", "status", "--json"], "");
+    let output = e.run_args(&server, &["reliability", "status", "--json"], "");
     assert!(
         output.status.success(),
         "{}",
@@ -1464,7 +1731,10 @@ fn provider_batch_preparation_is_local_and_submission_requires_consent() {
     );
 }
 
+mod review;
 mod rpc_computer;
 mod rpc_lifecycle;
 
 mod rpc_client;
+
+mod release_rollback;

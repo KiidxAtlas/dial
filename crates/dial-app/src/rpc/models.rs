@@ -9,10 +9,36 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+mod chat_verifier;
+mod inventory;
+pub(super) use inventory::{inventory_list, require_ready, verify_role};
+
+pub(super) fn inventory_opt_in(params: &Value) -> anyhow::Result<bool> {
+    match params.get("inventory") {
+        Some(value) => value.as_bool().ok_or_else(|| {
+            super::coded(
+                dial_protocol::ErrorCode::InvalidParams,
+                "inventory must be a boolean",
+            )
+        }),
+        None => Ok(false),
+    }
+}
+
+impl From<Purpose> for catalog::readiness::Role {
+    fn from(purpose: Purpose) -> Self {
+        match purpose {
+            Purpose::Image => Self::Image,
+            Purpose::Embedding => Self::Embedding,
+            Purpose::Decision => Self::Decision,
+        }
+    }
+}
+
 /// One full discovery per RPC connection. A project/config rebuild or newer scan invalidates
 /// in-flight writers; provider filters and picker purpose never truncate the shared snapshot.
 #[derive(Default)]
-pub(super) struct ModelScan(Mutex<ScanState>);
+pub(super) struct ModelScan(Mutex<ScanState>, Mutex<inventory::Observations>);
 
 #[derive(Default)]
 struct ScanState {
@@ -79,7 +105,7 @@ fn provider_disabled(config: &Config, provider: &str) -> bool {
 }
 
 fn is_account_scoped_provider(provider: &str) -> bool {
-    matches!(provider, "chatgpt" | "google-antigravity")
+    provider == "chatgpt"
 }
 
 /// Every model `set_model` accepts offline, sorted by `provider/model`. `current` is the model in
@@ -144,11 +170,18 @@ fn chat_rows(
     ) {
         let row = rows.entry(key(selection)).or_insert_with(|| Row {
             selection: selection.clone(),
-            label: label.unwrap_or(&selection.model).to_owned(),
+            label: label.map_or_else(|| selection.model_name(), str::to_owned),
             sources: Vec::new(),
             local: None,
             image_output: None,
         });
+        // Configured rows are added before discovery names a local path; take that name.
+        if let Some(label) = label
+            && std::path::Path::new(&selection.model).is_absolute()
+            && row.label == selection.model_name()
+        {
+            label.clone_into(&mut row.label);
+        }
         if !row.sources.contains(&source) {
             row.sources.push(source);
         }
@@ -161,7 +194,11 @@ fn chat_rows(
         add(&mut rows, current, None, "current".into());
     }
     for (role, selection) in &config.model_roles {
-        if !provider_disabled(config, &selection.provider) {
+        if !matches!(
+            role.as_str(),
+            "embedding" | "image" | "grounding" | "image_embedding"
+        ) && !provider_disabled(config, &selection.provider)
+        {
             add(&mut rows, selection, None, format!("role:{role}"));
         }
     }
@@ -238,8 +275,8 @@ fn chat_rows(
         }
     }
     // Fall back to static bundled catalog entries only when an enabled provider has no saved live
-    // listing yet and is not strictly account-scoped (ChatGPT/Antigravity listings come from the
-    // signed-in account, never static bundled IDs).
+    // listing yet and is not strictly account-scoped (ChatGPT listings come from the signed-in
+    // account, never static bundled IDs).
     for provider in &providers {
         if discovered.is_some()
             || listed_providers.contains(provider)
@@ -258,6 +295,10 @@ fn chat_rows(
     }
     rows.retain(|key, row| {
         !non_chat.contains(key)
+            && !matches!(
+                row.selection.provider.as_str(),
+                crate::config::laya::PROVIDER | crate::config::selection::TYPESAFE_JUDGE_PROVIDER
+            )
             && !row.selection.model.trim().is_empty()
             && !row.selection.provider.trim().is_empty()
             && provider.is_none_or(|p| p == row.selection.provider)
@@ -369,6 +410,8 @@ pub(super) enum Purpose {
     Image,
     /// Embedding models: the `embedding` role (semantic memory recall).
     Embedding,
+    /// Chat judges and the dedicated typed-decision services.
+    Decision,
 }
 
 impl Purpose {
@@ -376,15 +419,277 @@ impl Purpose {
         match self {
             Self::Image => entry.accepts_image_role(),
             Self::Embedding => entry.is_embedding(),
+            Self::Decision => entry.supports_chat(),
         }
     }
 }
 
+fn role_entry_assignable(
+    config: &Config,
+    purpose: Purpose,
+    entry: &catalog::ModelEntry,
+    scanned: bool,
+) -> bool {
+    use crate::llm::model_config::ApiProtocol;
+
+    let local = entry_source(entry) == "local";
+    if (!entry.available && (scanned || local)) || !purpose.accepts(entry) {
+        return false;
+    }
+    purpose != Purpose::Embedding
+        || if local {
+            catalog::can_run_mlx_embedding(Path::new(&entry.selection.model))
+        } else {
+            config
+                .selection_endpoint(&entry.selection)
+                .is_some_and(|endpoint| {
+                    matches!(
+                        endpoint.protocol,
+                        Some(
+                            ApiProtocol::ChatCompletions
+                                | ApiProtocol::Ollama
+                                | ApiProtocol::Gemini
+                        )
+                    ) && crate::llm::provider::endpoint_url(
+                        &endpoint.base_url,
+                        endpoint.allow_insecure,
+                    )
+                    .is_ok()
+                })
+        }
+}
+
+fn downloaded_embedding(purpose: Purpose, entry: &catalog::ModelEntry) -> bool {
+    purpose == Purpose::Embedding && entry_source(entry) == "local" && entry.is_embedding()
+}
+
+fn ollama_identity(model: &str) -> &str {
+    model.strip_suffix(":latest").unwrap_or(model)
+}
+
+fn role_entries(
+    config: &Config,
+    user_dir: &Path,
+    provider: Option<&str>,
+    purpose: Purpose,
+    discovered: Option<&[catalog::ModelEntry]>,
+) -> BTreeMap<String, catalog::ModelEntry> {
+    let mut entries = picker_entries(config, user_dir, provider, discovered);
+    if purpose == Purpose::Embedding
+        && discovered.is_some()
+        && !provider_disabled(config, "mlx")
+        && provider.is_none_or(|id| id == "mlx")
+    {
+        // Cached provider scans must not hide downloads added since the scan ran.
+        let mut downloads: Vec<_> = catalog::downloaded_local_models(user_dir)
+            .into_iter()
+            .filter(|e| downloaded_embedding(purpose, e))
+            .collect();
+        downloads.append(&mut entries);
+        entries = downloads;
+    }
+    let installed = if purpose == Purpose::Embedding && provider.is_none_or(|id| id == "ollama") {
+        let declared: BTreeSet<_> = entries
+            .iter()
+            .filter(|e| {
+                e.selection.provider == "ollama"
+                    && e.available
+                    && e.metadata.kind != catalog::ModelKind::Unknown
+            })
+            .map(|e| {
+                (
+                    ollama_identity(&e.selection.model),
+                    e.selection
+                        .base_url
+                        .as_deref()
+                        .map(|url| url.trim_end_matches('/')),
+                )
+            })
+            .collect();
+        let mut installed = catalog::installed_ollama_embeddings(config.providers.get("ollama"));
+        installed.retain(|e| {
+            !declared.contains(&(
+                ollama_identity(&e.selection.model),
+                e.selection
+                    .base_url
+                    .as_deref()
+                    .map(|url| url.trim_end_matches('/')),
+            ))
+        });
+        installed
+    } else {
+        Vec::new()
+    };
+    let mut rows = BTreeMap::new();
+    for entry in entries.into_iter().chain(installed) {
+        if downloaded_embedding(purpose, &entry)
+            || role_entry_assignable(config, purpose, &entry, discovered.is_some())
+        {
+            rows.entry(key(&entry.selection)).or_insert(entry);
+        }
+    }
+    rows
+}
+
+/// Resolve only the identity from the client; endpoint policy and credentials come from the
+/// same catalog used for listing. Persist one role through the canonical settings writer.
+pub(super) fn set_role_model(
+    layout: &crate::config::paths::Layout,
+    config: &Config,
+    params: &Value,
+    discovered: Option<&[catalog::ModelEntry]>,
+) -> anyhow::Result<Value> {
+    set_role_model_for_scan(layout, config, params, discovered, None)
+}
+
+pub(super) fn set_role_model_for_scan(
+    layout: &crate::config::paths::Layout,
+    config: &Config,
+    params: &Value,
+    discovered: Option<&[catalog::ModelEntry]>,
+    scan: Option<&ModelScan>,
+) -> anyhow::Result<Value> {
+    use super::coded;
+    use dial_protocol::ErrorCode;
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Choice {
+        role: String,
+        provider: String,
+        model_id: String,
+        thinking: Option<String>,
+        inventory: Option<bool>,
+    }
+
+    let choice: Choice =
+        serde_json::from_value(params.clone()).map_err(|e| coded(ErrorCode::InvalidParams, e))?;
+    let purpose = match choice.role.as_str() {
+        "image" => Some(Purpose::Image),
+        "embedding" => Some(Purpose::Embedding),
+        "decision" => Some(Purpose::Decision),
+        "small" | "task" | "coach" | "tester" | "memory" if choice.inventory == Some(true) => None,
+        _ => {
+            return Err(coded(
+                ErrorCode::InvalidParams,
+                "role must be image, embedding or decision",
+            ));
+        }
+    };
+    let (p, m) = (choice.provider.as_str(), choice.model_id.as_str());
+    if p.trim().is_empty() || m.trim().is_empty() {
+        return Err(coded(
+            ErrorCode::InvalidParams,
+            "provider and model_id must not be empty",
+        ));
+    }
+    let (mut selection, supports_thinking) = if choice.inventory == Some(true) {
+        let role = purpose.map_or(catalog::readiness::Role::Chat, Into::into);
+        let selection = require_ready(
+            layout,
+            config,
+            &config.selection(),
+            scan.ok_or_else(|| {
+                coded(
+                    ErrorCode::InvalidParams,
+                    "Inventory assignment requires an inventory route",
+                )
+            })?,
+            role,
+            p,
+            m,
+        )?;
+        (
+            selection,
+            role == catalog::readiness::Role::Chat
+                || (role == catalog::readiness::Role::Decision
+                    && !matches!(
+                        p,
+                        crate::config::laya::PROVIDER
+                            | crate::config::selection::TYPESAFE_JUDGE_PROVIDER
+                    )),
+        )
+    } else if purpose == Some(Purpose::Decision) {
+        if let Some((provider, model, _, enabled, hint)) = decision_services(config)
+            .into_iter()
+            .find(|(provider, model, ..)| {
+                *provider == p && *model == m && !provider_disabled(config, p)
+            })
+        {
+            if !enabled {
+                return Err(coded(ErrorCode::Refused, hint));
+            }
+            (ModelSelection::new(provider, model), false)
+        } else {
+            (
+                select_chat(
+                    config,
+                    &config.selection(),
+                    &layout.user_dir,
+                    p,
+                    m,
+                    discovered,
+                )?,
+                true,
+            )
+        }
+    } else {
+        let purpose = purpose.expect("legacy caller validated its role");
+        let entry = role_entries(config, &layout.user_dir, Some(p), purpose, discovered)
+            .remove(&format!("{p}/{m}"))
+            .filter(|entry| role_entry_assignable(config, purpose, entry, discovered.is_some()))
+            .ok_or_else(|| {
+                coded(
+                    ErrorCode::NotFound,
+                    "Not a selectable role model; refresh the picker",
+                )
+            })?;
+        (entry.selection, false)
+    };
+
+    selection.thinking = None;
+    if let Some(level) = choice.thinking {
+        if !supports_thinking {
+            return Err(coded(
+                ErrorCode::InvalidParams,
+                "This role model does not offer a thinking level",
+            ));
+        }
+        crate::config::thinking::apply_role_thinking(config.with_selection(&selection), &level)
+            .map_err(|e| coded(ErrorCode::InvalidParams, e))?;
+        selection.thinking = Some(level);
+    }
+    use crate::config::settings_store::Scope;
+    let key = format!("model_roles.{}", choice.role);
+    // Reassigning an embedding role after a project-only clear replaces its project marker,
+    // not the global role that the marker intentionally kept intact.
+    let scope = if purpose == Some(Purpose::Embedding)
+        && crate::config::settings_store::load_layer(layout, Scope::Project)?
+            .get("model_roles")
+            .and_then(|roles| roles.get("embedding"))
+            .is_some()
+    {
+        Scope::Project
+    } else {
+        Scope::Global
+    };
+    crate::cli::config_models::set_setting(
+        layout,
+        &toml::Table::new(),
+        &key,
+        toml::Value::try_from(selection)?,
+        scope,
+    )?;
+    Ok(
+        json!({"key": key, "scope": super::settings::scope_name(scope), "saved": true, "restart_required": true}),
+    )
+}
+
 /// RPC `list_models` with `purpose: "image"` or `"embedding"`: the models a non-chat role or
 /// setting can take. A model qualifies when its saved provider listing, persisted capability cache,
-/// or local metadata admits it (`ModelEntry::accepts_image_role` for images, matching the terminal's
-/// image role picker; `ModelEntry::is_embedding` for embeddings); names are never guessed. Offline
-/// like `list`: downloaded local models and every saved `/models` listing, no network request.
+/// or local metadata admits it (`ModelEntry::accepts_image_role` for images). Embeddings can
+/// use a supported endpoint or run a compatible local checkpoint. Other downloads are listed
+/// as disabled. Names are never guessed; without a refresh this reads only local state.
 /// `provider` is the id a role assignment saves and `provider_label` the name to show. `current`
 /// marks the assigned `image` role (or `image.model` when unset) or the assigned `embedding` role;
 /// `base_url` is the endpoint the selection needs and `image_api` (image rows) what `image.api`
@@ -396,15 +701,15 @@ pub(super) fn role_list(
     purpose: Purpose,
     discovered: Option<&[catalog::ModelEntry]>,
 ) -> Vec<Value> {
+    if purpose == Purpose::Decision {
+        return decision_list(config, user_dir, provider, discovered);
+    }
     let image_role = config.model_roles.get("image");
     let embedding = config.model_roles.get("embedding");
-    let mut rows: BTreeMap<String, Value> = BTreeMap::new();
-    for entry in picker_entries(config, user_dir, provider, discovered) {
-        let source = entry_source(&entry);
-        if (discovered.is_some() && !entry.available) || !purpose.accepts(&entry) {
-            continue;
-        }
-        rows.entry(key(&entry.selection)).or_insert_with(|| {
+    role_entries(config, user_dir, provider, purpose, discovered)
+        .into_values()
+        .map(|entry| {
+            let source = entry_source(&entry);
             let current = match purpose {
                 Purpose::Image => image_role.map_or_else(
                     || entry.selection.model == config.image.model,
@@ -416,6 +721,7 @@ pub(super) fn role_list(
                 Purpose::Embedding => embedding.is_some_and(|role| {
                     role.provider == entry.selection.provider && role.model == entry.selection.model
                 }),
+                Purpose::Decision => unreachable!("decision uses chat and typed service routes"),
             };
             let mut row = json!({
                 "provider": entry.selection.provider,
@@ -426,6 +732,13 @@ pub(super) fn role_list(
                 "current": current,
                 "base_url": entry.selection.base_url,
             });
+            if downloaded_embedding(purpose, &entry) {
+                let enabled = role_entry_assignable(config, purpose, &entry, discovered.is_some());
+                row["enabled"] = json!(enabled);
+                if !enabled {
+                    row["setup_hint"] = json!("Downloaded; serve this model through a compatible embedding endpoint to use it.");
+                }
+            }
             if purpose == Purpose::Image {
                 row["image_api"] = json!(entry.metadata.image_generation);
                 let cached = catalog::image_capabilities::lookup(user_dir, &entry.selection);
@@ -445,9 +758,68 @@ pub(super) fn role_list(
                 }
             }
             row
-        });
+        })
+        .collect()
+}
+
+fn decision_list(
+    config: &Config,
+    user_dir: &Path,
+    provider: Option<&str>,
+    discovered: Option<&[catalog::ModelEntry]>,
+) -> Vec<Value> {
+    let assigned = config.role_selection("decision");
+    let current = |p: &str, m: &str| assigned.is_some_and(|s| s.provider == p && s.model == m);
+    let mut rows: Vec<_> = chat_rows(config, &config.selection(), user_dir, provider, discovered)
+        .into_values()
+        .map(|row| {
+            let selected = current(&row.selection.provider, &row.selection.model);
+            let url = row
+                .selection
+                .base_url
+                .clone()
+                .filter(|url| crate::llm::provider::endpoint_url(url, true).is_ok());
+            let mut value = describe(config, row, selected);
+            value["provider_label"] = value["provider"].clone();
+            value["base_url"] = json!(url);
+            value
+        })
+        .collect();
+    for (p, m, label, enabled, hint) in decision_services(config) {
+        if provider.is_none_or(|id| id == p) && !provider_disabled(config, p) {
+            rows.push(json!({"provider":p, "provider_label":label, "model_id":m, "label":label, "decision_service":true,
+                "current":current(p,m), "enabled":enabled, "setup_hint":hint, "sources":["decision"], "thinking_levels":[]}));
+        }
     }
-    rows.into_values().collect()
+    rows
+}
+
+/// Dedicated judges have engine-owned routing and may be listed but disabled pending setup.
+fn decision_services(
+    config: &Config,
+) -> [(&'static str, &str, &'static str, bool, &'static str); 2] {
+    use crate::config::laya;
+    use dial_agent::judgment::typesafe;
+    let model = config
+        .role_selection("decision")
+        .filter(|s| s.provider == typesafe::PROVIDER)
+        .map_or(typesafe::DEFAULT_MODEL, |s| typesafe::model_id(&s.model));
+    [
+        (
+            laya::PROVIDER,
+            laya::JUDGE_MODEL,
+            "Laya",
+            laya::expected_checkpoint(&config.laya).is_some(),
+            "Install or configure a Laya checkpoint first.",
+        ),
+        (
+            typesafe::PROVIDER,
+            model,
+            "TypeSafe System One",
+            typesafe::credential_configured(),
+            "Set TYPESAFE_API_KEY for the engine first.",
+        ),
+    ]
 }
 
 /// Probe configured/signed-in providers via `catalog::discover` and refresh the persistent
@@ -652,8 +1024,7 @@ fn thinking_profile<'a>(
 }
 
 /// Reasoning levels declared for `provider/model`: the profile's documented efforts, else the
-/// efforts a model group's listing declares (`listed`; its wire IDs accept only those), else the
-/// bundled catalog row's, else the efforts any other saved listing declares.
+/// bundled catalog row's, else the efforts a saved listing declares (`listed`).
 fn thinking_levels(
     config: &Config,
     provider: &str,
@@ -663,15 +1034,9 @@ fn thinking_levels(
     let listed_efforts = |listed: catalog::DeclaredReasoning| {
         Some(listed.efforts()).filter(|levels| !levels.is_empty())
     };
-    let grouped = listed
-        .filter(|listed| listed.mode == catalog::ThinkingMode::ModelVariant)
-        .and_then(listed_efforts);
-    let declared = grouped
-        .or_else(|| {
-            thinking_profile(config, provider, model)
-                .map(|profile| profile.capabilities.reasoning_efforts.clone())
-                .filter(|levels| !levels.is_empty())
-        })
+    let declared = thinking_profile(config, provider, model)
+        .map(|profile| profile.capabilities.reasoning_efforts.clone())
+        .filter(|levels| !levels.is_empty())
         .or_else(|| catalog::bundled_model(provider, model).map(|bundled| bundled.thinking_efforts))
         .or_else(|| listed.and_then(listed_efforts))
         .or_else(|| local_thinking_levels(config, provider, model))
@@ -717,16 +1082,6 @@ fn local_thinking_levels(
 fn current_reasoning(config: &Config) -> Option<(crate::llm::profiles::ModelProfile, bool)> {
     let selection = config.selection();
     if let Some(profile) = thinking_profile(config, &selection.provider, &selection.model) {
-        // A saved model-group profile takes its levels from the current listing. When that listing
-        // cannot be read the saved levels may be stale, so the model offers none rather than them.
-        if profile.capabilities.reasoning
-            == crate::llm::profiles::ReasoningApi::AntigravityModelVariant
-        {
-            return crate::config::thinking::reasoning_profile(config)
-                .ok()
-                .flatten()
-                .map(|fresh| (fresh, true));
-        }
         return Some((profile.clone(), true));
     }
     let ambiguous = config

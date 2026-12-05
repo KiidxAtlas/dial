@@ -49,14 +49,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     client.approve(&approval.approval_id, Decision::Deny, REPLY)?;
                 } else if event.kind == "tool_call" {
                     eprintln!("\n[tool {}]", event.body["name"].as_str().unwrap_or("?"));
+                } else if let Some(outcome) = event.tool_outcome() {
+                    let status = outcome
+                        .status
+                        .as_deref()
+                        .unwrap_or(match outcome.succeeded() {
+                            Some(true) => "ok",
+                            Some(false) => "error",
+                            None => "unknown",
+                        });
+                    eprintln!(
+                        "[result {}: {status}]",
+                        event.body["name"].as_str().unwrap_or("?")
+                    );
                 }
             }
             Message::Response { id, result, .. } if id == turn => {
                 writeln!(stdout)?;
                 match result {
                     Ok(reply) => {
-                        eprintln!("[turn finished: {}]", reply["outcome"]);
-                        break Ok(());
+                        let status = reply["outcome"].as_str().unwrap_or("unknown");
+                        eprintln!("[turn finished: {status:?}]");
+                        break match status {
+                            "answered" | "completed" => Ok(()),
+                            _ => Err(format!("turn did not succeed: {status}").into()),
+                        };
                     }
                     // A failed turn is a failed run: the exit status must say so.
                     Err(error) => {

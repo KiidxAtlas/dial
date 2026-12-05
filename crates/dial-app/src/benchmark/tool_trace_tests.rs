@@ -33,6 +33,7 @@ fn trace_round_trips_with_per_tool_counts() {
             .into_iter()
             .collect(),
         invoked: [("read".to_owned(), 1)].into_iter().collect(),
+        invoked_actions: Some([("read.file".to_owned(), 1)].into_iter().collect()),
         calls: Some(vec![ToolCallRecord {
             ordinal: 1,
             tool: "read".into(),
@@ -68,6 +69,11 @@ fn snapshot_parsing_accepts_only_complete_counter_shapes() {
     );
     assert_eq!(parsed.successful_requests, 3);
     assert_eq!(parsed.invoked.get("read"), Some(&2));
+    assert_eq!(parsed.invoked_actions, None);
+    let mut action_snapshot = snapshot.clone();
+    action_snapshot["invoked_actions"] = json!({"read.file": 2});
+    let parsed = ToolTrace::from_snapshot(&action_snapshot, true).unwrap();
+    assert_eq!(parsed.invoked_actions.unwrap().get("read.file"), Some(&2));
 
     let malformed = [
         json!({"offered": {}, "invoked": {}}),
@@ -76,6 +82,8 @@ fn snapshot_parsing_accepts_only_complete_counter_shapes() {
         json!({"successful_requests": 1, "offered": {"read": 1.5}, "invoked": {}}),
         json!({"successful_requests": 1, "offered": {"": 1}, "invoked": {}}),
         json!({"successful_requests": 1, "offered": [], "invoked": {}}),
+        json!({"successful_requests": 1, "offered": {}, "invoked": {}, "invoked_actions": null}),
+        json!({"successful_requests": 1, "offered": {}, "invoked": {}, "invoked_actions": {"read.file": -1}}),
         json!("not an object"),
     ];
     for snapshot in malformed {

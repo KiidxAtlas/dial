@@ -16,6 +16,128 @@ fn split_keeps_clock_colons_in_video_selectors() {
     assert_eq!(split("clip.mp4:01:23"), ("clip.mp4", "01:23"));
     assert_eq!(split("a.pdf:page=2:img"), ("a.pdf", "page=2:img"));
     assert_eq!(split("plain"), ("plain", ""));
+    // A fractional time or a range keeps its dots and dashes.
+    assert_eq!(split("clip.mp4:12.5s"), ("clip.mp4", "12.5s"));
+    assert_eq!(
+        split("dir.v2/clip.mp4:9.5s-12s@4fps"),
+        ("dir.v2/clip.mp4", "9.5s-12s@4fps")
+    );
+    assert_eq!(split("C:\\rec\\clip.mp4:3s"), ("C:\\rec\\clip.mp4", "3s"));
+}
+
+#[test]
+fn ranges_spread_frames_or_follow_a_rate_and_stay_on_one_sheet() {
+    let video = probe(Some(23.0), Some(30.0));
+    assert_eq!(
+        range_times("9s", &video).unwrap(),
+        None,
+        "one time is not a range"
+    );
+    // No rate: 12 frames from start to end inclusive.
+    let spread = range_times("9s-12s", &video).unwrap().unwrap();
+    assert_eq!(spread.len(), 12);
+    assert_eq!((spread[0], spread[11]), (9.0, 12.0));
+    // A rate: every 1/rate s from the start, the end included when it lands on one.
+    assert_eq!(
+        range_times("9s-10s@4fps", &video).unwrap().unwrap(),
+        vec![9.0, 9.25, 9.5, 9.75, 10.0]
+    );
+    assert_eq!(
+        range_times("0:09-0:10@2", &video).unwrap().unwrap(),
+        vec![9.0, 9.5, 10.0]
+    );
+    // An end past the video means its last frame; a short stretch gets only the frames it has.
+    let tail = range_times("22s-99s", &video).unwrap().unwrap();
+    assert!((tail[tail.len() - 1] - (23.0 - 1.0 / 30.0)).abs() < 1e-9);
+    assert_eq!(range_times("1s-1.1s", &video).unwrap().unwrap().len(), 4);
+    // Mistakes are explained.
+    let error = |s: &str| range_times(s, &video).unwrap_err().to_string();
+    assert!(
+        error("0s-10s@30fps").contains("more than the 24"),
+        "{}",
+        error("0s-10s@30fps")
+    );
+    assert!(error("12s-9s").contains("ends before it starts"));
+    assert!(error("9s@4fps").contains("needs a range"));
+    assert!(error("9s-10s@fast").contains("unrecognized rate"));
+    assert!(error("30s-40s").contains("beyond the video duration"));
+}
+
+#[test]
+fn sheets_go_four_across_past_twelve_frames_and_keep_the_video_shape() {
+    let wide = probe(Some(1.0), None);
+    assert_eq!(sheet_cells(&wide, 12), (3, 480, 270));
+    assert_eq!(sheet_cells(&wide, 13), (4, 360, 202));
+    let tall = Probe {
+        width: 1080,
+        height: 1920,
+        ..probe(Some(1.0), None)
+    };
+    assert_eq!(
+        sheet_cells(&tall, 6),
+        (3, 480, 640),
+        "portrait cells are capped at 4:3 tall"
+    );
+}
+
+/// Real FFmpeg on a generated clip: skipped where FFmpeg isn't installed.
+#[test]
+fn range_reads_return_a_labelled_sheet_with_the_range_as_its_location() {
+    let (Some(ffmpeg), Some(_)) = (which(Path::new("ffmpeg")), which(Path::new("ffprobe"))) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join("clip.mp4");
+    let made = std::process::Command::new(ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=6:size=320x180:rate=10",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&clip)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let cancel = AtomicBool::new(false);
+    let out = video(&clip, "clip.mp4", "2s-3s@4fps", &cancel).unwrap();
+    assert!(
+        out.text
+            .starts_with("Sheet of clip.mp4 from 0:02.0 to 0:03.0: 5 frames, 0.25 s apart"),
+        "{}",
+        out.text
+    );
+    let png = STANDARD
+        .decode(
+            out.data.as_ref().unwrap()["artifact"]["data"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+    let (width, height) = images::dimensions(&png).unwrap();
+    // Five frames, three across: two rows of 480×270 cells under their label strips.
+    assert_eq!(width, 6 + 3 * (480 + 6));
+    assert_eq!(height as usize, 6 + 2 * (sheet::STRIP + 270 + 6));
+    let evidence = out.evidence().unwrap().unwrap();
+    assert_eq!(
+        evidence.items[0].location,
+        Location::Time {
+            start_ms: 2000,
+            end_ms: 3000
+        }
+    );
+    // The whole-video read is a labelled 12-frame sheet too.
+    let whole = video(&clip, "clip.mp4", "", &cancel).unwrap();
+    assert!(
+        whole.text.contains("12 evenly spaced frames"),
+        "{}",
+        whole.text
+    );
+    assert!(whole.text.contains("`clip.mp4:9s-12s`"));
 }
 
 #[test]

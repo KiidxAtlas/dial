@@ -156,11 +156,8 @@ class LocalTasksSuiteTests(unittest.TestCase):
 
     def test_deferred_discovery_needs_a_real_deferred_tool_path(self):
         case = CASES["deferred-tool-discovery"]
-        self.assertIn("ast_edit", case["prompt"])
-        tools = {c.get("tool") for c in case["checks"]} - {None}
-        self.assertEqual(tools, {"tool_search", "ast_edit"})
-        # tool_load and ast_search were folded into tool_search and grep; checks on them cannot pass.
-        self.assertFalse(tools & {"tool_load", "ast_search"})
+        actions = {(c["tool"], c.get("action")) for c in case["checks"] if c["kind"] == "tool_invoked"}
+        self.assertEqual(actions, {("tools", "discover"), ("tools", "load"), ("edit", "structural")})
 
     def test_deferred_discovery_rejects_a_changed_neighbour(self):
         broken = REFERENCE["deferred-tool-discovery"]["ledger.py"].replace("return sum(rows)", "return 250")

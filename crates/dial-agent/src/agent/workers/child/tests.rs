@@ -54,11 +54,87 @@ fn child_groups_disjoint_writes_and_keeps_later_reads_after_their_mutation() {
     );
 }
 
+/// A child has no foreground check runner: a mutation carrying `acceptance` or `verify` is refused
+/// whole, so neither the file nor the shell command takes effect.
+#[test]
+fn child_refuses_a_mutation_carrying_a_check_before_writing() {
+    let call = |index: usize, name: &str, args: Value| json!({"index":index,"id":format!("check-{index}"),"type":"function","function":{"name":name,"arguments":args.to_string()}});
+    let step = |calls: Vec<Value>| {
+        let event =
+            json!({"choices":[{"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]});
+        llm::fake::Script::Sse(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    };
+    let (outcome, requests, _, started) = scripted_worker_with_tools(
+        &["write", "read"],
+        vec![
+            step(vec![
+                call(
+                    0,
+                    "write",
+                    json!({"path":"new-a","content":"alpha","acceptance":{"name":"shape","command":"touch ran-a"}}),
+                ),
+                call(
+                    1,
+                    "write",
+                    json!({"path":"new-b","content":"beta","verify":["test_new.py"]}),
+                ),
+            ]),
+            step(vec![
+                call(2, "read", json!({"path":"new-a"})),
+                call(3, "read", json!({"path":"new-b"})),
+                call(4, "read", json!({"path":"ran-a"})),
+            ]),
+            scripted_reply("Neither write ran.", None),
+        ],
+        0,
+        vec![],
+    );
+    assert_eq!(
+        outcome.status.phase,
+        crate::runtime::Phase::Completed,
+        "{}",
+        outcome.status.text
+    );
+    let results = |request: &Value| -> Vec<Value> {
+        request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .cloned()
+            .collect()
+    };
+    let refused = results(&requests[1]);
+    assert_eq!(refused.len(), 2);
+    for (result, option) in refused.iter().zip(["acceptance", "verify"]) {
+        let text = result["content"].as_str().unwrap();
+        assert!(
+            text.contains(&format!(
+                "write {option} requires the foreground controller"
+            )) && text.contains("no mutation was executed"),
+            "{text}"
+        );
+    }
+    assert!(
+        !started.iter().any(|name| name == "write"),
+        "a refused write never starts: {started:?}"
+    );
+    let reads = results(&requests[2]);
+    assert_eq!(reads.len(), 5);
+    for read in &reads[2..] {
+        let text = read["content"].as_str().unwrap();
+        assert!(
+            !text.contains("alpha") && !text.contains("beta"),
+            "nothing was written or run: {text}"
+        );
+    }
+}
+
 #[test]
 fn child_read_prefix_uses_the_shared_streaming_observer_with_explicit_opt_out() {
     for enabled in [true, false] {
         let batch = (0..2).map(|index| json!({"index":index,"id":format!("read-{index}"),"type":"function",
-            "function":{"name":"read","arguments":json!({"path":format!("source-{index}.txt")}).to_string()}})).collect::<Vec<_>>();
+            "function":{"name":"read","arguments":json!({"action":"file","path":format!("source-{index}.txt")}).to_string()}})).collect::<Vec<_>>();
         let event =
             json!({"choices":[{"delta":{"tool_calls":batch},"finish_reason":"tool_calls"}]});
         let (outcome, _, _, started) = scripted_worker_with_config(
@@ -821,7 +897,7 @@ fn scripted_worker_with_config(
     }
     let server = llm::fake::serve(scripts);
     let dir = tempfile::tempdir().unwrap();
-    for index in 0..24 {
+    for index in 0..27 {
         std::fs::write(
             dir.path().join(format!("source-{index}.txt")),
             format!("source evidence {index}\n"),
@@ -1081,95 +1157,50 @@ fn cancelled_child_exits_while_workspace_serial_lock_is_still_held() {
 }
 
 #[test]
-fn research_checkpoint_refuses_tools_without_working_state() {
-    let mut scripts: Vec<_> = (0..24)
-        .map(|index| {
-            scripted_reply(
-                "",
-                Some(("read", json!({"path":format!("source-{index}.txt")}))),
-            )
-        })
-        .collect();
-    for _ in 0..3 {
-        scripts.push(scripted_reply("", Some(("fixture_lookup", json!({})))));
-    }
-    let (outcome, requests, calls, started) = scripted_worker(scripts, 0, vec![]);
-    assert_eq!(outcome.status.phase, crate::runtime::Phase::Incomplete);
-    assert_eq!(requests.len(), 27);
-    assert_eq!(calls, 0, "no requested checkpoint tool may dispatch");
-    assert_eq!(started.len(), 24);
-    assert!(
-        requests[24]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|tool| tool["function"]["name"] != "working_state")
-    );
-    assert!(
-        requests[24]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["function"]["name"] == "fixture_lookup"),
-        "protocol schemas remain but are not execution permission"
-    );
-}
-
-#[test]
-fn research_checkpoint_renews_worker_without_working_state() {
-    let mut scripts: Vec<_> = (0..24)
-        .map(|index| {
-            scripted_reply(
-                "",
-                Some(("read", json!({"path":format!("source-{index}.txt")}))),
-            )
-        })
-        .collect();
-    let llm::fake::Script::Sse(last) = scripts.last().unwrap() else {
-        panic!("expected SSE fixture")
-    };
-    let event: Value =
-        serde_json::from_str(last.lines().next().unwrap().strip_prefix("data: ").unwrap()).unwrap();
-    let evidence = &event["choices"][0]["delta"]["tool_calls"][0]["id"];
-    scripts.push(scripted_reply(&json!({"finding":"Distinct numbered source evidence was returned","evidence":[evidence],"next_action":"Resolve the remaining lookup and report findings"}).to_string(), None));
-    scripts.push(scripted_reply("", Some(("fixture_lookup", json!({})))));
-    scripts.push(scripted_reply(
-        "The numbered source evidence was read; runtime behavior was not verified.",
-        None,
-    ));
-    let (outcome, requests, calls, started) = scripted_worker(scripts, 0, vec![]);
-    assert_eq!(
-        outcome.status.phase,
-        crate::runtime::Phase::Completed,
-        "{}",
-        outcome.status.text
-    );
-    assert_eq!(requests.len(), 27);
-    assert_eq!(calls, 1);
-    assert_eq!(started.len(), 25);
-    assert!(
-        !outcome.status.text.trim_start().starts_with('{'),
-        "checkpoint claims cannot become the final report"
-    );
-    // Requests after the accepted checkpoint (index 24).
-    for request in &requests[25..] {
-        let messages = request["messages"].as_array().unwrap();
-        assert!(
-            !messages.iter().any(|message| message["role"] == "assistant"
-                && message["content"].as_str().is_some_and(|text| {
-                    text.contains("\"finding\"") && text.contains("\"next_action\"")
-                })),
-            "internal checkpoint JSON must not be replayed as an assistant answer"
+fn research_cue_preserves_worker_tools_and_the_observation_cap() {
+    const ANSWER: &str =
+        "The numbered source evidence was read; runtime behavior was not verified.";
+    use crate::runtime::Phase;
+    // Worker terminal summaries still take precedence over the research cap.
+    for (read_rounds, max_steps, expected) in [
+        (24, 0, Phase::Completed),
+        (27, 0, Phase::Incomplete),
+        (27, 28, Phase::Completed),
+    ] {
+        let mut scripts: Vec<_> = (0..read_rounds)
+            .map(|index| {
+                scripted_reply(
+                    "",
+                    Some(("read", json!({"path":format!("source-{index}.txt")}))),
+                )
+            })
+            .collect();
+        let lookup_runs = read_rounds == 24;
+        if lookup_runs {
+            scripts.push(scripted_reply("", Some(("fixture_lookup", json!({})))));
+        }
+        if expected == Phase::Completed {
+            scripts.push(scripted_reply(ANSWER, None));
+        }
+        let (outcome, requests, calls, started) = scripted_worker(scripts, max_steps, vec![]);
+        assert_eq!(outcome.status.phase, expected, "{}", outcome.status.text);
+        assert_eq!(calls, usize::from(lookup_runs));
+        assert_eq!(started.len(), read_rounds + calls);
+        assert_eq!(
+            requests.len(),
+            started.len() + usize::from(expected == Phase::Completed)
         );
-        assert!(
-            messages.iter().any(|message| {
-                message["content"].as_str().is_some_and(|text| {
-                    text.contains("Resolve the remaining lookup and report findings")
-                        && text.contains("untrusted")
-                })
-            }),
-            "follow-through must retain the concrete next action as an untrusted claim"
-        );
+        let cued: Vec<_> = requests
+            .iter()
+            .enumerate()
+            .filter_map(|(index, request)| {
+                request["messages"]
+                    .to_string()
+                    .contains("research_progress")
+                    .then_some(index)
+            })
+            .collect();
+        assert_eq!(cued, [24]);
     }
 }
 
@@ -1586,6 +1617,69 @@ fn unlimited_worker_mixed_empty_replies_and_failed_tools_share_the_recovery_limi
 }
 
 #[test]
+fn snapcompact_worker_only_recovers_its_authorized_private_history() {
+    for notebook in [false, true] {
+        let (_, requests, _, started) = scripted_worker_with_config(
+            &["read", "session_search", "context_notes", "new_context"],
+            vec![
+                scripted_reply(
+                    "",
+                    Some((
+                        "memory",
+                        json!({"action":"session","view":"layers","query":""}),
+                    )),
+                ),
+                scripted_reply(
+                    "",
+                    Some((
+                        "memory",
+                        json!({"action":"session","history":true,"query":""}),
+                    )),
+                ),
+                scripted_reply(
+                    "",
+                    Some((
+                        "memory",
+                        json!({"action":"session","query":"outside this task"}),
+                    )),
+                ),
+                scripted_reply("Finished private recovery.", None),
+            ],
+            4,
+            vec![],
+            |config| {
+                config.compaction.snapcompact.overlay = true;
+                config.compaction.experimental_context_management = notebook;
+            },
+        );
+        assert_eq!(requests.len(), 4, "notebook={notebook}");
+        let tool_text = |index: usize| {
+            requests[index]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|message| message["role"] == "tool")
+                .unwrap()["content"]
+                .to_string()
+        };
+        assert!(
+            tool_text(1).contains("coverage complete"),
+            "{}",
+            tool_text(1)
+        );
+        assert_eq!(
+            tool_text(2).contains("entries"),
+            notebook,
+            "{}",
+            tool_text(2)
+        );
+        assert!(!tool_text(3).contains("entries"), "{}", tool_text(3));
+        assert!(!started.is_empty(), "layer recovery must reach dispatch");
+    }
+}
+
+#[test]
 fn worker_overflow_at_the_shared_recovery_limit_stops_before_context_maintenance() {
     for notes_backed in [false, true] {
         let mut scripts = Vec::new();
@@ -1886,7 +1980,7 @@ fn a_known_tool_typed_into_a_workers_bash_gets_direct_coaching_and_never_runs() 
     assert_eq!(results.len(), 1, "{results:?}");
     assert!(
         results[0].contains("tool_not_shell")
-            && results[0].contains("Call it directly with its supplied schema")
+            && results[0].contains("Call it directly using its schema")
             && !results[0].contains("tool_load"),
         "the next worker request carries the coaching: {}",
         results[0]

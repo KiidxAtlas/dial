@@ -37,6 +37,8 @@ pub(crate) struct Change {
     pub report: Option<String>,
     pub seen_after: Option<Vec<bool>>,
     pub authored_whole: bool,
+    /// The captured original was revision-pinned by the caller; do not rebase this proposal.
+    pub require_exact_before: bool,
     pub projection: Option<crate::tools::edit::edit_source::Projection>,
     permissions: Option<Permissions>,
 }
@@ -93,6 +95,7 @@ impl Change {
             report: None,
             seen_after: None,
             authored_whole: false,
+            require_exact_before: false,
             projection: None,
             permissions,
         }
@@ -157,11 +160,11 @@ pub(crate) fn open_text(
     Ok(Box::new(std::io::BufReader::new(open_read(ws, path)?)))
 }
 
-/// Publishes a change set through the editor client. Runs after every check and after the
-/// checkpoint observer, so approvals, confinement and the seen-line guard are unchanged. `None`
-/// keeps the local transaction (no bridged target). A bridged read of a deleted file, or a batch
-/// that mixes bridged and local targets, is refused before any write. A client error stops the
-/// batch as a tool error; no local write follows.
+/// Publishes a change set through the editor client after preflight and checkpoint observation.
+/// `None` keeps the local transaction (no bridged target). A bridged read of a deleted file, or
+/// a batch that mixes bridged and local targets, is refused before any write. The client has no
+/// conditional or transactional write API: a client error stops the batch without a local write,
+/// but earlier client writes may already have succeeded.
 pub(crate) fn client_commit(
     ws: &Workspace,
     changes: &[Change],
@@ -188,6 +191,15 @@ pub(crate) fn client_commit(
                 .into(),
         ));
     }
+    // An observer can take time or change another target after it was checked. Recheck the
+    // whole batch after the last observer and before sending any writes. This is a freshness
+    // check, not an atomic compare-and-write with the editor.
+    for change in changes {
+        if let Err(error) = ensure_current(ws, change) {
+            return Some(Err(error));
+        }
+    }
+
     let mut written: Vec<String> = Vec::new();
     for (client, change) in targets.into_iter().flatten().zip(changes) {
         let text = change.after.as_deref().unwrap_or_default();
@@ -275,11 +287,24 @@ impl Drop for NewBinary {
     }
 }
 
-/// Commits every change atomically, then notifies LSP servers (watched files, format-on-write,
-/// diagnostics). LSP output is appended to the warnings. It never fails the commit, because the
-/// files are already written when it runs.
+/// Commits the batch, then notifies LSP servers (watched files, format-on-write, diagnostics).
+/// Local writes use the platform transaction; editor-client writes can partially succeed.
+/// LSP output is appended to the warnings and cannot fail a completed commit.
 pub(crate) fn commit(ws: &Workspace, changes: &[Change]) -> Result<Vec<String>, String> {
     commit_as(ws, changes, lsp::WriteOrigin::Edit)
+}
+
+pub(crate) fn ensure_current(ws: &Workspace, change: &Change) -> Result<(), String> {
+    if ws.resolve(&ws.rel(&change.path))? != change.path {
+        return Err("edit target physical alias changed".into());
+    }
+    if !matches(&read(ws, &change.path)?, &change.before, false) {
+        return Err(format!(
+            "{} changed before commit; re-read it",
+            ws.rel(&change.path)
+        ));
+    }
+    Ok(())
 }
 
 /// Every precondition of a commit, checked before any mutation or editor-client publication:
@@ -307,15 +332,7 @@ fn preflight(ws: &Workspace, changes: &[Change]) -> Result<(), String> {
         if change.after.as_ref().is_some_and(|x| x.len() > MAX_FILE) {
             return Err("edited file exceeds 4 MiB".into());
         }
-        if ws.resolve(&ws.rel(&change.path))? != change.path {
-            return Err("edit target physical alias changed".into());
-        }
-        if !matches(&read(ws, &change.path)?, &change.before, false) {
-            return Err(format!(
-                "{} changed before commit; re-read it",
-                ws.rel(&change.path)
-            ));
-        }
+        ensure_current(ws, change)?;
         if change.after.is_some() {
             ws.observe_write(&change.path)?;
         } else {

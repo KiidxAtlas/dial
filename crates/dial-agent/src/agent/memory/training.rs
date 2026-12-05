@@ -32,12 +32,9 @@ impl Capture {
         target: Value,
         form: crate::llm::messages::WireForm,
     ) {
-        let Ok(sent) = form.apply(context) else {
+        let Ok(example) = form.training_example(context, tools, target) else {
             return;
         };
-        let mut messages: Vec<_> = sent.iter().map(crate::llm::messages::canonical).collect();
-        messages.push(crate::llm::messages::canonical(&target));
-        let example = json!({"messages":messages,"tools":tools});
         let size = example.to_string().len();
         if size > MAX_BYTES {
             return;
@@ -79,6 +76,16 @@ impl Capture {
 }
 
 impl crate::agent::Agent<'_> {
+    /// Successful interactive replies have already been lowered for dispatch. Teach the
+    /// corresponding public call, not the internal owner that executed it.
+    pub(in crate::agent) fn training_target(&self, reply: &crate::llm::Reply) -> Value {
+        let mut target = crate::llm::assistant_message(reply);
+        if !self.hermetic {
+            crate::agent::run::public_tools::project_history(std::slice::from_mut(&mut target));
+        }
+        target
+    }
+
     /// Capture opt-in durable teaching requests or explicit hermetic learning logs.
     pub(in crate::agent) fn capture_training_requests(&self) -> bool {
         self.retain_training_requests() || (self.hermetic && self.logging)

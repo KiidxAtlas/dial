@@ -36,7 +36,7 @@ impl<'a> Agent<'a> {
         }
         self.side_questions.pump();
         self.live_tasks.pump(
-            self.approval,
+            self.approval(),
             super::live_tasks::PumpPolicy {
                 read_only: self.plan_mode,
                 rules: &mut self.always,
@@ -149,6 +149,16 @@ impl<'a> Agent<'a> {
         self.pump_subagents(ui);
         self.live_tasks.status(id).map_err(anyhow::Error::msg)
     }
+    pub fn subagent_transcript_page(
+        &mut self,
+        id: &str,
+        node: Option<&str>,
+        offset: u64,
+        ui: &mut dyn Ui,
+    ) -> Result<Value> {
+        self.pump_subagents(ui);
+        self.live_tasks.transcript_page(id, node, offset)
+    }
     pub fn subagent_message(&self, id: &str, text: &str) -> Result<Value> {
         self.live_tasks
             .message(id, text)
@@ -168,7 +178,16 @@ impl<'a> Agent<'a> {
         harness
     }
 
+    fn child_handoff(&self) -> super::subagents::Handoff {
+        super::subagents::Handoff::capture(&self.session.control_state(), self.todo.tasks())
+            .with_change_check_hint(self.worker_change_check_hint())
+    }
+
     pub fn start_subagents(&mut self, args: &Value, ui: &mut dyn Ui) -> Result<Value> {
+        anyhow::ensure!(
+            args.get("inputs").is_none() || args.get("contract").is_none(),
+            "inputs cannot be combined with a durable contract"
+        );
         if args.get("contract").is_some() {
             return self.contract_task(args, ui);
         }
@@ -208,6 +227,7 @@ impl<'a> Agent<'a> {
                 .tools
                 .retain(|name| name != "task" && name != "side_request");
         }
+        let handoff = self.child_handoff();
         let started = self
             .live_tasks
             .start_with_promotion(
@@ -223,10 +243,7 @@ impl<'a> Agent<'a> {
                     memory: self.memory_runtime.as_ref(),
                     agents_messages: &self.agents_messages,
                     plan_mode: self.plan_mode,
-                    handoff: crate::agent::workers::subagents::Handoff::capture(
-                        &self.session.control_state(),
-                        self.todo.tasks(),
-                    ),
+                    handoff,
                 },
                 args,
                 promotion,
@@ -278,6 +295,13 @@ impl<'a> Agent<'a> {
         ui: &mut dyn Ui,
     ) -> ToolOutput {
         self.pump_subagents(ui);
+        if args.get("inputs").is_some()
+            && (args["action"] != "start"
+                || args.get("contract").is_some()
+                || args.get("tasks").is_some())
+        {
+            return ToolOutput::err("inputs requires a non-contracted single task start");
+        }
         if args.get("contract").is_some() {
             return match self.contract_task(args, ui) {
                 Ok(value) => live_tasks::output(Ok(value)),
@@ -311,10 +335,7 @@ impl<'a> Agent<'a> {
                     memory: self.memory_runtime.as_ref(),
                     agents_messages: &self.agents_messages,
                     plan_mode: self.plan_mode,
-                    handoff: crate::agent::workers::subagents::Handoff::capture(
-                        &self.session.control_state(),
-                        self.todo.tasks(),
-                    ),
+                    handoff: self.child_handoff(),
                 };
                 let reply = match args["action"].as_str() {
                     Some("create") => self.live_tasks.pool_create(ctx, args),
@@ -338,7 +359,7 @@ impl<'a> Agent<'a> {
                     args["id"].as_str(),
                     args["timeout"].as_u64().unwrap_or(30),
                     crate::agent::workers::live_tasks::ApprovalGate {
-                        approval: self.approval,
+                        approval: self.approval(),
                         read_only: self.plan_mode,
                         rules: &mut self.always,
                         root: self.workspace.root(),
@@ -414,18 +435,16 @@ impl<'a> Agent<'a> {
             agents_messages: &self.agents_messages,
             plan_mode: self.plan_mode,
         };
+        let handoff = self.child_handoff();
         let parent = crate::agent::workers::subagents::Parent {
             env,
-            approval: self.approval,
+            approval: self.approval(),
             always: &mut self.always,
             main,
             side: &mut self.subagent_backend,
             cost: &mut self.session_cost,
             adapter: self.version.adapter.as_deref(),
-            handoff: crate::agent::workers::subagents::Handoff::capture(
-                &self.session.control_state(),
-                self.todo.tasks(),
-            ),
+            handoff,
         };
         crate::agent::workers::subagents::run(parent, Some(self.session.id()), args, ui)
     }
@@ -486,7 +505,7 @@ impl<'a> Agent<'a> {
         crate::agent::workflow::solve::run(
             crate::agent::workers::subagents::Parent {
                 env,
-                approval: self.approval,
+                approval: self.approval(),
                 always: &mut self.always,
                 main,
                 side: &mut self.subagent_backend,

@@ -9,12 +9,15 @@ pub(in crate::agent) struct Pending {
     pub(in crate::agent) context: Vec<Value>,
     pub(in crate::agent) kinds: Vec<String>,
     pub(in crate::agent) rejected: Vec<Value>,
+    /// The wire form of the failed request, which decides whether `context` is what the model saw.
+    form: llm::messages::WireForm,
 }
 
 impl Pending {
-    /// Keep the failed request as `form` sent it, so a recovery example trains on the context the
-    /// model actually saw. Dispatch already applied this projection successfully; if it somehow
-    /// fails here, the conversation's own layout is kept.
+    /// Keep the failed request's messages as `form` laid them out. Dispatch already applied this
+    /// layout successfully; if it somehow fails here, the conversation's own layout is kept. A form
+    /// that also rewrites the serialized body is not reproduced by these messages; see
+    /// [`Pending::recovery_sample`].
     pub(in crate::agent) fn new(context: Vec<Value>, form: llm::messages::WireForm) -> Self {
         let mut context = match form.apply(&context) {
             Ok(std::borrow::Cow::Owned(sent)) => sent,
@@ -27,7 +30,32 @@ impl Pending {
             context,
             kinds: Vec::new(),
             rejected: Vec::new(),
+            form,
         }
+    }
+
+    /// The tool-recovery sample for the reply that corrected this failure: the failed request's
+    /// context, the offered `tools` and the corrected call. `None` when the form projects the body
+    /// (a tool dialect sends the catalog, earlier calls and their results as text): the kept
+    /// messages next to native `tools` are then a request the model never saw, and the sample's
+    /// readers (training records, preference pairs, sibling models) take it as sent.
+    pub(in crate::agent) fn recovery_sample(
+        &self,
+        tools: &[Value],
+        corrected: Value,
+        project_root: &str,
+    ) -> Option<Value> {
+        (!self.form.projects_body()).then(|| {
+            let mut tools = tools.to_vec();
+            tools
+                .iter_mut()
+                .for_each(llm::tool_offer::strip_bookkeeping);
+            json!({
+                "context": self.context, "tools": tools, "corrected": corrected,
+                "failure_kinds": self.kinds, "rejected": self.rejected,
+                "project_root": project_root,
+            })
+        })
     }
 
     pub(in crate::agent) fn reject(&mut self, message: Value) {
@@ -181,3 +209,6 @@ pub(in crate::agent) fn call_form_error(
 ) -> Option<(&'static str, String)> {
     crate::tools::surface::catalog::validate_offered_call(call, schemas, names)
 }
+
+#[cfg(test)]
+mod tests;

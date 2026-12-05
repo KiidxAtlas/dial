@@ -128,6 +128,164 @@ fn provision_at(
     Ok(runtime)
 }
 
+/// The setup/update surface may only provision the current embedded manifest. It never changes a
+/// configured Playwright module, external browser or CDP target, or removes an older cached build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Update {
+    pub(crate) destination: PathBuf,
+    pub(crate) bun: Option<PathBuf>,
+    pub(crate) node: Option<PathBuf>,
+}
+
+pub(crate) enum UpdateState {
+    Current(PathBuf),
+    Available(Update),
+    Blocked(String),
+}
+
+pub(crate) fn update_state(env: &crate::setup::deps::Env) -> Option<UpdateState> {
+    update_state_at(&cache_root().ok()?, env, std::env::var_os("DIAL_BUN"))
+}
+
+fn update_state_at(
+    root: &Path,
+    env: &crate::setup::deps::Env,
+    bun_override: Option<std::ffi::OsString>,
+) -> Option<UpdateState> {
+    let versions = std::fs::read_dir(root).ok()?;
+    let current = layout(&root.join(digest_dir()));
+    let mut owned = false;
+    let mut private_chromium = false;
+    for entry in versions.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let (Ok(package), Ok(lock)) = (
+            std::fs::read_to_string(path.join("package.json")),
+            std::fs::read_to_string(path.join("bun.lock")),
+        ) else {
+            continue;
+        };
+        if entry.file_name() != manifest_digest(&package, &lock).as_str() {
+            continue;
+        }
+        owned = true;
+        private_chromium |= chromium_cached(&layout(&path));
+    }
+    if !owned {
+        return None;
+    }
+    if !safe_update_dir(root, &current) {
+        return Some(UpdateState::Blocked("the browser runtime cache or its current manifest directories resolve outside the private cache".into()));
+    }
+    let js_needed = !dependencies_cached(&current) || !current.cli.is_file();
+    let chromium_needed = private_chromium && !chromium_cached(&current);
+    if !js_needed && !chromium_needed {
+        return Some(UpdateState::Current(current.root));
+    }
+    let bun = match (js_needed, bun_source(bun_override, env)) {
+        (true, BunSource::Ready(path))
+            if path.is_absolute() && crate::platform::fs::is_executable(&path) =>
+        {
+            path.canonicalize().ok()
+        }
+        _ => None,
+    };
+    if js_needed && bun.is_none() {
+        return Some(UpdateState::Blocked("Bun is required to provision the pinned JavaScript files; no trusted executable was found for the browser runtime".into()));
+    }
+    let node = chromium_needed
+        .then(|| {
+            crate::setup::deps::recipe("node")
+                .and_then(|recipe| crate::setup::deps::locate(recipe, env))
+                .and_then(|path| path.canonicalize().ok())
+        })
+        .flatten();
+    if chromium_needed && node.is_none() {
+        return Some(UpdateState::Blocked(
+            "Node.js is required to install the pinned Chromium; no trusted executable was found"
+                .into(),
+        ));
+    }
+    Some(UpdateState::Available(Update {
+        destination: current.root,
+        bun,
+        node,
+    }))
+}
+
+impl Update {
+    pub(crate) fn apply(&self, interrupt: &AtomicBool) -> Result<(), String> {
+        let root = cache_root()?;
+        let runtime = layout(&root.join(digest_dir()));
+        if self.destination != runtime.root || !safe_update_dir(&root, &runtime) {
+            return Err("browser runtime cache location changed".into());
+        }
+        self.apply_at(&runtime, interrupt)
+    }
+
+    fn apply_at(&self, runtime: &Runtime, interrupt: &AtomicBool) -> Result<(), String> {
+        if let Some(bun) = &self.bun {
+            provision_at(&runtime.root, interrupt, || Ok(bun.clone()))?;
+        }
+        if !dependencies_cached(runtime) || !runtime.cli.is_file() {
+            return Err("pinned browser JavaScript runtime could not be verified".into());
+        }
+        if let Some(node) = &self.node {
+            if !chromium_cached(runtime) {
+                install_chromium(node, runtime, interrupt)?;
+            }
+            if !chromium_cached(runtime) {
+                return Err(
+                    "pinned Chromium did not produce a complete private cache entry".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn safe_update_dir(root: &Path, current: &Runtime) -> bool {
+    // None of the owner-controlled paths to which we write may be redirected by symlinks.
+    [
+        root.to_path_buf(),
+        current.root.clone(),
+        current.root.join("node_modules"),
+        current.root.join("package.json"),
+        current.root.join("bun.lock"),
+        current.browsers.clone(),
+    ]
+    .iter()
+    .all(|path| match std::fs::symlink_metadata(path) {
+        Ok(meta) => !meta.file_type().is_symlink(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    })
+}
+
+fn chromium_cached(runtime: &Runtime) -> bool {
+    let manifest = runtime.cli.with_file_name("browsers.json");
+    let Ok(manifest) = std::fs::read(manifest) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&manifest) else {
+        return false;
+    };
+    manifest["browsers"].as_array().is_some_and(|browsers| {
+        browsers.iter().any(|browser| {
+            browser["name"] == "chromium"
+                && browser["revision"].as_str().is_some_and(|rev| {
+                    !rev.is_empty()
+                        && rev.bytes().all(|byte| byte.is_ascii_digit())
+                        && runtime
+                            .browsers
+                            .join(format!("chromium-{rev}/INSTALLATION_COMPLETE"))
+                            .is_file()
+                })
+        })
+    })
+}
+
 /// Download the private Chromium if its executable is missing. `node` is the trusted Node binary.
 pub(super) fn install_chromium(
     node: &Path,
@@ -175,14 +333,18 @@ fn layout(root: &Path) -> Runtime {
 }
 
 fn digest_dir() -> String {
+    manifest_digest(PACKAGE, LOCK)
+}
+
+fn manifest_digest(package: &str, lock: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(PACKAGE.as_bytes());
+    hasher.update(package.as_bytes());
     hasher.update([0]);
-    hasher.update(LOCK.as_bytes());
+    hasher.update(lock.as_bytes());
     crate::hex(&hasher.finalize()[..8])
 }
 fn dependencies_cached(runtime: &Runtime) -> bool {
-    runtime.entry.is_file() && runtime.readability.is_file()
+    runtime.entry.is_file() && runtime.cli.is_file() && runtime.readability.is_file()
 }
 
 /// True when the private runtime and a Chromium build are already cached, so no network is needed.

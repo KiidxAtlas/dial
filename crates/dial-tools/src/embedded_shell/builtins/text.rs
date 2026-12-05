@@ -429,6 +429,10 @@ fn bre_to_regex(pattern: &str) -> String {
             }
             continue;
         }
+        // In BRE these are literal unless escaped; the Rust engine treats them as operators.
+        if matches!(c, '|' | '+' | '?' | '(' | ')' | '{' | '}') {
+            out.push('\\');
+        }
         out.push(c);
     }
     out

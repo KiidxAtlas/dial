@@ -118,6 +118,7 @@ fn with_runtime_at(
             acp: None,
             protocol: DEFAULT_PROTOCOL_VERSION,
             interactive: false,
+            draft_review: false,
             tree_events: true,
             envelope: Envelope::default(),
         })),
@@ -130,6 +131,10 @@ fn with_runtime_at(
     let (_, rx) = mpsc::channel();
     let active = Arc::new(AtomicBool::new(false));
     let ui = RpcUi {
+        unattended: false,
+        voice_stream: None,
+        live_feed: None,
+        policy_history: None,
         out: out.clone(),
         approvals,
         pending_approval: Arc::new(Mutex::new(None)),
@@ -138,6 +143,7 @@ fn with_runtime_at(
         interrupt: flag.clone(),
         input_disconnected: Arc::new(AtomicBool::new(false)),
         steering: Default::default(),
+        query_cache: Default::default(),
         active: active.clone(),
         prompt_queued: Arc::new(AtomicBool::new(false)),
         next: 0,
@@ -149,6 +155,8 @@ fn with_runtime_at(
         tree: None,
     };
     let mut runtime = ActorRuntime {
+        rule_review: Default::default(),
+        print: None,
         steering_cleanup: SteeringCleanup::new(&ui),
         parked: Default::default(),
         ui,
@@ -493,6 +501,9 @@ fn move_rebuild_publishes_destination_to_queries_and_controller_administration()
             let (_, question_rx) = mpsc::channel();
             let (control_tx, _) = mpsc::sync_channel(4);
             let actor = Actor {
+                initial_session: None,
+                print: None,
+                max_request: MAX_REQUEST,
                 layout: initial.clone(),
                 config,
                 overlay,
@@ -559,6 +570,75 @@ fn move_rebuild_publishes_destination_to_queries_and_controller_administration()
                     .unwrap()
                     .iter()
                     .any(|session| session.id == session_id)
+            );
+        },
+    );
+}
+
+#[test]
+fn fork_before_checks_scope_and_releases_only_the_new_writer() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let root = runtime.layout.project_root.clone();
+            let source = runtime.agent.session().id().to_owned();
+            let marker = root.join("marker");
+            std::fs::write(&marker, "current workspace").unwrap();
+            for message in [
+                json!({"role":"user","content":"continue"}),
+                json!({"role":"assistant","content":"middle"}),
+                json!({"role":"user","content":[{"type":"text","text":"con"},{"type":"text","text":"tinue"}]}),
+                json!({"role":"user","content":"later"}),
+            ] {
+                runtime.agent.session_mut().append(message).unwrap();
+            }
+            let path = runtime.agent.session().path().unwrap().to_owned();
+            let bytes = std::fs::read(&path).unwrap();
+            let valid = json!({"method":"fork_before","params":{
+                "workspace_root": root, "session_id": source, "prompt":"continue", "occurrence":2, "matches":2,
+            }});
+            for (key, replacement, code) in [
+                ("workspace_root", json!("/elsewhere"), ErrorCode::Conflict),
+                ("session_id", json!(&source[..1]), ErrorCode::Conflict),
+                ("matches", json!(3), ErrorCode::Conflict),
+                ("occurrence", json!(0), ErrorCode::InvalidParams),
+            ] {
+                let mut request = valid.clone();
+                request["params"][key] = replacement;
+                let err = runtime.handle_request(&request).unwrap_err();
+                assert_eq!(err.downcast_ref::<RequestError>().unwrap().code, code);
+                assert_eq!(
+                    Session::list_by_activity(runtime.layout, usize::MAX)
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+            let receipt = runtime.handle_request(&valid).unwrap();
+            assert_eq!(receipt["forked_from"], source);
+            let copy_id = receipt["session_id"].as_str().unwrap();
+            assert_ne!(copy_id, source);
+            let sessions = Session::list_by_activity(runtime.layout, usize::MAX).unwrap();
+            assert_eq!(sessions.len(), 2);
+            let info = sessions
+                .into_iter()
+                .find(|info| info.id == copy_id)
+                .unwrap();
+            let copy = Session::open_exact(runtime.layout, &info.path).unwrap();
+            assert_eq!(
+                copy.client_messages(),
+                vec![
+                    json!({"role":"user","content":"continue"}),
+                    json!({"role":"assistant","content":"middle"}),
+                ]
+            );
+            assert_eq!(runtime.agent.session().id(), source);
+            assert!(Session::open_exact(runtime.layout, &path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(
+                std::fs::read_to_string(marker).unwrap(),
+                "current workspace"
             );
         },
     );
@@ -1040,6 +1120,79 @@ fn persisted_permission_rules_reach_the_project_store_and_leave_it_on_remove() {
 }
 
 #[test]
+fn reviewed_permission_removal_refuses_a_stale_rule_session_or_saved_scope() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let session = runtime.agent.session().id().to_owned();
+            let list =
+                json!({"method":"list_permission_rules","params":{"review_session":session}});
+            let store = runtime.layout.state_dir.join("permissions.toml");
+            runtime
+                .handle_request(&json!({"method":"add_permission_rule","params":{
+                    "effect":"allow","tool":"bash","command_prefix":["cargo","test"],"persist":true
+                }}))
+                .unwrap();
+            runtime
+                .handle_request(&json!({"method":"add_permission_rule","params":{
+                    "effect":"deny","tool":"read","paths":["*.pem"]
+                }}))
+                .unwrap();
+            let rules = runtime.handle_request(&list).unwrap();
+            assert_eq!(rules["session_id"], session);
+            assert_eq!(rules["rules"][0]["saved"], true);
+            assert_eq!(rules["rules"][1]["saved"], false);
+            let review = |index, listed: &Value, session: &str, persist| {
+                json!({
+                    "method":"remove_permission_rule","params":{
+                        "index":index,"persist":persist,
+                        "expected":{"session_id":session,"rule":listed,"saved":listed["saved"]}
+                    }
+                })
+            };
+            let contents = std::fs::read(&store).unwrap();
+            for request in [
+                review(0, &rules["rules"][0], "another-session", true),
+                review(0, &rules["rules"][1], &session, false),
+                review(1, &rules["rules"][1], &session, true),
+            ] {
+                let error = runtime.handle_request(&request).unwrap_err();
+                assert_eq!(code(&error), ErrorCode::Conflict);
+                assert_eq!(runtime.handle_request(&list).unwrap(), rules);
+                assert_eq!(std::fs::read(&store).unwrap(), contents);
+            }
+
+            // Another project controller has already revoked this rule. This actor's live copy
+            // still exists, but the old review must not revoke anything or even rewrite the store.
+            std::fs::write(&store, "# independently changed\nrules = []\n").unwrap();
+            let error = runtime
+                .handle_request(&review(0, &rules["rules"][0], &session, true))
+                .unwrap_err();
+            assert_eq!(code(&error), ErrorCode::Conflict);
+            assert_eq!(runtime.agent.permission_rules().len(), 2);
+            assert_eq!(
+                std::fs::read_to_string(&store).unwrap(),
+                "# independently changed\nrules = []\n"
+            );
+
+            std::fs::write(&store, contents).unwrap();
+            runtime
+                .handle_request(&review(0, &rules["rules"][0], &session, true))
+                .unwrap();
+            let current = runtime.handle_request(&list).unwrap();
+            assert_eq!(current["rules"][0]["tool"], "read");
+            assert_eq!(current["rules"].as_array().unwrap().len(), 1);
+            assert!(
+                crate::agent::safety::approval::load(&store)
+                    .unwrap()
+                    .is_empty()
+            );
+        },
+    );
+}
+
+#[test]
 fn add_and_remove_dir_use_the_workspace_owner() {
     with_runtime(
         |_| {},
@@ -1157,12 +1310,29 @@ fn retry_after_tool_result(outcome: &str) {
             session
                 .settle_turn(json!({"outcome":outcome,"checkpoint_turn":1}))
                 .unwrap();
-            runtime
+            let retry = runtime
                 .handle_request(&json!({"method":"retry","params":{}}))
                 .unwrap();
-            runtime
+            let next = runtime
                 .handle_request(&json!({"method":"send","params":{"text":"Next question"}}))
                 .unwrap();
+            let id = next["run_id"]
+                .as_str()
+                .expect("durable reply names its run");
+            assert!(retry["run_id"].is_string());
+            assert_ne!(retry["run_id"], id);
+            let recovery = runtime
+                .handle_request(&json!({"id":1,"method":"recovery_snapshot","params":{}}))
+                .unwrap();
+            assert_eq!(recovery["latest_run"]["run_id"], id);
+            assert_eq!(
+                recovery["latest_run"]["terminal"]["outcome"],
+                next["outcome"]
+            );
+            assert_eq!(
+                recovery["latest_run"]["terminal"]["step_limit"],
+                next["step_limit"]
+            );
             assert_eq!(
                 runtime.agent.session().messages().last().unwrap()["content"],
                 "Next."
@@ -1250,11 +1420,129 @@ fn available_commands_carry_their_rpc_surface() {
                 find("add-dir")["rpc"],
                 json!({"surface":"method","method":"add_dir"})
             );
-            assert_eq!(find("commit")["rpc"]["surface"], "terminal");
+            assert_eq!(
+                find("commit")["rpc"],
+                json!({"surface":"method","method":"git_panel"})
+            );
             assert!(
                 commands.iter().all(|row| row["rpc"].is_object()),
                 "{commands:?}"
             );
+        },
+    );
+}
+
+#[test]
+fn session_knowledge_memory_never_reads_other_banks_or_changes_the_journal() {
+    use crate::tools::knowledge::provenance::{ProvenanceMemory, Scope};
+    with_runtime(
+        |config| {
+            config.memory.enabled = true;
+            config.memory.backend = crate::config::memory_backend::MemoryBackendId::Provenance;
+        },
+        |runtime| {
+            runtime.acp = false;
+            let session = runtime.agent.session().id().to_owned();
+            let store = ProvenanceMemory::open(runtime.layout).unwrap();
+            for (scope, fact) in [
+                (Scope::Project, "project orchard"),
+                (Scope::Global, "global orchard"),
+            ] {
+                store
+                    .retain(scope, fact, "fixture", &session, None)
+                    .unwrap();
+            }
+            let before = runtime.agent.session().messages();
+            let method = |id: &str| json!({"method":"session_knowledge","params":{"session_id":id,"view":{"action":"memory","query":"orchard"}}});
+            let reply = runtime.handle_request(&method(&session)).unwrap();
+            let text = reply["text"].as_str().unwrap();
+            assert!(text.contains("project orchard"), "{text}");
+            assert!(!text.contains("global orchard"), "{text}");
+            assert_eq!(
+                code(
+                    &runtime
+                        .handle_request(&method("another-session"))
+                        .unwrap_err()
+                ),
+                ErrorCode::NotFound
+            );
+            assert_eq!(runtime.agent.session().messages(), before);
+        },
+    );
+}
+
+#[test]
+fn peer_claims_can_only_change_the_active_participant() {
+    with_runtime(
+        |config| config.coordination.enabled = true,
+        |runtime| {
+            runtime.acp = false;
+            let session = runtime.agent.session().id().to_owned();
+            let peer =
+                crate::storage::coordination::Participant::join(runtime.layout, "other").unwrap();
+            peer.publish("other", "idle", &["src/lib.rs".into()])
+                .unwrap();
+            let request = |method, params| json!({"method": method, "params": params});
+            let claimed = runtime
+                .handle_request(&request(
+                    "claim_peer_paths",
+                    json!({"session_id":session,"scopes":["src"]}),
+                ))
+                .unwrap();
+            assert_eq!(claimed["session_id"], session);
+            assert_eq!(claimed["overlaps"][0]["id"], peer.id());
+            let participant = claimed["id"].as_str().unwrap();
+            let scopes_seen_by_peer = || {
+                peer.peers()
+                    .unwrap()
+                    .into_iter()
+                    .find(|row| row.id == participant)
+                    .unwrap()
+                    .scopes
+            };
+            assert_eq!(scopes_seen_by_peer(), ["src"]);
+
+            for (method, params, expected) in [
+                (
+                    "claim_peer_paths",
+                    json!({"session_id":session,"scopes":[]}),
+                    ErrorCode::InvalidParams,
+                ),
+                (
+                    "claim_peer_paths",
+                    json!({"session_id":session,"scopes":["../escape"]}),
+                    ErrorCode::Refused,
+                ),
+                (
+                    "clear_peer_claims",
+                    json!({"session_id":"other"}),
+                    ErrorCode::Conflict,
+                ),
+                (
+                    "clear_peer_claims",
+                    json!({"session_id":session,"to":peer.id()}),
+                    ErrorCode::InvalidParams,
+                ),
+            ] {
+                assert_eq!(
+                    code(
+                        &runtime
+                            .handle_request(&request(method, params))
+                            .unwrap_err()
+                    ),
+                    expected
+                );
+                assert_eq!(scopes_seen_by_peer(), ["src"]);
+            }
+
+            let cleared = runtime
+                .handle_request(&request("clear_peer_claims", json!({"session_id":session})))
+                .unwrap();
+            assert_eq!(cleared["scopes"], json!([]));
+            assert!(scopes_seen_by_peer().is_empty());
+            let board = runtime.agent.peer_board().unwrap();
+            assert!(board.scopes.is_empty());
+            assert_eq!(board.peers[0].peer.scopes, ["src/lib.rs"]);
         },
     );
 }
@@ -1268,6 +1556,8 @@ fn diagnostics_refuse_bad_params_with_coded_errors() {
             let refused = [
                 ("evidence", json!({})),
                 ("evidence", json!({"action":"bogus"})),
+                ("evidence", json!({"action":"check"})),
+                ("evidence", json!({"action":"check","name":" \t"})),
                 ("evidence", json!({"action":"inspect"})),
                 ("evidence", json!({"action":"inspect","reference":"a b"})),
                 ("evidence", json!({"action":"lineage","references":[]})),
@@ -1302,6 +1592,56 @@ fn diagnostics_refuse_bad_params_with_coded_errors() {
 }
 
 #[test]
+fn evidence_check_reads_retained_log_by_exact_multiword_name() {
+    use crate::runtime::evidence::{Evidence, EvidenceKind, Location, Method, Representation};
+
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let log = "retained diagnostic for the parser check";
+            let reference = runtime
+                .agent
+                .workspace()
+                .artifacts()
+                .unwrap()
+                .retain_evidence(
+                    &Evidence {
+                        source: "parser check".into(),
+                        location: Location::Whole,
+                        method: Method::Read,
+                        producer: "test".into(),
+                        kind: EvidenceKind::Observation,
+                        summary: "check log fixture".into(),
+                        representation: Representation::of_bytes("text/plain", log.as_bytes()),
+                        limitations: vec![],
+                        context: Default::default(),
+                    },
+                    log.as_bytes(),
+                )
+                .unwrap();
+            let name = "cargo test: parser";
+            runtime
+                .agent
+                .session_mut()
+                .settle_turn(json!({"recorded_checks":[{
+                    "name":name,"status":"code_failed","evidence_ref":reference
+                }]}))
+                .unwrap();
+            let request =
+                |name: &str| json!({"method":"evidence","params":{"action":"check","name":name}});
+            let reply = runtime.handle_request(&request(name)).unwrap();
+            assert_eq!(reply["action"], "check");
+            assert!(reply["text"].as_str().unwrap().contains(log), "{reply}");
+            for nonmatch in ["cargo test", "Cargo test: parser", "cargo  test: parser"] {
+                let error = runtime.handle_request(&request(nonmatch)).unwrap_err();
+                assert_eq!(code(&error), ErrorCode::NotFound, "{nonmatch}: {error}");
+            }
+        },
+    );
+}
+
+#[test]
 fn diagnostics_answer_reads_for_a_session_without_recorded_checks() {
     with_runtime(
         |_| {},
@@ -1312,7 +1652,7 @@ fn diagnostics_answer_reads_for_a_session_without_recorded_checks() {
                 .unwrap();
             assert_eq!(
                 checks,
-                json!({"checks_current": false, "recorded_checks": []})
+                json!({"session_id": runtime.agent.session().id(), "run_id": null, "checks_current": false, "recorded_checks": []})
             );
             let policy = runtime
                 .handle_request(&json!({"method":"policy","params":{}}))
@@ -1322,6 +1662,11 @@ fn diagnostics_answer_reads_for_a_session_without_recorded_checks() {
                 .handle_request(&json!({"method":"reliability","params":{}}))
                 .unwrap();
             assert!(reliability.get("max_contract_failures").is_some());
+            let plan = runtime
+                .handle_request(&json!({"method":"work_plan","params":{}}))
+                .unwrap();
+            assert_eq!(plan["tasks"], json!([]));
+            assert!(plan.get("progress").is_some_and(Value::is_object), "{plan}");
         },
     );
 }
@@ -1443,7 +1788,7 @@ fn persistent_modes_rebuild_and_publish_effective_settings_without_resetting_ses
             for (id, params) in [
                 json!({"mode":"advisor","state":"completion"}),
                 json!({"mode":"external_thinking","enabled":true}),
-                json!({"mode":"plan_yolo","enabled":true,"target":"@main"}),
+                json!({"mode":"plan","enabled":true}),
                 json!({"mode":"drafter","enabled":true}),
                 json!({"mode":"extended_context","enabled":true}),
                 json!({"mode":"fast","state":"off"}),
@@ -1461,6 +1806,9 @@ fn persistent_modes_rebuild_and_publish_effective_settings_without_resetting_ses
             let (_, question_rx) = mpsc::channel();
             let (control_tx, _) = mpsc::sync_channel(16);
             let actor = Actor {
+                initial_session: None,
+                print: None,
+                max_request: MAX_REQUEST,
                 layout: runtime.layout.clone(),
                 config,
                 overlay,
@@ -1513,7 +1861,6 @@ fn persistent_modes_rebuild_and_publish_effective_settings_without_resetting_ses
             assert_eq!(state["advisor"]["enabled"], true);
             assert_eq!(state["advisor"]["completion_only"], true);
             assert_eq!(state["external_thinking"], true);
-            assert!(state["plan_yolo_target"].is_string());
             assert_eq!(state["plan"], true);
             assert!(!runtime.active.load(Ordering::SeqCst));
             let sessions: Vec<_> = Session::list_by_activity(runtime.layout, usize::MAX)
@@ -1527,6 +1874,26 @@ fn persistent_modes_rebuild_and_publish_effective_settings_without_resetting_ses
                 "the real actor adds one session alongside the fixture; rebuilds must not fork it"
             );
             assert_eq!(projection.state["session_id"], sessions[0].id);
+        },
+    );
+}
+
+#[test]
+fn removed_plan_automation_is_not_an_rpc_mode() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            for enabled in [true, false] {
+                let params = json!({"mode":"plan_yolo","enabled":enabled});
+                let error = runtime.mode_change(&params).err().unwrap();
+                assert_eq!(code(&error), ErrorCode::InvalidParams);
+            }
+            let state = runtime
+                .handle_request(&json!({"method": "get_modes", "params": {}}))
+                .unwrap();
+            assert_eq!(state["plan"], false);
+            assert!(!state.as_object().unwrap().contains_key("plan_yolo_target"));
         },
     );
 }
@@ -1624,13 +1991,98 @@ fn internal_goal_prompts_are_literal_but_client_send_still_refuses_builtin_comma
 }
 
 #[test]
+fn strict_slash_send_requires_a_current_custom_command_or_enabled_skill() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let commands = runtime.layout.project_dir.join("commands");
+            std::fs::create_dir_all(&commands).unwrap();
+            std::fs::write(commands.join("triage.md"), "Triage issue $1 carefully.").unwrap();
+            let skill = runtime.layout.skills_dirs()[0].join("dial-slash-fixture");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: dial-slash-fixture\ndescription: Test slash admission.\n---\nRead the notes.\n",
+            )
+            .unwrap();
+
+            // Cancellation keeps accepted sends off the fixture's unreachable backend.
+            runtime.flag.store(true, Ordering::SeqCst);
+            for params in [
+                json!({"text":"  /unknown-command inspect", "require_slash_command":true}),
+                json!({"text":"/skill:unknown-skill inspect", "require_slash_command":true}),
+                json!({"text":"/tmp/file.txt inspect", "require_slash_command":true}),
+                json!({"text":"inspect /tmp/file.txt", "require_slash_command":true}),
+                json!({"text":"/compact", "require_slash_command":true}),
+                json!({"text":"/triage 42", "require_slash_command":true, "literal":true}),
+                json!({"text":"/triage 42", "require_slash_command":"true"}),
+            ] {
+                let error = runtime
+                    .handle_request(&json!({"method":"send", "params":params}))
+                    .unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<RequestError>().unwrap().code,
+                    ErrorCode::InvalidParams,
+                    "{params}: {error:#}"
+                );
+                assert_eq!(runtime.agent.session().message_count(), 0, "{params}");
+                assert!(runtime.agent.session().latest_run().is_none(), "{params}");
+            }
+            for (params, expected) in [
+                (
+                    json!({"text":"/triage 42", "require_slash_command":true}),
+                    "Triage issue 42 carefully.",
+                ),
+                (
+                    json!({"text":"/skill:dial-slash-fixture check links", "require_slash_command":true}),
+                    "Use the \"dial-slash-fixture\" skill (load it with the skill tool first). Task: check links",
+                ),
+                (
+                    json!({"text":"/tmp/file.txt inspect"}),
+                    "/tmp/file.txt inspect",
+                ),
+                (json!({"text":"/triage 42", "literal":true}), "/triage 42"),
+            ] {
+                runtime.flag.store(true, Ordering::SeqCst);
+                let result = runtime
+                    .handle_request(&json!({"method":"send", "params":params}))
+                    .unwrap();
+                assert_eq!(result["interrupted"], true, "{params}");
+                let messages = runtime.agent.session().messages();
+                let recorded = messages
+                    .iter()
+                    .rev()
+                    .find(|message| message["role"] == "user")
+                    .unwrap()["content"]
+                    .as_str()
+                    .unwrap();
+                // Turn preparation can append a skill hint after the expanded instruction.
+                assert_eq!(recorded.split("\n\n").next().unwrap(), expected, "{params}");
+            }
+        },
+    );
+}
+
+#[test]
 fn goal_edits_acquire_local_compute_only_when_they_produce_a_prompt() {
-    for params in [
-        json!({"action":"get"}),
-        json!({"action":"pause"}),
-        json!({"action":"drop"}),
-        json!({"action":"budget","token_budget":20}),
-        json!({"action":"resume"}),
+    use crate::agent::modes::goal::Status;
+    for (params, paused, expected) in [
+        (json!({"action":"get"}), false, Some((Status::Active, 10))),
+        (json!({"action":"pause"}), false, Some((Status::Paused, 10))),
+        (json!({"action":"drop"}), false, Some((Status::Dropped, 10))),
+        (
+            json!({"action":"budget","token_budget":20}),
+            true,
+            Some((Status::Paused, 20)),
+        ),
+        (json!({"action":"budget","token_budget":20}), false, None),
+        (json!({"action":"resume"}), true, None),
+        (
+            json!({"action":"set","objective":"replacement"}),
+            false,
+            None,
+        ),
     ] {
         with_runtime(
             |config| {
@@ -1644,27 +2096,31 @@ fn goal_edits_acquire_local_compute_only_when_they_produce_a_prompt() {
                     .agent
                     .goal_mutate(|state| {
                         state.start("finish the task", Some(10));
-                        if matches!(params["action"].as_str(), Some("budget" | "resume")) {
+                        if paused {
                             state.pause().unwrap();
                         }
                     })
                     .unwrap();
+                let before = json!(runtime.agent.modes().goal);
+                let saved_before = runtime.agent.session().control_state();
+
                 runtime.flag.store(true, Ordering::SeqCst);
                 let result = runtime.handle_request(&json!({"method":"goal","params":params}));
-                if params["action"] == "resume" {
-                    assert!(
-                        result.is_err(),
-                        "cancelled compute admission must precede goal mutation"
-                    );
-                    assert_eq!(
-                        runtime.agent.modes().goal.goal.as_ref().unwrap().status,
-                        crate::agent::modes::goal::Status::Paused
-                    );
+                let after = json!(runtime.agent.modes().goal);
+                let saved_after = runtime.agent.session().control_state();
+                if let Some((status, budget)) = expected {
+                    let reply = result.expect("nonprompt goal edits need no compute lease");
+                    assert_eq!(reply["goal"], after);
+                    assert_eq!(after["goal"]["status"], json!(status));
+                    assert_eq!(after["goal"]["token_budget"], budget);
+                    assert_eq!(saved_after["modes"]["goal"], after);
                 } else {
                     assert!(
-                        result.is_ok(),
-                        "nonprompt goal edits must not wait for cancelled local compute: {result:?}"
+                        result.is_err(),
+                        "{params}: compute cancellation must precede publication"
                     );
+                    assert_eq!(after, before, "{params}");
+                    assert_eq!(saved_after, saved_before, "{params}");
                 }
                 assert!(runtime.compute.is_none());
                 assert!(runtime.agent.session().messages().is_empty());
@@ -1706,7 +2162,8 @@ fn recovery_publication_fence_orders_controller_events_and_closes_abandoned_tick
                 |_| {},
                 |runtime| {
                     runtime.acp = false;
-                    runtime.worker_out.negotiate(2, false, true).unwrap();
+                    let hello = Hello::parse(&json!({"protocol_version":2}), false).unwrap();
+                    runtime.worker_out.negotiate(&hello).unwrap();
                     let request = json!({"id":case,"method":"recovery_snapshot","params":{}});
                     let snapshot = runtime.handle_request(&request).unwrap();
                     // Deliberately publish a controller event after capture, before settlement.
@@ -1862,6 +2319,48 @@ fn retry_replays_literal_goal_and_already_expanded_command_text() {
             },
         );
     }
+}
+
+#[test]
+fn unattended_send_keeps_prompt_literal_and_does_not_leak_to_the_next_send() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let commands = runtime.layout.project_dir.join("commands");
+            std::fs::create_dir_all(&commands).unwrap();
+            std::fs::write(commands.join("profile-probe.md"), "expanded instruction").unwrap();
+
+            let invalid = runtime.handle_request(&json!({"method":"send","params":{
+                "text":"must not be admitted","unattended":true,"output_schema":{"type":"invalid"}
+            }})).unwrap_err();
+            assert_eq!(code(&invalid), ErrorCode::InvalidParams);
+            assert!(runtime.agent.session().latest_run().is_none());
+
+            // Abort has already arrived, so these requests exercise admission and settlement
+            // without contacting the provider.
+            runtime.flag.store(true, Ordering::SeqCst);
+            for unattended in [true, false] {
+                let reply = runtime
+                    .handle_request(&json!({"method":"send","params":{
+                        "text":"/profile-probe","unattended":unattended
+                    }}))
+                    .unwrap();
+                assert_eq!(reply["interrupted"], true);
+                assert_eq!(reply.get("completed").is_some(), unattended);
+                assert_eq!(reply.get("usage").is_some(), unattended);
+                assert!(!runtime.agent.modes().launch.unattended);
+                assert!(!runtime.ui.unattended);
+            }
+            let messages = runtime.agent.session().messages();
+            let user_text: Vec<_> = messages
+                .iter()
+                .filter(|row| row["role"] == "user")
+                .map(|row| row["content"].as_str().unwrap())
+                .collect();
+            assert_eq!(user_text, ["/profile-probe", "expanded instruction"]);
+        },
+    );
 }
 
 #[test]

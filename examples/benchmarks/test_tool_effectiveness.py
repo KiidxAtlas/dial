@@ -199,6 +199,17 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(task["trace"]["invoked_calls_observed"], {"read": 2})
         self.assertEqual(task["trace"]["trials_complete"], 1)
 
+    def test_action_counts_are_separate_and_missing_legacy_coverage_is_not_zero(self):
+        legacy = tool_trace(invoked={"tool_search": 2})
+        new = dict(tool_trace(invoked={"tool_search": 3}), invoked_actions={"tools.discover": 1, "tools.load": 2})
+        cases = task_cases((True, True), traces=[legacy, new])
+        observed = one_task(machine({"baseline": cases}))["trace"]
+        self.assertEqual(observed["invoked_calls_observed"], {"tool_search": 5})
+        self.assertEqual(observed["trials_with_action_trace"], 1)
+        self.assertEqual(observed["invoked_actions_observed"], {"tools.discover": 1, "tools.load": 2})
+        old = one_task(machine({"baseline": cases[:1]}))["trace"]
+        self.assertNotIn("invoked_actions_observed", old)
+
     def test_malformed_traces_are_rejected(self):
         valid = tool_trace(offered=["find"])
         bad = [
@@ -210,6 +221,9 @@ class TraceTests(unittest.TestCase):
             dict(valid, offered={"find": -1}),
             dict(valid, invoked={"": 1}),
             dict(valid, invoked=["find"]),
+            dict(valid, invoked_actions=None),
+            dict(valid, invoked_actions={"tools": 1}),
+            dict(valid, invoked_actions={"tools.load": False}),
         ]
         for trace in bad:
             with self.subTest(trace=trace), self.assertRaises(ValueError):

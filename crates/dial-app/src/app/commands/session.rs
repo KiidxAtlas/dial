@@ -121,7 +121,7 @@ fn delete_current(shell: &mut Shell, app: &App, agent: &mut Agent<'_>) -> Result
         format!("\"{title}\" ({old_id})")
     };
     let body = format!(
-        "Delete {named}? Its file is removed and cannot be resumed. A fresh session starts in its place."
+        "Delete {named}? Its file and the unsent input saved for it are removed, and it cannot be resumed. A fresh session starts in its place."
     );
     if shell.ask(
         "Delete session?",
@@ -132,6 +132,22 @@ fn delete_current(shell: &mut Shell, app: &App, agent: &mut Agent<'_>) -> Result
         shell.note("Delete", "Delete cancelled; the session was kept.");
         return Ok(Step::Done);
     }
+    delete_confirmed(shell, app, agent, &old_path, &old_id)
+}
+
+/// The confirmed half of `/delete`: a fresh session replaces the current one, whose journal, pin
+/// and saved unsent input are then removed. A refusal leaves the current session in place and no
+/// fresh journal behind.
+pub(in crate::app) fn delete_confirmed(
+    shell: &mut Shell,
+    app: &App,
+    agent: &mut Agent<'_>,
+    old_path: &std::path::Path,
+    old_id: &str,
+) -> Result<Step> {
+    // Unsent input that cannot be saved refuses the swap; refuse before a fresh journal exists.
+    shell.poll_input_recovery(app);
+    shell.prepare_input_session_change()?;
     let layout = agent
         .layout()
         .ok_or_else(|| anyhow::anyhow!("agent has no project layout"))?;
@@ -142,21 +158,47 @@ fn delete_current(shell: &mut Shell, app: &App, agent: &mut Agent<'_>) -> Result
         },
     )?;
     let fresh_id = fresh.id().to_owned();
-    let old = shell.swap_agent_session(app, agent, fresh)?;
+    let fresh_path = fresh.path().map(ToOwned::to_owned);
+    let old = match shell.swap_agent_session(app, agent, fresh) {
+        Ok(old) => old,
+        Err(error) => {
+            // The refused swap dropped the unused session; its empty journal must not stay behind.
+            if let Some(path) = fresh_path {
+                let _ = Session::open(&path).and_then(Session::remove_file);
+            }
+            return Err(error);
+        }
+    };
     agent.set_plan_mode(false);
     shell.stop_loop_for_session_change();
     shell.set_session_id(&fresh_id);
-    // The pin is dropped only once the file is gone; a failed removal keeps both the file and pin.
-    if let Err(error) = old.remove_file() {
+    // The pin follows the journal: it is dropped once the file is gone, even if a companion failed.
+    // So does the session's saved unsent input, which a kept journal keeps.
+    let state_dir = &app.layout.state_dir;
+    if let Err(error) = old.delete_with_pin(&app.layout.user_dir, old_id) {
+        let outcome = if error.journal_removed {
+            // The companion failure is the one reported.
+            let _ = crate::app::remove_saved_input(state_dir, old_id);
+            format!(
+                "Started new session {fresh_id}; deleted session {old_id}, but cleanup failed: {error:#}"
+            )
+        } else {
+            format!(
+                "Started new session {fresh_id}; the old file was kept because deleting it failed: {error:#}"
+            )
+        };
+        shell.note("Delete", outcome);
+        return Ok(Step::Done);
+    }
+    if let Err(error) = crate::app::remove_saved_input(state_dir, old_id) {
         shell.note(
             "Delete",
             format!(
-                "Started new session {fresh_id}; the old file was kept because deleting it failed: {error:#}"
+                "Started new session {fresh_id}; deleted session {old_id}, but its saved unsent input could not be removed: {error:#}"
             ),
         );
         return Ok(Step::Done);
     }
-    session_pins::unpin(&app.layout.user_dir, &old_id)?;
     shell.note(
         "Delete",
         format!(
@@ -180,15 +222,8 @@ fn pin_current(shell: &mut Shell, app: &App, agent: &Agent<'_>) -> Result<Step> 
 }
 
 /// Pin a stored ChatGPT OAuth account to this session (`/session pin [account]`). With no
-/// selector, lists stored accounts. The choice is written to the session's provider identity, so
-/// it survives resume, and the live backend is rebound at once. A rebind refusal (for example a
-/// different account over native replay history) restores the previous identity.
-fn pin_account(
-    shell: &mut Shell,
-    app: &App,
-    agent: &mut Agent<'_>,
-    selector: &str,
-) -> Result<Step> {
+/// selector, lists stored accounts. The owner commits the validated binding for later resume.
+fn pin_account(shell: &mut Shell, agent: &mut Agent<'_>, selector: &str) -> Result<Step> {
     if shell.status.phase != crate::ui::status::Phase::Idle {
         shell.note(
             "Pin",
@@ -196,53 +231,22 @@ fn pin_account(
         );
         return Ok(Step::Done);
     }
-    let provider = app.config.selection().provider;
+    let provider = agent.effective_config().selection().provider;
     if provider != chatgpt::PROVIDER {
         shell.note(
             "Pin",
-            format!(
-                "No pinnable OAuth accounts for {provider}; only ChatGPT keeps several stored accounts."
-            ),
+            "Only the ChatGPT subscription route supports account pinning.",
         );
         return Ok(Step::Done);
     }
-    let accounts = chatgpt::accounts(&app.layout.user_dir)?;
+    let (dir, _) = agent.chatgpt_pin_context()?;
+    let accounts = chatgpt::accounts(dir)?;
     if selector.is_empty() {
         shell.note("Pin", account_list(&accounts));
         return Ok(Step::Done);
     }
     let account = match_account(&accounts, selector)?;
-    if !account.signed_in {
-        bail!(
-            "{} is not signed in; sign in to it with /login before pinning",
-            account.label
-        );
-    }
-    let previous = agent.session().control_state();
-    let mut state = if previous.is_object() {
-        previous.clone()
-    } else {
-        serde_json::json!({})
-    };
-    let mut identity = state
-        .get("provider_identity")
-        .cloned()
-        .filter(Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    let mut selection = identity
-        .get("selection")
-        .cloned()
-        .filter(Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    selection["account_id"] = Value::String(account.client_id.clone());
-    identity["selection"] = selection;
-    state["provider_identity"] = identity;
-    agent.session_mut().set_control_state(state)?;
-    if let Err(error) = agent.rebind_session() {
-        agent.session_mut().set_control_state(previous)?;
-        let _ = agent.rebind_session();
-        return Err(error.context("account pin not applied; previous account kept"));
-    }
+    agent.pin_chatgpt_account(&account.client_id)?;
     shell.note(
         "Pin",
         format!("Pinned {} to this session for {provider}.", account.label),
@@ -379,7 +383,9 @@ pub(super) fn move_project(
     args: &str,
 ) -> Result<(MoveOutcome, Option<crate::config::types::Config>)> {
     let mut config = None;
-    let outcome = move_session_checked(agent, args, |target| {
+    // The shell holds this session's recovery writer and carries its saved input itself once the
+    // new project is adopted (`Shell::poll_input_recovery`).
+    let outcome = relocate_session(agent, args, false, |target| {
         config = Some(crate::config::settings_store::load_session_config(
             target,
             &app.overlay,
@@ -395,41 +401,34 @@ pub(super) fn move_session(agent: &mut Agent<'_>, args: &str) -> Result<MoveOutc
     move_session_checked(agent, args, |_| Ok(()))
 }
 
+/// The move for callers without a terminal shell (`dial rpc`): unsent input a terminal saved for
+/// the session is carried to the destination project as part of the move.
 pub(crate) fn move_session_checked(
     agent: &mut Agent<'_>,
     args: &str,
+    validate: impl FnOnce(&Layout) -> Result<()>,
+) -> Result<MoveOutcome> {
+    relocate_session(agent, args, true, validate)
+}
+
+fn relocate_session(
+    agent: &mut Agent<'_>,
+    args: &str,
+    carry_input: bool,
     validate: impl FnOnce(&Layout) -> Result<()>,
 ) -> Result<MoveOutcome> {
     let current = agent
         .layout()
         .ok_or_else(|| anyhow::anyhow!("agent has no project layout"))?
         .clone();
-    let requested = PathBuf::from(args);
-    let resolved = if requested.is_absolute() {
-        requested
-    } else {
-        current.project_root.join(requested)
-    };
-    let target_dir = match resolved.canonicalize() {
-        Ok(dir) if dir.is_dir() => dir,
-        _ => {
-            return Ok(MoveOutcome::Refused(format!(
-                "Directory does not exist: {}",
-                resolved.display()
-            )));
-        }
+    let target = match relocation_target(&current, args)? {
+        Ok(target) => target,
+        Err(reason) => return Ok(MoveOutcome::Refused(reason)),
     };
     if agent.session().path().is_none() {
         return Ok(MoveOutcome::Refused(
             "No session file to move (in-memory session).".to_owned(),
         ));
-    }
-    let target = Layout::with_user_dir(&target_dir, current.user_dir.clone())?;
-    if target.sessions_dir() == current.sessions_dir() {
-        return Ok(MoveOutcome::Refused(format!(
-            "The session already belongs to {}.",
-            current.project_root.display()
-        )));
     }
     validate(&target).context("destination settings invalid; session not moved")?;
     let moved = agent.session().relocate_to(&target)?;
@@ -448,15 +447,54 @@ pub(crate) fn move_session_checked(
             )),
         });
     }
-    // The new journal and workspace are authoritative now. A source cleanup failure is
-    // reported, not returned as a failed move after publication.
+    finish_relocation(&current, &target, old, carry_input);
+    Ok(MoveOutcome::Moved(target.project_root.clone()))
+}
+
+pub(crate) fn relocation_target(current: &Layout, args: &str) -> Result<Result<Layout, String>> {
+    let resolved = current.project_root.join(args);
+    let target_dir = match resolved.canonicalize() {
+        Ok(dir) if dir.is_dir() => dir,
+        _ => {
+            return Ok(Err(format!(
+                "Directory does not exist: {}",
+                resolved.display()
+            )));
+        }
+    };
+    let target = Layout::with_user_dir(&target_dir, current.user_dir.clone())?;
+    if target.sessions_dir() == current.sessions_dir() {
+        return Ok(Err(format!(
+            "The session already belongs to {}.",
+            current.project_root.display()
+        )));
+    }
+    Ok(Ok(target))
+}
+
+/// Cleanup after publication. Neither a stale source file nor a draft migration failure can
+/// turn a committed relocation into a reported refusal.
+pub(crate) fn finish_relocation(
+    current: &Layout,
+    target: &Layout,
+    old: Session,
+    carry_input: bool,
+) {
+    if carry_input
+        && let Err(error) = crate::app::shell::carry_saved_input(current, target, old.id())
+    {
+        eprintln!(
+            "dial: session moved to {}, but its saved unsent input stayed in {}: {error:#}",
+            target.project_root.display(),
+            current.project_root.display()
+        );
+    }
     if let Err(error) = old.remove_file() {
         eprintln!(
             "dial: session moved to {}, but source journal cleanup failed: {error:#}",
             target.project_root.display()
         );
     }
-    Ok(MoveOutcome::Moved(target.project_root.clone()))
 }
 
 /// Text of a session message: plain string content or joined `text` parts.
@@ -672,37 +710,39 @@ fn retry(shell: &mut Shell, app: &App, agent: &mut Agent<'_>) -> Result<Step> {
     shell.run_turn(app, agent, &prompt.into_text())
 }
 
+/// `/session info`: the session's id, title and journal path. Shared with the `session_panel` RPC.
+pub(crate) fn session_info_text(agent: &Agent<'_>) -> String {
+    let session = agent.session();
+    let path = session.path().map_or_else(
+        || "not saved (in-memory session)".to_owned(),
+        |path| {
+            let home =
+                crate::config::paths::home_dir().map(|home| home.to_string_lossy().into_owned());
+            crate::ui::statusline::tilde(&path.display().to_string(), home.as_deref())
+        },
+    );
+    let title = session.title();
+    let title = if title.trim().is_empty() {
+        "untitled (name it with /rename <title>)".to_owned()
+    } else {
+        title
+    };
+    format!(
+        "id: {} · title: {title}\nfile: {path}\n/rename names it · /tree browses branches · /label bookmarks a message · /session delete removes it",
+        session.id(),
+    )
+}
+
 fn session(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
     let (sub, rest) = args
         .split_once(char::is_whitespace)
         .map_or((args, ""), |(sub, rest)| (sub, rest.trim()));
     match sub {
         "" | "info" => {
-            let session = agent.session();
-            let path = session.path().map_or_else(
-                || "not saved (in-memory session)".to_owned(),
-                |path| {
-                    let home = crate::config::paths::home_dir()
-                        .map(|home| home.to_string_lossy().into_owned());
-                    crate::ui::statusline::tilde(&path.display().to_string(), home.as_deref())
-                },
-            );
-            let title = session.title();
-            let title = if title.trim().is_empty() {
-                "untitled (name it with /rename <title>)".to_owned()
-            } else {
-                title
-            };
-            shell.note(
-                "Session",
-                format!(
-                    "id: {} · title: {title}\nfile: {path}\n/rename names it · /tree browses branches · /label bookmarks a message · /session delete removes it",
-                    session.id(),
-                ),
-            );
+            shell.note("Session", session_info_text(agent));
         }
         "delete" => return delete_current(shell, app, agent),
-        "pin" => return pin_account(shell, app, agent, rest),
+        "pin" => return pin_account(shell, agent, rest),
         other => shell.note(
             "Session",
             format!("Unknown subcommand '{other}'. Usage: /session [info|delete|pin]"),

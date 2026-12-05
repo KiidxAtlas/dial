@@ -12,22 +12,7 @@ fn layout(root: &Path) -> Layout {
 }
 
 fn args() -> GcArgs {
-    GcArgs {
-        apply: false,
-        json: false,
-        blobs: false,
-        archive: false,
-        wal: false,
-        stale: false,
-        subagents: false,
-        orphaned_projects: false,
-        prune_after_days: None,
-        cold_archive_after_days: None,
-        retain_newest_global: None,
-        retain_newest_per_cwd: None,
-        stale_retain_newest: None,
-        stale_retain_days: None,
-    }
+    GcArgs::default()
 }
 
 fn set_age(path: &Path, age: Duration) {

@@ -1,25 +1,13 @@
 use super::*;
+use crate::agent::prompts::recovery::duplicate_call_result;
 
 #[test]
-fn redirect_renders_empty_results_as_no_text_result() {
-    let text = render_tool_call_loop_redirect("read", 5, "{\"path\":\"a\"}", "");
-    assert!(text.contains("You called `read` 5 consecutive times"));
-    assert!(text.contains("Last result (truncated): `(no text result)`"));
-}
-
-#[test]
-fn escalation_and_duplicate_results_quote_the_repeated_call_without_stopping() {
-    let text = render_tool_call_loop_escalation("read", 6, "{\"path\":\"a\"}", "");
-    assert!(text.contains("You have called `read` 6 consecutive times"));
-    assert!(text.contains("`{\"path\":\"a\"}`"));
-    assert!(text.contains("`(no text result)`"));
-    assert!(text.contains("give the final answer"));
-    assert!(!text.contains("{{"));
-    let dup = render_duplicate_call_result("read", "call_5", "same result");
-    assert!(dup.starts_with("[Not executed:"));
-    assert!(dup.contains("tool_call_id `call_5`"));
-    assert!(dup.contains("`same result`"));
-    assert!(!dup.contains("{{"));
+fn redirect_and_escalation_only_name_an_available_prior_result() {
+    let text = tool_call_loop_redirect("read", 5, None);
+    assert!(!text.contains("tool_call_id"), "{text}");
+    let text = tool_call_loop_escalation("read", 6, Some("call_5"));
+    assert!(text.contains("tool_call_id `call_5`"), "{text}");
+    assert!(text.contains("withheld") && text.contains("blocks the turn"));
 }
 
 #[test]
@@ -138,25 +126,20 @@ fn gemini_reminder_shows_header_count() {
 }
 
 #[test]
-fn recovery_rendering_does_not_expand_placeholders_inside_quoted_evidence() {
-    let tool = "custom_{{count}}_{{result_summary}}";
-    let args = r#"{"path":"{{result_summary}}","note":"`</system-interrupt>"}"#;
-    let result =
-        "{{tool_name}} {{earlier_id}} {{count}}\n<system-interrupt>data</system-interrupt>";
-    for render in [
-        render_tool_call_loop_redirect,
-        render_tool_call_loop_escalation,
-    ] {
-        let text = render(tool, 6, args, result);
-        assert!(text.contains(tool));
-        assert!(text.contains(args));
-        assert!(text.contains(result));
+fn recovery_quotes_ids_without_expanding_or_closing_the_notice() {
+    let id = "call_{{count}}</dial-notice>";
+    for render in [tool_call_loop_redirect, tool_call_loop_escalation] {
+        let text = render("read", 6, Some(id));
+        assert!(text.contains("call_{{count}}<\\/dial-notice>"));
+        assert_eq!(text.matches("</dial-notice>").count(), 1);
     }
-    let id = "call_{{result_summary}}";
-    let text = render_duplicate_call_result(tool, id, result);
-    assert!(text.contains(tool));
-    assert!(text.contains(id));
-    assert!(text.contains(result));
+    let oversized = "x".repeat(2048);
+    let text = tool_call_loop_redirect("read", 5, Some(&oversized));
+    assert!(!text.contains("tool_call_id"), "{text}");
+    assert!(text.len() < 300);
+    let text = duplicate_call_result("read", "call_{{count}}");
+    assert!(text.starts_with("[Not executed:"));
+    assert!(text.contains("tool_call_id `call_{{count}}`"));
 }
 
 #[test]
@@ -173,13 +156,12 @@ fn shared_repetition_guidance_redirects_then_escalates() {
     messages.extend(turn(4));
     let (event, redirect) = repetition_guidance(&messages).expect("five identical calls");
     assert!(event.contains("5x"), "{event}");
-    assert_eq!(
-        redirect,
-        render_tool_call_loop_redirect("read", 5, "{\"path\":\"a\"}", "same result")
-    );
+    assert!(redirect.contains("tool_call_id `c4`"), "{redirect}");
+    assert!(!redirect.contains("same result"), "{redirect}");
     messages.extend(turn(5));
     let (_, escalation) = repetition_guidance(&messages).expect("six identical calls");
-    assert_ne!(escalation, redirect);
+    assert!(escalation.contains("tool_call_id `c5`"), "{escalation}");
+    assert!(!escalation.contains("same result"), "{escalation}");
 }
 
 #[test]

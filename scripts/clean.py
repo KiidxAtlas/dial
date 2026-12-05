@@ -26,6 +26,7 @@ SESSION_ROOT = Path(".tmp") / "cargo-target"
 LEASES = ".leases"
 # Same bound as Dial's own maintenance (crates/dial-tools/src/tools/exec/cargo_target.rs).
 MAX_LAYOUT_ENTRIES = 1024
+CARGO_LOCK_NAMES = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
 
 
 class Busy(Exception):
@@ -46,27 +47,40 @@ def try_lock(path, create=False):
     except BlockingIOError:
         os.close(fd)
         raise Busy(str(path))
+    except BaseException:
+        os.close(fd)
+        raise
     return fd
 
 
 def cargo_locks(target):
-    """Hold every profile lock of a Cargo target directory (`<profile>/.cargo-lock`, plus
-    `<triple>/<profile>/.cargo-lock` for cross builds). Raises Busy while a build runs."""
-    held, pending, entries = [], [(Path(target), 0)], 0
+    """Hold profile locks for host builds, cross builds and the release benchmark."""
+    target = Path(target)
+    held, pending, entries = [], [(target, 0)], 0
+    for mode in ("thin", "off"):
+        parent = target / "release-benchmark"
+        benchmark = parent / mode
+        if not parent.is_symlink() and not benchmark.is_symlink() and benchmark.is_dir():
+            pending.append((benchmark, 0))
     try:
         while pending:
             path, depth = pending.pop()
-            for entry in os.scandir(path):
-                entries += 1
-                if entries > MAX_LAYOUT_ENTRIES:
-                    raise Busy(f"{target}: unexpected layout")
-                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
-                    continue
-                fd = try_lock(Path(entry.path) / ".cargo-lock")
-                if fd is not None:
-                    held.append(fd)
-                elif depth == 0:
-                    pending.append((Path(entry.path), 1))
+            with os.scandir(path) as children:
+                for entry in children:
+                    entries += 1
+                    if entries > MAX_LAYOUT_ENTRIES:
+                        raise Busy(f"{target}: unexpected layout")
+                    if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    profile = Path(entry.path)
+                    is_profile = False
+                    for name in CARGO_LOCK_NAMES:
+                        fd = try_lock(profile / name)
+                        if fd is not None:
+                            held.append(fd)
+                            is_profile = True
+                    if not is_profile and depth == 0:
+                        pending.append((profile, 1))
     except BaseException:
         release(held)
         raise
@@ -107,7 +121,10 @@ def candidates(root, target_dir):
     # Commands Dial runs export their session directory; that one is handled with its lease below.
     if target.resolve() != (root / "target").resolve() and target.parent.resolve() != sessions.resolve():
         found.append((target, None))
-    if sessions.is_dir():
+    if sessions.is_dir() and not any(p.is_symlink() for p in (sessions.parent, sessions)):
+        leases = sessions / LEASES
+        if leases.is_symlink():
+            raise OSError(f"refusing symlinked lease directory: {leases}")
         for entry in sorted(os.scandir(sessions), key=lambda e: e.name):
             if entry.name == LEASES or entry.is_symlink() or not entry.is_dir():
                 continue
@@ -117,28 +134,44 @@ def candidates(root, target_dir):
 
 
 def clean(root, target_dir, dry_run=False, out=sys.stdout):
-    """Remove idle build directories; returns (bytes freed or freeable, skipped paths)."""
+    return clean_paths(root, candidates(root, target_dir), dry_run, out)
+
+
+def clean_paths(root, paths, dry_run=False, out=sys.stdout, *, cargo=True):
+    """Remove the supplied output paths, respecting Cargo locks and any session leases."""
     freed, skipped = 0, []
-    for path, lease in candidates(root, target_dir):
+    for path, lease in paths:
+        if not path.exists() or path.is_symlink():
+            continue
         held = []
         try:
             if lease is not None:
-                lease.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                held.append(try_lock(lease, create=True))
-            held.extend(cargo_locks(path))
+                if not dry_run:
+                    lease.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                fd = try_lock(lease, create=not dry_run)
+                if fd is not None:
+                    held.append(fd)
+            if cargo:
+                held.extend(cargo_locks(path))
         except Busy:
             release(held)
             skipped.append(path)
             print(f"skip    {path.relative_to(root) if path.is_relative_to(root) else path}"
                   " (in use by a running build or Dial session)", file=out)
             continue
+        except BaseException:
+            release(held)
+            raise
         try:
-            size = size_of(path)
+            size = size_of(path) if path.is_dir() else path.stat().st_blocks * 512
             shown = path.relative_to(root) if path.is_relative_to(root) else path
             if dry_run:
                 print(f"would remove {shown} ({human(size)})", file=out)
             else:
-                shutil.rmtree(path)
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
                 print(f"removed {shown} ({human(size)})", file=out)
             freed += size
         finally:

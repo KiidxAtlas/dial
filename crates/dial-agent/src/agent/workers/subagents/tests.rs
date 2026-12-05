@@ -16,7 +16,8 @@ fn fresh_run_and_start_handoffs_match_without_replacing_explicit_context() {
         {"content":"active", "status":"in_progress"}
     ]))
     .unwrap();
-    let handoff = Handoff::capture(&control, &todos);
+    let check = "parser.rs → parser tests (not run)";
+    let handoff = Handoff::capture(&control, &todos).with_change_check_hint(Some(check.into()));
     let mut run = parse(&args, &config).unwrap();
     let mut start_args = args.clone();
     start_args["action"] = json!("start");
@@ -31,6 +32,11 @@ fn fresh_run_and_start_handoffs_match_without_replacing_explicit_context() {
     assert!(brief.contains("inspect parser"));
     assert!(!brief.contains("closed"));
     assert!(brief.find("active").unwrap() < brief.find("next").unwrap());
+    assert!(brief.contains("advisory data for the parent checkpoint only"));
+    assert!(brief.contains("isolated workers do not share that checkpoint"));
+    assert!(brief.contains("not worker acceptance"));
+    assert!(brief.contains(check));
+    assert!(brief.find(check).unwrap() < brief.find("Assignment:").unwrap());
 
     let long = Handoff::capture(
         &json!({"original_goal":"x".repeat(100_000), "working_state":"y".repeat(100_000)}),
@@ -51,12 +57,44 @@ fn resumed_jobs_keep_saved_background_and_conversation() {
     let saved = json!({"role":"user", "content":"saved brief"});
     request.jobs[0].resume_messages = vec![saved.clone()];
     request.jobs[0].resume_tools = Some(vec!["read".into()]);
-    Handoff::capture(&json!({"original_goal":"new parent goal"}), &[]).apply(&mut request.jobs);
+    Handoff::capture(&json!({"original_goal":"new parent goal"}), &[])
+        .with_change_check_hint(Some("new parent checkpoint evidence".into()))
+        .apply(&mut request.jobs);
     assert_eq!(request.jobs[0].resume_messages, [saved]);
     assert_eq!(request.jobs[0].resume_tools, Some(vec!["read".into()]));
     assert!(request.jobs[0].handoff.goal.is_none());
-    assert!(request.jobs[0].brief().contains("saved context"));
-    assert!(!request.jobs[0].brief().contains("new parent goal"));
+    let brief = request.jobs[0].brief();
+    assert!(brief.contains("saved context"));
+    assert!(!brief.contains("new parent goal"));
+    assert!(!brief.contains("new parent checkpoint evidence"));
+}
+
+#[test]
+fn handoff_does_not_render_partial_check_commands_or_verdicts() {
+    let config = config(&[]);
+    let args = json!({"task":"inspect parser", "solution_space":"s"});
+    for (hint, expected) in [
+        (None, None),
+        (Some("  \n".into()), None),
+        (
+            Some(format!("cargo test -- {}", "界".repeat(4096))),
+            Some("[Parent evidence omitted: exceeds handoff budget.]"),
+        ),
+    ] {
+        let mut request = parse(&args, &config).unwrap();
+        Handoff::default()
+            .with_change_check_hint(hint)
+            .apply(&mut request.jobs);
+        let brief = request.jobs[0].brief();
+        assert_eq!(
+            brief.contains("Parent change-to-check evidence"),
+            expected.is_some()
+        );
+        if let Some(expected) = expected {
+            assert!(brief.contains(expected));
+        }
+        assert!(!brief.contains("cargo test --"));
+    }
 }
 
 #[test]
@@ -206,7 +244,8 @@ fn read_only_children_are_told_their_limits_before_the_first_call() {
     // Workers recall saved codebase context; the parent saves findings after integration.
     let memory = worker.jobs[0].system(root, &["read".into(), "codebase_memory".into()]);
     assert!(
-        memory.contains("do not save findings with remember"),
+        memory.contains("memory action=codebase, operation=recall")
+            && memory.contains("Recall only; the parent records reusable findings"),
         "{memory}"
     );
     assert!(!memory.contains("Save reusable architectural findings"));
@@ -239,7 +278,7 @@ fn synchronous_previews_retain_complete_single_and_batch_reports() {
                 Some(outcome)
             })
             .collect();
-        let output = render(&request, outcomes, &BTreeMap::new(), Some(&workspace));
+        let output = render(&request, outcomes, Some(&workspace));
         assert!(!output.is_error);
         assert!(
             output
@@ -295,7 +334,6 @@ fn synchronous_retention_failure_and_absence_preserve_full_typed_report() {
         let output = render(
             &request,
             vec![Some(Outcome::failed(2, report.clone()))],
-            &BTreeMap::new(),
             workspace,
         );
         assert!(output.is_error);
@@ -329,10 +367,19 @@ fn synchronous_structured_results_remain_intact() {
     let mut outcome = Outcome::failed(2, "");
     outcome.status = Status::done(text.clone());
     outcome.data = Some(value.clone());
-    let output = render(&request, vec![Some(outcome)], &BTreeMap::new(), None);
+    let output = render(&request, vec![Some(outcome)], None);
     assert!(!output.is_error);
     assert_eq!(output.text, text);
-    assert_eq!(output.data.unwrap()["jobs"][0]["result"], value);
+    let data = output.data.unwrap();
+    assert_eq!(data["jobs"][0]["result"], value);
+    assert!(
+        data["jobs"][0]["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("inline-")
+    );
+    assert_eq!(data["jobs"][0]["model"], config.selection().display_name());
+    assert_eq!(data["jobs"][0]["model_fallback"], false);
 }
 
 #[test]
@@ -345,7 +392,7 @@ fn completed_candidate_without_controller_observations_remains_unverified() {
     .unwrap();
     let mut outcome = Outcome::failed(2, "");
     outcome.status = Status::done("All checks passed, according to the worker".into());
-    let output = render(&request, vec![Some(outcome)], &BTreeMap::new(), None);
+    let output = render(&request, vec![Some(outcome)], None);
     let data = output.data.unwrap();
     assert_eq!(data["jobs"][0]["candidate"]["completion"], "done");
     assert_eq!(
@@ -446,6 +493,13 @@ fn batches_are_validated_whole_and_capped() {
         bad(json!({"tasks":(0..MAX_BATCH+1).map(|_| json!({"task":"x","solution_space":"s"})).collect::<Vec<_>>()}))
             .contains(&format!("1 to {MAX_BATCH}"))
     );
+    for (key, size) in [("context", 16 * 1024), ("solution_space", 16 * 1024)] {
+        let mut args = json!({"task":"a","solution_space":"s"});
+        args[key] = json!("é".repeat(size / 2));
+        assert!(parse(&args, &config).is_ok(), "{key} at the limit");
+        args[key] = json!("é".repeat(size / 2 + 1));
+        assert!(bad(args).contains(&format!("`{key}` exceeds {size} bytes")));
+    }
     assert!(bad(json!({"task":"a","solution_space":"s","tasks":[]})).contains("not both"));
     assert!(bad(json!({})).contains("`task` or a `tasks`"));
 }
@@ -727,6 +781,44 @@ fn task_history_survives_profile_and_optional_field_changes() {
     let mut changed = schema(&after);
     changed["function"]["parameters"]["properties"]["timeout"]["type"] = json!("string");
     assert!(validate_history(&recorded, &[changed], &Registry::new()).is_err());
+}
+
+#[test]
+fn task_history_before_start_scope_and_deliverable_resumes() {
+    use crate::tools::integrations::ext::Registry;
+    use crate::tools::surface::contracts::{assistant_message, project_history};
+
+    let current = schema(&config(&[]));
+    let mut previous = current.clone();
+    let properties = previous["function"]["parameters"]["properties"]
+        .as_object_mut()
+        .unwrap();
+    assert!(properties.remove("scope").is_some());
+    assert!(properties.remove("deliverable").is_some());
+
+    let registry = Registry::new();
+    let reply = crate::llm::Reply {
+        tool_calls: vec![crate::llm::ToolCall {
+            id: "c1".into(),
+            name: "task".into(),
+            arguments: json!({"action":"status"}),
+            malformed_arguments: false,
+        }],
+        ..Default::default()
+    };
+    let history = [
+        assistant_message(&reply, std::slice::from_ref(&previous), &registry),
+        json!({"role":"tool","tool_call_id":"c1","content":"no jobs"}),
+    ];
+    assert!(
+        project_history(&history, std::slice::from_ref(&current), &registry)
+            .unwrap()
+            .is_none()
+    );
+
+    previous["function"]["parameters"]["properties"]["timeout"]["type"] = json!("string");
+    let incompatible = history_with(&history, &previous);
+    assert!(project_history(&incompatible, &[current], &registry).is_err());
 }
 
 /// `recorded` with its `task` identity replaced by the identity of `schema`.
@@ -1044,13 +1136,13 @@ fn read_only_agents_get_dependency_source() {
         .into();
     let mut ext = Registry::new();
     for tool in crate::tools::knowledge::deps::tools(&crate::config::Config::default()) {
-        ext.register(tool);
+        ext.register_native(tool);
     }
     for tool in crate::tools::vcs::git::tools(&crate::config::Config::default()) {
-        ext.register(tool);
+        ext.register_native(tool);
     }
     for tool in crate::tools::edit::ast::tools(&crate::config::Config::default()) {
-        ext.register(tool);
+        ext.register_native(tool);
     }
     let tools = toolset(builtin("scout").unwrap(), &enabled, &ext);
     assert!(tools.contains(&"read".to_owned()));
@@ -1750,4 +1842,127 @@ fn controller_receipts_judge_cited_spans_and_downgrade_only_changed_met_claims()
     assert_eq!(legacy["acceptance"]["acceptance_1"]["status"], "met");
     assert_eq!(legacy["evidence_audit"]["read_provenance"], "not_reported");
     assert_eq!(legacy["controller_acceptance"]["state"], "not_reported");
+}
+
+#[test]
+fn superseded_collaboration_input_blocks_promotion_even_when_configured_check_passes() {
+    use super::super::outputs::Outputs;
+    use crate::agent::safety::approval::Denial;
+    use crate::agent::verify::worker_acceptance::State;
+    use crate::config::types::{VerificationCommand, VerificationInputs};
+
+    struct VerificationApproval<'a> {
+        outputs: &'a Outputs,
+        supersede: bool,
+        calls: usize,
+    }
+    impl Approver for VerificationApproval<'_> {
+        fn authorize(&mut self, call: &ToolCall, _: &str, _: bool) -> Result<(), Denial> {
+            assert_eq!(call.id, "worker-acceptance:behavior");
+            self.calls += 1;
+            if self.supersede {
+                self.outputs
+                    .call("task-1", &json!({"publish":"spec","data":"second"}))
+                    .unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    for supersede in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.txt");
+        std::fs::write(&path, "original").unwrap();
+        let workspace = Workspace::new(dir.path()).unwrap();
+        let mut config = config(&[]);
+        config.isolation.backend = crate::config::isolation::Preference::Copy;
+        config.verification.commands.push(VerificationCommand {
+            name: "behavior".into(),
+            command: "test -f source.txt".into(),
+            file_extensions: vec![],
+            timeout_secs: 10,
+        });
+        config.verification.inputs.insert(
+            "behavior".into(),
+            VerificationInputs {
+                paths: vec!["source.txt".into()],
+                environment: vec![],
+            },
+        );
+        let outputs = Outputs::default();
+        outputs.register("task-1", &[], None).unwrap();
+        outputs
+            .register("task-2", &["task-1/spec".into()], None)
+            .unwrap();
+        outputs
+            .call("task-1", &json!({"publish":"spec","data":"first"}))
+            .unwrap();
+        outputs
+            .call("task-2", &json!({"consume":"task-1/spec"}))
+            .unwrap();
+        let mut request = parse(&json!({"agent":"worker","task":"edit source","solution_space":"source only","acceptance_checks":["behavior"],"isolation":"copy"}), &config).unwrap();
+        request.jobs[0].collaboration = Some((outputs.clone(), "task-2".into()));
+        let ext = Registry::new();
+        let harness = Harness::default();
+        let interrupt = Arc::new(AtomicBool::new(false));
+        let env = Env {
+            config: &config,
+            workspace: &workspace,
+            ext: &ext,
+            layout: None,
+            harness: &harness,
+            interrupt: &interrupt,
+            usage: None,
+            context_cap: None,
+            memory: None,
+            plan_mode: false,
+            agents_messages: &[],
+        };
+        let mut approval = VerificationApproval {
+            outputs: &outputs,
+            supersede,
+            calls: 0,
+        };
+        let outcome = run_job(env, &request.jobs[0], &mut approval, |env, _| {
+            std::fs::write(env.workspace.root().join("source.txt"), "candidate").unwrap();
+            let mut outcome = Outcome::incomplete(1, "unused");
+            outcome.status = Status::done("work ready".into());
+            outcome
+        });
+        assert_eq!(approval.calls, 1);
+        let merge = outcome.isolation.as_ref().unwrap();
+        if supersede {
+            assert_eq!(
+                outcome.acceptance.state,
+                State::Rejected,
+                "{:?}",
+                outcome.acceptance
+            );
+            assert_ne!(outcome.status.wire(), "done");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+            assert!(
+                merge
+                    .errors
+                    .iter()
+                    .any(|failure| failure.stage == "acceptance"
+                        && failure.message.contains("task-1/spec")),
+                "{:?}",
+                merge.errors
+            );
+            let kept = merge.kept.as_ref().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(kept.join("source.txt")).unwrap(),
+                "candidate"
+            );
+            std::fs::remove_dir_all(kept).unwrap();
+        } else {
+            assert_eq!(
+                outcome.acceptance.state,
+                State::Accepted,
+                "{:?}",
+                outcome.acceptance
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "candidate");
+        }
+    }
 }

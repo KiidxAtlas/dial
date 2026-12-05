@@ -198,7 +198,7 @@ impl Agent<'_> {
                     "Startup cargo check did not finish successfully"
                 );
             } else {
-                return Ok("Startup cargo check launched in session background; inspect bg for its outcome; no verification credit claimed".into());
+                return Ok("Startup cargo check launched in a session job; inspect `jobs` action=output for its outcome; no verification credit claimed".into());
             }
         }
         Ok(format!(
@@ -221,24 +221,24 @@ impl Agent<'_> {
             self.backend = Some(backend);
             bail!("Local model is not installed; preparation did not download it");
         }
-        let request = self.startup_prefix_request();
-        let request = match request {
-            Ok(request) => match self.provider_request_with(&request, ui) {
-                Ok(Some(rewritten))
+        let request = self.startup_prefix_request().and_then(|request| {
+            let offer = llm::tool_offer::callable(&request.tools).into_owned();
+            let mut wire = match self.provider_request_with(&request, ui)? {
+                Some(rewritten)
                     if rewritten.max_tokens == 1 && rewritten.tools == request.tools =>
                 {
                     rewritten
                 }
-                Ok(Some(_)) => {
-                    self.backend = Some(backend);
-                    bail!("Startup prefix hook exceeded the one-token/tool-schema bound");
-                }
-                Ok(None) => request,
-                Err(error) => {
-                    self.backend = Some(backend);
-                    return Err(error);
-                }
-            },
+                Some(_) => bail!("Startup prefix hook exceeded the one-token/tool-schema bound"),
+                None => request,
+            };
+            if !self.hermetic {
+                crate::agent::run::public_tools::project_request(self, &mut wire, &offer);
+            }
+            Ok(wire)
+        });
+        let request = match request {
+            Ok(request) => request,
             Err(error) => {
                 self.backend = Some(backend);
                 return Err(error);

@@ -204,6 +204,18 @@ pub trait Tool: Send + Sync {
 
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput;
 
+    /// Local project-fact search for a controller that has already authorized this memory owner.
+    /// Other tools cannot supply facts to ranked workspace search.
+    fn project_memory_search(
+        &self,
+        _root: &std::path::Path,
+        _query: &str,
+        _limit: usize,
+        _max_bytes: usize,
+    ) -> Option<anyhow::Result<Value>> {
+        None
+    }
+
     fn call_streaming(
         &self,
         ctx: &ToolContext,
@@ -292,6 +304,14 @@ pub trait Tool: Send + Sync {
     fn attach_user_pty(&self, _name: &str, _bytes: &[u8]) -> Result<usize, String> {
         Err("this tool does not own interactive PTY jobs".into())
     }
+    /// Snapshot a running terminal job. An instance id prevents following a reused name.
+    fn job_pty_view(&self, _name: &str, _instance: Option<&str>) -> Result<JobPtyView, String> {
+        Err("this tool does not own interactive PTY jobs".into())
+    }
+    /// Deliver explicitly confirmed input only to the matching running terminal instance.
+    fn job_pty_input(&self, _name: &str, _instance: &str, _bytes: &[u8]) -> Result<usize, String> {
+        Err("this tool does not own interactive PTY jobs".into())
+    }
     /// Job table and the rendered screen of `attached` (a PTY job), for the interactive jobs panel.
     /// Tools without background jobs return `None`.
     fn jobs_view(&self, _attached: Option<&str>) -> Option<JobsView> {
@@ -301,6 +321,10 @@ pub trait Tool: Send + Sync {
     /// Returns what was stopped. Tools without background jobs refuse.
     fn kill_job(&self, _name: &str) -> Result<String, String> {
         Err("this tool does not own background jobs".into())
+    }
+    /// Stop only the native job instance shown in a reviewed inventory.
+    fn kill_reviewed_job(&self, _name: &str, _instance: u64) -> Result<String, String> {
+        Err("this tool does not support reviewed job stopping".into())
     }
     /// Dismiss an observed terminal job from retained history; never stops live work.
     fn dismiss_job(&self, _name: &str) -> Result<String, String> {
@@ -341,6 +365,13 @@ pub trait Tool: Send + Sync {
     fn on_lifecycle_event(&self, _event: &LifecycleEvent) {}
 }
 
+/// A bounded, plain-text projection of an owned PTY, independent of tool output cursors.
+pub struct JobPtyView {
+    pub instance: String,
+    pub text: String,
+    pub truncated: bool,
+}
+
 /// Plain snapshot of background jobs for the interactive panel. Carries no tool-internal types, so
 /// the UI depends only on this shape.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -357,6 +388,7 @@ pub struct JobsView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobEntry {
     pub name: String,
+    pub instance: u64,
     pub command: String,
     pub status: String,
     /// Optional native owner receipt; absent for older/custom job-view providers.
@@ -846,60 +878,73 @@ impl Registry {
         removed
     }
     pub fn try_register(&mut self, tool: Arc<dyn Tool>) -> anyhow::Result<()> {
-        crate::tools::surface::catalog::validate_tool(tool.as_ref())?;
-        anyhow::ensure!(
-            !self.contains(tool.name()),
-            "duplicate tool name {}",
-            tool.name()
-        );
-        self.origins.insert(
-            tool.name().to_owned(),
-            crate::tools::surface::catalog::Origin::Extension,
-        );
-        let name = tool.name().to_owned();
-        self.tools.insert(name.clone(), tool);
-        self.fold(&name);
-        Ok(())
+        self.register_extension(tool, false)
     }
     pub fn replace(&mut self, tool: Arc<dyn Tool>) -> anyhow::Result<()> {
-        crate::tools::surface::catalog::validate_tool(tool.as_ref())?;
-        let prior = self
-            .owner(tool.name())
-            .ok_or_else(|| anyhow::anyhow!("tool is not registered"))?;
-        anyhow::ensure!(
-            tool.contract_revision() >= prior.contract_revision(),
-            "tool semantic revision cannot go backwards"
-        );
-        self.origins.insert(
-            tool.name().to_owned(),
+        self.register_extension(tool, true)
+    }
+
+    fn register_extension(&mut self, tool: Arc<dyn Tool>, replace: bool) -> anyhow::Result<()> {
+        if let Some(reason) = crate::config::tools::selectors::public_name_collision(tool.name()) {
+            anyhow::bail!("{reason}");
+        }
+        self.register_as(
+            tool,
+            replace,
             crate::tools::surface::catalog::Origin::Extension,
-        );
+        )
+    }
+
+    fn register_as(
+        &mut self,
+        tool: Arc<dyn Tool>,
+        replace: bool,
+        origin: crate::tools::surface::catalog::Origin,
+    ) -> anyhow::Result<()> {
+        crate::tools::surface::catalog::validate_tool(tool.as_ref())?;
         let name = tool.name().to_owned();
+        if replace {
+            let prior = self
+                .owner(&name)
+                .ok_or_else(|| anyhow::anyhow!("tool is not registered"))?;
+            anyhow::ensure!(
+                tool.contract_revision() >= prior.contract_revision(),
+                "tool semantic revision cannot go backwards"
+            );
+        } else {
+            anyhow::ensure!(!self.contains(&name), "duplicate tool name {name}");
+        }
+        self.origins.insert(name.clone(), origin);
         self.tools.insert(name.clone(), tool);
         self.fold(&name);
         Ok(())
     }
 
-    fn register_native(&mut self, tool: Arc<dyn Tool>) {
+    /// Fork just the already registered tool. Do not retain the background job owner or
+    /// reinterpret an existing native tool as a newly registered extension.
+    pub fn background_tool_registry(
+        &self,
+        name: &str,
+    ) -> Option<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> Self + use<>> {
+        let tool = self.get(name)?.clone();
+        let name = name.to_owned();
+        Some(move |cancel: Arc<std::sync::atomic::AtomicBool>| {
+            let tool = tool.fork_background(cancel).unwrap_or(tool);
+            let mut registry = Self::new();
+            registry.tools.insert(name, tool);
+            registry
+        })
+    }
+
+    /// Register an engine-owned tool, including owners constructed by the agent layer.
+    /// This changes provenance, not schema validation or admission policy.
+    pub fn register_native(&mut self, tool: Arc<dyn Tool>) {
         let name = tool.name().to_owned();
-        let result = if self.contains(&name) {
-            self.replace(tool)
-        } else {
-            self.try_register(tool)
-        };
-        if let Err(error) = result {
+        let origin = crate::tools::surface::catalog::Origin::Native;
+        if let Err(error) = self.register_as(tool, self.contains(&name), origin) {
             self.notices
                 .push(format!("native tool {name} refused: {error:#}"));
-            return;
         }
-        self.origins.insert(
-            name.clone(),
-            if name.starts_with("mcp__") {
-                crate::tools::surface::catalog::Origin::Mcp
-            } else {
-                crate::tools::surface::catalog::Origin::Native
-            },
-        );
     }
     pub fn origin(&self, name: &str) -> Option<crate::tools::surface::catalog::Origin> {
         self.origins.get(name).copied()

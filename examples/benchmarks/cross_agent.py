@@ -287,7 +287,7 @@ def projection_totals(trials):
     return totals
 
 
-def parse_dial_json(stdout):
+def parse_dial_json(stdout, *, require_cache_usage=False):
     """Read the terminal result from `dial -p` JSON or stream-JSON; ignore diagnostic events."""
     usage = empty_usage()
     result = None
@@ -305,6 +305,8 @@ def parse_dial_json(stdout):
         return None, usage
     total = (((result.get("usage") or {}).get("total") or {}).get("all")) or {}
     if not total:
+        usage["usage_complete"] = False
+    if require_cache_usage and not total.get("cache_reported_responses"):
         usage["usage_complete"] = False
     cache_read, cache_write = total.get("cache_read", 0), total.get("cache_write", 0)
     usage.update(input_total=total.get("input", 0), cache_read=cache_read, cache_write=cache_write,
@@ -470,6 +472,44 @@ def parse_hermes_usage(usage_text, session_text=""):
     return None, usage
 
 
+def parse_codegraff_json(stdout):
+    """Use the process-wide terminal tally, not cumulative per-turn events."""
+    result = None
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            result = event
+    usage = empty_usage()
+    usage.update(usage_complete=False, known_fields=[], tool_calls=None, tool_errors=None)
+    if result is None:
+        return None, usage
+    counts = result.get("usage")
+    if isinstance(counts, dict):
+        def count(key):
+            value = counts.get(key)
+            return value if type(value) is int and value >= 0 else None
+
+        fields = dict(zip(("input_total", "cache_read", "cache_write", "output"),
+                          map(count, ("input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens"))))
+        calls = count("api_calls")
+        failed = count("failed_attempts_without_usage")
+        if calls is not None and failed is not None:
+            usage["requests"] = calls + failed
+            usage["known_fields"].append("requests")
+        if all(value is not None for value in fields.values()):
+            ordinary = fields["input_total"] - fields["cache_read"] - fields["cache_write"]
+            if ordinary >= 0:
+                usage.update(fields, uncached_input=ordinary)
+                if count("missing_usage_calls") == failed == 0:
+                    usage["known_fields"].extend(TOKEN_FIELDS)
+                    usage["usage_complete"] = calls is not None
+    text = result.get("result")
+    return text if isinstance(text, str) else None, usage
+
+
 def parse_text(stdout):
     usage = empty_usage()
     usage["usage_complete"] = False
@@ -477,7 +517,7 @@ def parse_text(stdout):
 
 
 PARSERS = {"dial-json": parse_dial_json, "omp-json": parse_omp_json, "claude-json": parse_claude_json,
-           "text": parse_text, "hermes": parse_text}
+           "text": parse_text, "hermes": parse_text, "codegraff-json": parse_codegraff_json}
 
 
 def add_usage(total, part, agent):
@@ -739,7 +779,8 @@ def summarize(trials, agents):
             "median_uncached_input_tokens": median([t["usage"]["uncached_input"] for t in complete]),
             "median_output_tokens": median([t["usage"]["output"] for t in complete]),
             "median_requests": median([t["usage"]["requests"] for t in complete]),
-            "total_tool_calls": sum(t["usage"]["tool_calls"] for t in own),
+            "total_tool_calls": (sum(t["usage"]["tool_calls"] for t in own)
+                                 if all(t["usage"]["tool_calls"] is not None for t in own) else None),
             "total_tool_errors": (sum(t["usage"]["tool_errors"] for t in own)
                                   if all(t["usage"]["tool_errors"] is not None for t in own) else None),
             "total_delegations": sum(t["usage"]["delegations"] for t in own),
@@ -838,7 +879,8 @@ def trial_plan(agents, cases, repetitions, seed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("suites", nargs="+", type=Path, help="benchmark suite TOML files")
-    parser.add_argument("--agents", type=Path, required=True, help="agent command definitions (TOML)")
+    parser.add_argument("--agents", type=Path, required=True, action="append",
+                        help="agent command definitions (TOML; repeat to add an opt-in adapter)")
     parser.add_argument("--only", action="append", help="run only these agent names (repeatable)")
     parser.add_argument("--case", action="append", help="run only these case ids (repeatable)")
     parser.add_argument("--model", required=True, help="model id substituted for {model}")
@@ -865,7 +907,9 @@ def main():
             raise ValueError("repetitions must be 1..=10; jobs and timeout must be positive")
         if args.report.exists() or args.report.with_name(args.report.stem + ".logs").exists():
             raise ValueError(f"refusing to overwrite report or logs for {args.report}")
-        agents = load_agents(args.agents)
+        agents = [agent for path in args.agents for agent in load_agents(path)]
+        if len({agent["name"] for agent in agents}) != len(agents):
+            raise ValueError("duplicate agent across --agents files")
         if args.only:
             agents = [agent for agent in agents if agent["name"] in args.only]
             if len(agents) != len(set(args.only)):

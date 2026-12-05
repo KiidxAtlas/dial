@@ -307,7 +307,6 @@ impl Shell {
             }
             ("archive", args) => self.archive_note(app, args),
             ("changes", "") => self.changes_note(&app.layout.project_root),
-            ("outcome", args) => self.outcome_command(app, args),
             ("code-history", args) if args.trim() != "clear" => self.code_history(app, args),
             ("understanding", "clear") => self.understanding_clear(app),
             ("skills", args) => self.skills_command(app, args),

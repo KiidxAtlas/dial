@@ -33,14 +33,17 @@ fn compiler_preview_reports_type_failure_and_preserves_project() {
             toolchains.push(path);
         }
     }
-    let ws = Workspace::new(root.path()).unwrap().with_policy(
-        crate::tools::exec::sandbox::Policy::Dev {
+    // Auto may re-execute the production Dial binary as the embedded shell host. This unit
+    // test is a libtest binary, not that host; use a real system shell under the same sandbox.
+    let ws = Workspace::new(root.path())
+        .unwrap()
+        .with_shell_backend(crate::config::types::ShellBackend::System)
+        .with_policy(crate::tools::exec::sandbox::Policy::Dev {
             deny_read: vec![],
             extra_write: toolchains,
             allow_network: false,
             serial_ports: false,
-        },
-    );
+        });
     let output = run(
         &ws,
         &json!({"path":"src/lib.rs","content":"pub fn value() -> u8 { \"bad\" }\n","check":"type"}),
@@ -48,7 +51,7 @@ fn compiler_preview_reports_type_failure_and_preserves_project() {
     );
     assert!(!output.is_error, "{}", output.text);
     let result: Value = serde_json::from_str(&output.text).unwrap();
-    assert_eq!(result["compiler_failed"], true);
+    assert_eq!(result["compiler_failed"], true, "{}", output.text);
     assert!(
         result["compiler_output"]
             .as_str()

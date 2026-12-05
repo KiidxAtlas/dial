@@ -251,6 +251,62 @@ fn local_text_call_repair_cannot_turn_a_truncation_into_an_action() {
     }
 }
 
+/// A single-call request does not make a second text call a transport error: like two native
+/// calls under `parallel_tool_calls: false`, both reach the agent, whose one-call contract answers
+/// the surplus call.
+#[test]
+fn dialect_reply_with_a_surplus_call_on_a_single_call_request_keeps_every_call() {
+    let url = "http://localhost/v1/chat/completions";
+    let req = request(
+        vec![
+            json!({"type":"function","function":{"name":"read","parameters":{
+            "type":"object","properties":{"path":{"type":"string"}}}}}),
+        ],
+        None,
+    );
+    let mut profile = profiles::ModelProfile::minimal("llama-cpp", SERVER_MODEL);
+    profile.capabilities.parallel_tool_calls = Some(false);
+    let native_calls = ["a", "b"].map(|path| ToolCall {
+        id: format!("call_{path}"),
+        name: "read".into(),
+        arguments: json!({"path": path}),
+        malformed_arguments: false,
+    });
+    let mut native = Reply {
+        tool_calls: native_calls.to_vec(),
+        finish_reason: "tool_calls".into(),
+        ..Default::default()
+    };
+    finish_chat_tools(&mut native, url, &req, Some(&profile), None).unwrap();
+    assert_eq!(native.tool_calls.len(), 2);
+
+    profile.tool_dialect = Some(tool_dialect::ToolDialect::Qwen3);
+    let mut lifted = Reply {
+        text: native_calls
+            .iter()
+            .map(|call| {
+                format!(
+                    "<tool_call>\n{}\n</tool_call>",
+                    json!({"name": call.name, "arguments": call.arguments})
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        finish_reason: "stop".into(),
+        ..Default::default()
+    };
+    finish_chat_tools(&mut lifted, url, &req, Some(&profile), profile.tool_dialect).unwrap();
+    assert!(lifted.text_calls_lifted && lifted.text.is_empty());
+    let pairs = |reply: &Reply| -> Vec<(String, Value)> {
+        reply
+            .tool_calls
+            .iter()
+            .map(|call| (call.name.clone(), call.arguments.clone()))
+            .collect()
+    };
+    assert_eq!(pairs(&lifted), pairs(&native));
+}
+
 #[test]
 fn server_dropped_tool_call_is_detectable() {
     let body = json!({"choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "content": null}}]});

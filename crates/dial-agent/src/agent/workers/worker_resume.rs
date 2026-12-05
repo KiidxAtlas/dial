@@ -75,6 +75,10 @@ pub fn load(
         "worker predates resumable execution contracts"
     );
     ensure!(
+        contract["collaboration"] != true,
+        "collaborating workers cannot resume without their live output bindings; start a new task"
+    );
+    ensure!(
         contract["workspace"] == identity(root)?,
         "worker workspace identity changed; inspect its retained transcript before starting new work"
     );

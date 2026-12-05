@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createServer } from 'vite';
+
+test('video and audio attachments ask only for the tools that are missing', async t => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
+  t.after(() => vite.close());
+  const { mediaKind, missingMediaTools } = await vite.ssrLoadModule('/src/mediaTools.ts');
+  assert.equal(mediaKind('Kapture.MP4'), 'video');
+  assert.equal(mediaKind('memo.m4a'), 'audio');
+  assert.equal(mediaKind('notes.md'), null);
+  const report = (installed) => ({ capabilities: ['ffmpeg', 'whisper-cpp'].map(id => ({ id, name: id, installed: installed.includes(id), path: null })) });
+  const ids = (names, r) => missingMediaTools(names, r).map(tool => tool.id);
+  assert.deepEqual(ids(['clip.mov'], report([])), ['ffmpeg', 'whisper-cpp']);
+  assert.deepEqual(ids(['clip.mov', 'notes.md'], report(['ffmpeg'])), ['whisper-cpp']);
+  assert.deepEqual(ids(['memo.wav'], report(['ffmpeg', 'whisper-cpp'])), []);
+  assert.deepEqual(ids(['notes.md'], report([])), [], 'other files need nothing');
+  assert.deepEqual(ids(['clip.mov'], null), [], 'an unknown report shows nothing');
+  assert.deepEqual(ids(['clip.mov'], { capabilities: [] }), [], 'an engine without the recipe shows nothing');
+});

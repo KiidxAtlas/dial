@@ -103,6 +103,60 @@ impl History {
         counts
     }
 
+    /// Receipts for a clean Eval cell that asserted on the saved bytes of `paths` without
+    /// binding `dial.check` to them: the cell ran to completion, so every assertion held.
+    /// Returns how many receipts were recorded. `explicit_passed` keeps the cell's own
+    /// source-bound receipts in the same recovery set.
+    pub(in crate::agent) fn observe_implicit(
+        &mut self,
+        workspace: &Workspace,
+        args: &Value,
+        output: &ToolOutput,
+        explicit_passed: bool,
+        paths: &[String],
+    ) -> usize {
+        let completed = output
+            .execution
+            .observation
+            .as_ref()
+            .is_some_and(|wait| wait.kind == ObservationKind::Wait && wait.satisfied);
+        if output.is_error || !completed || !(args["action"].is_null() || args["action"] == "eval")
+        {
+            return 0;
+        }
+        let runtime = match args["language"].as_str() {
+            Some("py" | "python") => "python",
+            _ => "node",
+        };
+        let mut bound = 0;
+        for path in paths.iter().take(LIMIT) {
+            let Some(sha256) = eval::check_source_digest(workspace, path) else {
+                continue;
+            };
+            if self.recent.len() == LIMIT {
+                self.recent.pop_front();
+                self.omitted += 1;
+            }
+            self.recent.push_back(Receipt {
+                runtime: runtime.into(),
+                name: "implicit assertion".into(),
+                passed: true,
+                path: path.clone(),
+                sha256,
+            });
+            bound += 1;
+        }
+        if bound != 0 {
+            let earlier = if explicit_passed {
+                self.recovery_receipts
+            } else {
+                0
+            };
+            self.recovery_receipts = (earlier + bound).min(LIMIT);
+        }
+        bound
+    }
+
     /// Artifact-only fallback for an unavailable shell check, never general verification.
     /// Every changed path must have been asserted on its current bytes in the same clean cell.
     pub(in crate::agent) fn covers_artifacts(

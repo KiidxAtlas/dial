@@ -5,7 +5,7 @@
 - Review and commit the intended source changes before running `make preflight`: it validates
   a clean snapshot of the selected commit, not uncommitted work. Do not discard unrelated work
   to obtain a clean status. Review version-specific release notes before tagging.
-- Keep the source scaffold separate from local state. `src/`, `crates/`, `python/`, `runtimes/`
+- Keep the source scaffold separate from local state. `apps/`, `crates/`, `packages/`, `runtimes/`
   and `assets/` contain implementation and bundled resources; `tests/` and `examples/` contain
   regression coverage and runnable examples; `scripts/`, `.github/` and `Formula/` own release
   and check tooling. The root manifests, lockfile, licenses and platform packaging are required.
@@ -23,6 +23,39 @@
   standalone archives do not yet have equivalent provenance/SBOM attestations. CI Python tools
   use the transitive, hashed `scripts/requirements-ci.lock`. The Nix input is pinned to an immutable
   revision, but still needs a genuine resolver-generated `flake.lock` and native Nix acceptance.
+
+### Native terminal and saved-journal qualification
+
+Use the exact candidate for each supported release OS, with `DIAL_CANDIDATE_BIN` set to the
+absolute executable path and `DIAL_CANDIDATE_SHA256` to its verified lowercase executable SHA-256
+(not the archive hash). Run the applicable command from the engine checkout on a matching native
+runner and require one executed, passing test per command:
+
+| Platform | Command |
+| --- | --- |
+| Linux and macOS | `cargo test --locked --test integration terminal_lifecycle::exact_candidate_terminal_approval -- --ignored --exact --nocapture` |
+| Windows x64 and Arm64 (ConPTY) | `cargo test --locked --test integration terminal_windows::candidate_private_interactive_conpty -- --ignored --exact --nocapture` |
+
+The fixtures use disposable state and a scripted loopback provider. They check denial without a
+file write; the ConPTY test also checks typed input, streaming and reopening without replay. Record
+the executable digest, native OS/build, architecture and result. A source-built CI pass or
+cross-check is not exact-candidate evidence, and these tests do not qualify native Desktop or
+package installation.
+
+For saved-journal rollback on each release OS, also set `DIAL_ROLLBACK_BIN` and
+`DIAL_ROLLBACK_SHA256` to the signature-verified prior executable and its lowercase executable
+SHA-256. Run each exact ignored fixture and require one passing test:
+
+```sh
+cargo test --locked --test integration cli_print::release_rollback::legacy_binary_continues_candidate_journal_and_candidate_recovers_original_receipt -- --ignored --exact --nocapture
+cargo test --locked --test integration cli_print::release_rollback::prior_binary_refuses_future_journal_without_repair_or_fallback -- --ignored --exact
+```
+
+The first fixture refuses identical executable bytes, verifies the executable pair before and
+after recovery, and checks continuation and receipt recovery after an idle shutdown. The second
+checks that the prior CLI refuses a future-schema journal without truncating even a torn tail,
+creating another journal, or sending a prompt. Both use disposable state; neither tests package
+installation or downgrade.
 
 ### Windows publisher signing
 
@@ -96,7 +129,7 @@ uv pip compile scripts/requirements-ci.txt --python-version 3.12 --generate-hash
 ```
 
 Review the lock diff and run the Python, installer and benchmark contracts after updates.
-This lock covers CI tooling, not the optional MLX worker (`python/pyproject.toml`), Laya or
+This lock covers CI tooling, not the optional MLX worker (`runtimes/python/pyproject.toml`), Laya or
 operator-installed extensions. Their separate environments must not be called fully reproducible.
 
 `flake.nix` pins nixpkgs to an immutable commit rather than a moving branch. On a Nix-enabled host,
@@ -112,14 +145,28 @@ cannot establish the current hosted settings. See [Release signing inputs](#rele
 
 ## Install a release
 
-The supported release installer is the asset `install.sh` on macOS and Linux. `dial.rootatlas.dev/install`
-sends terminal clients (curl, wget) straight to the latest release's asset, so the short command and the
-GitHub URL run the same script:
+The supported release installer is the asset `install.sh` on macOS and Linux.
+`dial.rootatlas.dev/install` gives terminal clients (curl, wget) the website's own installer script,
+not that asset. The website's script downloads the latest release's `install.sh` and runs it, so the
+CLI is installed and verified exactly as described below. Unless told otherwise it then installs
+the [Dial Desktop](https://github.com/KiidxAtlas/dial-desktop) app as well:
 
 ```sh
+# The CLI, plus Dial Desktop on macOS and graphical Linux:
 curl -fsSL https://dial.rootatlas.dev/install | sh
-# same script: curl -fsSL https://github.com/KiidxAtlas/dial/releases/latest/download/install.sh | sh
+# The CLI only (servers, containers, SSH hosts):
+curl -fsSL https://dial.rootatlas.dev/install | sh -s -- --cli
+# The release asset itself, which installs the CLI only:
+curl -fsSL https://github.com/KiidxAtlas/dial/releases/latest/download/install.sh | sh
 ```
+
+The website's script leaves Dial Desktop out by itself on WSL2, on musl Linux and on Linux without
+a graphical session (`DISPLAY`, `WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP` and `DESKTOP_SESSION` all
+unset); `--cli` or `DIAL_CLI_ONLY=1` leaves it out everywhere. A version argument and the
+environment variables described below (`DIAL_INSTALL_DIR`, `DIAL_NO_MODIFY_PATH` and the rest) are
+passed on to the release's `install.sh`. On Windows, `irm https://dial.rootatlas.dev/install | iex`
+is likewise the website's script and installs the CLI and Dial Desktop; the release's `install.ps1`
+installs the CLI only.
 
 `install.sh` is POSIX `sh` (dash, busybox ash, bash and zsh all run it); bash is not required.
 
@@ -238,7 +285,7 @@ brew install dial
 
 For Desktop and the CLI together on macOS, use `brew install --cask dial-desktop` after tapping the repository. Desktop releases update independently: publish the cask version and both archive checksums to the tap before users run `brew update && brew upgrade --cask dial-desktop`. The CLI formula is upgraded with `brew upgrade dial`.
 
-After a release is published, the release workflow verifies the signed `SHA256SUMS`, regenerates `Formula/dial.rb` and the AUR `dial-bin` metadata from it with `scripts/update-formula.py`, and opens a `release-packaging/<tag>` pull request. GitHub starts no CI for a pull request opened with the workflow's `GITHUB_TOKEN`, so `main`'s required checks never appear on it. With the optional `RELEASE_PACKAGING_TOKEN` repository secret (a fine-grained personal access token or GitHub App token with **Contents** and **Pull requests** write access to this repository), the job pushes and opens the pull request with that token, waits for the checks `main` requires and merges it, so Homebrew users get the release without a manual step; it fails if those checks fail or do not appear within 10 minutes. Without the secret the job opens the pull request, records a warning and a summary note, and succeeds: approve the pull request's waiting CI run, then merge it once the checks pass. The published release is unaffected either way. Submission-ready definitions for the AUR (`dial-bin`) and homebrew-core are in [`packaging/`](../packaging/README.md). The Nix flake is `flake.nix`; the Docker image is built from `Dockerfile` and published to `ghcr.io/kiidxatlas/dial` on releases. Pin versions or image digests for reproducible deployment. The container runs interactively or one-shot; mount the project directory and persistent Dial state explicitly. [`docs/docker.md`](docker.md) has the `docker run` and Compose recipes, the sandbox options Bubblewrap needs, and Docker Model Runner setup.
+After a release is published, the release workflow verifies the signed `SHA256SUMS`, regenerates `Formula/dial.rb` and the AUR `dial-bin` metadata from it with `scripts/update-formula.py`, and opens a `release-packaging/<tag>` pull request. GitHub starts no CI for a pull request opened with the workflow's `GITHUB_TOKEN`, so `main`'s required checks never appear on it. With the optional `RELEASE_PACKAGING_TOKEN` repository secret (a fine-grained personal access token or GitHub App token with **Contents** and **Pull requests** write access to this repository), the job pushes and opens the pull request with that token, waits for the checks `main` requires and merges it, so Homebrew users get the release without a manual step; it fails if those checks fail or do not appear within 10 minutes. Without the secret the job opens the pull request, records a warning and a summary note, and succeeds: approve the pull request's waiting CI run, then merge it once the checks pass. The published release is unaffected either way. Submission-ready definitions for the AUR (`dial-bin`) and homebrew-core are in [`infra/packaging/`](../infra/packaging/README.md). The Nix flake is `flake.nix`; the Docker image is built from `Dockerfile` and published to `ghcr.io/kiidxatlas/dial` on releases. Pin versions or image digests for reproducible deployment. The container runs interactively or one-shot; mount the project directory and persistent Dial state explicitly. [`docs/docker.md`](docker.md) has the `docker run` and Compose recipes, the sandbox options Bubblewrap needs, and Docker Model Runner setup.
 
 To build the container locally, pass the source revision explicitly because `.dockerignore`
 excludes Git metadata:
@@ -370,7 +417,8 @@ for prebuilt releases. Download the archive for your platform
 and the release's `SHA256SUMS` and `SHA256SUMS.sig` files from
 [GitHub Releases](https://github.com/KiidxAtlas/dial/releases).
 
-For the terminal installer:
+For the terminal installer (add `-s -- --cli` after `sh` to leave out the Dial Desktop app; see
+[Install a release](#install-a-release)):
 
 ```sh
 curl -fsSL https://dial.rootatlas.dev/install | sh
@@ -506,6 +554,32 @@ harness. Keep that override when invoking Cargo tests directly; use a freshly bu
 the same features. The native macOS/Windows contract runner prepares the host in the same way.
 This does not install or replace your running Dial binary.
 
+For a Windows Desktop review/restore failure, run just that smoke test on a **pushed**
+branch containing the focused CI workflow (replace `BRANCH` with the branch name):
+
+```sh
+gh workflow run ci.yml --ref BRANCH -f scope=windows-review-smoke
+```
+
+The focused run builds the frontend and CLI engine on a hosted Windows runner and
+runs the same native smoke step as regular CI. It does not satisfy required PR checks
+or release admission. Use a new dispatch after pushing a fix; rerunning a failed job
+from an older run tests that older commit. Regular CI runs the Linux, macOS, and
+Windows behavior jobs alongside logic and cross-build checks. Within a platform job,
+a failed CLI check does not hide Desktop failures if setup succeeded.
+
+Only PRs changing the root `README.md` or regular PNG files directly under
+`docs/images/readme/` can take the README route. That route checks local references
+and decodes the screenshots. Mixed changes, generated docs, uncertain diffs, pushes
+to main and manual full runs keep the full suite. For branch protection, require
+**CI result**, not the conditional jobs or **Focused smoke result**. The result
+summary says which checks ran; an unexpected skip fails it.
+
+After the first full run on the pushed workflow, compare it to the baseline from the
+same repository: `python3 scripts/ci-timings.py 47490899878 NEW_RUN_ID`. Compare
+time until the first failure, wall time and total (unweighted) runner minutes
+separately. A faster wall time alone doesn't mean the run used fewer runner minutes.
+
 ### Faster builds and optional integrations
 
 ```sh
@@ -542,10 +616,12 @@ Reducing build storage and rebuild time:
 
 - `make clean` removes build output from this checkout: `target/` (or `CARGO_TARGET_DIR`), the
   per-session `.tmp/cargo-target/<session>` directories and preflight's `.tmp/preflight/target`.
-  A directory a running Cargo build or a live Dial session still uses is skipped and reported, so
-  it is safe to run while other sessions are open; run it again once they finish. It never touches
-  sources, git worktrees, installed binaries or `~/.cargo/registry`. `make clean DRY_RUN=1` lists
-  what would be removed and its size. The next build after a clean recompiles every dependency.
+  Existing Cargo build and artifact locks (including the default release benchmark cache) and
+  live Dial session leases cause the directory to be skipped and reported. Avoid starting new
+  builds during cleanup. Sources, Git worktrees, installed binaries outside build output, and
+  `~/.cargo/registry` are not removed. Copy any reports you want to retain out of `target/` first.
+  `make clean DRY_RUN=1` lists paths and sizes without creating lease files. The next build after
+  a clean recompiles every dependency.
 - Each build profile keeps its own full dependency cache. `make test` uses `dev` and `make build`
   uses `local`, so a typical checkout holds two. `make test-rust TEST_PROFILE=ci` reuses CI's
   smaller profile (no debug info, no incremental cache) at the cost of panic line numbers and

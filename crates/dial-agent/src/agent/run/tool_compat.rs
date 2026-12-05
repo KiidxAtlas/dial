@@ -13,12 +13,14 @@ const NAME_PREFIXES: [&str; 5] = [
 ];
 
 /// The name without a namespace prefix or a trailing `:N` call index (`functions.read:0`).
-fn bare_name(name: &str) -> &str {
-    let mut bare = name.trim();
-    while let Some(rest) = NAME_PREFIXES.iter().find_map(|p| bare.strip_prefix(p)) {
-        bare = rest;
-    }
-    match bare.rsplit_once(':') {
+pub(super) fn bare_name(name: &str) -> &str {
+    bare_name_until(name, |_| false)
+}
+
+/// As above, but preserve a reserved qualified public operation such as `tools.discover`.
+pub(super) fn bare_name_until(name: &str, keep: impl Fn(&str) -> bool) -> &str {
+    let name = name.trim();
+    let mut bare = match name.rsplit_once(':') {
         Some((head, index))
             if !head.is_empty()
                 && !index.is_empty()
@@ -26,8 +28,14 @@ fn bare_name(name: &str) -> &str {
         {
             head
         }
-        _ => bare,
+        _ => name,
+    };
+    while !keep(bare)
+        && let Some(rest) = NAME_PREFIXES.iter().find_map(|p| bare.strip_prefix(p))
+    {
+        bare = rest;
     }
+    bare
 }
 
 // Compare ASCII identifiers, not arbitrary text. Ignore single word separators, but keep
@@ -101,6 +109,17 @@ pub(in crate::agent) fn canonical_name<'a>(name: &'a str, catalog: &[String]) ->
     if catalog.iter().any(|n| n == bare) {
         return Cow::Borrowed(bare);
     }
+    // Qualified actions resolve only to an offered backend; validation, permissions and
+    // completion gates still belong to that backend.
+    let action_target = match bare {
+        "search.paths" => Some("glob"),
+        "search.text" => Some("grep"),
+        "plan.finish" => Some("finish"),
+        _ => None,
+    };
+    if let Some(target) = action_target.filter(|target| catalog.iter().any(|n| n == *target)) {
+        return Cow::Borrowed(target);
+    }
     let targets = TOOL_ALIASES
         .iter()
         .filter(|(alias, _)| same_spelling(alias, bare))
@@ -114,57 +133,36 @@ pub(in crate::agent) fn canonical_name<'a>(name: &'a str, catalog: &[String]) ->
     found.map_or(Cow::Borrowed(name), |n| Cow::Owned(n.to_owned()))
 }
 
-pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) {
-    // Recorded or habitual pre-rename parameter names map onto the current ones.
-    crate::tools::surface::contracts::legacy_arguments(name, schema, args);
-    // For `edit`, allow normalizing aliases for any supported edit grammar (Replace, Patch,
-    // ApplyPatch, Sloppy, Hashline) even when Hashline is the default offered schema.
-    let edit_alt_schema;
-    let effective_schema = if name == "edit" {
-        let detected =
-            args.as_object()
-                .map_or(crate::config::types::EditMode::default(), |object| {
-                    if object.contains_key("edits") {
-                        crate::config::types::EditMode::Patch
-                    } else if object.contains_key("old_string")
-                        || object.contains_key("oldString")
-                        || object.contains_key("old")
-                        || object.contains_key("new_string")
-                        || object.contains_key("newString")
-                        || object.contains_key("new")
-                        || ((object.contains_key("path")
-                            || object.contains_key("file_path")
-                            || object.contains_key("filePath")
-                            || object.contains_key("filepath")
-                            || object.contains_key("filename"))
-                            && !object.contains_key("input")
-                            && !object.contains_key("patch")
-                            && !object.contains_key("diff"))
-                    {
-                        crate::config::types::EditMode::Replace
-                    } else {
-                        crate::tools::edit::editing::effective_mode(
-                            crate::config::types::EditMode::default(),
-                            args,
-                        )
-                    }
-                });
-        edit_alt_schema = crate::tools::edit::editing::schema(detected);
-        edit_alt_schema
-            .pointer("/function/parameters")
-            .unwrap_or(schema)
-    } else {
-        schema
-    };
-    normalize_container(effective_schema, args);
-    let aliases: &[(&str, &str)] = match name {
+/// Repair `args` in place against `schema` and report whether anything changed, so the caller
+/// can count repaired calls. Repairs never invent values; the validator still decides.
+pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) -> bool {
+    let before = args.clone();
+    normalize_in_place(name, schema, args, false);
+    *args != before
+}
+
+/// Safe subset of compatibility normalization for projected public routes: renames common field
+/// aliases, parses stringified integers/numbers/booleans, decodes JSON-encoded containers and
+/// singleton string-array fields, without coercing numbers into strings or rewriting selector enums.
+pub(in crate::agent) fn normalize_public(name: &str, schema: &Value, args: &mut Value) -> bool {
+    let before = args.clone();
+    normalize_in_place(name, schema, args, true);
+    *args != before
+}
+
+fn tool_aliases(name: &str) -> &'static [(&'static str, &'static str)] {
+    match name {
         "read" => &[
             ("file_path", "path"),
             ("filePath", "path"),
             ("filepath", "path"),
             ("filename", "path"),
+            ("file_paths", "paths"),
+            ("filePaths", "paths"),
             ("start_line", "offset"),
+            ("startLine", "offset"),
             ("max_lines", "limit"),
+            ("maxLines", "limit"),
         ],
         "write" => &[
             ("file_path", "path"),
@@ -191,6 +189,8 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
         "bash" => &[
             ("cmd", "command"),
             ("timeout_secs", "timeout"),
+            ("timeoutSecs", "timeout"),
+            ("checkPaths", "check_paths"),
             ("workdir", "cwd"),
             ("working_dir", "cwd"),
             ("dir", "cwd"),
@@ -205,6 +205,7 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
             ("expr", "code"),
             ("lang", "language"),
             ("timeout_secs", "timeout"),
+            ("timeoutSecs", "timeout"),
         ],
         "verify" => &[
             ("target", "targets"),
@@ -215,6 +216,7 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
         "bg" => &[
             ("cmd", "command"),
             ("timeout_secs", "timeout"),
+            ("timeoutSecs", "timeout"),
             ("workdir", "cwd"),
             ("working_dir", "cwd"),
             ("dir", "cwd"),
@@ -225,18 +227,50 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
             ("query", "pattern"),
             ("include", "glob"),
             ("max_matches", "limit"),
+            ("maxMatches", "limit"),
             ("case_insensitive", "ignore_case"),
+            ("ignoreCase", "ignore_case"),
             ("fixed_strings", "literal"),
+            ("fixedStrings", "literal"),
             ("context_lines", "context"),
+            ("contextLines", "context"),
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("filepath", "path"),
             ("dir", "path"),
             ("directory", "path"),
         ],
-        "glob" => &[("glob", "pattern"), ("dir", "path"), ("directory", "path")],
-        "find" => &[("dir", "path"), ("directory", "path")],
+        "glob" => &[
+            ("glob", "pattern"),
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("filepath", "path"),
+            ("dir", "path"),
+            ("directory", "path"),
+        ],
+        "find" => &[
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("filepath", "path"),
+            ("dir", "path"),
+            ("directory", "path"),
+        ],
+        "ast_edit" | "revert_edit" | "edit_preview" | "notebook" | "inspect" => &[
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("filepath", "path"),
+        ],
         "web_fetch" => &[("uri", "url")],
         "web_search" => &[("search_query", "query")],
         _ => &[],
-    };
+    }
+}
+
+fn has_non_null(object: &serde_json::Map<String, Value>, key: &str) -> bool {
+    object.get(key).is_some_and(|v| !v.is_null())
+}
+
+fn apply_aliases(effective_schema: &Value, args: &mut Value, aliases: &[(&str, &str)]) {
     if let (Some(object), Some(properties)) = (
         args.as_object_mut(),
         effective_schema["properties"].as_object(),
@@ -244,7 +278,7 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
         for &(alias, key) in aliases {
             if !properties.contains_key(alias)
                 && properties.contains_key(key)
-                && !object.contains_key(key)
+                && !has_non_null(object, key)
                 && object.contains_key(alias)
             {
                 let value = object.remove(alias).unwrap();
@@ -252,15 +286,67 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
             }
         }
     }
+}
+
+fn normalize_in_place(name: &str, schema: &Value, args: &mut Value, public_route: bool) {
+    // Recorded or habitual pre-rename parameter names map onto the current ones.
+    crate::tools::surface::contracts::legacy_arguments(name, schema, args);
+    // For `edit`, allow normalizing aliases for any supported edit grammar (Replace, Patch,
+    // ApplyPatch, Sloppy, Hashline) even when Hashline is the default offered schema.
+    let edit_alt_schema;
+    let effective_schema = if name == "edit" {
+        let detected =
+            args.as_object()
+                .map_or(crate::config::types::EditMode::default(), |object| {
+                    if has_non_null(object, "edits") {
+                        crate::config::types::EditMode::Patch
+                    } else if has_non_null(object, "old_string")
+                        || has_non_null(object, "oldString")
+                        || has_non_null(object, "old")
+                        || has_non_null(object, "new_string")
+                        || has_non_null(object, "newString")
+                        || has_non_null(object, "new")
+                        || ((has_non_null(object, "path")
+                            || has_non_null(object, "file_path")
+                            || has_non_null(object, "filePath")
+                            || has_non_null(object, "filepath")
+                            || has_non_null(object, "filename"))
+                            && !has_non_null(object, "input")
+                            && !has_non_null(object, "patch")
+                            && !has_non_null(object, "diff"))
+                    {
+                        crate::config::types::EditMode::Replace
+                    } else {
+                        crate::tools::edit::editing::effective_mode(
+                            crate::config::types::EditMode::default(),
+                            args,
+                        )
+                    }
+                });
+        edit_alt_schema = crate::tools::edit::editing::schema(detected);
+        edit_alt_schema
+            .pointer("/function/parameters")
+            .unwrap_or(schema)
+    } else {
+        schema
+    };
+    let aliases = tool_aliases(name);
+    // Apply aliases before `normalize_container` prunes empty undeclared fields, so deletion
+    // edits (`new: ""`) and empty writes (`text: ""`) are renamed rather than dropped.
+    apply_aliases(effective_schema, args, aliases);
+    if !public_route {
+        normalize_container(effective_schema, args);
+    }
+    apply_aliases(effective_schema, args, aliases);
     // Language-keyed cells are unambiguous only without another code or language field.
     if name == "eval"
         && let Some(object) = args.as_object_mut()
-        && !object.contains_key("code")
-        && !object.contains_key("language")
+        && !has_non_null(object, "code")
+        && !has_non_null(object, "language")
         && let Some((alias, language)) = [("python", "py"), ("js", "js")]
             .into_iter()
             .find(|(key, _)| object.get(*key).is_some_and(Value::is_string))
-        && !(object.contains_key("python") && object.contains_key("js"))
+        && !(has_non_null(object, "python") && has_non_null(object, "js"))
         && effective_schema["properties"]["language"]["enum"]
             .as_array()
             .is_some_and(|values| values.iter().any(|value| value == language))
@@ -283,35 +369,36 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
             *language = Value::from(canonical);
         }
     }
-    // Convert `read` `{start_line/offset, end_line}` into `{offset, limit}` when unambiguous.
+    // Convert `read` `{start_line/offset, end_line/endLine}` into `{offset, limit}` when unambiguous.
     if name == "read"
         && let Some(object) = args.as_object_mut()
-        && !object.contains_key("limit")
+        && !has_non_null(object, "limit")
         && effective_schema["properties"].get("limit").is_some()
-        && let Some(end_val) = object.get("end_line")
+        && let Some(end_key) = ["end_line", "endLine"]
+            .into_iter()
+            .find(|key| has_non_null(object, key))
     {
         let parse_u64 = |v: &Value| -> Option<u64> {
             v.as_u64()
                 .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
         };
         let start = object.get("offset").and_then(parse_u64).unwrap_or(1);
-        if let Some(end) = parse_u64(end_val)
+        if let Some(end) = object.get(end_key).and_then(parse_u64)
             && start >= 1
             && end >= start
             && let Some(count) = end.checked_sub(start).and_then(|d| d.checked_add(1))
         {
-            object.remove("end_line");
+            object.remove(end_key);
             object.insert("limit".into(), Value::from(count));
         }
     }
-    normalize_scalars(effective_schema, args);
-    // Wrap unambiguous singleton string arguments for native string-array fields after
-    // container decoding has handled JSON arrays and unbracketed string lists.
+    normalize_scalars(effective_schema, args, public_route);
+    // Singleton strings for string-array fields are wrapped generically in `normalize_scalars`;
+    // these fields also accept a value with commas, because their items never contain lists.
     let singleton_array_fields: &[&str] = match name {
         "verify" => &["targets"],
         "find" => &["keywords"],
         "read" | "git" => &["paths"],
-        "tool_search" => &["names"],
         "edit" | "write" => &["verify"],
         "bash" => &["check_paths"],
         _ => &[],
@@ -320,11 +407,26 @@ pub(in crate::agent) fn normalize(name: &str, schema: &Value, args: &mut Value) 
         if effective_schema["properties"][*field]["type"] == "array"
             && effective_schema["properties"][*field]["items"]["type"] == "string"
             && let Some(value) = args.get_mut(*field)
-            && value.as_str().is_some_and(|s| !s.is_empty())
+            && value.as_str().is_some_and(|s| !s.trim().is_empty())
         {
             let single = value.take();
             *value = Value::Array(vec![single]);
         }
+    }
+    if name == "bg"
+        && let Some(object) = args.as_object_mut()
+        && matches!(
+            object.get("action").and_then(Value::as_str),
+            Some("start" | "output" | "wait" | "input" | "close_stdin" | "resize" | "kill")
+        )
+        && !has_non_null(object, "name")
+        && has_non_null(object, "job")
+        && let Some(val) = object.remove("job")
+    {
+        object.insert("name".into(), val);
+    }
+    if public_route {
+        return;
     }
     // This synonym means pixels, never a DOM snapshot. Don't override a declared action.
     if name == "browser"
@@ -411,13 +513,17 @@ fn normalize_container(schema: &Value, value: &mut Value) {
     if let (Some(object), Some(properties)) =
         (value.as_object_mut(), schema["properties"].as_object())
     {
+        let closed =
+            schema["additionalProperties"] == false && schema.get("patternProperties").is_none();
         object.retain(|key, child| {
+            let Some(sub) = properties.get(key) else {
+                // An undeclared field with no value asks for nothing, so dropping it cannot
+                // change what the call does. Undeclared fields with a value stay errors.
+                return !(closed && is_empty_value(child));
+            };
             if !child.is_null() {
                 return true;
             }
-            let Some(sub) = properties.get(key) else {
-                return true;
-            };
             let required = schema["required"]
                 .as_array()
                 .is_some_and(|keys| keys.iter().any(|k| k == key));
@@ -427,6 +533,30 @@ fn normalize_container(schema: &Value, value: &mut Value) {
             // Unknown/union/nullable types and required values remain the validator's decision.
             required || nullable_enum || sub["type"].as_str().is_none_or(|kind| kind == "null")
         });
+    }
+}
+
+fn is_empty_value(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
+}
+
+/// One plain string where the schema declares a list of strings is a one-item list. A string
+/// with a comma or line break may be a list that lost its brackets, so it stays an error.
+fn singleton_list(schema: &Value, value: &mut Value) {
+    if schema["type"] == "array"
+        && schema["items"]["type"] == "string"
+        && let Some(text) = value.as_str()
+        && !text.trim().is_empty()
+        && !text.contains([',', '\n', '\r'])
+    {
+        let single = value.take();
+        *value = Value::Array(vec![single]);
     }
 }
 
@@ -520,11 +650,42 @@ fn scalar_kind(kind: &Value) -> Option<&str> {
         .filter(|k| matches!(*k, "number" | "integer" | "boolean"))
 }
 
-fn normalize_scalars(schema: &Value, value: &mut Value) {
-    normalize_container(schema, value);
+fn normalize_scalars(schema: &Value, value: &mut Value, public_route: bool) {
+    if public_route {
+        // Decode JSON-encoded containers and bracketless string lists without pruning
+        // undeclared fields or rewriting selector spellings.
+        if let Some(text) = value.as_str()
+            && matches!(schema["type"].as_str(), Some("object" | "array"))
+            && let Ok(decoded) = serde_json::from_str::<Value>(text)
+            && ((schema["type"] == "object" && decoded.is_object())
+                || (schema["type"] == "array" && decoded.is_array()))
+        {
+            *value = decoded;
+        }
+        if let Some(items) = string_list(schema, value) {
+            *value = items;
+        }
+    } else {
+        normalize_container(schema, value);
+    }
+    singleton_list(schema, value);
+    // A number or boolean where a string is declared is its JSON text (`"from": 3` is "3"),
+    // when that text is an allowed value.
+    if !public_route
+        && scalar_kind(&schema["type"]) == Some("string")
+        && (value.is_number() || value.is_boolean())
+    {
+        let text = value.to_string();
+        if schema["enum"]
+            .as_array()
+            .is_none_or(|choices| choices.iter().any(|choice| choice == text.as_str()))
+        {
+            *value = Value::from(text);
+        }
+    }
     if let Some(text) = value.as_str() {
         let converted = match scalar_kind(&schema["type"]) {
-            Some("string") => schema["enum"]
+            Some("string") if !public_route => schema["enum"]
                 .as_array()
                 .filter(|choices| !choices.contains(value))
                 .and_then(|choices| {
@@ -561,12 +722,12 @@ fn normalize_scalars(schema: &Value, value: &mut Value) {
     {
         for (key, child) in object {
             if let Some(sub) = properties.get(key) {
-                normalize_scalars(sub, child);
+                normalize_scalars(sub, child, public_route);
             }
         }
     } else if let (Some(items), Some(sub)) = (value.as_array_mut(), schema.get("items")) {
         for item in items {
-            normalize_scalars(sub, item);
+            normalize_scalars(sub, item, public_route);
         }
     }
 }

@@ -721,6 +721,7 @@ pub enum CompactionReason {
     Threshold,
     MidTurn,
     Overflow,
+    RejectedResponsesState,
     Idle,
     Speculative,
     Handoff,

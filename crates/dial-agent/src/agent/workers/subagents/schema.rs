@@ -163,6 +163,9 @@ pub fn schema(config: &Config) -> Value {
         "required":["id"],"additionalProperties":false
     }));
     properties.insert("source_session".into(), json!({"type":"string","minLength":1,"description":"Read-only agents: session or worker id whose record is attached to the assignment."}));
+    properties.insert("scope".into(), json!({"type":"string","pattern":"\\S","description":"Single start: fixed scope and constraints; not a permission grant."}));
+    properties.insert("deliverable".into(), json!({"type":"string","pattern":"\\S","description":"Single start: concrete output or evidence the worker should return."}));
+    properties.insert("inputs".into(), json!({"type":"array","maxItems":8,"uniqueItems":true,"items":{"type":"string","maxLength":90},"description":"Single start: wait for task-N/name drafts; [] opts in to publishing with message.output."}));
     properties.insert(
         "model".into(),
         json!({"type":"string","description":"seance only: answering model."}),
@@ -198,7 +201,15 @@ pub(in crate::agent) fn nested_schema(config: &Config) -> Value {
         .as_object_mut()
         .expect("task properties");
     props.insert("action".into(), json!({"type":"string","enum":["run"],"description":"Nested tasks run synchronously within this worker's spawn policy and depth limit."}));
-    for name in ["id", "message", "timeout", "contract"] {
+    for name in [
+        "id",
+        "message",
+        "timeout",
+        "contract",
+        "inputs",
+        "scope",
+        "deliverable",
+    ] {
         props.remove(name);
     }
     schema

@@ -107,7 +107,7 @@ fn acceptance_registration_cannot_bypass_readonly_approval_or_replace_configured
     let root = tempfile::tempdir().unwrap();
     let config = Config::default();
     let mut agent = agent(&config, root.path());
-    agent.approval = crate::config::types::Approval::Readonly;
+    agent.set_approval(crate::config::types::Approval::Readonly);
     agent.plan_mode = true;
     let output = agent.verify_tool(
         &json!({"acceptance":{"name":"untrusted","command":"touch forbidden"}}),

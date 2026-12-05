@@ -8,8 +8,8 @@
 //! Esc cancels the prompt (an approval is denied); the stop key also stops the running turn.
 
 use crate::app::panel::{
-    PanelView, RECOVERY_PANEL, panel_body_limit, panel_body_lines, panel_has_room, panel_inner,
-    panel_rows_window, panel_scroll,
+    CHECK_REVIEW_PANEL, PanelView, RECOVERY_PANEL, panel_body_limit, panel_body_lines,
+    panel_has_room, panel_inner, panel_rows_window, panel_scroll,
 };
 use crate::app::shell::{Shell, TICK};
 use crate::ui::composer::ComposerEvent;
@@ -46,10 +46,12 @@ impl TypeAhead {
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT),
             _ => false,
         };
-        answers
-            && self
-                .shown
-                .is_none_or(|shown| now.saturating_duration_since(shown) < TYPE_AHEAD_GUARD)
+        answers && !self.ready(now)
+    }
+
+    pub(in crate::app) fn ready(&self, now: Instant) -> bool {
+        self.shown
+            .is_some_and(|shown| now.saturating_duration_since(shown) >= TYPE_AHEAD_GUARD)
     }
 }
 
@@ -170,7 +172,7 @@ impl Shell {
         &mut self,
         title: &str,
         body: &str,
-        cancelled: impl Fn() -> bool,
+        mut cancelled: impl FnMut() -> bool,
     ) -> AttentionExit {
         let body = self.modal_attention_text(title, body);
         let mut view = AttentionView::default();
@@ -362,6 +364,7 @@ impl Shell {
         let mut show_raw = false;
         let mut focus = self.initial_focus();
         let mut guard = TypeAhead::default();
+        let mut check_save_shown = false;
         // Ctrl+C (the stop key) denies like Esc and also stops the running turn.
         let stop = |flag: Option<&std::sync::atomic::AtomicBool>| {
             if let Some(flag) = flag {
@@ -393,6 +396,29 @@ impl Shell {
                 shown = format!("{shown}\n\n{note}");
             }
             let (cols, height) = self.term.size();
+            // Project checks contain executable settings. Page through their complete literal
+            // review before enabling Save; cancellation never requires paging.
+            let check_review_complete = title != CHECK_REVIEW_PANEL
+                || body_offset + panel_body_limit(options.len(), height.saturating_sub(6) as usize)
+                    >= panel_body_lines(self.themes.current(), title, &shown, panel_inner(cols))
+                        .len();
+            let check_panel = title == CHECK_REVIEW_PANEL;
+            let check_save_ready = check_review_complete && guard.ready(Instant::now());
+            let mut disabled_options = Vec::new();
+            let shown_options = if check_panel && !check_save_ready {
+                disabled_options.extend_from_slice(options);
+                disabled_options[0] = (
+                    if check_review_complete {
+                        "Waiting to arm Save"
+                    } else {
+                        "Page down to review"
+                    },
+                    ' ',
+                );
+                &disabled_options
+            } else {
+                options
+            };
             let rows = panel_rows_window(
                 self.themes.current(),
                 cols,
@@ -400,13 +426,27 @@ impl Shell {
                 PanelView {
                     title,
                     body: &shown,
-                    options,
+                    options: shown_options,
                     selected,
                     offset: body_offset,
                 },
             );
+            if check_panel
+                && !check_save_shown
+                && check_save_ready
+                && self.term.output_backlogged()
+                && self.term.flush_output().is_err()
+            {
+                return None;
+            }
             if self.paint(Some(rows)).is_err() {
                 return None;
+            }
+            if check_panel {
+                if check_save_ready && !check_save_shown && self.term.flush_output().is_err() {
+                    return None;
+                }
+                check_save_shown = check_save_ready;
             }
             guard.painted(Instant::now());
             if !poll(TICK).ok()? {
@@ -507,19 +547,28 @@ impl Shell {
                     match key.code {
                         KeyCode::Up => selected = (selected + options.len() - 1) % options.len(),
                         KeyCode::Down => selected = (selected + 1) % options.len(),
-                        KeyCode::Enter => return Some(selected),
+                        KeyCode::Enter if selected != 0 || !check_panel || check_save_shown => {
+                            return Some(selected);
+                        }
                         KeyCode::Esc => return None,
                         KeyCode::Char(c) if !ctrl => {
                             if let Some(index) = options.iter().position(|(_, hotkey)| {
                                 *hotkey != ' ' && hotkey.eq_ignore_ascii_case(&c)
-                            }) {
+                            }) && (index != 0 || !check_panel || check_save_shown)
+                            {
                                 return Some(index);
                             }
                         }
                         _ => {}
                     }
                 }
-                Ok(Event::Resize(..)) => self.term.on_resize(),
+                Ok(Event::Resize(..)) => {
+                    if title == CHECK_REVIEW_PANEL {
+                        body_offset = 0;
+                        check_save_shown = false;
+                    }
+                    self.term.on_resize()
+                }
                 // Pasted text is never an answer: it goes to the draft, which takes focus.
                 Ok(Event::Paste(text)) => {
                     self.composer_paste(&text);

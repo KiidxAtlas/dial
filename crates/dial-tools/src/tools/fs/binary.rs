@@ -531,14 +531,52 @@ fn wal_checksum(data: &[u8], big_endian: bool, seed: (u32, u32)) -> (u32, u32) {
 /// recovery does. Frames after the first invalid one, and valid frames after the last commit, are
 /// ignored by SQLite.
 pub(in crate::tools) fn wal(bytes: &[u8]) -> String {
-    wal_analysis(bytes).0
+    let (mut report, _) = wal_analysis(bytes);
+    if let Some(hint) = wal_recovery_hint(bytes) {
+        report.push_str(&hint);
+        report.push('\n');
+    }
+    report
 }
 
-/// Whether a read-write SQLite open would discard data this WAL holds: an invalid header or
-/// header checksum (every frame ignored), or frames past the first invalid frame or after the
-/// last commit. An empty WAL holds nothing.
-pub(in crate::tools) fn wal_discards_data(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && wal_analysis(bytes).1
+/// Analyze once for the shell guard; keep the refusal independent of any recovery hint.
+pub(in crate::tools) fn wal_discard_report(bytes: &[u8]) -> Option<(String, Option<String>)> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let (report, discards) = wal_analysis(bytes);
+    discards.then(|| (report, wal_recovery_hint(bytes)))
+}
+
+/// Recognize uniform byte masking on small WALs. Matching magic alone is not proof: validate
+/// the decoded format, exact frame boundaries, salts, checksums and final commit as well.
+fn wal_recovery_hint(bytes: &[u8]) -> Option<String> {
+    const MAX_PROBE: usize = 1024 * 1024;
+    const WAL_VERSION: u32 = 3_007_000;
+    if !(33..=MAX_PROBE).contains(&bytes.len())
+        || matches!(be32(bytes, 0), WAL_MAGIC_LE | WAL_MAGIC_BE)
+    {
+        return None;
+    }
+    let key = bytes[0] ^ WAL_MAGIC_LE.to_be_bytes()[0];
+    let field = |at: usize| be32(bytes, at) ^ u32::from_be_bytes([key; 4]);
+    let size = field(8) as usize;
+    if key == 0
+        || !matches!(field(0), WAL_MAGIC_LE | WAL_MAGIC_BE)
+        || field(4) != WAL_VERSION
+        || !(512..=65_536).contains(&size)
+        || !size.is_power_of_two()
+        || !(bytes.len() - 32).is_multiple_of(size + 24)
+    {
+        return None;
+    }
+    let decoded: Vec<_> = bytes.iter().map(|byte| byte ^ key).collect();
+    if wal_analysis(&decoded).1 {
+        return None;
+    }
+    Some(format!(
+        "Verified on a read-only copy of the bytes in memory: XOR with 0x{key:02x} yields a WAL with a valid header and all frames committed and checksum-valid. Preserve the original; test the decoded WAL next to a copy of its database with a read-only SQLite query rather than parsing records by hand."
+    ))
 }
 
 /// [`wal`]'s report and whether SQLite would discard any of the file's data.

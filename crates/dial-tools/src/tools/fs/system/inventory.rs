@@ -171,7 +171,7 @@ impl Inventory {
         out.push_str("- Live host state: read `sys://procs`, `sys://ports`, `sys://host`.\n");
         if cfg!(target_os = "linux") && self.present.iter().any(|tool| tool == "strace") {
             out.push_str(
-                "- `bash` with `trace: true` runs a command under strace and summarizes the programs, paths, permissions and network it touched.\n",
+                "- `shell` action=run with `trace: true` runs a command under strace and summarizes the programs, paths, permissions and network it touched.\n",
             );
         }
         out

@@ -49,6 +49,18 @@ fn a_settled_turn_exits_zero_and_reports_its_outcome() {
 }
 
 #[test]
+fn a_processed_but_incomplete_turn_exits_non_zero() {
+    let output = run_headless(&format!(
+        "{READY}\nIFS= read -r send\nprintf '%s\\n' '{{\"id\":1,\"result\":{{\"outcome\":\"incomplete\"}}}}'\n{SHUTDOWN_REPLY}"
+    ));
+    assert!(
+        !output.status.success(),
+        "an incomplete turn must not exit 0"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("incomplete"));
+}
+
+#[test]
 fn a_failed_turn_exits_non_zero_and_names_the_error() {
     let output = run_headless(&format!(
         "{READY}\nIFS= read -r send\nprintf '%s\\n' '{{\"id\":1,\"error\":{{\"code\":\"busy\",\"message\":\"a turn is running\"}}}}'\n{SHUTDOWN_REPLY}"

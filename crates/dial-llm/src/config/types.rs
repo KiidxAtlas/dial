@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 mod assistance;
 mod context_files;
+mod contract;
 mod execution;
 mod harness;
 mod integrations;
@@ -20,6 +21,7 @@ mod workflow;
 
 pub use assistance::*;
 pub use context_files::*;
+pub use contract::*;
 pub use execution::*;
 pub use harness::*;
 pub use integrations::*;
@@ -90,8 +92,8 @@ pub struct Config {
     /// Exact provider/model profiles; capabilities must be declared by the operator.
     pub model_profiles: BTreeMap<String, crate::llm::profiles::ModelProfile>,
     pub model_profile: Option<String>,
-    /// `thinking = "auto"`: each user turn's reasoning effort is judged from its prompt, clamped to the
-    /// model profile's declared efforts, and falls back to the model default when no judge is usable.
+    /// `thinking = "auto"`: reuse a fresh matching cached choice, clamped to the model profile's
+    /// declared efforts, or keep the effective model's default without calling a judge.
     pub thinking_auto: bool,
     pub ui: crate::llm::model_config::UiConfig,
     /// Defaults to the project directory name.
@@ -214,6 +216,8 @@ pub struct Config {
     pub context_files: ContextFilesConfig,
     pub web: WebConfig,
     pub verification: VerificationConfig,
+    /// `[contract]`: executable repo contracts (path-scoped approvals, required checks, regression gates).
+    pub contract: RepoContractConfig,
     /// Optional session-start work, run only at an idle maintenance boundary.
     pub preparation: crate::config::preparation::PreparationConfig,
     /// Bounded isolated patch search. Requires explicit paths and executable checks.
@@ -342,6 +346,7 @@ impl Default for Config {
             context_files: ContextFilesConfig::default(),
             web: WebConfig::default(),
             verification: VerificationConfig::default(),
+            contract: RepoContractConfig::default(),
             preparation: Default::default(),
             solve: Default::default(),
             escalation: Default::default(),

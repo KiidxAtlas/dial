@@ -22,7 +22,7 @@ impl TaskLedger {
         todo: &'a TodoList,
         control: &'a Value,
     ) -> Obligations<'a> {
-        Obligations::collect(todo, &control["working_state"])
+        Obligations::collect(todo, control)
     }
 
     /// Side-effect-free completion blocker from open/blocked execution steps and deliverables.
@@ -35,13 +35,27 @@ impl TaskLedger {
         Self::obligations(todo, control).rejection_outcome()
     }
 
-    /// Bounded outstanding-work notice for non-completed turn reports.
-    pub(in crate::agent) fn outstanding_notice(
-        todo: &TodoList,
-        working: &Value,
-        outcome: TurnOutcome,
-    ) -> Option<String> {
-        Obligations::collect(todo, working).outstanding_notice(outcome)
+    /// UI-only inventory; neither part of the report nor model guidance.
+    pub(in crate::agent) fn outstanding_notice(todo: &TodoList, control: &Value) -> Option<String> {
+        Self::obligations(todo, control).outstanding_notice()
+    }
+
+    /// Save provenance outside of the task payload used for UI and model projection.
+    pub(in crate::agent) fn store_todos(todo: &TodoList, control: &mut Value) {
+        control["todo"] = todo.snapshot();
+        control["todo_instruction_entries"] = todo.instruction_scope();
+    }
+
+    pub(in crate::agent) fn restore_todos(
+        todo: &mut TodoList,
+        snapshot: &Value,
+        control: &Value,
+    ) -> Result<(), String> {
+        todo.restore(snapshot)?;
+        if *snapshot == control["todo"] {
+            todo.restore_instruction_scope(&control["todo_instruction_entries"]);
+        }
+        Ok(())
     }
 
     /// Synchronize the persisted `todo` snapshot inside `control` and invalidate any cached
@@ -52,7 +66,7 @@ impl TaskLedger {
         control: &mut Value,
         packet_cache: &mut PacketCache,
     ) {
-        control["todo"] = todo.snapshot();
+        Self::store_todos(todo, control);
         packet_cache.clear();
     }
 }

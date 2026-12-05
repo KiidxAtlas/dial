@@ -249,12 +249,151 @@ fn parse_entry(v: &Value) -> Option<Entry> {
     })
 }
 
+/// Finds the same version declaration as `load_file` before a derived reader can use a cached
+/// projection. A headerless legacy journal has no declaration; stop at its first usable entry.
+pub(super) fn first_schema_header(mut reader: impl BufRead) -> io::Result<Option<Value>> {
+    let mut buf = Vec::new();
+    while let Some(line) = read_bounded_line(&mut reader, &mut buf)? {
+        if line.oversized || buf.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let Ok(mut record) = serde_json::from_slice::<Value>(&buf) else {
+            continue;
+        };
+        if record["type"] == "session" {
+            return Ok(Some(record));
+        }
+        migrate::upgrade_record(0, &mut record);
+        if parse_entry(&record).is_some() {
+            break;
+        }
+    }
+    Ok(None)
+}
+
 // ---------------------------------------------------------------- Session
 
 impl Session {
+    pub(super) fn check_journal_writer(&self) -> Result<()> {
+        let file = self
+            .file
+            .as_ref()
+            .context("operation requires the owning session writer")?;
+        let path = self
+            .path
+            .as_ref()
+            .context("operation requires a stored session")?;
+        ensure!(
+            platform_fs::identity(file)? == platform_fs::path_identity(path)?
+                && platform_fs::link_count(file)? == 1,
+            "session writer is no longer on the canonical journal; reopen before continuing"
+        );
+        Ok(())
+    }
+
+    pub(super) fn write_journal_records(&mut self, bytes: &[u8]) -> Result<()> {
+        self.write_journal_records_using(|mut file| file.write_all(bytes))
+    }
+
+    pub(super) fn write_journal_records_using(
+        &mut self,
+        write: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<()> {
+        let result = (|| {
+            self.check_journal_writer()?;
+            write(self.file.as_ref().context("session writer is missing")?)?;
+            self.check_journal_writer()
+        })();
+        if let Err(error) = result {
+            // The lock alone guards the old file object, not a replacement path. A failed write
+            // may also have left bytes on disk that were never applied to this in-memory view.
+            // Neither condition permits reporting a keyed claim as absent from this snapshot.
+            self.file = None;
+            self.run_history_untrusted = true;
+            return Err(error).context("appending to session; reopen and reclaim the canonical journal before continuing, no rollback or retry is implied");
+        }
+        self.pending_newline = false;
+        Ok(())
+    }
+
+    pub(super) fn sync_journal_boundary(
+        &mut self,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<()> {
+        let result = (|| {
+            self.check_journal_writer()?;
+            sync(self.file.as_ref().context("session writer is missing")?)?;
+            self.check_journal_writer()
+        })();
+        if let Err(error) = result {
+            self.uncertain_run_sync = true;
+            return Err(error).context("session journal append applied but durable acknowledgement failed; no retry or rollback is implied");
+        }
+        Ok(())
+    }
+
+    /// Fence a tool intent or settlement already appended to the owning journal. This is not a
+    /// replay token: on error the record may have reached disk, but the caller must not dispatch
+    /// a new effect. Intentionally ephemeral sessions keep their existing in-memory behavior.
+    pub fn sync_tool_boundary(&mut self) -> Result<()> {
+        self.sync_tool_boundary_using(platform_fs::sync_file_data)
+    }
+
+    pub(super) fn sync_tool_boundary_using(
+        &mut self,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<()> {
+        if self.path.is_none() {
+            return Ok(());
+        }
+        self.check_run_admission()?;
+        self.sync_journal_boundary(sync)
+    }
+
+    /// Nested operations do not have a provider transcript pair of their own. Record only a
+    /// bounded identity, not arguments or secrets, and keep it out of model history.
+    pub fn begin_nested_tool(&mut self, parent: &str, name: &str) -> Result<Option<String>> {
+        if self.path.is_none() {
+            return Ok(None);
+        }
+        self.check_run_admission()?;
+        let id = random_hex(16);
+        self.push(Kind::Custom {
+            custom_type: "tool_intent_v1".into(),
+            data: json!({"intent":id,"parent":truncate_chars(parent, 256),"name":truncate_chars(name, 128)}),
+        })?;
+        self.sync_tool_boundary()?;
+        Ok(Some(id))
+    }
+
+    pub fn settle_nested_tool(
+        &mut self,
+        intent: Option<String>,
+        status: crate::runtime::execution::ToolStatus,
+        effects: crate::runtime::execution::Effects,
+    ) -> Result<()> {
+        if let Some(intent) = intent {
+            self.check_run_admission()?;
+            self.push(Kind::Custom {
+                custom_type: "tool_settlement_v1".into(),
+                data: json!({"intent":intent,"status":status,"effects":effects}),
+            })?;
+            self.sync_tool_boundary()?;
+        }
+        Ok(())
+    }
+
     /// Claims the writer for `path`. Only a busy lock is `Contended`; ownership, link, and load
     /// failures are errors, so `open_or_fork` never forks over them.
     pub(super) fn claim_open(path: &Path) -> Result<Claimed> {
+        Self::claim_open_with(path, true, |_, _| Ok(()))
+    }
+
+    pub(super) fn claim_open_with(
+        path: &Path,
+        repair: bool,
+        validate: impl FnOnce(&Session, &File) -> Result<()>,
+    ) -> Result<Claimed> {
         crate::config::settings_store::validate_private_path(
             path.parent().context("session path has no parent")?,
         )?;
@@ -287,8 +426,34 @@ impl Session {
                 Err(error) => return Err(busy_session_error(path, error)),
             }
         };
+        Self::adopt_claimed_with(path, file, repair, validate)
+            .map(|session| Claimed::Owned(Box::new(session)))
+    }
+
+    /// Loads the journal behind `file`, a handle that already holds the writer lock of `path`, and
+    /// makes the session its owner. The lock is never released on the way, so no other writer can
+    /// claim the journal between the claim and the load.
+    pub(super) fn adopt_claimed(path: &Path, file: File) -> Result<Session> {
+        Self::adopt_claimed_with(path, file, true, |_, _| Ok(()))
+    }
+
+    fn adopt_claimed_with(
+        path: &Path,
+        file: File,
+        repair: bool,
+        validate: impl FnOnce(&Session, &File) -> Result<()>,
+    ) -> Result<Session> {
+        // A handle that just wrote the journal sits at its end; the clone shares that position.
+        (&file).seek(SeekFrom::Start(0))?;
         // Parse the claimed inode, not a second path lookup that could have been replaced.
         let mut s = Self::load_file(path, file.try_clone()?)?;
+        validate(&s, &file)?;
+        if !repair {
+            // A relocation owner needs the lease, not a writable runtime. Leave the source
+            // byte-for-byte intact when another precondition later refuses the move.
+            s.file = Some(file);
+            return Ok(s);
+        }
         // A torn final line that was not loaded is an append that never completed. Sealing it with
         // the next append's newline would turn it into a malformed interior line, reported as
         // corruption on every later load; the owner removes those bytes instead.
@@ -305,7 +470,12 @@ impl Session {
         s.runtime
             .journal(crate::runtime::stream_journal::Journal::open(path)?);
         s.repair_incomplete_tools()?;
-        Ok(Claimed::Owned(Box::new(s)))
+        // A preceding writer may have reported that its append reached the kernel but failed
+        // to sync. Renew the durability fence before an owning runtime reports that receipt.
+        if s.has_run_evidence() {
+            s.sync_journal_boundary(platform_fs::sync_file_data)?;
+        }
+        Ok(s)
     }
 
     pub(super) fn load(path: &Path) -> Result<Session> {
@@ -317,7 +487,7 @@ impl Session {
         Self::load_file(path, file)
     }
 
-    fn load_file(path: &Path, file: File) -> Result<Session> {
+    pub(super) fn load_file(path: &Path, file: File) -> Result<Session> {
         let meta = file
             .metadata()
             .with_context(|| format!("session {}", path.display()))?;
@@ -344,6 +514,9 @@ impl Session {
             history_generation_floor: 0,
             additional_dirs: Vec::new(),
             recovery: Vec::new(),
+            live_run: None,
+            uncertain_run_sync: false,
+            run_history_untrusted: false,
             io: SessionIoMetrics::default(),
         };
         let mut header_id: Option<String> = None;
@@ -477,6 +650,11 @@ impl Session {
         s.id = header_id
             .or(name_id)
             .unwrap_or_else(|| "unknown".to_string());
+        s.run_history_untrusted = s
+            .recovery
+            .iter()
+            .any(|issue| issue.kind != JournalIssueKind::TornTail)
+            || !s.run_record_shapes_supported();
         s.rebuild_active();
         s.restore_runtime()?;
         Ok(s)

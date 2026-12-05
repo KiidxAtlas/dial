@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 
 /// Do not fan foreground subprocesses out to a large read-tool window.
 const MAX_FOREGROUND_CHECKS: usize = 4;
+const FOREIGN_BREAKAGE: &str = "failure in concurrently changed files outside this turn";
 
 fn focused_check_call(check: &verify::verification::FocusedCheck) -> ToolCall {
     ToolCall {
@@ -29,6 +30,7 @@ pub(in crate::agent) struct CheckRun {
 #[derive(Default)]
 pub(in crate::agent) struct GateOutcome {
     pub(in crate::agent) unverified: Option<Vec<String>>,
+    pub(in crate::agent) unverified_details: Vec<String>,
     pub(in crate::agent) has_pass: bool,
     pub(in crate::agent) blocking: bool,
     pub(in crate::agent) failures: Vec<String>,
@@ -113,11 +115,16 @@ fn validation_launch_gap(call: &ToolCall, output: &ToolOutput) -> bool {
     if call.arguments["check"] == true {
         return true;
     }
-    let Some(words) = call.arguments["command"]
+    call.arguments["command"]
         .as_str()
         .and_then(|s| s.trim_end().lines().last())
-        .and_then(crate::agent::safety::approval::shell_words)
-    else {
+        .is_some_and(direct_test_helper)
+}
+
+/// One command line that directly invokes a test helper script (`python3 test_x.py`,
+/// `./check_out.sh`, `node foo.test.js`), recognized by the script's file name.
+fn direct_test_helper(line: &str) -> bool {
+    let Some(words) = crate::agent::safety::approval::shell_words(line) else {
         return false;
     };
     let Some((program, args)) = words.split_first() else {
@@ -570,12 +577,23 @@ impl<'a> Agent<'a> {
         self.step_checks
             .evidence
             .diagnose(command, text.as_deref().unwrap_or_default());
+        if verdict == verify::verification::CheckStatus::CodeFailed
+            && source == CheckReceiptSource::FocusedCheck
+            && let Some(paths) = text
+                .as_deref()
+                .and_then(|text| self.foreign_diagnostic_paths(command, text))
+        {
+            self.step_checks.evidence.bind_foreign_paths(command, paths);
+        }
         if verdict.repairable()
             && self.local_profile_active()
             && !self
                 .step_checks
                 .evidence
                 .unchanged_unrelated_failure(command)
+            && check
+                .as_ref()
+                .is_none_or(|check| self.disclosed_failure(check, false) != Some(FOREIGN_BREAKAGE))
         {
             self.step_checks.repair_brief = Some(RepairBrief::new(
                 command,
@@ -733,7 +751,7 @@ impl<'a> Agent<'a> {
         } else if self.hermetic {
             crate::config::types::Approval::Auto
         } else {
-            self.approval
+            self.approval()
         };
         // Model-registered reproductions are untrusted shell text: they take the approval path a
         // configured command (and a model `bash` call) takes, never the generated-check boundary.
@@ -1010,6 +1028,12 @@ impl<'a> Agent<'a> {
         mut output: ToolOutput,
         ui: &mut dyn Ui,
     ) -> ToolOutput {
+        // The command is the operator's or controller's, not a shell line the model wrote.
+        crate::tools::exec::shell::strip_advisory_hint(
+            &self.workspace,
+            &check.command,
+            &mut output,
+        );
         let args = json!({"command":check.command,"timeout":check.timeout_secs});
         let call_id = format!("focused-check:{}", check.name);
         let inputs_after = self.capture_check_inputs(check);
@@ -1162,7 +1186,7 @@ impl<'a> Agent<'a> {
                 &args,
             );
             let gate = crate::agent::safety::approval::authorize_automatic_check(
-                self.approval,
+                self.approval(),
                 &mut self.always,
                 self.workspace.root(),
                 &crate::agent::safety::approval::AutomaticCheck {
@@ -1297,28 +1321,93 @@ impl<'a> Agent<'a> {
         &self,
         turn: u64,
     ) -> Vec<crate::agent::verify::verification::FocusedCheck> {
-        let paths = self
-            .checkpoints
+        self.focused_checks_for(&self.checkpoint_paths(turn))
+    }
+
+    fn checkpoint_paths(&self, turn: u64) -> Vec<PathBuf> {
+        self.checkpoints
             .as_ref()
             .map(|checkpoints| checkpoints.changed_files(turn))
             .unwrap_or_default()
             .into_iter()
             .map(PathBuf::from)
-            .collect::<Vec<_>>();
-        self.focused_checks_for(&paths)
+            .collect()
+    }
+
+    pub(in crate::agent) fn current_check_paths(&self) -> Vec<PathBuf> {
+        self.step_checks
+            .turn
+            .map(|turn| self.checkpoint_paths(turn))
+            .unwrap_or_default()
+    }
+
+    pub(in crate::agent) fn current_skipped_check_paths(
+        &self,
+    ) -> std::collections::HashSet<String> {
+        self.step_checks
+            .turn
+            .zip(self.checkpoints.as_ref())
+            .map(|(turn, checkpoints)| checkpoints.skipped_files(turn).into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Advisory parent scope for a fresh handoff; never a worker acceptance receipt.
+    pub(in crate::agent) fn worker_change_check_hint(&self) -> Option<String> {
+        let paths = self.current_check_paths();
+        if paths.is_empty() {
+            return None;
+        }
+        let checks = self.current_check_selection(&paths);
+        let revision = self.step_checks.revision();
+        let clip = |text: &str| crate::agent::safety::guard::clip_evidence(text, 90);
+        let files = paths
+            .iter()
+            .take(4)
+            .map(|p| clip(&p.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let selected = checks
+            .iter()
+            .take(4)
+            .map(|(check, reason)| {
+                format!(
+                    "{} ({reason}; {})",
+                    clip(&check.name),
+                    self.step_checks
+                        .evidence
+                        .current_status(&check.command, revision)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "Parent checkpoint scope only: {} changed path(s) [{files}]; {} selected check(s) [{selected}]. Recorded statuses are not revalidated. This does not describe the worker checkout or certify its work.",
+            paths.len(),
+            checks.len()
+        ))
     }
 
     /// The gate's selection for the active checkpoint turn; only path-independent checks before one exists.
     pub(in crate::agent) fn current_focused_checks(
         &self,
     ) -> Vec<crate::agent::verify::verification::FocusedCheck> {
-        let mut checks = match self.step_checks.turn {
-            Some(turn) => self.focused_checks(turn),
-            None => self.focused_checks_for(&[]),
-        };
+        self.current_check_selection(&self.current_check_paths())
+            .into_iter()
+            .map(|(check, _)| check)
+            .collect()
+    }
+
+    pub(in crate::agent) fn current_check_selection(
+        &self,
+        paths: &[PathBuf],
+    ) -> Vec<(verify::verification::FocusedCheck, &'static str)> {
+        let mut checks = self.focused_check_selection(paths);
         for check in &self.step_checks.registered_acceptance {
-            if !checks.iter().any(|prior| prior.command == check.command) {
-                checks.push(check.clone());
+            if !checks
+                .iter()
+                .any(|(prior, _)| prior.command == check.command)
+            {
+                checks.push((check.clone(), "registered_acceptance"));
             }
         }
         checks
@@ -1350,6 +1439,16 @@ impl<'a> Agent<'a> {
         &self,
         paths: &[PathBuf],
     ) -> Vec<crate::agent::verify::verification::FocusedCheck> {
+        self.focused_check_selection(paths)
+            .into_iter()
+            .map(|(check, _)| check)
+            .collect()
+    }
+
+    fn focused_check_selection(
+        &self,
+        paths: &[PathBuf],
+    ) -> Vec<(verify::verification::FocusedCheck, &'static str)> {
         let python = self.check_python();
         let mut checks = crate::agent::verify::verification::plan_with_runner(
             self.workspace.root(),
@@ -1365,8 +1464,17 @@ impl<'a> Agent<'a> {
                 check,
             )
         });
+        let mut checks: Vec<_> = checks
+            .into_iter()
+            .map(|check| (check, "built_in_source_check"))
+            .collect();
         if self.config.assistance.enabled && self.config.assistance.selective_verification {
-            checks.extend(self.related_test_plan(paths).checks);
+            checks.extend(
+                self.related_test_plan(paths)
+                    .checks
+                    .into_iter()
+                    .map(|check| (check, "related_test_candidate")),
+            );
         }
         for custom in &self.config.verification.commands {
             let required = self
@@ -1385,20 +1493,154 @@ impl<'a> Agent<'a> {
                         })
                 });
             if matches {
-                checks.push(crate::agent::verify::verification::FocusedCheck {
-                    name: custom.name.clone(),
-                    command: custom.command.clone(),
-                    timeout_secs: custom.timeout_secs,
-                });
+                let reason = if required {
+                    "declared_requirement"
+                } else if custom.file_extensions.is_empty() {
+                    "configured_always"
+                } else {
+                    "configured_extension_match"
+                };
+                checks.push((
+                    crate::agent::verify::verification::FocusedCheck {
+                        name: custom.name.clone(),
+                        command: custom.command.clone(),
+                        timeout_secs: custom.timeout_secs,
+                    },
+                    reason,
+                ));
+            }
+        }
+        // Repo contract required checks triggered by edited paths.
+        for (check, _) in self.contract_required_checks(paths) {
+            if !checks.iter().any(|(existing, _)| {
+                existing.command == check.command || existing.name == check.name
+            }) {
+                checks.push((check, "repo_contract_required"));
             }
         }
         // This turn's registered reproductions are selected like any other check.
         for repro in self.step_checks.evidence.repros() {
-            if !checks.iter().any(|check| check.command == repro.command) {
-                checks.push(repro.clone());
+            if !checks
+                .iter()
+                .any(|(check, _)| check.command == repro.command)
+            {
+                checks.push((repro.clone(), "registered_reproduction"));
             }
         }
         checks
+    }
+
+    /// Repo-contract required checks triggered by `paths`, paired with the matching rule names.
+    pub(in crate::agent) fn contract_required_checks(
+        &self,
+        paths: &[PathBuf],
+    ) -> Vec<(verify::verification::FocusedCheck, Vec<String>)> {
+        if !self.config.contract.is_active() || paths.is_empty() {
+            return Vec::new();
+        }
+        let rel_paths: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                path.strip_prefix(self.workspace.root())
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        crate::agent::safety::contract::required_checks_for_paths(&self.config.contract, &rel_paths)
+            .into_iter()
+            .map(|(entry, rules)| {
+                let check = if let Some(custom) = self
+                    .config
+                    .verification
+                    .commands
+                    .iter()
+                    .find(|c| c.name == entry)
+                {
+                    verify::verification::FocusedCheck {
+                        name: custom.name.clone(),
+                        command: custom.command.clone(),
+                        timeout_secs: custom.timeout_secs,
+                    }
+                } else {
+                    verify::verification::FocusedCheck {
+                        name: entry.clone(),
+                        command: entry,
+                        timeout_secs: 60,
+                    }
+                };
+                (check, rules)
+            })
+            .collect()
+    }
+
+    /// Deterministic repo-contract completion blocker: enforces path-scoped `required_checks`
+    /// and `block_regressions` on baseline-passing checks regardless of model wording.
+    fn contract_completion_blocker(&self) -> Option<String> {
+        if !self.config.contract.is_active() {
+            return None;
+        }
+        let revision = self.step_checks.revision();
+        let changed_paths: Vec<PathBuf> = self
+            .step_checks
+            .turn
+            .and_then(|turn| self.checkpoints.as_ref().map(|cp| cp.changed_files(turn)))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rel| self.workspace.root().join(rel))
+            .collect();
+        let required = self.contract_required_checks(&changed_paths);
+        let mut missing = Vec::new();
+        for (check, rules) in required {
+            let evidence_passed = self
+                .step_checks
+                .evidence
+                .current_status(&check.command, revision)
+                == "passed";
+            let shell_passed = self
+                .step_checks
+                .shell_check_runs
+                .iter()
+                .rev()
+                .find(|(cmd, _, _)| cmd == &check.command)
+                .is_some_and(|(_, passed, at)| *passed && *at == revision);
+            if !evidence_passed && !shell_passed {
+                let status = self
+                    .step_checks
+                    .evidence
+                    .current_status(&check.command, revision);
+                missing.push(format!(
+                    "- `{}` (status: {status}, required by contract rule(s): {})",
+                    check.name,
+                    rules.join(", ")
+                ));
+            }
+        }
+        if !missing.is_empty() {
+            return Some(format!(
+                "Cannot complete: repo contract required checks have not passed on the current revision:\n{}\nRun the required checks on the current revision before completing.",
+                missing.join("\n")
+            ));
+        }
+        if self.config.contract.block_regressions {
+            let regressions = self
+                .step_checks
+                .evidence
+                .baseline_passing_regressions(revision);
+            if !regressions.is_empty() {
+                let lines = regressions
+                    .iter()
+                    .map(|(cmd, status)| {
+                        format!("- `{cmd}` (was passing at baseline, now {status})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Some(format!(
+                    "Cannot complete: repo contract blocks regressions on previously passing checks:\n{lines}\nRepair and rerun these checks on the current revision before completing."
+                ));
+            }
+        }
+        None
     }
 
     pub(in crate::agent) fn related_test_plan(
@@ -1508,6 +1750,19 @@ impl<'a> Agent<'a> {
         ui: &mut dyn Ui,
     ) -> CheckRun {
         self.drain_background_check(ui, true);
+        // Opaque reproductions advance the effect revision. Run them before ordinary checks
+        // so those checks record evidence against the settled revision, as in manual verify.
+        let mut ordered;
+        let checks = if checks
+            .iter()
+            .any(|check| self.step_checks.evidence.is_repro(&check.command))
+        {
+            ordered = checks.to_vec();
+            ordered.sort_by_key(|check| !self.step_checks.evidence.is_repro(&check.command));
+            ordered.as_slice()
+        } else {
+            checks
+        };
         let mut failures = Vec::new();
         let mut actionable = Vec::new();
         let mut diagnoses = Vec::new();
@@ -1620,6 +1875,10 @@ impl<'a> Agent<'a> {
                     format!("Verification {}: {status:?}", check.name),
                 ));
                 self.step_checks.failed_checks.push(check.clone());
+                if self.disclosed_failure(check, false) == Some(FOREIGN_BREAKAGE) {
+                    // Keep the failed receipt and log; this is neither repair work nor a blocker.
+                    continue;
+                }
                 // Requirement membership declares task scope without inventing behavioral credit.
                 let required = self
                     .config
@@ -1760,6 +2019,39 @@ impl<'a> Agent<'a> {
     /// running shell or worker jobs, unreadable worker state, and failed checks with no edit
     /// awaiting a fresh check. Callers decide whether to pump workers or disclose changes.
     pub(in crate::agent) fn completion_blockers(&self) -> Result<(), String> {
+        self.classified_completion_blockers()
+            .map_err(verify::completion::ValidationBlocker::into_reason)
+    }
+
+    fn classified_completion_blockers(&self) -> Result<(), verify::completion::ValidationBlocker> {
+        use verify::completion::ValidationBlocker;
+        self.non_run_completion_blockers()
+            .map_err(ValidationBlocker::Prerequisite)?;
+        if self.plan_mode || !self.step_checks.targets.has_obligations() {
+            return Ok(());
+        }
+        let capabilities = self.launch_recovery_capabilities(&self.offered());
+        if let Some(reason) = self.step_checks.targets.blocker(
+            &self.workspace,
+            self.step_checks.effect_epoch(),
+            capabilities.terminal_available(),
+            self.step_checks.mutations == 0 && self.diagnosis_requested(),
+        ) {
+            return Err(
+                if self.step_checks.observations == 0
+                    && !self.step_checks.effects_unknown
+                    && capabilities.launch_available()
+                {
+                    ValidationBlocker::UnstartedRun(reason)
+                } else {
+                    ValidationBlocker::Prerequisite(reason)
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn non_run_completion_blockers(&self) -> Result<(), String> {
         let control = self.session.control_state();
         let working = &control["working_state"];
         if let Some(blocker) = crate::agent::workflow::task_ledger::TaskLedger::completion_blocker(
@@ -1784,7 +2076,7 @@ impl<'a> Agent<'a> {
             ));
         }
         if !self.side_questions.running_ids().is_empty() {
-            return Err("cannot complete while side questions are running; use `task` action=question_wait or question_cancel and collect their results".into());
+            return Err("cannot complete while side questions are running; use `agent` action=question_wait or question_cancel and collect their results".into());
         }
         if self.side_questions.has_undelivered() {
             return Err("cannot complete before completed side-question results have been delivered to the conversation".into());
@@ -1792,7 +2084,7 @@ impl<'a> Agent<'a> {
         let awaited = self.awaited_background_jobs();
         if !awaited.is_empty() {
             return Err(format!(
-                "cannot complete while background jobs are running:\n{}\nWait for them with `bg wait` or stop them with `bg kill`, then try again.",
+                "cannot complete while background jobs are running:\n{}\nUse `jobs` action=wait or action=kill, then try again.",
                 awaited.join("\n")
             ));
         }
@@ -1801,7 +2093,7 @@ impl<'a> Agent<'a> {
         let exit_bound = self.exit_bound_session_jobs();
         if !exit_bound.is_empty() {
             return Err(format!(
-                "cannot complete while session jobs are running in an unattended run:\n{}\nDial kills these jobs when this run exits. If the task needs one afterwards (a server or service), stop it with `bg kill`, start it again with `bg` action=start persist=true name=<name> (without `ready`), and confirm it serves; otherwise stop it with `bg kill`. Then try again.",
+                "cannot complete while session jobs are running in an unattended run:\n{}\nDial kills these jobs when this run exits. If the task needs one afterwards, use `jobs` action=kill, then action=start persist=true name=<name> (without ready) and confirm it serves. Otherwise stop it. Then try again.",
                 exit_bound.join("\n")
             ));
         }
@@ -1817,7 +2109,7 @@ impl<'a> Agent<'a> {
             .as_array()
             .is_some_and(|jobs| jobs.iter().any(|job| job["status"] == "running"))
         {
-            return Err("cannot complete while live tasks are running; wait with `task wait` or continue independent work, then try again".into());
+            return Err("cannot complete while live workers are running; use `agent` action=wait if offered or continue independent work, then try again".into());
         }
         // Every effect generation counts: a shell or extension repair after a failure is new work that the
         // automatic post-turn verification pass reruns together with the retained failures. Only that pass
@@ -1882,20 +2174,12 @@ impl<'a> Agent<'a> {
             return Err(reason);
         }
         if !self.hermetic
-            && let Some(reason) = self.caller_obligation_blocker()
+            && let Some(reason) = self.contract_completion_blocker()
         {
             return Err(reason);
         }
-        // Obligations exist only for non-hermetic user turns with target evidence enabled; the
-        // tool offer is built only when one is open.
-        if !self.plan_mode
-            && self.step_checks.targets.has_obligations()
-            && let Some(reason) = self.step_checks.targets.blocker(
-                &self.workspace,
-                self.step_checks.effect_epoch(),
-                self.terminal_launch_available(),
-                diagnosis && self.step_checks.mutations == 0,
-            )
+        if !self.hermetic
+            && let Some(reason) = self.caller_obligation_blocker()
         {
             return Err(reason);
         }
@@ -1909,6 +2193,140 @@ impl<'a> Agent<'a> {
             .is_some_and(crate::learn::task_policy::diagnosis_only)
     }
 
+    /// Resolve relative paths from the runner's cwd or, for Cargo, its package/workspace base.
+    /// Cargo can report workspace-relative paths even when launched from a parent checkout.
+    fn foreign_diagnostic_paths(&self, command: &str, output: &str) -> Option<Vec<String>> {
+        use std::path::Component;
+        let started = self.step_checks.started_at?;
+        if self.step_checks.effects_unknown || self.step_checks.has_uncheckpointed_operations() {
+            return None;
+        }
+        let edits = self.current_check_paths();
+        if edits.is_empty() || output.len() > 65_536 {
+            return None;
+        }
+        let diagnostics = verify::verification::error_paths(output)?;
+        let argv = crate::agent::safety::approval::shell_words(command)?;
+        let root = self.workspace.root().canonicalize().ok()?;
+        let cargo_base = (argv.first().map(String::as_str) == Some("cargo"))
+            .then(|| {
+                let manifest = argv.windows(2).find(|pair| pair[0] == "--manifest-path")?;
+                root.join(&manifest[1]).parent()?.canonicalize().ok()
+            })
+            .flatten()
+            .filter(|dir| dir.starts_with(&root));
+        let edits: Vec<_> = edits
+            .into_iter()
+            .map(|rel| {
+                let path = root.join(rel);
+                let real = path.canonicalize().ok();
+                (path, real)
+            })
+            .collect();
+        let overlaps_edit = |path: &Path| {
+            edits.iter().any(|(edit, real)| {
+                path.starts_with(edit) || real.as_ref().is_some_and(|edit| path.starts_with(edit))
+            })
+        };
+        let mut peers = None;
+        let mut paths = std::collections::BTreeSet::new();
+        let observed_at = std::time::SystemTime::now();
+        for raw in diagnostics {
+            let path = Path::new(raw);
+            if raw.chars().any(char::is_control)
+                || path.components().any(|part| part == Component::ParentDir)
+            {
+                return None;
+            }
+            let candidates = std::iter::once(root.join(path)).chain(
+                cargo_base
+                    .iter()
+                    .filter(|_| path.is_relative())
+                    .flat_map(|dir| {
+                        dir.ancestors()
+                            .take_while(|dir| *dir != root)
+                            .filter(|base| base.join("Cargo.toml").is_file())
+                            .map(|base| base.join(path))
+                    }),
+            );
+            let mut found = None;
+            for candidate in candidates {
+                if overlaps_edit(&candidate) {
+                    return None;
+                }
+                let real = match candidate.canonicalize() {
+                    Ok(real) => real,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => return None,
+                };
+                if !real.starts_with(&root)
+                    || overlaps_edit(&real)
+                    || found.as_ref().is_some_and(|other| *other != real)
+                {
+                    return None;
+                }
+                found = Some(real);
+            }
+            let path = found?;
+            let rel = path.strip_prefix(&root).ok()?;
+            let metadata = path.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            let concurrent = metadata
+                .modified()
+                .is_ok_and(|mtime| started < mtime && mtime <= observed_at);
+            if !concurrent
+                && !peers
+                    .get_or_insert_with(|| {
+                        self.coordination_participant()
+                            .and_then(|participant| participant.peers().ok())
+                            .unwrap_or_default()
+                    })
+                    .iter()
+                    .any(|peer| {
+                        peer.session_id != self.session.id()
+                            && peer
+                                .scopes
+                                .iter()
+                                .any(|scope| !scope.is_empty() && rel.starts_with(scope))
+                    })
+            {
+                return None;
+            }
+            paths.insert(rel.to_str()?.replace(std::path::MAIN_SEPARATOR, "/"));
+        }
+        Some(paths.into_iter().collect())
+    }
+
+    fn foreign_failure_notice(&self, check: &verify::verification::FocusedCheck) -> Option<String> {
+        let paths = self
+            .step_checks
+            .evidence
+            .foreign_paths(&check.command, self.step_checks.revision())?;
+        let suffix = if paths.len() == 1 {
+            "which this turn didn't change"
+        } else {
+            "none of which this turn changed"
+        };
+        Some(format!(
+            "Unrelated: {} fails in {}, {suffix}.",
+            check.name,
+            paths.join(", ")
+        ))
+    }
+
+    /// Publish a foreign failure once at settlement, after any automatic checks and stop hooks.
+    pub(in crate::agent) fn publish_foreign_failures(&self, ui: &mut dyn Ui) {
+        for gap in self
+            .disclosed_gaps()
+            .into_iter()
+            .filter(|gap| gap.starts_with("Unrelated: "))
+        {
+            ui.notice(&gap);
+        }
+    }
+
     /// Why a current failure of `check` is disclosed with an accepted answer rather than refusing
     /// it, or `None` while it stays a completion blocker:
     /// - an unavailable environment, a denied permission or a time limit says nothing about the
@@ -1916,6 +2334,7 @@ impl<'a> Agent<'a> {
     /// - a request to diagnose a failure is answered by observing it, while nothing was edited;
     /// - an unchanged pre-existing code failure outside declared requirements predates the turn
     ///   (never on a debugging request, which is about such a failure).
+    /// - all error locations are outside this turn's edits and have concurrent-change evidence.
     pub(in crate::agent) fn disclosed_failure(
         &self,
         check: &crate::agent::verify::verification::FocusedCheck,
@@ -1930,12 +2349,28 @@ impl<'a> Agent<'a> {
             return None;
         }
         let passed_before = evidence.baseline_status(&check.command) == Some(CheckStatus::Passed);
-        let required = self
-            .config
-            .verification
-            .requirements
-            .values()
-            .any(|requirement| requirement.checks.contains(&check.name));
+        if self.config.contract.block_regressions && passed_before {
+            return None;
+        }
+        let changed_paths: Vec<PathBuf> = self
+            .step_checks
+            .turn
+            .and_then(|turn| self.checkpoints.as_ref().map(|cp| cp.changed_files(turn)))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rel| self.workspace.root().join(rel))
+            .collect();
+        let contract_required = self
+            .contract_required_checks(&changed_paths)
+            .iter()
+            .any(|(req, _)| req.name == check.name || req.command == check.command);
+        let required = contract_required
+            || self
+                .config
+                .verification
+                .requirements
+                .values()
+                .any(|requirement| requirement.checks.contains(&check.name));
         match evidence.latest_status(&check.command)? {
             CheckStatus::EnvironmentUnavailable if !passed_before => {
                 Some("verification environment unavailable")
@@ -1947,6 +2382,15 @@ impl<'a> Agent<'a> {
             CheckStatus::Cancelled => None,
             _ if diagnosis && self.step_checks.mutations == 0 => {
                 Some("the failure this request asked to diagnose; nothing was edited")
+            }
+            CheckStatus::CodeFailed
+                if !required
+                    && !evidence.is_repro(&check.command)
+                    && evidence
+                        .foreign_paths(&check.command, self.step_checks.revision())
+                        .is_some() =>
+            {
+                Some(FOREIGN_BREAKAGE)
             }
             CheckStatus::CodeFailed
                 if !required
@@ -1971,9 +2415,9 @@ impl<'a> Agent<'a> {
         let mut gaps: Vec<String> = checks
             .into_iter()
             .filter(|check| seen.insert(check.command.clone()))
-            .filter_map(|check| {
-                self.disclosed_failure(&check, diagnosis)
-                    .map(|why| format!("- {}: {why}", check.name))
+            .filter_map(|check| match self.disclosed_failure(&check, diagnosis)? {
+                FOREIGN_BREAKAGE => self.foreign_failure_notice(&check),
+                why => Some(format!("- {}: {why}", check.name)),
             })
             .collect();
         if diagnosis
@@ -1986,6 +2430,9 @@ impl<'a> Agent<'a> {
                 self.step_checks.effect_epoch(),
                 self.terminal_launch_available(),
             ));
+        }
+        if let Some(gap) = &self.step_checks.accepted_evidence_gap {
+            gaps.push(format!("- verification: {gap}"));
         }
         gaps
     }
@@ -2030,6 +2477,7 @@ impl<'a> Agent<'a> {
 
     fn unchecked_artifacts(&self) -> Option<(Vec<String>, &'static str)> {
         if !self.config.verification.enabled
+            || !self.config.verification.completion_evidence
             || self.hermetic
             || self.plan_mode
             || self.step_checks.mutations == 0
@@ -2091,6 +2539,7 @@ impl<'a> Agent<'a> {
     pub(in crate::agent) fn unattended_verification_gap(&self) -> Option<&'static str> {
         if !self.modes.launch.unattended
             || !self.config.verification.enabled
+            || !self.config.verification.completion_evidence
             || self.hermetic
             || self.plan_mode
             || self.step_checks.effect_epoch() == 0
@@ -2118,8 +2567,91 @@ impl<'a> Agent<'a> {
                 .step_checks
                 .evidence
                 .current_focused_behavior_pass(revision)
-            || eval_pass;
-        (!verified).then_some(UNATTENDED_UNVERIFIED)
+            || eval_pass
+            // A capture can replace generic evidence only under an explicit, satisfied contract.
+            || (self
+                .config
+                .verification
+                .requirements
+                .values()
+                .any(|requirement| requirement.visual && requirement.visual_target.is_some())
+                && verify::requirements::snapshot(
+                    &self.config.verification,
+                    &self.step_checks.evidence,
+                    revision,
+                    &self.step_checks.visual,
+                )["coverage"]
+                    == "declared_requirements_observed");
+        (!(verified || self.prose_read_back())).then_some(UNATTENDED_UNVERIFIED)
+    }
+
+    /// Files changed this turn, when verification applies at all.
+    pub(in crate::agent) fn verifiable_changed_files(&self) -> Option<Vec<String>> {
+        if !self.config.verification.enabled || self.hermetic || self.plan_mode {
+            return None;
+        }
+        Some(
+            self.step_checks
+                .turn
+                .zip(self.checkpoints.as_ref())
+                .map(|(turn, checkpoints)| checkpoints.changed_files(turn))
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Files changed this turn that `source` names, when verification applies at all.
+    pub(in crate::agent) fn changed_paths_named(&self, source: &str) -> Vec<String> {
+        self.verifiable_changed_files()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|path| names_path(source, path))
+            .collect()
+    }
+
+    /// Changed files that a foreground shell command or Eval cell checks by asserting on them.
+    pub(in crate::agent) fn implicit_check_paths(&self, source: &str) -> Vec<String> {
+        if !asserts_on_mismatch(source) {
+            return Vec::new();
+        }
+        self.changed_paths_named(source)
+    }
+
+    /// Whether a foreground shell command without `check:true` still checks the current state,
+    /// and which changed files it names. It runs tests, asserts on a changed file it names, or,
+    /// when the turn's effects changed no files (installs, services, configuration), asserts on
+    /// the environment. Masking and display-only rules are applied by the caller.
+    pub(in crate::agent) fn implicit_shell_check(&self, command: &str) -> Option<Vec<String>> {
+        let changed = self.verifiable_changed_files()?;
+        let named: Vec<String> = changed
+            .iter()
+            .filter(|path| names_path(command, path))
+            .cloned()
+            .collect();
+        let asserts = asserts_on_mismatch(command);
+        (runs_tests(command)
+            || (asserts && !named.is_empty())
+            || (asserts && changed.is_empty() && self.step_checks.effect_epoch() != 0))
+            .then_some(named)
+    }
+
+    /// Documentation-only edits are verified by reading them back: every changed file is prose
+    /// and the final state of one was examined.
+    fn prose_read_back(&self) -> bool {
+        let Some(changed) = self.verifiable_changed_files() else {
+            return false;
+        };
+        !changed.is_empty()
+            && self.step_checks.output_examined == Some(self.step_checks.revision())
+            && changed.iter().all(|path| {
+                matches!(
+                    Path::new(path)
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_ascii_lowercase)
+                        .as_deref(),
+                    Some("md" | "markdown" | "mdx" | "txt" | "rst" | "adoc")
+                )
+            })
     }
 
     /// The values of a passing self-confirming shell check, when it is the only current evidence
@@ -2195,6 +2727,63 @@ impl<'a> Agent<'a> {
         (!unrun.is_empty()).then(|| reference_tool_reason(&unrun))
     }
 
+    /// Once per turn in an unattended run with effects, when the request names an existing input
+    /// (a directory or data file this turn's edits did not touch) that no passing shell check on
+    /// the delivered state mentions: such a check can only restate how this run read the input.
+    pub(in crate::agent) fn unread_input_gap(&self) -> Option<String> {
+        if !self.modes.launch.unattended
+            || self.hermetic
+            || self.plan_mode
+            || self.step_checks.effect_epoch() == 0
+        {
+            return None;
+        }
+        let revision = self.step_checks.revision();
+        // Focused and configured checks are the project's own evidence. Only a check the model
+        // wrote for this delivery is in question.
+        if self
+            .step_checks
+            .evidence
+            .current_focused_behavior_pass(revision)
+        {
+            return None;
+        }
+        let checks: Vec<&str> = self
+            .step_checks
+            .shell_check_runs
+            .iter()
+            .filter(|(_, passed, at)| *passed && *at == revision)
+            .map(|(command, _, _)| command.as_str())
+            .collect();
+        let configured = &self.config.verification.commands;
+        if checks.is_empty()
+            || checks
+                .iter()
+                .any(|command| configured.iter().any(|check| check.command == *command))
+        {
+            return None;
+        }
+        let control = self.session.control_state();
+        let instruction = control["current_instruction"].as_str().unwrap_or_default();
+        let changed = self
+            .step_checks
+            .turn
+            .zip(self.checkpoints.as_ref())
+            .map(|(turn, checkpoints)| checkpoints.changed_files(turn))
+            .unwrap_or_default();
+        let unread: Vec<String> =
+            super::targets::requested_inputs(&self.workspace, instruction, &changed)
+                .into_iter()
+                .filter(|input| {
+                    !checks
+                        .iter()
+                        .any(|command| input.named_by(&self.workspace, command))
+                })
+                .map(|input| input.requested)
+                .collect();
+        (!unread.is_empty()).then(|| unread_input_reason(&unread))
+    }
+
     /// Describe each applicable check from one selection and one refreshed evidence snapshot.
     fn current_gate_outcome(&mut self) -> GateOutcome {
         let mut gate = GateOutcome::default();
@@ -2218,6 +2807,13 @@ impl<'a> Agent<'a> {
                     .failed_checks
                     .iter()
                     .any(|failed| failed.command == check.command);
+                gate.unverified_details.push(format!(
+                    "{} ({})",
+                    check.name,
+                    self.step_checks
+                        .evidence
+                        .status_detail(&check.command, revision)
+                ));
                 gate.unverified
                     .get_or_insert_with(Vec::new)
                     .push(check.name);
@@ -2266,7 +2862,10 @@ impl<'a> Agent<'a> {
 
     /// One completion boundary for plain reports and explicit finish calls, on every route. Pumps
     /// worker results first, so a worker that already finished is not reported as running.
-    pub(in crate::agent) fn validate_completion(&mut self, ui: &mut dyn Ui) -> Result<(), String> {
+    pub(in crate::agent) fn validate_completion(
+        &mut self,
+        ui: &mut dyn Ui,
+    ) -> Result<(), verify::completion::ValidationBlocker> {
         self.pump_subagents(ui);
         self.refresh_check_inputs();
         if !self.hermetic
@@ -2302,14 +2901,52 @@ impl<'a> Agent<'a> {
                 })
                 .collect();
             if !required.is_empty() {
+                // Dial's own run at this boundary is not one of the turn's tool attempts. Counting
+                // it would hide an unstarted requested run, and a reply made without any
+                // investigation, from the classification that follows.
+                let attempts = self.step_checks.observations;
                 self.run_checks(&required, ui);
+                self.step_checks.observations = attempts;
+            }
+        }
+        if !self.hermetic
+            && !self.plan_mode
+            && self.config.contract.is_active()
+            && self.config.verification.automatic_checks
+        {
+            let revision = self.step_checks.revision();
+            let changed_paths: Vec<PathBuf> = self
+                .step_checks
+                .turn
+                .and_then(|turn| self.checkpoints.as_ref().map(|cp| cp.changed_files(turn)))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|rel| self.workspace.root().join(rel))
+                .collect();
+            let required: Vec<_> = self
+                .contract_required_checks(&changed_paths)
+                .into_iter()
+                .map(|(check, _)| check)
+                .filter(|check| {
+                    matches!(
+                        self.step_checks
+                            .evidence
+                            .current_status(&check.command, revision),
+                        "missing" | "stale" | "not_observed"
+                    )
+                })
+                .collect();
+            if !required.is_empty() {
+                let attempts = self.step_checks.observations;
+                self.run_checks(&required, ui);
+                self.step_checks.observations = attempts;
             }
         }
         // `finish` is refused once while an unattended run would silently kill a session service.
         if let Some(notice) = self.exit_bound_jobs_notice() {
-            return Err(notice);
+            return Err(verify::completion::ValidationBlocker::Prerequisite(notice));
         }
-        self.completion_blockers()?;
+        self.classified_completion_blockers()?;
         if !self.hermetic {
             self.disclose_turn_changes(ui);
         }
@@ -2332,6 +2969,8 @@ impl<'a> Agent<'a> {
         let unpassed_links = self.unpassed_check_links(&working["working_state"]);
         let declared_blocker =
             crate::agent::workflow::working_state::completion_blocker(&working["working_state"]);
+        let obligations =
+            crate::agent::workflow::task_ledger::TaskLedger::obligations(&self.todo, &working);
         let revision = self.step_checks.revision();
         let checks = self.step_checks.evidence.snapshot(revision);
         let visual = self.step_checks.visual.status(revision);
@@ -2356,7 +2995,7 @@ impl<'a> Agent<'a> {
             "version": 1,
             "execution_outcome": outcome,
             "work_completion_accepted": accepted,
-            "deliverable_coverage": if remaining.iter().any(|task| task.kind == crate::agent::workflow::todo::Kind::Step) || declared_blocker.is_some() || !unpassed_links.is_empty() { "open_obligations" } else { requirements["coverage"].as_str().unwrap_or("not_independently_assessed") },
+            "deliverable_coverage": if obligations.has_open_steps() || declared_blocker.is_some() || !unpassed_links.is_empty() { "open_obligations" } else { requirements["coverage"].as_str().unwrap_or("not_independently_assessed") },
             "outstanding_tasks": remaining,
             "optional_follow_ups": remaining.iter().filter(|task| task.kind == crate::agent::workflow::todo::Kind::FollowUp).collect::<Vec<_>>(),
             "declared_deliverables": working["working_state"]["deliverables"],
@@ -2477,10 +3116,144 @@ impl<'a> Agent<'a> {
 }
 
 /// Shared by the completed and answered delivery paths.
-pub(in crate::agent) const UNATTENDED_UNVERIFIED: &str = "This unattended run recorded workspace or environment effects, but no declared check has passed on the current state. Verify the deliverable with a configured check, `verify`, `bash` with check:true, or a file-bound Eval assertion that fails when the content is wrong; showing or listing the file does not count. Report a concrete blocker if verification cannot proceed.";
+pub(in crate::agent) const UNATTENDED_UNVERIFIED: &str = "This unattended run recorded workspace or environment effects but lacks qualifying evidence on the current state. Run a configured check, use `verify`, or assert the expected result with `bash` check:true or file-bound Eval. A foreground `bash` command or Eval cell that names a changed file and fails on mismatch (`assert`, `raise`, `throw`, `exit 1`, `diff`) also counts. A current native capture can count when an exact visual target is declared and all declared requirements are observed. Simply displaying a file or response is not a passing check. Report a concrete blocker if verification cannot proceed.";
 
 /// Told once per unattended turn, on the first tool result after which verification is owed.
-pub(in crate::agent) const UNATTENDED_CHECK_HINT: &str = "[Dial] This run is unattended: finishing is accepted only after a check passes on the final state. When you verify the result, run that command as a foreground `bash` call with check:true (no pipe, or start it with `set -o pipefail;`), written to exit non-zero when the deliverable is wrong; a separate display or listing does not count.";
+pub(in crate::agent) const UNATTENDED_CHECK_HINT: &str = "[Dial] Unattended completion needs evidence on the final state: a foreground `bash` check or Eval cell that names the changed file and exits nonzero on mismatch (`set -e`, `|| exit 1`, or `set -o pipefail` before a piped check all qualify). An exact declared visual target can also count once all declared requirements are observed. A display or listing alone does not earn a check pass.";
+
+/// Appended to a tool result that counted as an implicit check of the named saved outputs.
+pub(in crate::agent) fn implicit_check_note(paths: &[String]) -> String {
+    if paths.is_empty() {
+        return "\n[Dial] Counted as a check of the current state: it runs tests or fails on mismatch."
+            .into();
+    }
+    format!(
+        "\n[Dial] Counted as a check of {}: it names the saved output and fails on mismatch.",
+        paths
+            .iter()
+            .take(4)
+            .map(|path| format!("`{path}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+/// Whether `source` (a shell command or Eval cell) contains a construct that makes the run fail
+/// when a comparison does not hold. `console.assert` only logs, so it never qualifies.
+pub(in crate::agent) fn asserts_on_mismatch(source: &str) -> bool {
+    static ASSERTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"\bassert\b|\bthrow\b|\braise\b",
+            r"|\bexit\s*\(?\s*[1-9]",
+            r"|(?:^|[;&|(\n]|\bthen|\bdo|\bif|\bwhile|\buntil|!)\s*(?:diff|cmp|test|\[\[?)\s",
+            r"|\bdie\b[^;\n]*\b(?:unless|if)\b|\b(?:unless|if)\b[^;\n]*\bdie\b",
+            r"|\bgrep\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*[qx]",
+            r"|\bcurl\b[^;\n|]*\s(?:-[A-Za-z]*f[A-Za-z]*|--fail(?:-with-body)?)\b",
+        ))
+        .expect("valid assertion pattern")
+    });
+    let source = without_displayed_text(source);
+    ASSERTION
+        .find_iter(&source)
+        .any(|found| !(found.as_str() == "assert" && source[..found.start()].ends_with("console.")))
+}
+
+/// `source` without the arguments of `echo`/`printf`: words a command only prints (`echo
+/// 'assert'`, `printf 'cargo test'`) are not executed.
+fn without_displayed_text(source: &str) -> std::borrow::Cow<'_, str> {
+    static DISPLAY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:echo|printf)\b[^;&|\n]*").expect("valid display pattern")
+    });
+    DISPLAY.replace_all(source, "")
+}
+
+/// Whether a shell command runs tests: a conventional test runner, or a directly invoked test
+/// helper (`python3 test_regex.py`, `./check_output.sh`). Build, lint and type-check commands
+/// show the code loads, not that it behaves, and listing or collecting tests runs none.
+pub(in crate::agent) fn runs_tests(command: &str) -> bool {
+    const RUNNERS: &[&str] = &[
+        "pytest",
+        "cargo test",
+        "cargo nextest",
+        "npm test",
+        "npm run test",
+        "yarn test",
+        "pnpm test",
+        "pnpm run test",
+        "go test",
+        "make test",
+        "make check",
+        "mvn test",
+        "gradle test",
+        "unittest",
+        "swift test",
+        "dotnet test",
+        "bun test",
+        "deno test",
+        "node --test",
+        "rspec",
+        "phpunit",
+        "ctest",
+        "vitest",
+        "jest",
+    ];
+    const NOT_RUN: &[&str] = &[
+        "--no-run",
+        "--collect-only",
+        "--co ",
+        "--list",
+        "--help",
+        " -h ",
+    ];
+    let shown = without_displayed_text(command);
+    let lower = shown.to_lowercase();
+    !NOT_RUN
+        .iter()
+        .any(|flag| format!("{lower} ").contains(flag))
+        && (RUNNERS.iter().any(|runner| lower.contains(runner))
+            || shown.lines().any(direct_test_helper))
+}
+
+/// Whether `source` names `path` (workspace-relative) as a whole path, alone or as the tail of an
+/// absolute path; `my_summary.csv` or `summary.csv.bak` do not name `summary.csv`. A write target
+/// (`> path`, `>> path`, `tee path`, `-o path`) is not named: writing a file does not examine it.
+pub(in crate::agent) fn names_path(source: &str, path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    source.match_indices(path).any(|(at, _)| {
+        let before = source[..at].chars().next_back();
+        let mut after = source[at + path.len()..].chars();
+        let next = after.next();
+        !before.is_some_and(|c| part(c) || c == '.')
+            && match next {
+                Some('.') => !after.next().is_some_and(part),
+                Some(c) => !part(c),
+                None => true,
+            }
+            && !write_target(&source[..at])
+    })
+}
+
+/// Whether the token ending at the end of `prefix` is the target of a write.
+fn write_target(prefix: &str) -> bool {
+    let token_start = prefix
+        .rfind(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '>' | '='))
+        .map_or(0, |at| at + 1);
+    let lead = prefix[..token_start]
+        .trim_end_matches(['\'', '"'])
+        .trim_end();
+    lead.ends_with('>')
+        || lead.ends_with("--output=")
+        || lead.ends_with("--output")
+        || lead.ends_with(" -o")
+        || lead
+            .split_whitespace()
+            .next_back()
+            .is_some_and(|word| word == "tee")
+        || lead.ends_with("tee -a")
+}
 
 /// Why a zero-exit check is not counted, or `None` when it is real evidence: it only displays or
 /// lists files, or it excludes a test seen failing earlier in this turn (and not named by the
@@ -2502,13 +3275,13 @@ pub(in crate::agent) fn uncounted_pass_note(
         .collect();
     (!excluded.is_empty()).then(|| {
         format!(
-            "\n[Dial check] Not counted as a passing check: it excludes {}, which failed earlier in this turn. Excluding a failing test hides the failure rather than fixing it. Fix the cause and run the check with that test included, or report it as a remaining failure.",
+            "\n[Dial check] Not counted as a passing check: it excludes {} that failed this turn; include them or report the remaining failure.",
             excluded.join(", ")
         )
     })
 }
 
-const DISPLAY_ONLY_CHECK: &str = "\n[Dial check] Not counted as a passing check: this command only displays or lists files, so it shows the deliverable exists, not that it is right. Check the content with a command that fails when it is wrong, such as a test, an assertion or a computation that derives the expected result independently.";
+const DISPLAY_ONLY_CHECK: &str = "\n[Dial check] Not counted as a passing check: displaying files does not verify their contents; use a check that fails on wrong content.";
 
 /// Commands that only show files or text and cannot fail on wrong content.
 const DISPLAY_PROGRAMS: &[&str] = &[
@@ -2851,6 +3624,19 @@ pub(in crate::agent) fn names_word(command: &str, word: &str) -> bool {
         .any(|part| part == word)
 }
 
+/// Told once, in an unattended run, when the passing check never mentions an input the request
+/// names: it tested the deliverable against this run's own reading of that input.
+pub(in crate::agent) fn unread_input_reason(inputs: &[String]) -> String {
+    let list = inputs
+        .iter()
+        .map(|input| format!("`{input}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "The passing check never reads {list}, which the request names, so it only confirms what this run already assumed about the input. Before finishing, open a few raw records and state which field or position carries each requested value (the same word elsewhere in a record is not that field). Then recompute at least one delivered value from the input by reading only that field, and compare it with the saved deliverable in a check:true command. If this is already established, finish again."
+    )
+}
+
 /// Told once, in an unattended run, when the request names a ground-truth tool no check ran.
 pub(in crate::agent) fn reference_tool_reason(tools: &[String]) -> String {
     let list = tools
@@ -2967,276 +3753,40 @@ pub(in crate::agent) fn requested_functions(instruction: &str) -> Vec<String> {
     names
 }
 
-/// Appended when an aggregate zero exit cannot establish that the checked pipeline passed. The
-/// note names the accepted shape, because a model that already wrote `pipefail` somewhere else
-/// (after `cd dir &&`, or before several commands) cannot tell from a generic note what is wrong.
+/// Appended when an aggregate zero exit cannot establish that the check passed. The note names
+/// the construct that hid a failure and one fix, so the next attempt is accepted.
 pub(in crate::agent) fn masked_check_note(command: &str) -> String {
-    let fix = if trailing_display_masks(command) {
-        "The command ends with a display command (`echo`, `tail`, `cat` ...) after the check, so its exit status is that command's, not the check's. End with the check itself (put any display before it, or use `cmd > log 2>&1 && tail log`), or run the check alone."
-    } else if command.contains("pipefail") {
-        pipefail_masked_hint(command)
-    } else {
-        "Rerun without the pipe (redirect output to a file and check that file), or start the command with `set -o pipefail;` followed by the checked pipeline (or `&&`-chain ending in it). Set the directory with the bash `cwd` argument instead of a leading `cd`."
-    };
-    format!(
-        "\n[Dial check] Not counted as a passing check: the shell's zero exit does not establish that the checked command passed. {fix}"
-    )
-}
-
-fn is_enable_pipefail(text: &str, kind: &str) -> bool {
-    let mut words = text.split([' ', '\t']).filter(|word| !word.is_empty());
-    kind == "command"
-        && words.next() == Some("set")
-        && words
-            .next()
-            .and_then(|w| w.strip_prefix('-')?.strip_suffix('o'))
-            .is_some_and(|flags| flags.bytes().all(|b| matches!(b, b'e' | b'u' | b'x')))
-        && words.next() == Some("pipefail")
-        && words.next().is_none()
-}
-
-fn is_plain_cd(text: &str, kind: &str) -> bool {
-    kind == "command"
-        && text.split_whitespace().next() == Some("cd")
-        && !text.contains("$(")
-        && !text.contains('`')
-        && !text.contains('|')
-        && !text.contains('>')
-        && !text.contains('<')
-        && !text.contains('&')
-        && !text.contains(';')
-}
-
-/// Name the exact rejected construct when `set -o pipefail` is already in leading position, so
-/// the model fixes it in one turn instead of guessing or hitting `grep -c` exit-1 traps.
-fn pipefail_masked_hint(command: &str) -> &'static str {
-    use ast_grep_language::{LanguageExt, SupportLang};
-
-    const GENERIC: &str = "`set -o pipefail` counts only as the very first statement, unconditional (no `cd dir &&` or other command before it), with every pipeline inside the final `&&`-chain (no `||`, `!`, `&`, or later `set`). Set the directory with the bash `cwd` argument instead of a leading `cd`, or redirect output to a file and check that file without a pipe.";
-
-    let ast = SupportLang::Bash.ast_grep(command);
-    let root = ast.root();
-    if root.get_inner_node().has_error() {
-        return GENERIC;
-    }
-    let statements: Vec<_> = root
-        .children()
-        .filter(|n| !matches!(n.kind().as_ref(), "comment" | ";"))
-        .collect();
-    if statements.is_empty() || statements.iter().any(|node| node.kind() == "&") {
-        return GENERIC;
-    }
-    let leading_pipefail = if statements.len() == 1 {
-        let mut left = statements[0].clone();
-        while left.kind() == "list" {
-            let items: Vec<_> = left.children().filter(|n| n.kind() != "comment").collect();
-            if items.len() != 3 || items[1].kind() != "&&" {
-                break;
-            }
-            left = items[0].clone();
+    use masking::Mask;
+    let fix = match masking::masking(command) {
+        Some(Mask::TrailingDisplay) => {
+            "it ends with a display command, so its zero exit is the display's. End with the check, start with `set -e`, or guard steps with `|| exit 1`."
         }
-        is_enable_pipefail(&left.text(), left.kind().as_ref())
-    } else {
-        let setup_idx = statements
-            .iter()
-            .take_while(|node| is_plain_cd(&node.text(), node.kind().as_ref()))
-            .count();
-        setup_idx + 1 < statements.len()
-            && is_enable_pipefail(
-                &statements[setup_idx].text(),
-                statements[setup_idx].kind().as_ref(),
-            )
+        Some(Mask::Negated) => {
+            "`!` negates exit codes, so a crash counts as a pass. To assert absence, use `if grep -q X f; then exit 1; fi` or pipe to `awk '/pattern/{exit 1}'` (not `grep -c`, which exits 1 on zero matches)."
+        }
+        Some(Mask::Or) => {
+            "`||` can mask a failing check (`|| true`, `|| echo`). Use `|| exit 1` (or `|| { echo why; exit 1; }`) instead."
+        }
+        Some(Mask::MisplacedSet) => {
+            "`set -e`/`set -o pipefail` applies only as its own statement that always runs, best the very first statement. Set the directory with the bash `cwd` argument instead of `cd dir && set …`."
+        }
+        Some(Mask::Unchecked) => {
+            "an earlier check's failure does not stop the script. Start with `set -e`, join with `&&`, or add `|| exit 1`."
+        }
+        Some(Mask::Background) => "work started with `&` does not report its exit status.",
+        Some(Mask::Pipeline | Mask::Unparsed) | None => {
+            "the pipeline can mask failure; run the check alone or lead with `set -o pipefail;` (set directory via `cwd`)."
+        }
     };
-    if !leading_pipefail {
-        return GENERIC;
-    }
-    if root.dfs().any(|node| node.kind() == "negated_command") {
-        return "`!` negates exit codes and masks upstream failures too, so it is not credited under `set -o pipefail`. To assert absence safely, pipe to `awk '/pattern/{exit 1}'` (not `grep -c`, which exits 1 on zero matches), or capture the output to a file/variable and check it without `!`.";
-    }
-    if root.dfs().any(|node| node.kind() == "||") {
-        return "`||` can mask a failing command or pipeline, so it is not credited under `set -o pipefail`. Use `&&` only (no `||`), or write the check as a short `python3`/`sh` script.";
-    }
-    GENERIC
+    format!("\n[Dial check] Not counted as a passing check: {fix}")
 }
 
-/// Only a literal, unconditional setup followed by the checked foreground pipeline makes an
-/// aggregate zero reliable here. Do not try to simulate shell option state across other commands.
+/// Whether a zero exit from `command` could hide a failed check (see [`masking`]).
 pub(in crate::agent) fn exit_status_masked(command: &str) -> bool {
-    use ast_grep_language::{LanguageExt, SupportLang};
-
-    if trailing_display_masks(command) {
-        return true;
-    }
-    if !command.contains('|') {
-        return false;
-    }
-    let ast = SupportLang::Bash.ast_grep(command);
-    let root = ast.root();
-    if root.get_inner_node().has_error() {
-        return true;
-    }
-    let checked_pipelines: Vec<_> = root
-        .dfs()
-        .filter(|n| n.kind() == "pipeline")
-        .filter(|node| {
-            let predicate = node
-                .ancestors()
-                .find(|n| n.kind() == "command_substitution")
-                .and_then(|substitution| {
-                    substitution
-                        .ancestors()
-                        .find(|n| matches!(n.kind().as_ref(), "command" | "test_command"))
-                });
-            !predicate.is_some_and(|n| {
-                n.kind() == "test_command"
-                    || n.field("name").is_some_and(|name| name.text() == "test")
-            })
-        })
-        .map(|node| node.node_id())
-        .collect();
-    if checked_pipelines.is_empty() {
-        return false;
-    }
-    // Keep operators (including background `&`) when inspecting top-level statements.
-    let statements: Vec<_> = root
-        .children()
-        .filter(|n| !matches!(n.kind().as_ref(), "comment" | ";"))
-        .collect();
-    if statements.is_empty() || statements.iter().any(|node| node.kind() == "&") {
-        return true;
-    }
-    let (setup_id, chain_root, drop_first) = if statements.len() == 1 {
-        (None, statements[0].clone(), true)
-    } else {
-        // Leading unconditional `cd dir;` statements have no pipeline and cannot gate `set`.
-        let setup_idx = statements
-            .iter()
-            .take_while(|node| is_plain_cd(&node.text(), node.kind().as_ref()))
-            .count();
-        let Some(setup) = statements.get(setup_idx) else {
-            return true;
-        };
-        if setup_idx + 1 >= statements.len()
-            || !is_enable_pipefail(&setup.text(), setup.kind().as_ref())
-        {
-            return true;
-        }
-        (
-            Some(setup.node_id()),
-            statements.last().unwrap().clone(),
-            false,
-        )
-    };
-    // Flatten the final statement's `&&`-chain in left-to-right order; any `||` fails closed.
-    let mut chain = Vec::new();
-    let mut stack = vec![chain_root];
-    while let Some(node) = stack.pop() {
-        let node = node
-            .field("body")
-            .filter(|_| node.kind() == "redirected_statement")
-            .unwrap_or(node);
-        if node.kind() == "list" {
-            let items: Vec<_> = node.children().filter(|n| n.kind() != "comment").collect();
-            let [left, operator, right] = items.as_slice() else {
-                return true;
-            };
-            if operator.kind() != "&&" {
-                return true;
-            }
-            stack.push(right.clone());
-            stack.push(left.clone());
-        } else {
-            chain.push(node);
-        }
-    }
-    let (setup_id, checked_items) = if drop_first {
-        let Some((first, rest)) = chain.split_first() else {
-            return true;
-        };
-        if rest.is_empty() || !is_enable_pipefail(&first.text(), first.kind().as_ref()) {
-            return true;
-        }
-        (first.node_id(), rest)
-    } else {
-        (setup_id.unwrap(), chain.as_slice())
-    };
-
-    // Reject any second `set` command anywhere in the script (e.g. `set +o pipefail`).
-    if root.dfs().any(|node| {
-        node.node_id() != setup_id
-            && node.kind() == "command"
-            && node.field("name").is_some_and(|name| name.text() == "set")
-    }) {
-        return true;
-    }
-
-    let mut covered_pipelines = Vec::new();
-    let mut stack = checked_items.to_vec();
-    while let Some(node) = stack.pop() {
-        let node = node
-            .field("body")
-            .filter(|_| node.kind() == "redirected_statement")
-            .unwrap_or(node);
-        match node.kind().as_ref() {
-            "command" | "test_command" | "comment" => {}
-            "pipeline" => {
-                // Bash gives pipes precedence over &&, but tree-sitter-bash can put a list
-                // containing another pipeline inside a stage (`a | b | c && d`). Both
-                // operators preserve failures here, so validate nested nodes the same way.
-                covered_pipelines.push(node.node_id());
-                stack.extend(node.named_children());
-            }
-            "list" => {
-                let items: Vec<_> = node.children().filter(|n| n.kind() != "comment").collect();
-                let [left, operator, right] = items.as_slice() else {
-                    return true;
-                };
-                if operator.kind() != "&&" {
-                    return true;
-                }
-                stack.push(right.clone());
-                stack.push(left.clone());
-            }
-            _ => return true,
-        }
-    }
-    !checked_pipelines
-        .iter()
-        .all(|id| covered_pipelines.contains(id))
+    masking::masking(command).is_some()
 }
 
-/// `cmd > log 2>&1; echo exit=$?; tail log`: the shell exits with the trailing display command's
-/// status, so a failing `cmd` still yields zero. Leading `cd`/`set`/`export` setup and an earlier
-/// display-only statement do not count as the checked work.
-fn trailing_display_masks(command: &str) -> bool {
-    use ast_grep_language::{LanguageExt, SupportLang};
-
-    let ast = SupportLang::Bash.ast_grep(command);
-    let root = ast.root();
-    if root.get_inner_node().has_error() {
-        return false;
-    }
-    let statements: Vec<String> = root
-        .children()
-        .filter(|n| !matches!(n.kind().as_ref(), "comment" | ";" | "&"))
-        .map(|n| n.text().to_string())
-        .collect();
-    let Some((last, earlier)) = statements.split_last() else {
-        return false;
-    };
-    let setup = |text: &str| {
-        !text.contains("&&")
-            && !text.contains("||")
-            && matches!(
-                text.split_whitespace().next(),
-                Some("cd" | "set" | "export" | "source" | ".")
-            )
-    };
-    display_only(last)
-        && earlier
-            .iter()
-            .any(|statement| !setup(statement) && !display_only(statement))
-}
+mod masking;
 
 #[cfg(test)]
 mod tests;

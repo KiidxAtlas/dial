@@ -46,7 +46,7 @@ fn nested_linked_worktrees_are_skipped_but_submodules_are_not() {
 }
 
 #[test]
-fn complete_walks_report_a_short_footer_and_limited_walks_keep_details() {
+fn complete_and_capped_searches_distinguish_coverage_and_continuation() {
     let (dir, ws) = workspace();
     fs::write(dir.path().join("a.txt"), "needle\n").unwrap();
     let text = grep(&ws, json!({"pattern": "needle"}));
@@ -60,11 +60,9 @@ fn complete_walks_report_a_short_footer_and_limited_walks_keep_details() {
     }
     let capped = grep(&ws, json!({"pattern": "needle", "limit": 1}));
     let footer = capped.split("[coverage:").nth(1).unwrap();
-    assert!(
-        footer.contains("omitted coverage is not exhaustive"),
-        "{capped}"
-    );
-    assert!(footer.contains(r#""order""#), "{capped}");
+    assert!(footer.contains("results=1"), "{capped}");
+    assert!(footer.contains("truncated=true"), "{capped}");
+    assert_eq!(page(&capped)["next_cursor"], "0:0:m0.txt");
 }
 #[cfg(unix)]
 #[test]
@@ -112,6 +110,9 @@ fn absolute_search_patterns_bind_to_the_named_readable_root_and_scope() {
         for root in [ws.root(), extra.as_path()] {
             let target = root.join("match.py");
             let mut query = args(&target);
+            if tool == "grep" {
+                query["context"] = json!(0);
+            }
             let expected = ws.rel(&target);
             let results = |args: &Value| {
                 let out = run(&ws, tool, args.clone());
@@ -339,11 +340,11 @@ fn grep_without_matches_in_a_partly_scanned_file_reports_unknown_absence() {
     for output in ["lines", "count"] {
         let text = grep(&ws, json!({"pattern": "needle", "output": output}));
         assert!(
-            text.starts_with(
-                "no matches in the scanned bytes, but 1 file(s) scanned only up to the 4 MiB limit: absence there is unknown."
-            ),
+            text.starts_with("no matches in the scanned bytes;"),
             "{text}"
         );
+        assert!(text.contains("partial_files=1"), "{text}");
+        assert!(text.contains("coverage incomplete"), "{text}");
     }
     fs::write(dir.path().join("small.txt"), "hay\n").unwrap();
     let scoped = grep(&ws, json!({"pattern": "needle", "path": "small.txt"}));
@@ -479,11 +480,18 @@ fn grep_context_lines_merge_and_separate_groups() {
         body(&grep(&ws, json!({"pattern": "l10$", "context": 2}))),
         "f.txt-8-l8\nf.txt-9-l9\nf.txt:10:l10\n"
     );
-    // No context means plain match rows with no separators.
+    // context=0 means plain match rows with no separators.
     assert_eq!(
-        body(&grep(&ws, json!({"pattern": "l[27]$"}))),
+        body(&grep(&ws, json!({"pattern": "l[27]$", "context": 0}))),
         "f.txt:2:l2\nf.txt:7:l7\n"
     );
+    // Omitted context on a small result shows two lines around each match and says so.
+    let auto = grep(&ws, json!({"pattern": "l[27]$"}));
+    assert!(
+        body(&auto).starts_with("f.txt-1-l1\nf.txt:2:l2\n"),
+        "{auto}"
+    );
+    assert!(auto.contains("pass context=0 for bare lines"), "{auto}");
 }
 
 #[test]
@@ -619,6 +627,59 @@ fn a_match_far_into_a_long_line_is_shown_not_cut_off() {
     assert!(
         near.contains("short.js:1:NEEDLE_HERE") && !body(&near).contains("skipped"),
         "{near}"
+    );
+}
+
+#[test]
+fn single_file_spare_space_shows_an_editable_match_without_another_read() {
+    let (dir, ws) = workspace();
+    let path = dir.path().join("guide.md");
+    let line = format!("{}needle{}", "x".repeat(400), "é".repeat(80));
+    let huge = format!("needle{}", "z".repeat(MAX_GREP_OUTPUT));
+    let source = format!("{huge}\n{line}\n");
+    fs::write(&path, &source).unwrap();
+    let broad = grep_tool(&ws, &json!({"pattern":"needle"})).unwrap();
+    assert!(!broad.contains(&line));
+    let args = json!({"pattern":"needle","path":"guide.md"});
+    let out = grep_tool(&ws, &args).unwrap();
+    assert!(out.contains(&format!("guide.md:2:{line}\n")), "{out}");
+    assert!(!out.contains(&huge));
+    assert!(out.len() <= MAX_GREP_OUTPUT);
+    let tag = crate::tools::edit::hashline::tag_of(&source);
+    let patch = |n| format!("[guide.md#{tag}]\nPUT {n}.={n}:\n+updated");
+    assert!(crate::tools::edit::hashline::edit(&ws, &patch(1)).is_err());
+    crate::tools::edit::hashline::edit(&ws, &patch(2)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{huge}\nupdated\n")
+    );
+    fs::write(&path, &source).unwrap();
+    grep_tool(&ws, &args).unwrap();
+    fs::write(&path, "externally changed\n").unwrap();
+    assert!(crate::tools::edit::hashline::edit(&ws, &patch(2)).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), "externally changed\n");
+}
+
+#[test]
+fn single_file_upgrade_keeps_dense_page_cursor_and_budget() {
+    let (dir, ws) = workspace();
+    let line = format!("needle{}", "x".repeat(4000));
+    fs::write(dir.path().join("rows.md"), format!("{line}\n").repeat(180)).unwrap();
+    let mut args = json!({"pattern":"needle", "limit":200});
+    let broad = grep_tool(&ws, &args).unwrap();
+    args["path"] = json!("rows.md");
+    let scoped = grep_tool(&ws, &args).unwrap();
+    let cursor = page(&scoped)["next_cursor"].clone();
+    assert!(cursor.is_string());
+    assert_eq!(cursor, page(&broad)["next_cursor"]);
+    assert_eq!(body(&scoped), body(&broad));
+    assert!(scoped.len() <= MAX_GREP_OUTPUT);
+    args["cursor"] = cursor;
+    let tail = grep_tool(&ws, &args).unwrap();
+    assert!(tail.contains(&line));
+    assert_eq!(
+        body(&scoped).lines().count() + body(&tail).lines().count(),
+        180
     );
 }
 
@@ -800,7 +861,7 @@ fn grep_binary_probe_boundary_and_reused_buffer() {
     text.extend_from_slice(b"\0\nneedle\n");
     fs::write(dir.path().join("b.txt"), text).unwrap();
     fs::write(dir.path().join("c.txt"), "needle\n").unwrap();
-    let result = grep(&ws, json!({"pattern": "needle"}));
+    let result = grep(&ws, json!({"pattern": "needle", "context": 0}));
     assert_eq!(
         body(&result).replace(GREP_WITNESS_WARNING, ""),
         "b.txt:2:needle\nc.txt:1:needle\n"
@@ -916,8 +977,11 @@ fn capped_lines_pages_suggest_files_mode_and_default_output_is_unchanged() {
     let (dir, ws) = workspace();
     fs::write(dir.path().join("a.txt"), "hit\n").unwrap();
     fs::write(dir.path().join("b.txt"), "hit\n").unwrap();
-    let plain = grep(&ws, json!({"pattern": "hit"}));
-    let explicit = grep(&ws, json!({"pattern": "hit", "output": "lines"}));
+    let plain = grep(&ws, json!({"pattern": "hit", "context": 0}));
+    let explicit = grep(
+        &ws,
+        json!({"pattern": "hit", "output": "lines", "context": 0}),
+    );
     assert_eq!(plain, explicit);
     assert_eq!(body(&plain), "a.txt:1:hit\nb.txt:1:hit\n");
     assert!(!plain.contains("output=\"files\""), "{plain}");
@@ -1021,6 +1085,8 @@ fn parallel_grep_cursors_resume_exactly_like_serial_ones() {
 
 fn search_state(mode: OutputMode, max_matches: usize) -> GrepState {
     GrepState {
+        single_scope: None,
+        upgrade: None,
         matcher: build_matcher("needle", false, false, false).unwrap(),
         multiline: false,
         invert: false,
@@ -1064,7 +1130,7 @@ fn run_batch(state: &mut GrepState, ws: &Workspace, paths: &mut Vec<PathBuf>, wo
         state.invert,
         state.mode,
         |prepare| {
-            state.search_batch(ws, paths, &mut Vec::new(), prepare);
+            let _ = state.search_batch(ws, paths, &mut Vec::new(), prepare);
         },
     );
 }
@@ -1208,6 +1274,26 @@ fn residual_batch_stops_preserve_serial_walk_coverage() {
             grep_with_workers(&ws, &args, 4),
             grep_with_workers(&ws, &args, 1)
         );
+    }
+}
+
+#[test]
+fn parallel_page_coverage_stops_in_the_scope_that_filled_the_page() {
+    let (dir, ws) = workspace();
+    fs::write(dir.path().join("first.txt"), "needle\n").unwrap();
+    let stop_scope = dir.path().join("second");
+    fs::create_dir(&stop_scope).unwrap();
+    fs::write(stop_scope.join("a.txt"), "needle\n").unwrap();
+    fs::create_dir_all(stop_scope.join("z/").join("deep/".repeat(41))).unwrap();
+    fs::write(dir.path().join("third.txt"), "needle\n").unwrap();
+    for output in ["lines", "files"] {
+        let args = json!({
+            "path": "first.txt;second;third.txt", "pattern": "needle", "limit": 1,
+            "output": output,
+        });
+        let serial = grep_with_workers(&ws, &args, 1).unwrap();
+        assert_eq!(page(&serial)["next_cursor"], json!("0:0:second/a.txt"));
+        assert_eq!(grep_with_workers(&ws, &args, 4).unwrap(), serial);
     }
 }
 
@@ -1549,12 +1635,15 @@ fn grep_preview_encloses_retained_matches_and_restores_only_fresh_visible_rows()
         "    value = 1\n".repeat(44)
     );
     fs::write(dir.path().join("calc.py"), &source).unwrap();
-    let plain = grep(&ws, json!({"pattern":"needle"}));
+    let plain = grep(&ws, json!({"pattern":"needle", "context":0}));
     assert_eq!(
         plain,
-        grep(&ws, json!({"pattern":"needle", "preview":false}))
+        grep(
+            &ws,
+            json!({"pattern":"needle", "preview":false, "context":0})
+        )
     );
-    let args = json!({"pattern":"needle", "preview":true});
+    let args = json!({"pattern":"needle", "preview":true, "context":0});
     let shown = grep(&ws, args.clone());
     assert!(shown.starts_with(&plain), "{shown}");
     assert!(shown.contains("4:def needle()"), "{shown}");
@@ -1594,7 +1683,7 @@ fn grep_preview_screens_source_and_reports_unavailable_modes() {
     ] {
         fs::write(dir.path().join(path), source).unwrap();
     }
-    let args = json!({"pattern":"needle", "preview":true});
+    let args = json!({"pattern":"needle", "preview":true, "context":0});
     let shown = grep(&ws, args.clone());
     assert!(!shown.contains("abcdefghijklmnopqrstuvwxyz"), "{shown}");
     assert!(!shown.contains("noncode-marker"), "{shown}");
@@ -1757,7 +1846,7 @@ fn grep_supports_exclusion_globs_word_and_invert() {
     let word = run(
         &ws,
         "grep",
-        json!({"pattern":"foo","path":"src/lib.rs","word":true}),
+        json!({"pattern":"foo","path":"src/lib.rs","word":true,"context":0}),
     );
     assert!(!word.is_error, "{}", word.text);
     assert!(word.text.contains("let foo = 1;"), "{}", word.text);
@@ -1812,5 +1901,142 @@ fn glob_supports_type_filter_and_mtime_sort() {
         new_pos < old_pos,
         "expected newest first:\n{}",
         by_mtime.text
+    );
+}
+
+#[test]
+fn glob_mtime_pages_report_one_cursor_and_only_unspent_skip() {
+    let (dir, ws) = workspace();
+    for (name, seconds) in [("a", 10), ("b", 30), ("c", 20), ("d", 30), ("e", 20)] {
+        fs::File::create(dir.path().join(format!("{name}.txt")))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    }
+    let query = |cursor: Value| {
+        let result = run(
+            &ws,
+            "glob",
+            json!({"pattern":"*.txt", "sort":"mtime", "limit":2, "cursor":cursor}),
+        );
+        assert!(!result.is_error, "{}", result.text);
+        result.text
+    };
+    let mut cursor = Value::Null;
+    for (rows, next) in [
+        ("b.txt\nd.txt\n", json!("2")),
+        ("c.txt\ne.txt\n", json!("4")),
+        ("a.txt\n", Value::Null),
+    ] {
+        let text = query(cursor);
+        assert_eq!(body(&text), rows, "{text}");
+        let expected = if next.is_null() { 0 } else { 1 };
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("[page: "))
+                .count(),
+            expected,
+            "{text}"
+        );
+        let footer = page(&text);
+        assert_eq!(footer["next_cursor"], next, "{text}");
+        assert!(footer.get("unused_skip").is_none(), "{text}");
+        cursor = footer["next_cursor"].clone();
+    }
+
+    for (skip, unused) in [(5, 0), (7, 2), (u64::MAX, u64::MAX - 5)] {
+        let text = query(json!(skip.to_string()));
+        assert_eq!(body(&text), "no matches\n", "{text}");
+        let expected = if unused == 0 {
+            json!({"next_cursor": null})
+        } else {
+            json!({"next_cursor": null, "unused_skip": unused})
+        };
+        assert_eq!(page(&text), expected, "{text}");
+    }
+}
+
+#[test]
+fn glob_mtime_incomplete_walk_does_not_publish_a_global_cursor() {
+    let (dir, ws) = workspace();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(dir.path().join(name), "").unwrap();
+    }
+    let deep = (0..=super::super::walk::MAX_WALK_DEPTH)
+        .fold(dir.path().to_path_buf(), |path, _| path.join("nested"));
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("newest.txt"), "").unwrap();
+    for cursor in [Value::Null, json!("99")] {
+        let result = run(
+            &ws,
+            "glob",
+            json!({"pattern":"*.txt", "sort":"mtime", "limit":1, "cursor":cursor}),
+        );
+        assert!(!result.is_error, "{}", result.text);
+        assert!(result.text.contains("truncated=true"), "{}", result.text);
+        assert!(
+            result.text.contains("partial mtime ranking"),
+            "{}",
+            result.text
+        );
+        assert!(!result.text.contains("[page: "), "{}", result.text);
+    }
+}
+
+#[test]
+fn glob_supports_semicolon_positive_lists_and_spaced_exclusions() {
+    let (dir, ws) = workspace();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::create_dir_all(dir.path().join("tests")).unwrap();
+    fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(dir.path().join("Cargo.toml"), "[package]\n").unwrap();
+    fs::write(dir.path().join("tests/skip.rs"), "fn skip() {}\n").unwrap();
+    fs::write(dir.path().join("notes.txt"), "ignore\n").unwrap();
+
+    let multi = run(&ws, "glob", json!({"pattern":"*.rs;*.toml"}));
+    assert!(!multi.is_error, "{}", multi.text);
+    assert!(multi.text.contains("src/main.rs"), "{}", multi.text);
+    assert!(multi.text.contains("Cargo.toml"), "{}", multi.text);
+    assert!(!multi.text.contains("notes.txt"), "{}", multi.text);
+
+    let spaced_excl = run(&ws, "glob", json!({"pattern":"*.rs; !tests/**"}));
+    assert!(!spaced_excl.is_error, "{}", spaced_excl.text);
+    assert!(
+        spaced_excl.text.contains("src/main.rs"),
+        "{}",
+        spaced_excl.text
+    );
+    assert!(
+        !spaced_excl.text.contains("tests/skip.rs"),
+        "{}",
+        spaced_excl.text
+    );
+
+    let inner_space_excl = run(&ws, "glob", json!({"pattern":"*.rs; ! tests/**"}));
+    assert!(!inner_space_excl.is_error, "{}", inner_space_excl.text);
+    assert!(inner_space_excl.text.contains("src/main.rs"));
+    assert!(!inner_space_excl.text.contains("tests/skip.rs"));
+
+    let leading_space_excl = run(&ws, "glob", json!({"pattern":" !tests/**"}));
+    assert!(!leading_space_excl.is_error, "{}", leading_space_excl.text);
+    assert!(leading_space_excl.text.contains("src/main.rs"));
+    assert!(!leading_space_excl.text.contains("tests/skip.rs"));
+}
+
+#[test]
+fn grep_auto_context_does_not_replay_skipped_matches_on_numeric_cursor() {
+    let (dir, ws) = workspace();
+    fs::write(
+        dir.path().join("sample.txt"),
+        "alpha\nneedle_one\nbeta\ngamma\nneedle_two\ndelta\n",
+    )
+    .unwrap();
+    let res = run(&ws, "grep", json!({"pattern": "needle_", "cursor": "1"}));
+    assert!(!res.is_error, "{}", res.text);
+    assert!(res.text.contains("needle_two"), "{}", res.text);
+    assert!(
+        !res.text.contains("needle_one"),
+        "numeric cursor skip must not be replayed by auto-context: {}",
+        res.text
     );
 }

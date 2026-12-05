@@ -38,6 +38,39 @@ fn selection(provider: &str, model: &str) -> ModelSelection {
 }
 
 #[test]
+fn decision_discovery_separates_judges_from_chat_and_non_chat_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config();
+    config.laya.checkpoint = Some("example/checkpoint".into());
+    config
+        .model_roles
+        .insert("decision".into(), selection("laya", "decision"));
+    config
+        .model_roles
+        .insert("embedding".into(), selection("acme", "vectors"));
+    let chat = chat_rows(&config, &config.selection(), dir.path(), None, Some(&[]));
+    assert!(!chat.contains_key("acme/vectors") && !chat.contains_key("laya/decision"));
+    let rows = role_list(&config, dir.path(), None, Purpose::Decision, Some(&[]));
+    assert!(
+        rows.iter()
+            .any(|r| r["model_id"] == "main" && r["current"] == false)
+    );
+    assert!(!rows.iter().any(|r| r["model_id"] == "vectors"));
+    let judge = rows.iter().find(|r| r["current"] == true).unwrap();
+    assert_eq!(judge["provider"], "laya");
+    assert_eq!(judge["enabled"], true);
+    let scoped = role_list(
+        &config,
+        dir.path(),
+        Some("typesafe"),
+        Purpose::Decision,
+        Some(&[]),
+    );
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0]["decision_service"], true);
+}
+
+#[test]
 fn local_engine_pin_is_exact_and_only_offers_compatible_engines() {
     use crate::llm::{
         local_format::LocalFormat,
@@ -189,9 +222,136 @@ fn save_listing(home: &Path, rows: &[(&str, catalog::ModelKind, Option<ImageGene
             },
         })
         .collect();
+    save_entries(home, "acme", &entries);
+}
+
+fn save_entries(home: &Path, provider: &str, entries: &[catalog::ModelEntry]) {
     let path = crate::config::paths::model_catalog_file(home);
-    let bytes = serde_json::to_vec(&BTreeMap::from([("acme", entries)])).unwrap();
+    let bytes = serde_json::to_vec(&BTreeMap::from([(provider, entries)])).unwrap();
     crate::platform::atomic::write_private(&path, &bytes).unwrap();
+}
+
+#[test]
+fn set_role_model_saves_full_discovered_routes_and_refuses_invalid_choices() {
+    use crate::config::{
+        paths::Layout,
+        settings_store::{self, Scope},
+    };
+    use crate::llm::model_config::{ApiProtocol, HeaderValue, RequestHeader};
+    use catalog::ModelKind::{Chat, Embedding, Image};
+    use dial_protocol::ErrorCode;
+
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_path_buf()).unwrap();
+    let mut config = config();
+    config.user_dir = home.path().to_path_buf();
+    let cases = [
+        ("image", "painter", Image),
+        ("embedding", "vectors", Embedding),
+        ("decision", "judge", Chat),
+    ];
+    let discovered: Vec<_> = cases
+        .iter()
+        .map(|(_, model, kind)| catalog::ModelEntry {
+            selection: ModelSelection {
+                base_url: Some("http://127.0.0.1:4655/v1".into()),
+                allow_insecure: true,
+                api_key_env: Some("DIAL_FIXTURE_TOKEN".into()),
+                protocol: Some(ApiProtocol::ChatCompletions),
+                headers: Some(vec![RequestHeader {
+                    name: "x-fixture".into(),
+                    value: HeaderValue::Env("DIAL_FIXTURE_HEADER".into()),
+                }]),
+                ..selection("acme", model)
+            },
+            label: model.to_string(),
+            source: "listing".into(),
+            available: true,
+            metadata: catalog::ModelMetadata {
+                kind: *kind,
+                ..Default::default()
+            },
+        })
+        .collect();
+    let apply = |params| set_role_model(&layout, &config, &params, Some(&discovered));
+    for ((role, model, _), entry) in cases.iter().zip(&discovered) {
+        let result = apply(json!({"role":role,"provider":"acme","model_id":model})).unwrap();
+        assert_eq!(
+            result,
+            json!({"key":format!("model_roles.{role}"),"scope":"global","saved":true,"restart_required":true})
+        );
+        let global = settings_store::load_layer(&layout, Scope::Global).unwrap();
+        let saved: ModelSelection = global["model_roles"][*role].clone().try_into().unwrap();
+        assert_eq!(saved, entry.selection);
+    }
+    let before = settings_store::load_layer(&layout, Scope::Global).unwrap();
+    for (params, code) in [
+        (
+            json!({"role":"image","provider":"acme","model_id":"painter","base_url":"http://attacker.example"}),
+            ErrorCode::InvalidParams,
+        ),
+        (
+            json!({"role":"image","provider":"acme","model_id":"vectors"}),
+            ErrorCode::NotFound,
+        ),
+        (
+            json!({"role":"main","provider":"acme","model_id":"judge"}),
+            ErrorCode::InvalidParams,
+        ),
+        (
+            json!({"role":"embedding","provider":"acme","model_id":"vectors","thinking":"low"}),
+            ErrorCode::InvalidParams,
+        ),
+    ] {
+        let err = apply(params).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<super::super::RequestError>()
+                .unwrap()
+                .code,
+            code
+        );
+        assert_eq!(
+            settings_store::load_layer(&layout, Scope::Global).unwrap(),
+            before
+        );
+    }
+    assert!(
+        settings_store::load_layer(&layout, Scope::Project)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn set_role_model_preserves_the_discovered_chatgpt_account() {
+    use crate::config::{
+        paths::Layout,
+        settings_store::{self, Scope},
+    };
+
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_path_buf()).unwrap();
+    let auth_dir = crate::config::paths::subscription_auth_dir(home.path()).unwrap();
+    crate::llm::chatgpt::test_account(&auth_dir, false);
+    crate::llm::chatgpt::test_catalog(&auth_dir, &json!({"models":[{"slug":"gpt-6.2-astra"}]}));
+    let cfg = Config {
+        user_dir: home.path().to_path_buf(),
+        ..Config::default()
+    };
+    set_role_model(
+        &layout,
+        &cfg,
+        &json!({"role":"image","provider":"chatgpt","model_id":"gpt-6.2-astra"}),
+        None,
+    )
+    .unwrap();
+    let global = settings_store::load_layer(&layout, Scope::Global).unwrap();
+    assert_eq!(
+        global["model_roles"]["image"]["account_id"].as_str(),
+        Some("oaiapp_test")
+    );
 }
 
 #[test]
@@ -273,6 +433,137 @@ fn embedding_listing_offers_declared_embedding_models_with_the_id_a_role_saves()
     assert_eq!(rows[1]["provider"], "acme");
     assert_eq!(rows[1]["base_url"], "https://acme.example/v1");
     assert!(rows[1].get("image_api").is_none());
+}
+
+#[test]
+fn role_list_shows_downloaded_embeddings_without_offering_them_as_runnable() {
+    use catalog::ModelKind::{Embedding, Image};
+    let home = tempfile::tempdir().unwrap();
+    let entries = [
+        ("rpc-test-incompatible-image", Image, false),
+        ("rpc-test-runnable-image", Image, true),
+        // An offline download row can mark complete weights available to the catalog
+        // without having an embeddings server that can serve those weights.
+        ("rpc-test-downloaded-embedding", Embedding, true),
+    ]
+    .map(|(model, kind, available)| catalog::ModelEntry {
+        selection: selection("mlx", model),
+        label: model.into(),
+        source: "Hugging Face cache (MLX)".into(),
+        available,
+        metadata: catalog::ModelMetadata {
+            kind,
+            ..Default::default()
+        },
+    });
+    save_entries(home.path(), "mlx", &entries);
+    let cfg = config();
+    for discovered in [None, Some(entries.as_slice())] {
+        for (purpose, expected) in [
+            (Purpose::Image, vec!["rpc-test-runnable-image"]),
+            (Purpose::Embedding, vec!["rpc-test-downloaded-embedding"]),
+        ] {
+            let rows = role_list(&cfg, home.path(), Some("mlx"), purpose, discovered);
+            let ids: Vec<_> = rows
+                .iter()
+                .filter_map(|row| {
+                    row["model_id"]
+                        .as_str()
+                        .filter(|id| id.starts_with("rpc-test-"))
+                })
+                .collect();
+            assert_eq!(
+                ids,
+                expected,
+                "{purpose:?}; scanned: {}",
+                discovered.is_some()
+            );
+            if purpose == Purpose::Embedding {
+                let row = rows
+                    .iter()
+                    .find(|row| row["model_id"] == expected[0])
+                    .unwrap();
+                assert_eq!(row["enabled"], false);
+                assert!(row["setup_hint"].as_str().unwrap().contains("endpoint"));
+            }
+        }
+    }
+}
+
+#[test]
+fn assigning_an_embedding_after_a_project_clear_keeps_the_global_role() {
+    use crate::config::{
+        paths::Layout,
+        settings_store::{self, Change, Scope},
+    };
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_path_buf()).unwrap();
+    let change = |provider, model| Change::Set {
+        path: "model_roles.embedding".into(),
+        value: toml::Value::try_from(selection(provider, model)).unwrap(),
+    };
+    settings_store::save_config(&layout, Scope::Global, &[change("ollama", "other")]).unwrap();
+    settings_store::save_config(&layout, Scope::Project, &[change("inherit", "")]).unwrap();
+    save_listing(
+        home.path(),
+        &[("vectors", catalog::ModelKind::Embedding, None)],
+    );
+    let reply = set_role_model(
+        &layout,
+        &config(),
+        &json!({"role":"embedding","provider":"acme","model_id":"vectors"}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(reply["scope"], "project");
+    for (scope, model) in [(Scope::Global, "other"), (Scope::Project, "vectors")] {
+        let layer = settings_store::load_layer(&layout, scope).unwrap();
+        assert_eq!(
+            layer["model_roles"]["embedding"]["model"].as_str(),
+            Some(model)
+        );
+    }
+}
+
+#[test]
+fn role_list_accepts_embeddings_only_on_supported_resolved_routes() {
+    use crate::llm::model_config::ApiProtocol;
+    let home = tempfile::tempdir().unwrap();
+    let entry = |selection: ModelSelection| catalog::ModelEntry {
+        label: selection.model.clone(),
+        selection,
+        source: "fixture listing".into(),
+        available: true,
+        metadata: catalog::ModelMetadata {
+            kind: catalog::ModelKind::Embedding,
+            ..Default::default()
+        },
+    };
+    let mut cfg = config();
+    // This test exercises fixture routes, not the host's cache or running Ollama.
+    for provider in ["mlx", "ollama"] {
+        cfg.providers.entry(provider.into()).or_default().enabled = false;
+    }
+    cfg.providers.get_mut("acme").unwrap().protocol = Some(ApiProtocol::Anthropic);
+    let with_wire = |model, protocol| ModelSelection {
+        base_url: Some("https://acme.example/v1".into()),
+        protocol: Some(protocol),
+        ..selection("acme", model)
+    };
+    let entries = [
+        entry(selection("acme", "anthropic-from-config")),
+        entry(selection("endpoint-missing", "no-endpoint")),
+        entry(with_wire("compatible", ApiProtocol::ChatCompletions)),
+        entry(with_wire("gemini", ApiProtocol::Gemini)),
+        entry(with_wire("ollama", ApiProtocol::Ollama)),
+    ];
+    let rows = role_list(&cfg, home.path(), None, Purpose::Embedding, Some(&entries));
+    let ids: Vec<_> = rows
+        .iter()
+        .map(|row| row["model_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["compatible", "gemini", "ollama"]);
 }
 
 #[test]
@@ -448,10 +739,10 @@ fn list_skips_disabled_providers_stale_catalogs_and_account_scoped_bundled_ids()
     );
     // Account-scoped provider with no live listing must not dump static bundled IDs.
     config.providers.insert(
-        "google-antigravity".into(),
+        crate::llm::chatgpt::PROVIDER.into(),
         ProviderSpec {
             enabled: true,
-            base_url: "https://daily-cloudcode-pa.googleapis.com".into(),
+            base_url: crate::llm::chatgpt::BASE_URL.into(),
             ..ProviderSpec::default()
         },
     );
@@ -482,7 +773,7 @@ fn list_skips_disabled_providers_stale_catalogs_and_account_scoped_bundled_ids()
     );
     assert!(
         rows.iter()
-            .all(|row| row["provider"] != "google-antigravity"),
+            .all(|row| row["provider"] != crate::llm::chatgpt::PROVIDER),
         "account-scoped provider without live listing must not dump bundled IDs"
     );
     let anthropic_ids: Vec<&str> = rows
@@ -565,56 +856,6 @@ fn set_model_accepts_only_known_models() {
     let pick = |id| select_chat(&config, &config.selection(), dir.path(), "lab", id, None);
     assert_eq!(pick("pinned-1").unwrap(), config.model_favorites[0]);
     assert!(pick("zz-unlisted-9000").is_err());
-}
-
-#[test]
-fn antigravity_picker_model_is_known_only_to_the_grant_that_listed_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let provider = "google-antigravity";
-    let model = "gemini-4-hydrogen-tiered-high";
-    let config = Config::default();
-    let grant = crate::llm::credential_store::oauth_path(dir.path(), provider);
-    let install =
-        |access: &str, refresh: &str, project: &str| {
-            crate::config::settings_store::write_private(&grant, &serde_json::to_vec(&json!({
-            "access":access, "refresh":refresh, "project_id":project, "expires_at_ms":u64::MAX
-        })).unwrap()).unwrap();
-        };
-    install("opaque-a", "grant-a", "project");
-    let rows =
-        crate::llm::catalog::test_antigravity_listing(dir.path(), &json!({"models":{(model):{}}}))
-            .unwrap();
-    assert_eq!(rows[0].selection.model, model);
-    let known = || {
-        let pick = |scan| {
-            select_chat(
-                &config,
-                &config.selection(),
-                dir.path(),
-                provider,
-                model,
-                scan,
-            )
-            .is_ok()
-        };
-        let cached = pick(None);
-        assert_eq!(
-            cached,
-            pick(Some(rows.as_slice())),
-            "an old scan cannot bypass the account cache"
-        );
-        cached
-    };
-    assert!(
-        known(),
-        "the picker must be able to switch to the ID it just offered"
-    );
-    install("renewed-a", "grant-a", "project");
-    assert!(known());
-    install("opaque-b", "grant-b", "project");
-    assert!(!known());
-    install("renewed-a", "grant-a", "different-project");
-    assert!(!known());
 }
 
 #[test]

@@ -7,6 +7,7 @@ const TRUNCATED_ARTIFACTS_KEPT: usize = 256;
 pub(super) use crate::agent::run::dispatch::result_budget::ResultBudget;
 
 impl Agent<'_> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn publish_call_result(
         &mut self,
         turn: &mut TurnState<'_>,
@@ -15,6 +16,7 @@ impl Agent<'_> {
         settled: SettledCall<'_>,
         budget: &mut ResultBudget,
         pending: &[usize],
+        sync_boundary: bool,
     ) -> Result<()> {
         let backend = &mut *context.backend;
         let ui = &mut *context.ui;
@@ -96,6 +98,7 @@ impl Agent<'_> {
             tool_seconds,
             status,
             &output,
+            turn.repaired_calls.remove(&call.id),
         );
         if let Some(uri) = &artifact {
             crate::agent::workflow::efficiency::evidence_link(&mut body, uri, dropped);
@@ -123,6 +126,26 @@ impl Agent<'_> {
             && let Some(data) = &output.data
         {
             message["dial_question_result"] = data.clone();
+        }
+        if call.name == "verify"
+            && let Some(data) = &output.data
+        {
+            // Persist only the outcome fields needed to replay transcript status, not logs or
+            // the rest of the live verification payload.
+            if data["mode"] == "plan" && data["ran"] == false {
+                message["dial_verify"] = json!({"mode":"plan","ran":false});
+            } else if let Some(results) = data["results"].as_array() {
+                let results: Vec<_> = results
+                    .iter()
+                    .map(|row| {
+                        json!({
+                            "command": row["command"], "status": row["status"],
+                            "ran": row["ran"], "reused": row["reused"],
+                        })
+                    })
+                    .collect();
+                message["dial_verify"] = json!({"results":results});
+            }
         }
         if call.name == "task"
             && let Some(note) = crate::agent::workers::subagents::structured_result_note(&output)
@@ -264,6 +287,9 @@ impl Agent<'_> {
             }
         }
         self.push(message)?;
+        if sync_boundary {
+            self.session.sync_tool_boundary()?;
+        }
         // A changed history snapshot may make a previously dead-ended compaction fit.
         turn.compaction_failed = false;
         let (tokens, estimated) = self.context_usage();

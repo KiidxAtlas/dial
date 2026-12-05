@@ -139,7 +139,40 @@ fn record(
     let backend = stt::resolve_backend(env)?;
     let (capture, rx) = Capture::start(config, abort)?;
     let source = capture.source().to_owned();
+    record_capture(
+        env,
+        &backend,
+        (capture, rx),
+        &source,
+        &[],
+        finish,
+        abort,
+        end,
+        level,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_capture(
+    env: &VoiceEnv,
+    backend: &SttBackend,
+    (capture, rx): (Capture, Receiver<Chunk>),
+    source: &str,
+    pre_roll: &[f32],
+    finish: &AtomicBool,
+    abort: &Arc<AtomicBool>,
+    end: EndRule,
+    level: &mut dyn FnMut(Level),
+) -> Result<String> {
+    let config = &env.voice.stt;
     let mut endpointer = Endpointer::new(EndpointerConfig {
+        // The monitor has already confirmed onset and measured it against playback.
+        // Calibrating again on this buffer could mistake the first word for room noise.
+        calibrate_ms: if pre_roll.is_empty() {
+            EndpointerConfig::default().calibrate_ms
+        } else {
+            0
+        },
         end_silence_ms: config.end_silence_ms.clamp(100, 5000),
         min_speech_ms: config.min_speech_ms.clamp(50, 5000),
         ..Default::default()
@@ -149,9 +182,17 @@ fn record(
     let sample_limit = max_secs as usize * super::wav::SAMPLE_RATE as usize;
     // Backend calls can block for minutes. Keep recording responsive to release/cancellation,
     // then decode only after capture is stopped. The sample cap bounds buffered speech too.
-    let mut pending = Vec::new();
-    let mut completed = false;
-    let mut sample_count = 0usize;
+    let pre_roll = &pre_roll[..pre_roll.len().min(sample_limit)];
+    let mut pending = endpointer
+        .push(pre_roll)
+        .into_iter()
+        .map(|event| {
+            let EndpointerEvent::Segment(segment) = event;
+            segment
+        })
+        .collect::<Vec<_>>();
+    let mut completed = end == EndRule::Silence && !pending.is_empty() && !endpointer.in_speech();
+    let mut sample_count = pre_roll.len();
     let mut loudest = 0f32;
     let mut reported = Instant::now();
     while !completed
@@ -162,7 +203,7 @@ fn record(
         if Instant::now() >= deadline {
             break;
         }
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        match rx.recv_timeout(Duration::from_millis(40)) {
             Ok(Ok(samples)) => {
                 let samples = &samples[..samples.len().min(sample_limit - sample_count)];
                 sample_count += samples.len();
@@ -219,10 +260,10 @@ fn record(
     let mut segments = Segments::default();
     for segment in pending {
         ensure!(!abort.load(Ordering::SeqCst), "speech input was cancelled");
-        segments.add(env, &backend, &segment, abort)?;
+        segments.add(env, backend, &segment, abort)?;
     }
     ensure!(!abort.load(Ordering::SeqCst), "speech input was cancelled");
-    segments.finish(sample_count, config.min_speech_ms.clamp(50, 5000), &source)
+    segments.finish(sample_count, config.min_speech_ms.clamp(50, 5000), source)
 }
 
 /// Stop and join the producer before draining, retaining chunks queued during shutdown as well.

@@ -288,6 +288,82 @@ fn structured_content_is_not_repeated_after_the_same_text() {
 }
 
 #[test]
+fn large_row_payload_reports_exact_count_and_keeps_complete_protocol_evidence() {
+    let (_work, _state, workspace) = crate::tools::testkit::workspace_with_artifacts();
+    let config = crate::config::types::Config::default();
+    let ctx = ToolContext {
+        workspace: &workspace,
+        config: &config,
+        mutation_authorizer: None,
+        confirm: None,
+    };
+    let rows = json!({"items":[{"id":1,"body":"private row value ".repeat(600)}, {"id":2,"status":"open"}]});
+    let result =
+        json!({"structuredContent":rows,"content":[{"type":"text","text":rows.to_string()}]});
+    let out = retain_result(&ctx, render_result(&result), &result, true);
+    assert!(out.text.starts_with("[MCP JSON array in \"items\": 2 entries in this reply; example fields in first 2: \"body\", \"id\", \"status\"."));
+    assert!(!out.text.contains("private row value"));
+    assert_eq!(out.data.as_ref(), Some(&result));
+    let facts = out.execution.output.unwrap();
+    assert_eq!(facts.presentation, Completeness::Partial);
+    assert_eq!(facts.retention, Completeness::Complete);
+    let uri = crate::storage::artifact::uris(&out.text)[0];
+    let stored = workspace
+        .artifacts()
+        .unwrap()
+        .read_text(uri, 64 * 1024)
+        .unwrap()
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), result);
+
+    let text_only = json!({"content":[{"type":"text","text":rows["items"].to_string()}]});
+    assert!(
+        row_summary(&text_only)
+            .unwrap()
+            .contains("array: 2 entries")
+    );
+}
+
+#[test]
+fn row_summary_preserves_errors_mixed_payloads_and_unretained_details() {
+    let (_work, _state, workspace) = crate::tools::testkit::workspace_with_artifacts();
+    let config = crate::config::types::Config::default();
+    let ctx = ToolContext {
+        workspace: &workspace,
+        config: &config,
+        mutation_authorizer: None,
+        confirm: None,
+    };
+    let rows = json!(["a".repeat(9000)]);
+    for result in [
+        json!({"isError":true,"structuredContent":rows}),
+        json!({"structuredContent":rows,"content":[{"type":"text","text":"more pages available"}]}),
+        json!({"structuredContent":{"items":rows,"next":"page 2"}}),
+        json!({"structuredContent":[1, 2]}),
+    ] {
+        let rendered = render_result(&result);
+        let expected = rendered.text.clone();
+        let out = retain_result(&ctx, rendered, &result, true);
+        assert!(out.text.starts_with(&expected));
+        assert!(!out.text.contains("entries in this reply"));
+    }
+
+    let (_work, workspace) = crate::tools::testkit::workspace();
+    let result = json!({"structuredContent":rows});
+    let out = retain_result(
+        &ToolContext {
+            workspace: &workspace,
+            ..ctx
+        },
+        render_result(&result),
+        &result,
+        true,
+    );
+    assert!(out.text.starts_with("[\"aaa"));
+    assert!(!out.text.contains("entries in this reply"));
+}
+
+#[test]
 fn oversized_input_schemas_are_shortened_in_steps() {
     let small = json!({"type":"object","properties":{"q":{"type":"string","description":"query"}}});
     assert_eq!(bounded_input_schema(&small), (small.clone(), false));

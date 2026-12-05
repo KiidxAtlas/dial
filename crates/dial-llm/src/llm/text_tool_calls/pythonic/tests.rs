@@ -59,3 +59,28 @@ fn multibyte_text_is_kept_and_does_not_split_a_character() {
     let calls = parse("[read(path=\"距離/é.rs\")]", &offered()).unwrap();
     assert_eq!(calls[0].1, json!({"path": "距離/é.rs"}));
 }
+
+#[test]
+fn callee_and_keyword_names_take_dashes_and_dots_after_their_first_character() {
+    let offered = ["mcp__my-server__list-items", "-a", "9lives", ".a", "read"].map(String::from);
+    assert_eq!(
+        parse(
+            r#"[mcp__my-server__list-items(max-results=5, user.name="x", n=-1)]"#,
+            &offered
+        ),
+        Some(vec![(
+            "mcp__my-server__list-items".into(),
+            json!({"max-results": 5, "user.name": "x", "n": -1})
+        )])
+    );
+    for text in [
+        "[-a()]",
+        "[9lives()]",
+        "[.a()]",
+        "[read(-k=1)]",
+        "[read(path=True-1)]",
+    ] {
+        assert_eq!(parse(text, &offered), None, "{text}");
+    }
+    assert!(is_name("_a-b.c1") && !is_name("") && !is_name("a b") && !is_name("é"));
+}

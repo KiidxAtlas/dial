@@ -24,6 +24,8 @@ pub(super) struct Route<'a> {
     pub project_id: Option<&'a str>,
     /// Whether operator policy allows HTTP endpoints.
     pub allow_insecure: bool,
+    /// Workspace directory for transports that run a local agent process (`agy`).
+    pub cwd: Option<&'a std::path::Path>,
     /// Durable owner conversation id, when the caller has one.
     pub session_id: Option<&'a str>,
     /// Stable id for this logical request across transport retries.
@@ -42,24 +44,28 @@ pub(super) fn is_extended(protocol: ApiProtocol) -> bool {
             | ApiProtocol::VertexAnthropic
             | ApiProtocol::AzureResponses
             | ApiProtocol::Copilot
-            | ApiProtocol::CloudCodeAssist
-            | ApiProtocol::Antigravity
             | ApiProtocol::GitlabDuo
             | ApiProtocol::FactoryDroid
             | ApiProtocol::DevinAgent
             | ApiProtocol::Cursor
             | ApiProtocol::GitlabDuoAgent
+            | ApiProtocol::AgyAcp
     )
+}
+
+pub(super) struct StreamCallbacks<'a, 'b> {
+    pub on_text: OnText<'a, 'b>,
+    pub on_event: &'a mut dyn FnMut(&StreamEvent) -> bool,
 }
 
 pub(super) fn exchange(
     route: &Route<'_>,
     req: &Chat,
     timeout_secs: u64,
-    on_text: OnText<'_, '_>,
+    agy_approval: Option<&crate::config::types::LiveApproval>,
     interrupt: Arc<AtomicBool>,
     profile: Option<&ModelProfile>,
-    on_event: &mut dyn FnMut(&StreamEvent) -> bool,
+    StreamCallbacks { on_text, on_event }: StreamCallbacks<'_, '_>,
 ) -> Result<Reply> {
     match route.protocol {
         ApiProtocol::Bedrock => super::bedrock::exchange(
@@ -107,17 +113,6 @@ pub(super) fn exchange(
             profile,
             on_event,
         ),
-        ApiProtocol::CloudCodeAssist | ApiProtocol::Antigravity => {
-            super::cloud_code_assist::exchange(
-                route,
-                req,
-                timeout_secs,
-                on_text,
-                interrupt,
-                profile,
-                on_event,
-            )
-        }
         ApiProtocol::GitlabDuo => super::gitlab_duo::exchange(
             route,
             req,
@@ -163,6 +158,9 @@ pub(super) fn exchange(
             profile,
             on_event,
         ),
+        ApiProtocol::AgyAcp => {
+            super::agy::exchange(route, req, agy_approval, on_text, interrupt, on_event)
+        }
         other => bail!("{} is served by the built-in transports", other.as_str()),
     }
 }

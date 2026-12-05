@@ -251,7 +251,7 @@ pub struct Workspace {
     /// Session name scoping Cargo build output (see [`exec::cargo_target`]); `None` leaves it unset.
     cargo_session: Option<String>,
     /// Shared ownership prevents maintenance while this workspace or its jobs can use the target.
-    cargo_lease: Option<Arc<std::fs::File>>,
+    cargo_lease: Option<Arc<exec::cargo_target::TargetLease>>,
     operations: Arc<AtomicBool>,
     shell_sessions: Arc<Mutex<BTreeMap<String, crate::embedded_shell::state::State>>>,
     /// Named sessions a background shell job holds, or settled since their last use.
@@ -985,19 +985,37 @@ impl Workspace {
     }
 
     fn sensitive_access(&self, path: &Path) -> bool {
-        // Only an explicitly granted sensitive root can apply; skip canonicalizing for the common case.
         if self.sensitive_roots.is_empty() {
             return false;
         }
-        let canonical = Self::canonical_prefix(path);
+        self.sensitive_access_canonical(&Self::canonical_prefix(path))
+    }
+
+    fn sensitive_access_canonical(&self, canonical: &Path) -> bool {
+        // Only an explicitly granted sensitive root can apply; skip checks in the common case.
+        if self.sensitive_roots.is_empty() {
+            return false;
+        }
         !self
             .credential_paths
             .iter()
-            .any(|p| canonical.starts_with(Self::canonical_prefix(p)))
+            .any(|p| canonical.starts_with(p))
             && self
                 .sensitive_roots
                 .iter()
                 .any(|root| canonical.starts_with(root))
+    }
+
+    pub(crate) fn is_protected_canonical(&self, canonical: &Path) -> bool {
+        if self.protected_paths.is_empty() {
+            return false;
+        }
+        if self.sensitive_access_canonical(canonical) {
+            return false;
+        }
+        self.protected_paths
+            .iter()
+            .any(|protected| canonical.starts_with(protected))
     }
 
     pub(crate) fn is_protected(&self, path: &Path) -> bool {
@@ -1005,14 +1023,12 @@ impl Workspace {
             return false;
         }
         let canonical = Self::canonical_prefix(path);
-        if self.sensitive_access(&canonical) {
+        if self.sensitive_access_canonical(&canonical) {
             return false;
         }
-        self.protected_paths.iter().any(|protected| {
-            path.starts_with(protected)
-                || canonical.starts_with(protected)
-                || canonical.starts_with(Self::canonical_prefix(protected))
-        })
+        self.protected_paths
+            .iter()
+            .any(|protected| path.starts_with(protected) || canonical.starts_with(protected))
     }
 
     fn check_protected_mutation(&self, path: &Path) -> Result<(), String> {
@@ -1024,7 +1040,6 @@ impl Workspace {
         // respect the same metadata boundary as sandboxed shell commands, including linked
         // worktrees, aliases, and deleting an ancestor of the metadata directory.
         let roots: Vec<_> = self.roots().map(Path::to_path_buf).collect();
-        let canonical = Self::canonical_prefix(path);
         if [path, canonical.as_path()].iter().any(|path| {
             path.components()
                 .any(|component| component.as_os_str() == ".git")
@@ -1042,14 +1057,14 @@ impl Workspace {
         if self.protected_paths.is_empty() {
             return Ok(());
         }
-        if self.sensitive_access(path) {
+        if self.sensitive_access_canonical(&canonical) {
             return Ok(());
         }
-        let canonical = Self::canonical_prefix(path);
-        if self.is_protected(path)
+        if self.is_protected_canonical(&canonical)
             || self.protected_paths.iter().any(|protected| {
-                protected.starts_with(path)
-                    || Self::canonical_prefix(protected).starts_with(&canonical)
+                path.starts_with(protected)
+                    || protected.starts_with(path)
+                    || protected.starts_with(&canonical)
             })
         {
             return Err("mutation would affect protected Dial storage".into());
@@ -1163,7 +1178,7 @@ impl Workspace {
                         || text.contains("/site-packages/")
                         || text.contains("/pkg/mod/")
                     {
-                        " For dependency source code, use the `dep_source` tool (discoverable via `tool_search`) instead."
+                        " For dependency source, use `read` action=dependency when offered. Find it with `tools` action=discover."
                     } else if Self::in_system_temp(path) {
                         " For scratch files, use a workspace path such as `.tmp/<name>` instead of a system temp directory."
                     } else {
@@ -1178,7 +1193,7 @@ impl Workspace {
             (self.root.as_path(), path.to_path_buf())
         };
         let mut current = root.to_path_buf();
-        if self.is_protected(&current) {
+        if self.is_protected_canonical(&current) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 Self::protected_refusal(input),
@@ -1199,7 +1214,7 @@ impl Workspace {
                 }
                 Component::Normal(name) => {
                     current.push(name);
-                    if self.is_protected(&current) {
+                    if self.is_protected_canonical(&current) {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
                             Self::protected_refusal(input),
@@ -1224,6 +1239,12 @@ impl Workspace {
                                     ),
                                 ));
                             }
+                            if self.is_protected_canonical(&current) {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::PermissionDenied,
+                                    Self::protected_refusal(input),
+                                ));
+                            }
                         }
                         Ok(_) => {}
                         Err(e) if e.kind() == io::ErrorKind::NotFound => missing = true,
@@ -1240,12 +1261,6 @@ impl Workspace {
                         "path {input:?} is not a valid workspace path"
                     )));
                 }
-            }
-            if self.is_protected(&current) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    Self::protected_refusal(input),
-                ));
             }
         }
         Ok(current)
@@ -1576,6 +1591,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                     "max_chars": {"type":"integer","minimum":1,"maximum":100000,"description":"With fetch: character cap (default 20000)."},
                     "budget": {"type":"integer","minimum":1024,"maximum":49152,"description":"Smaller output byte cap."},
                     "fresh": {"type":"boolean","description":"Resend rows already visible."},
+                    "structural_context": {"type":"boolean","description":"After anchored source rows, add bounded syntax context for enclosing declarations. Context is not editable evidence."},
                 }),
                 &[],
             );
@@ -1621,7 +1637,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 "path": {"type": "string", "description": "File, directory or `;`-separated scopes, `artifact://<hash>`, or `ssh://host/path`."},
                 "glob": {"type": "string", "description": "Filter by glob; supports `;`-separated patterns and `!pattern` exclusions (e.g. `*.rs;!**/tests/**`)."},
                 "ignore_case": {"type": "boolean", "description": "Case-insensitive (default false)."},
-                "context": {"type": "integer", "minimum": 0, "description": "Lines before and after each match (default 0, max 10)."},
+                "context": {"type": "integer", "minimum": 0, "description": "Lines before and after each match (default: 2 when at most 8 lines match, otherwise 0; max 10)."},
                 "preview": {"type": "boolean", "description": "Bounded enclosing-source previews for first matching code files (default false)."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Most matching lines (default 400; otherwise at most 20 per file)."},
                 "output": {"type": "string", "enum": ["lines", "files", "count"], "description": "lines (default); files lists matching files with counts; count gives totals."},
@@ -1740,15 +1756,17 @@ fn read_streaming(
                 ),
             };
         }
-        if args.get("raw").is_some() || args.get("max_chars").is_some() {
+        if args.get("raw").is_some_and(|v| !v.is_null())
+            || args.get("max_chars").is_some_and(|v| !v.is_null())
+        {
             return ToolOutput::err(
                 "raw and max_chars require fetch=true; ordinary reads use :raw and limit",
             );
         }
-        if args.get("format").is_some() {
+        if args.get("format").is_some_and(|v| !v.is_null()) {
             return fs::data_io::read(ws, args).unwrap_or_else(ToolOutput::err);
         }
-        if args.get("retain").is_some() {
+        if args.get("retain").is_some_and(|v| !v.is_null()) {
             return ToolOutput::err("retain requires a data read format");
         }
         if let Some(result) = fs::media::read(ws, args, cancel, context) {
@@ -1758,14 +1776,7 @@ fn read_streaming(
             Ok(budget) => budget,
             Err(error) => return ToolOutput::err(error),
         };
-        if present(args, "paths") {
-            return fs::files::read_paths_output(ws, args, cancel, budget)
-                .unwrap_or_else(ToolOutput::err);
-        }
-        match fs::files::read_tool_streaming(ws, args, cancel, budget) {
-            Ok(text) => ToolOutput::ok(text),
-            Err(error) => ToolOutput::err(error),
-        }
+        fs::files::read_output(ws, args, cancel, budget).unwrap_or_else(ToolOutput::err)
     })
 }
 
@@ -2122,17 +2133,16 @@ fn dispatch(
         return Err("tool arguments must be a JSON object".to_string());
     }
     match name {
-        "read" if args.get("format").is_some() => fs::data_io::read(ws, args),
+        "read" if args.get("format").is_some_and(|v| !v.is_null()) => fs::data_io::read(ws, args),
         "read" => match fs::media::read(ws, args, &std::sync::atomic::AtomicBool::new(false), None)
         {
             Some(result) => result,
-            None if present(args, "paths") => fs::files::read_paths_output(
+            None => fs::files::read_output(
                 ws,
                 args,
                 &std::sync::atomic::AtomicBool::new(false),
                 fs::files::read_budget(args, fs::select::MAX_READ_OUTPUT)?,
             ),
-            None => fs::files::read_tool(ws, args).map(ToolOutput::ok),
         },
         "write" => {
             if present(args, "encoding") {

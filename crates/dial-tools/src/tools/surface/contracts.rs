@@ -38,16 +38,34 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
     ("bg", &["persist", "lifetime", "call"]),
     (
         "monitor",
-        &["run", "after_secs", "on_exit", "note", "pid", "save"],
+        &[
+            "run",
+            "after_secs",
+            "on_exit",
+            "note",
+            "pid",
+            "save",
+            "github_repo",
+            "head_sha",
+        ],
     ),
     ("grep", &["output", "preview", "ast", "lang"]),
     ("glob", &["preview"]),
-    ("edit", &["allow_syntax_errors", "verify"]),
+    (
+        "edit",
+        &[
+            "allow_syntax_errors",
+            "verify",
+            "acceptance",
+            "expected_sha256",
+        ],
+    ),
     (
         "write",
         &[
             "allow_syntax_errors",
             "verify",
+            "acceptance",
             "encoding",
             "source",
             "files",
@@ -67,6 +85,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "max_chars",
             "budget",
             "fresh",
+            "structural_context",
         ],
     ),
     ("ast_edit", &["allow_syntax_errors"]),
@@ -81,9 +100,11 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "isolation_backend",
             "acceptance_checks",
             "contract",
+            "inputs",
         ],
     ),
-    ("find", &["related"]),
+    ("message", &["output"]),
+    ("find", &["related", "sources"]),
     ("lsp", &["payload", "direction"]),
     (
         "dap",
@@ -103,6 +124,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
     ("eval", &["background", "title"]),
     ("verify", &["acceptance", "plan"]),
     ("web_search", &["domains", "exclude_domains", "fetch_top"]),
+    ("dep_source", &["project_root"]),
     (
         "session_search",
         &["view", "layer", "record", "offset", "start", "format"],
@@ -110,6 +132,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
     ("image_gen", &["image", "frame_count", "frame_duration_ms"]),
     ("model_weights", &["span"]),
     ("gitea_pr", &["style"]),
+    ("git", &["start"]),
     (
         "data",
         &[
@@ -125,6 +148,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "dates",
             "dictionary",
             "join",
+            "expect",
         ],
     ),
     (
@@ -230,6 +254,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
 /// Enum values added after release. History recorded before them stays valid because the old
 /// schema is the current one with exactly these values removed.
 const ADDITIVE_ENUM_VALUES: &[(&str, &str, &[&str])] = &[
+    ("archive", "action", &["failures"]),
     ("git", "action", &["reflog"]),
     ("git", "forge", &["gitea"]),
     (
@@ -240,6 +265,7 @@ const ADDITIVE_ENUM_VALUES: &[(&str, &str, &[&str])] = &[
     ("eval", "language", &["py"]),
     ("find", "ranking", &["embedding"]),
     ("find", "mode", &["path"]),
+    ("find", "mode", &["code_context"]),
     ("monitor", "action", &["saved", "restore", "forget"]),
     ("bg", "action", &["saved", "restore", "forget"]),
     ("codebase_memory", "action", &["navigate"]),
@@ -261,6 +287,7 @@ const ADDITIVE_ENUM_VALUES: &[(&str, &str, &[&str])] = &[
         "action",
         &["format", "completion", "signature_help", "call_hierarchy"],
     ),
+    ("lsp", "action", &["symbol_neighborhood"]),
     (
         "dap",
         "action",
@@ -274,6 +301,7 @@ const ADDITIVE_ENUM_VALUES: &[(&str, &str, &[&str])] = &[
         &["histogram", "trend", "correlation", "inspect"],
     ),
     ("data", "format", &["jsonl"]),
+    ("data", "action", &["validate"]),
     ("audio", "action", &["analyze"]),
     ("document", "action", &["inspect"]),
     (
@@ -1237,6 +1265,8 @@ const TASK_OPTIONAL: &[&[&str]] = &[
     &["contract"],
     &["work_packet"],
     &["model_profile"],
+    &["inputs"],
+    &["scope", "deliverable"],
 ];
 const TASK_RELEASED_ACTIONS: &[&str] = &["run", "start", "resume", "status", "wait", "cancel"];
 const TASK_POOL_ACTIONS: &[&str] = &["create", "push", "peek", "close"];

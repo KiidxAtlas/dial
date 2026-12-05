@@ -154,6 +154,104 @@ fn expected_exit_codes_preserve_raw_status_and_real_errors() {
     }
 }
 
+#[cfg(not(windows))]
+#[test]
+fn failed_script_lookup_gets_recovery_hint_without_changing_exit_status() {
+    use crate::config::tools::bash_interceptor::BashInterceptorConfig;
+    let (_dir, base) = workspace();
+    let ws = base
+        .without_sandbox()
+        .with_shell_backend(ShellBackend::System)
+        .with_bash_interceptor(BashInterceptorConfig::default(), vec!["glob".into()]);
+    let command = "ls -la && cat job.json 2>/dev/null | head -60; ls *.sh 2>/dev/null && cat *.sh";
+    fs::write(ws.root().join("job.json"), "{}\n").unwrap();
+    let out = bash_tool(&ws, &json!({"command":command}), 10).unwrap();
+    assert!(out.is_error, "{}", out.text);
+    // BSD and GNU ls return different codes for a missing operand. Compare with
+    // uninstrumented bash to ensure the recovery hint preserves the raw status.
+    let raw = std::process::Command::new("/bin/bash")
+        .args(["--noprofile", "--norc", "-c", command])
+        .env_remove("BASH_ENV")
+        .current_dir(ws.root())
+        .output()
+        .unwrap();
+    assert!(!raw.status.success());
+    assert_eq!(
+        out.execution.process.as_ref().unwrap().exit_code,
+        raw.status.code()
+    );
+    assert!(out.text.contains("use `search.paths`"), "{}", out.text);
+    assert!(!out.text.contains("only hides lines"), "{}", out.text);
+    let mut diagnostic = out;
+    strip_advisory_hint(&ws, command, &mut diagnostic);
+    assert!(
+        !diagnostic.text.contains("use `search.paths`"),
+        "{}",
+        diagnostic.text
+    );
+    let paths = run(&ws, "glob", json!({"pattern":"*.sh"}));
+    assert!(
+        !paths.is_error && paths.text.contains("no matches"),
+        "{}",
+        paths.text
+    );
+
+    let checked = bash_tool(&ws, &json!({"command":command,"check":true}), 10).unwrap();
+    assert!(checked.is_error, "{}", checked.text);
+    assert!(
+        !checked.text.contains("use `search.paths`"),
+        "{}",
+        checked.text
+    );
+
+    fs::write(ws.root().join("ok.sh"), "# script\n").unwrap();
+    let out = bash_tool(&ws, &json!({"command":command}), 10).unwrap();
+    assert!(!out.is_error, "{}", out.text);
+    assert!(!out.text.contains("use `search.paths`"), "{}", out.text);
+}
+
+#[test]
+fn predicate_distinguishes_exit_one_from_a_malformed_script() {
+    // In-process cleanup scans this process's child groups. Give this test its own
+    // harness so unrelated concurrent tests cannot make cleanup indeterminate.
+    #[cfg(unix)]
+    {
+        const ISOLATED: &str = "DIAL_TEST_ISOLATED_LOOP_PREDICATE";
+        if std::env::var_os(ISOLATED).is_none() {
+            let test = module_path!().split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("{test}::predicate_distinguishes_exit_one_from_a_malformed_script"),
+                ])
+                .env(ISOLATED, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+    }
+    let (_dir, base) = workspace();
+    let base = base.without_sandbox();
+    for (name, backend) in unsandboxed_backends() {
+        let ws = base.clone().with_shell_backend(backend);
+        for (script, status) in [("exit 1", Some(1)), ("if 'unterminated", None)] {
+            let output =
+                run_loop_predicate(&ws, script, 10, &|_| {}, &AtomicBool::new(false)).unwrap();
+            let observed = (!output.is_error)
+                .then_some(output.execution.process)
+                .flatten()
+                .and_then(|process| process.exit_code);
+            assert_eq!(observed, status, "{name}: {}", output.text);
+        }
+    }
+}
+
 #[test]
 fn expected_exit_codes_refuse_invalid_or_check_and_background_requests_before_launch() {
     let (_dir, ws) = workspace();
@@ -611,7 +709,7 @@ fn preview_servers_are_redirected_before_spawn_but_finite_commands_still_run() {
     assert!(
         refused.is_error
             && refused.text.contains("Command not started")
-            && refused.text.contains("bg"),
+            && refused.text.contains("`jobs` action=start"),
         "{}",
         refused.text
     );
@@ -2027,6 +2125,7 @@ fn a_writable_sqlite3_open_is_refused_before_it_can_destroy_a_damaged_wal() {
         assert!(message.contains("`main.db-wal`"), "{message}");
         assert!(message.contains("header NOT valid"), "{message}");
         assert!(message.contains("sqlite3 -readonly"), "{message}");
+        assert!(message.contains("XOR with 0x42"), "{message}");
     }
     // Read-only opens, other programs and other databases run.
     for command in [

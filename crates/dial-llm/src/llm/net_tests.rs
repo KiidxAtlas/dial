@@ -371,6 +371,57 @@ fn inkling_call_preserves_marker_literals_in_arguments_after_a_thinking_frame() 
 }
 
 #[test]
+fn inkling_calls_after_unframed_prose_are_hidden_and_all_become_calls() {
+    let req = chat_request(vec![json!({"type":"function","function":{"name":"grep"}})]);
+    let text = concat!(
+        "Let me look at how the engine is wired up.",
+        r#"<|message_model|>grep<|content_invoke_tool_json|>{"name":"grep","args":{"path":"dial-engine","pattern":"<think>inkling"}}<|end_message|>"#,
+        r#"<|message_model|>grep<|content_invoke_tool_json|>{"name":"grep","args":{"path":"dial-desktop","pattern":"inkling"}}<|end_message|>"#,
+    );
+    let mut events: Vec<_> = text.chars().map(|ch| delta(&ch.to_string())).collect();
+    events.push(stop());
+    let server = fake::serve(vec![Script::Sse(sse(&events))]);
+    let (reply, visible) = collect(&server.url, None, &req, 10);
+    let reply = reply.unwrap();
+    assert_eq!(
+        visible.concat(),
+        "Let me look at how the engine is wired up."
+    );
+    assert_eq!(reply.text, "Let me look at how the engine is wired up.");
+    assert!(reply.reasoning.is_empty());
+    assert_eq!(reply.finish_reason, "tool_calls");
+    let calls: Vec<_> = reply
+        .tool_calls
+        .iter()
+        .map(|call| {
+            (
+                call.id.as_str(),
+                call.name.as_str(),
+                call.arguments["path"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("call_0", "grep", json!("dial-engine")),
+            ("call_1", "grep", json!("dial-desktop")),
+        ]
+    );
+    assert_eq!(reply.tool_calls[0].arguments["pattern"], "<think>inkling");
+}
+
+#[test]
+fn inkling_frame_quoted_before_more_prose_is_not_a_call() {
+    let text = r#"Inkling calls look like <|message_model|>bash<|content_invoke_tool_json|>{"name":"bash","args":{}}<|end_message|> in raw output."#;
+    let body = json!({"choices":[{"finish_reason":"stop","message":{"content":text}}]});
+    let server = fake::serve(vec![fake::json(200, &body)]);
+    let reply = chat_at(&server.url, None, SERVER_MODEL, &chat_request(a_tool()), 10).unwrap();
+    assert!(reply.tool_calls.is_empty());
+    assert_eq!(reply.text, text);
+}
+
+#[test]
 fn ordinary_text_mentioning_inkling_markers_is_literal() {
     for text in [
         "Use <|message_model|><|content_thinking|> here.",
@@ -844,7 +895,6 @@ fn text_recovery_rejects_unoffered_calls_and_quoted_json_without_erasing_text() 
         "<tool_call>{\"name\":\"bash\",\"arguments\":{}}</tool_call>",
         "Example:\n```json\n{\"name\":\"read_file\",\"arguments\":{}}\n```",
         r#"◁message_model▷bash◁content_invoke_tool_json▷{"name":"bash","args":{}}◁end_message▷"#,
-        r#"Example: ◁message_model▷read_file◁content_invoke_tool_json▷{"name":"read_file","args":{}}◁end_message▷"#,
         r#"◁message_model▷read_file◁content_invoke_tool_json▷{"name":"bash","args":{}}◁end_message▷"#,
         r#"◁message_model▷read_file◁content_invoke_tool_json▷{"name":"read_file","args":[] }◁end_message▷"#,
         r#"◁message_model▷read_file◁content_invoke_tool_json▷{"name":"read_file","args":{}}"#,

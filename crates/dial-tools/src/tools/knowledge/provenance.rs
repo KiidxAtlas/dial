@@ -492,6 +492,33 @@ impl ProvenanceMemory {
         Ok(RecallResult { entries, truncated })
     }
 
+    /// Search only the project identified by the live workspace, never the shared user scope.
+    pub fn search_project(
+        &self,
+        root: &std::path::Path,
+        query: &str,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<Value> {
+        ensure!(
+            root == self.root,
+            "memory handle belongs to a different workspace"
+        );
+        ensure!(
+            !query.trim().is_empty(),
+            "project memory search requires a nonblank query"
+        );
+        let result = self.recall(
+            query,
+            Some(Scope::Project),
+            limit.clamp(1, 50),
+            max_bytes.clamp(1, 24_000),
+        )?;
+        Ok(
+            serde_json::json!({"backend":"provenance", "mode":"lexical", "items":result.entries, "truncated":result.truncated}),
+        )
+    }
+
     pub fn history(&self, id: i64, scope: Scope, limit: usize, max_bytes: usize) -> Result<Value> {
         let conn = self.conn.lock();
         let exists: bool = conn.query_row(
@@ -716,6 +743,15 @@ impl Tool for MemoryTool {
     }
     fn serves_root(&self, root: &std::path::Path) -> bool {
         root == self.memory.root
+    }
+    fn project_memory_search(
+        &self,
+        root: &std::path::Path,
+        query: &str,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Option<Result<Value>> {
+        Some(self.memory.search_project(root, query, limit, max_bytes))
     }
     fn schema(&self) -> Value {
         let string = |max: u32| json!({"type":"string","maxLength":max});

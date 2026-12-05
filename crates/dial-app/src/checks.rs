@@ -8,6 +8,42 @@ use crate::config::types::{Config, VerificationCommand};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
+pub(crate) const CHECKS_USAGE: &str = "Usage: /checks [list|add <name> [--ext rs,py] [--timeout secs] -- <command>|remove <name>|help]";
+
+/// `<name> [--ext rs,py] [--timeout secs] -- <command>`; the command runs through the shell.
+pub(crate) fn parse_check_add(rest: &str) -> Result<(String, VerificationCommand)> {
+    use anyhow::{anyhow, bail};
+    const USAGE: &str = "Usage: /checks add <name> [--ext rs,py] [--timeout secs] -- <command>";
+    let Some(split) = rest.find(" -- ") else {
+        bail!("{USAGE}");
+    };
+    let (head, command) = (&rest[..split], rest[split + 4..].trim());
+    if command.is_empty() {
+        bail!("{USAGE}");
+    }
+    let mut tokens = head.split_whitespace();
+    let Some(name) = tokens.next().filter(|name| !name.starts_with("--")) else {
+        bail!("{USAGE}");
+    };
+    let mut file_extensions = Vec::new();
+    let mut timeout_secs = 0;
+    while let Some(flag) = tokens.next() {
+        match (flag, tokens.next()) {
+            ("--ext", Some(value)) => {
+                file_extensions = value.split(',').map(str::to_owned).collect()
+            }
+            ("--timeout", Some(value)) => {
+                timeout_secs = value
+                    .parse()
+                    .map_err(|_| anyhow!("--timeout must be a whole number of seconds"))?;
+            }
+            _ => bail!("{USAGE}"),
+        }
+    }
+    let check = VerificationCommand::new(name, command, file_extensions, timeout_secs)?;
+    Ok((check.name.clone(), check))
+}
+
 /// Settings path of the project check list.
 const COMMANDS_PATH: &str = "verification.commands";
 
@@ -159,19 +195,26 @@ impl std::error::Error for EditRefused {}
 /// has its name. The check and the write happen under both settings locks, against the saved
 /// files rather than any session snapshot, so a removed name can be added again at once.
 pub(crate) fn add_project(layout: &Layout, check: &VerificationCommand) -> Result<Config> {
-    let value = toml::Value::try_from(check)?;
     settings_store::update_project_array(layout, COMMANDS_PATH, |commands, current| {
-        if current
-            .verification
-            .commands
-            .iter()
-            .any(|existing| existing.name == check.name)
-        {
-            return Err(EditRefused::Exists(check.name.clone()).into());
-        }
-        commands.push(value);
-        Ok(())
+        append_project(commands, current, check)
     })
+}
+
+fn append_project(
+    commands: &mut Vec<toml::Value>,
+    current: &Config,
+    check: &VerificationCommand,
+) -> Result<()> {
+    if current
+        .verification
+        .commands
+        .iter()
+        .any(|existing| existing.name == check.name)
+    {
+        return Err(EditRefused::Exists(check.name.clone()).into());
+    }
+    commands.push(toml::Value::try_from(check)?);
+    Ok(())
 }
 
 /// Removes the project check `name` under the same locks as `add_project`.

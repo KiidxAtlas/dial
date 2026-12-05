@@ -107,6 +107,29 @@ fn local_request_settings_segment_is_live_optional_and_width_safe() {
 }
 
 #[test]
+fn indeterminate_model_phases_show_the_turn_clock() {
+    use crate::llm::{InferencePhase, ModelProgress};
+    for (phase, label) in [
+        (None, "Waiting for first response"),
+        (Some(InferencePhase::Loading), "Loading model"),
+        (Some(InferencePhase::Processing), "Processing prompt"),
+    ] {
+        let mut status = StatusData {
+            phase: Phase::Working,
+            activity: "waiting for first response".into(),
+            model_progress: phase.map(ModelProgress::new),
+            elapsed_secs: 4.0,
+            ..data()
+        };
+        for (elapsed, display) in [(4.0, "4s"), (65.0, "1m05s")] {
+            status.elapsed_secs = elapsed;
+            let row = activity_row(&UiConfig::default(), &status, &Theme::dark(), 80).unwrap();
+            assert!(plain(&row).contains(&format!("{label} {display}")));
+        }
+    }
+}
+
+#[test]
 fn activity_row_fits_all_widths_and_preserves_silence_and_custom_preferences() {
     let mut status = StatusData {
         phase: Phase::Working,
@@ -175,7 +198,7 @@ fn local_progress_shows_stages_live_tokens_and_rates_in_one_composer_row() {
     let row = |data: &StatusData, width| {
         plain(&activity_row(&UiConfig::default(), data, &Theme::dark(), width).unwrap())
     };
-    assert!(row(&data, 110).contains("Loading 0s"));
+    assert!(row(&data, 110).contains("Loading model 0s"));
     progress.phase = InferencePhase::Processing;
     progress.prompt_tokens = Some(6000);
     progress.processed_tokens = Some(2048);

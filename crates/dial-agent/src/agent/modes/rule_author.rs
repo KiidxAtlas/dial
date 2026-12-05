@@ -24,6 +24,13 @@ pub struct Candidate {
     generated: Generated,
 }
 
+impl Candidate {
+    /// The exact rule file content that `rule_save` writes.
+    pub fn markdown(&self) -> &str {
+        &self.markdown
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Generated {
     name: String,

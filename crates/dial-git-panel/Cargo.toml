@@ -1,0 +1,25 @@
+[package]
+name = "dial-git-panel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless Git status, diff, hunk staging, revert, and commit service shared by TUI, RPC, and Desktop"
+publish = false
+
+# Zero ratatui/crossterm dependencies: pure headless Git panel service.
+[dependencies]
+dial-core.workspace = true
+dial-llm.workspace = true
+dial-tools.workspace = true
+dial-agent.workspace = true
+ignore.workspace = true
+notify.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+test-support = []
+
+[lints]
+workspace = true

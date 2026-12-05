@@ -162,14 +162,32 @@ pub fn lookup<'a>(table: &'a toml::Table, key: &str) -> Option<&'a toml::Value> 
     crate::config::schema::get(table, key)
 }
 
-/// Parses a `config set` value as a TOML scalar or inline value; anything else is a string.
-pub fn parse_value(raw: &str) -> toml::Value {
+/// Parses a `config set` value as a TOML scalar or inline value. Text that is not valid TOML is a
+/// string. A value with extra top-level assignments (for example `1` followed by `other = 2` on the
+/// next line) is an error rather than being silently truncated to its first line.
+pub fn parse_value_checked(raw: &str) -> Result<toml::Value> {
     match toml::from_str::<toml::Table>(&format!("value = {raw}")) {
-        Ok(mut table) => table
-            .remove("value")
-            .unwrap_or_else(|| toml::Value::String(raw.to_owned())),
-        Err(_) => toml::Value::String(raw.to_owned()),
+        Ok(mut table) => {
+            let value = table.remove("value");
+            if table.is_empty() {
+                Ok(value.unwrap_or_else(|| toml::Value::String(raw.to_owned())))
+            } else {
+                let mut extra: Vec<&str> = table.keys().map(String::as_str).collect();
+                extra.sort_unstable();
+                bail!(
+                    "the value holds more than one TOML assignment (extra: {}); set one value per command",
+                    extra.join(", ")
+                )
+            }
+        }
+        Err(_) => Ok(toml::Value::String(raw.to_owned())),
     }
+}
+
+/// Lenient form of [`parse_value_checked`] for callers that cannot report an error: text with extra
+/// assignments is kept whole as a string, never truncated.
+pub fn parse_value(raw: &str) -> toml::Value {
+    parse_value_checked(raw).unwrap_or_else(|_| toml::Value::String(raw.to_owned()))
 }
 
 /// Applies the same in-memory migrations `Config::load` applies to one layer (nothing is written),
@@ -329,7 +347,7 @@ pub fn run_config_with_overlay(
             project,
         } => {
             let scope = scope(project);
-            set_setting(&layout, &overlay, &key, parse_value(&value), scope)?;
+            set_setting(&layout, &overlay, &key, parse_value_checked(&value)?, scope)?;
             println!("set {key} in {}", scope_name(scope));
         }
         ConfigAction::Reset { key, project } => {
@@ -394,20 +412,44 @@ pub(crate) fn set_setting(
     value: toml::Value,
     scope: Scope,
 ) -> Result<()> {
+    save_settings(layout, overlay, [(key.to_owned(), value)], scope)
+}
+
+/// Validate all values through the single-setting path, then publish the layer once.
+pub(crate) fn save_settings(
+    layout: &Layout,
+    overlay: &toml::Table,
+    entries: impl IntoIterator<Item = (String, toml::Value)>,
+    scope: Scope,
+) -> Result<()> {
     let current = merged(layout, overlay)?;
-    let value = crate::config::schema::coerce_value(&current, key, value);
-    crate::config::schema::check_value_for(&current, key, &value).map_err(anyhow::Error::msg)?;
-    check_written_value(&layout.user_dir, key, &value)?;
-    settings_store::save_config(
-        layout,
-        scope,
-        &[Change::Set {
-            path: key.to_owned(),
-            value,
-        }],
-    )
-    .map_err(|error| unknown_key_error(error, key, &current))?;
+    let changes = checked_changes(layout, &current, entries)?;
+    settings_store::save_config(layout, scope, &changes).map_err(|error| {
+        if let [Change::Set { path, .. }] = changes.as_slice() {
+            unknown_key_error(error, path, &current)
+        } else {
+            error
+        }
+    })?;
     Ok(())
+}
+
+/// Check entries against the caller's settings snapshot without publishing.
+pub(crate) fn checked_changes(
+    layout: &Layout,
+    current: &toml::Table,
+    entries: impl IntoIterator<Item = (String, toml::Value)>,
+) -> Result<Vec<Change>> {
+    entries
+        .into_iter()
+        .map(|(key, value)| {
+            let value = crate::config::schema::coerce_value(current, &key, value);
+            crate::config::schema::check_value_for(current, &key, &value)
+                .map_err(anyhow::Error::msg)?;
+            check_written_value(&layout.user_dir, &key, &value)?;
+            Ok(Change::Set { path: key, value })
+        })
+        .collect()
 }
 
 /// Removes one setting from a layer as `dial config reset` does. Returns `false` (and writes

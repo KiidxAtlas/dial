@@ -10,7 +10,7 @@ fn capability_prose(offered: &[String], discoverable: &[(String, String)]) -> St
         offered.iter().any(|tool| tool.as_str() == name)
             || discoverable.iter().any(|(tool, _)| tool.as_str() == name)
     };
-    // Discovery itself (`tool_search`/`tool_load`) is stated once in the environment section.
+    // Discovery itself is stated once in the environment section.
     let mut out = String::new();
     // Offered web tools are used directly; only loadable ones need loading first, so the model is
     // never told to rediscover a tool already in its schema.
@@ -41,9 +41,9 @@ enum SkillLoader {
 impl SkillLoader {
     fn catalog(self, catalog: &str) -> String {
         let loader = match self {
-            Self::Direct => "Load a skill by name with the `skill` tool.",
+            Self::Direct => "Load a skill by name with `skill` action=load.",
             Self::Deferred => {
-                "To load a skill, first load the `skill` tool with `tool_search` names:[\"skill\"], then call it with the skill name."
+                "To load a skill, first use `tools` action=load with names:[\"skill\"], then use `skill` action=load with the skill name."
             }
         };
         format!("{}\n{loader}\n", catalog.trim_end())
@@ -430,13 +430,12 @@ impl<'a> Agent<'a> {
             history,
             checkpoints: Some(checkpoints),
             store,
-            approval: config.approval,
+            approval: crate::config::types::LiveApproval::new(config.approval),
             always,
             interrupt,
             wrap_up_thinking: Arc::new(AtomicBool::new(false)),
             plan_mode: false,
             session_cost: None,
-            tan_jobs: modes::tan::Jobs::default(),
             pending_plan: None,
             model_override: None,
             plan_model_prior: None,
@@ -498,6 +497,7 @@ impl<'a> Agent<'a> {
             legacy_memory_migrated,
             pending_type: None,
             active_client_context: None,
+            live_speech: false,
             active_identity_context: None,
             identity_read_only_root: None,
             last_vcs_notice: None,
@@ -509,6 +509,7 @@ impl<'a> Agent<'a> {
             pending_tool_steering: Vec::new(),
             undrafted_steering: Vec::new(),
             request_prefix: Default::default(),
+            file_snapshot: None,
             workflow_metrics: Default::default(),
             efficiency_metrics: Default::default(),
             prefix_resets: Default::default(),
@@ -528,25 +529,28 @@ impl<'a> Agent<'a> {
         if let Some(memory) = &agent.memory {
             agent
                 .ext
-                .register(crate::tools::knowledge::provenance::tool(
+                .register_native(crate::tools::knowledge::provenance::tool(
                     memory.clone(),
                     agent.session.id().to_owned(),
                 ));
         }
         if let Some(cache) = &agent.codebase {
-            agent.ext.register(crate::tools::knowledge::codebase::tool(
-                cache.clone(),
-                agent.session.id().to_owned(),
-            ));
+            agent
+                .ext
+                .register_native(crate::tools::knowledge::codebase::tool(
+                    cache.clone(),
+                    agent.session.id().to_owned(),
+                ));
         }
         if let Some(history) = &agent.history {
             agent
                 .ext
-                .register(crate::tools::knowledge::history::tool(history.clone()));
+                .register_native(crate::tools::knowledge::history::tool(history.clone()));
         }
         agent.restore_control()?;
         agent.record_main_model_route("Main backend initialized for this process from the supplied session selection; earlier launch-selection provenance unavailable (not recorded)");
         agent.initialize_coordination();
+        agent.live_tasks.bind(agent.session.runtime());
         agent.rebuild_system();
         Ok(agent)
     }
@@ -602,11 +606,10 @@ impl<'a> Agent<'a> {
             memory_runtime: None,
             checkpoints: None,
             store,
-            approval: Approval::Auto,
+            approval: crate::config::types::LiveApproval::new(Approval::Auto),
             always: Vec::new(),
             plan_mode: false,
             session_cost: None,
-            tan_jobs: modes::tan::Jobs::default(),
             pending_plan: None,
             model_override: None,
             plan_model_prior: None,
@@ -697,6 +700,7 @@ impl<'a> Agent<'a> {
             legacy_memory_migrated,
             pending_type: None,
             active_client_context: None,
+            live_speech: false,
             active_identity_context: None,
             identity_read_only_root: None,
             last_vcs_notice: None,
@@ -708,7 +712,9 @@ impl<'a> Agent<'a> {
             pending_tool_steering: Vec::new(),
             undrafted_steering: Vec::new(),
             request_prefix: Default::default(),
+            file_snapshot: None,
         };
+        agent.live_tasks.bind(agent.session.runtime());
         agent.rebuild_system();
         Ok(agent)
     }
@@ -797,12 +803,12 @@ impl<'a> Agent<'a> {
             .any(|name| matches!(name.as_str(), "tool_search" | "tool_load"));
         let discoverable = if stable {
             if can_load {
-                self.discoverable_tools(&policy_tools)
+                self.public_discoverable_tools(&policy_tools)
             } else {
                 Vec::new()
             }
         } else {
-            self.discoverable_tools(&offered)
+            self.public_discoverable_tools(&offered)
         };
         // A window-overflow fallback needs the lean instructions as well as lean schemas.
         let lean = self.lean_tools || self.lean_local() || self.local_escalated();
@@ -918,7 +924,7 @@ impl<'a> Agent<'a> {
             {
                 // Trust and approval boundaries are stated once in the tool policy; this adds
                 // only what the MCP catalog index does not: configuration is not a connection.
-                system.push_str("\nConfigured MCP servers are not connection evidence; mcp_servers reports actual runtime status and registered tools.");
+                system.push_str("\nConfigured MCP servers are not connection evidence; when available, `mcp` action=list reports actual runtime status and registered tools.");
             }
         }
         // Deferred or disallowed servers do not add instructions to unrelated requests. Loading
@@ -957,23 +963,31 @@ impl<'a> Agent<'a> {
 
     pub(in crate::agent) fn mode_notice(&self) -> Option<String> {
         let mut lines = Vec::new();
-        if self.plan_mode {
-            lines.push("Plan mode is on: explore with read-only tools and produce a concrete plan; don't change files or run code yet. Call exit_plan with the complete plan to ask the user for approval before implementing.".to_owned());
+        if self.live_speech && self.can_offer_live_speech() {
+            lines.push("Live voice: for a longer tool step, make a separate speech tool call (`action: speak`) before starting the work. Say what you're about to do in one short line, then proceed without waiting for playback. Skip quick steps and updates already given. Keep each line to 200 characters and send no more than one every five seconds; skip rate-limited updates rather than retrying or waiting. Put progress in the tool, not in assistant prose. Give the final answer separately without repeating the progress line.".to_owned());
         }
-        match self.approval {
+        if self.plan_mode {
+            lines.push("Plan mode is on: read-only exploration; no edits or code execution. Submit the full plan with plan action=exit_plan and await approval.".to_owned());
+        }
+        match self.approval() {
             Approval::Readonly => {
-                lines.push("Approval mode is readonly: file edits, shell writes and mutating actions are refused.".to_owned());
+                lines.push(
+                    "Readonly approval: edits, shell writes and other mutations are refused."
+                        .to_owned(),
+                );
             }
             Approval::Ask => {
-                lines.push("Approval mode is ask: writes, edits and shell commands prompt the user for approval before running.".to_owned());
+                lines.push(
+                    "Ask approval: edits, writes and shell commands require approval.".to_owned(),
+                );
             }
             Approval::Write => {
-                lines.push("Approval mode is write: workspace edits and non-destructive shell commands run without prompting; destructive or outside-workspace actions ask.".to_owned());
+                lines.push("Write approval: workspace edits and non-destructive shell commands run directly; destructive or outside-workspace actions ask.".to_owned());
             }
             Approval::Auto | Approval::Yolo => {}
         }
         if self.modes.launch.unattended {
-            lines.push("Unattended mode: no human can approve prompts or answer questions during this run; stay within granted tools and report blockers clearly.".to_owned());
+            lines.push("Unattended: no human approvals or answers; report blockers.".to_owned());
         }
         if let Some(instruction) = self.external_thinking_instruction() {
             lines.push(instruction.to_owned());
@@ -1015,13 +1029,19 @@ impl<'a> Agent<'a> {
                 ));
             }
             if !self.image_input_supported {
-                lines.push("Active model does not accept image input; do not rely on screenshots or image inspection.".to_owned());
+                lines.push("Model cannot read image inputs; don't rely on screenshots or image inspection.".to_owned());
             }
             if !stable && let Some(servers) = self.ext.mcp_connecting() {
-                lines.push(format!("MCP servers still connecting: {}. Their tools are not listed yet; tool_search and mcp_servers wait for them.", servers.join(", ")));
+                lines.push(format!(
+                    "MCP connecting: {}. `tools` action=discover and `mcp` action=list wait for this inventory.",
+                    servers.join(", ")
+                ));
             }
             if !stable && let Some(servers) = self.ext.mcp_unavailable() {
-                lines.push(format!("Unavailable MCP servers: {}. Check `mcp_servers` list before relying on their tools.", servers.join(", ")));
+                lines.push(format!(
+                    "MCP unavailable: {}. Check `mcp` action=list when available before relying on these tools.",
+                    servers.join(", ")
+                ));
             }
         }
         (!lines.is_empty()).then(|| {

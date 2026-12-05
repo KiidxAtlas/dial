@@ -38,7 +38,11 @@ impl Rig {
         Self {
             term: with_writer(Box::new(bytes.clone()), (cols, rows)),
             bytes,
-            parser: vt100::Parser::new(rows, cols, 100_000),
+            parser: vt100::Parser::new(
+                std::num::NonZeroU16::new(rows).unwrap(),
+                std::num::NonZeroU16::new(cols).unwrap(),
+                100_000,
+            ),
             raw: Vec::new(),
             history: Vec::new(),
             seen: 0,
@@ -73,14 +77,17 @@ impl Rig {
 
     fn resize(&mut self, cols: u16, rows: u16) {
         self.term.set_size_for_test((cols, rows));
-        self.parser.set_size(rows, cols);
+        self.parser.set_size(
+            std::num::NonZeroU16::new(rows).unwrap(),
+            std::num::NonZeroU16::new(cols).unwrap(),
+        );
         self.term.on_resize();
     }
 
     /// Visible screen rows, right-trimmed.
     fn screen(&self) -> Vec<String> {
         let s = self.parser.screen();
-        s.rows(0, s.size().1)
+        s.rows(0, s.size().1.get())
             .map(|r| r.trim_end().to_string())
             .collect()
     }
@@ -106,14 +113,14 @@ impl Rig {
     fn feed(&mut self, data: &[u8]) {
         for byte in data {
             self.parser.process(std::slice::from_ref(byte));
-            self.parser.set_scrollback(usize::MAX);
+            self.parser.screen_mut().set_scrollback(usize::MAX);
             let len = self.parser.screen().scrollback();
-            self.parser.set_scrollback(0);
+            self.parser.screen_mut().set_scrollback(0);
             while self.seen < len {
-                self.parser.set_scrollback(len - self.seen);
-                let cols = self.parser.screen().size().1;
+                self.parser.screen_mut().set_scrollback(len - self.seen);
+                let cols = self.parser.screen().size().1.get();
                 let row = self.parser.screen().rows(0, cols).next().unwrap();
-                self.parser.set_scrollback(0);
+                self.parser.screen_mut().set_scrollback(0);
                 self.history.push(row.trim_end().to_string());
                 self.seen += 1;
             }
@@ -749,7 +756,11 @@ fn suspend_erases_the_viewport_and_the_next_paint_redraws_without_touching_histo
     commit_numbered(&mut rig, 5);
     rig.paint(&["╭─ box ─╮", "│ typed │", "╰───────╯"], Some((1, 3)));
     let bytes = rig.bytes.clone();
-    let mut probe = vt100::Parser::new(8, 20, 0);
+    let mut probe = vt100::Parser::new(
+        std::num::NonZeroU16::new(8).unwrap(),
+        std::num::NonZeroU16::new(20).unwrap(),
+        0,
+    );
     probe.process(&rig.raw);
     let mut seen = Vec::new();
     let mut cursor = (0, 0);
@@ -879,7 +890,11 @@ fn suspend_and_leave_never_leave_a_panel_covering_the_terminal() {
     rig.term.open_overlay().unwrap();
     let bytes = rig.bytes.clone();
     let mut alternate_during = true;
-    let mut probe = vt100::Parser::new(8, 30, 0);
+    let mut probe = vt100::Parser::new(
+        std::num::NonZeroU16::new(8).unwrap(),
+        std::num::NonZeroU16::new(30).unwrap(),
+        0,
+    );
     rig.term
         .suspend(|| {
             probe.process(&bytes.0.lock());

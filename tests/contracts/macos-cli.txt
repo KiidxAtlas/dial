@@ -1,0 +1,50 @@
+# Cross-platform CLI behavior verification contract: macOS
+# Executed by: cargo xtask test-behavior --surface cli --os macos
+#
+# Covers macOS-specific OS boundaries (Seatbelt sandbox, APFS clones, power assertions,
+# launchd scheduling, pasteboard, keychain, browser discovery, and shared CLI guarantees).
+
+test-lib dial-core platform::
+test-lib dial-tools tools::exec::
+test-lib dial-tools embedded_shell::
+test-lib dial-tools tools::net::browser::
+test-lib dial-tools tools::fs::system::
+test-lib dial-tools tools::fs::documents::executable::
+test-lib dial-tools tools::integrations::ssh::
+test-lib dial-tools tools::integrations::mcp::tests::warm_stdio_catalog_defers_launch_and_revalidates_before_dispatch
+test-lib dial-tools tools::integrations::mcp::tests::a_server_that_dies_mid_session_yields_clear_errors_without_hanging
+test-lib dial-tools tools::integrations::mcp::tests::stdio_reconnect_restores_a_fresh_catalog_without_another_tool_call
+test-lib dial-tools tools::integrations::mcp::tests::http_
+test-lib dial-tools tools::integrations::mcp::http::tests::
+test-lib dial-tools tools::surface::catalog::
+test-lib dial-tools tools::vcs::
+test-lib dial-tools tools::edit::
+test-lib dial-tools setup::
+test-lib dial-tools voice::
+test-lib dial-agent agent::safety::approval::
+test-lib dial-agent agent::workers::
+test-lib dial-agent learn::runtime::processes::
+test-lib dial-app schedule::
+test-lib dial-app app::commands::maintenance::
+test-lib dial-app app::overlay::settings::
+test-lib dial-app app::shell::
+test-lib dial-computer computer::
+test-lib dial-llm llm::
+test-lib dial-llm config::paths::
+test-lib dial-ui ui::clipboard
+test-lib dial-ui ui::composer::
+test-lib dial-ui ui::keys::
+test-lib dial-daemon tests::session_hub_enforces_single_writer_and_clean_handoff
+test-lib dial-daemon tests::lockfile_round_trips_and_detects_upgrade_mismatch
+test-bin dial dial cmd::update::tests::
+test-integration dial integration isolation::
+test-integration dial integration shell_sessions::
+test-integration dial integration terminal_lifecycle::
+test-integration dial integration agent::application_monitoring::
+test-integration dial integration agent::denied_and_readonly_mutations_never_touch_files
+test-integration dial integration agent::read_is_anchored_and_an_approved_write_is_undone_by_rollback
+test-integration dial integration cli_print::rpc_client::events_are_numbered_and_attributed_and_undo_restores_files_and_history
+test-integration dial integration cli_print::rpc_client::a_lost_engine_reports_unknown_outcomes_and_a_new_connection_resumes_the_session
+test-integration dial integration cli_print::rpc_client::a_session_has_one_writer_process_and_only_an_explicit_fork_copies_it
+test-integration dial integration cli_print::rpc_lifecycle::eof_cancels_active_silent_inference_without_discarding_its_response
+test-integration dial integration review::selective_revert_

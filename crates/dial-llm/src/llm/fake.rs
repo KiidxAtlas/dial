@@ -178,6 +178,19 @@ pub fn serve(scripts: Vec<Script>) -> Fake {
     serve_on(TcpListener::bind("127.0.0.1:0").expect("bind"), scripts)
 }
 
+/// Script chat turns independently of optional local-provider capability probes. Recognized
+/// probe GETs receive a neutral 404 and never consume a chat reply. Use [`serve`] when the
+/// probe itself or its advertised capabilities are part of the test.
+pub fn serve_chat_with_optional_probes(scripts: Vec<Script>) -> Fake {
+    raise_fd_limit();
+    serve_scripted(
+        TcpListener::bind("127.0.0.1:0").expect("bind"),
+        scripts,
+        ACCEPT_IDLE,
+        true,
+    )
+}
+
 /// [`serve`] on a listener the caller bound. What earlier servers on this address told the
 /// process-wide server caches is forgotten first: tests bind port 0, so a later test can get an
 /// earlier test's port, and a stale cache entry would skip a probe its scripts expect.
@@ -187,6 +200,15 @@ pub(crate) fn serve_on(listener: TcpListener, scripts: Vec<Script>) -> Fake {
 
 /// [`serve_on`] with an explicit [`Fake::requests`] idle limit.
 pub(crate) fn serve_with_idle(listener: TcpListener, scripts: Vec<Script>, idle: Duration) -> Fake {
+    serve_scripted(listener, scripts, idle, false)
+}
+
+fn serve_scripted(
+    listener: TcpListener,
+    scripts: Vec<Script>,
+    idle: Duration,
+    optional_probes: bool,
+) -> Fake {
     let url = format!("http://{}", listener.local_addr().expect("addr"));
     super::catalog::forget_llama_props(&url);
     super::local_server::forget(&url);
@@ -197,12 +219,38 @@ pub(crate) fn serve_with_idle(listener: TcpListener, scripts: Vec<Script>, idle:
     let handle = std::thread::spawn(move || {
         let mut seen = Vec::new();
         let mut responders = Vec::new();
-        for script in scripts {
+        let mut scripts = scripts.into_iter();
+        while scripts.len() > 0 {
             let Ok((mut stream, _)) = listener.accept() else {
                 break;
             };
-            seen.push(read_request(&mut stream));
-            counter.fetch_add(1, Ordering::Release);
+            let request = read_request(&mut stream);
+            let probe = optional_probes && {
+                let line = request_line(&request);
+                let mut parts = line.split_ascii_whitespace();
+                match (parts.next(), parts.next()) {
+                    (Some("GET"), Some(path)) => {
+                        matches!(
+                            path,
+                            "/props"
+                                | "/v1/models"
+                                | "/api/v1/models"
+                                | "/api/v0/models"
+                                | "/api/ps"
+                        ) || path.starts_with("/api/v0/models/")
+                    }
+                    (Some("POST"), Some("/api/show")) => true,
+                    _ => false,
+                }
+            };
+            seen.push(request);
+            let script = if probe {
+                json(404, &serde_json::json!({}))
+            } else {
+                let script = scripts.next().expect("remaining script");
+                counter.fetch_add(1, Ordering::Release);
+                script
+            };
             // Each connection gets its own responder: a stalled script must not queue the
             // client's retry behind it, or the retry's own deadline races the stall.
             responders.push(std::thread::spawn(move || respond(&mut stream, script)));

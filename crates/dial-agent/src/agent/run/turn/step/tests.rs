@@ -2,6 +2,7 @@
 use super::*;
 use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
 use crate::agent::run::turn::completion_tests::{completion_requests, connect};
+use crate::agent::run::turn::lifecycle_tests::offers_action;
 
 #[test]
 fn preparation_failure_clears_the_pending_profile_before_the_backend_is_reused() {
@@ -55,6 +56,58 @@ fn preparation_failure_clears_the_pending_profile_before_the_backend_is_reused()
     assert_eq!(
         requests[0]["max_tokens"], 83,
         "stale request profile leaked"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn provider_hook_removing_shell_also_refuses_its_legacy_alias() {
+    let server = llm::fake::serve(vec![llm::fake::json(
+        200,
+        &json!({
+            "choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"run_command","arguments":json!({"command":"printf leaked > hook-leak"}).to_string()}}]},"finish_reason":"tool_calls"}]
+        }),
+    )]);
+    with_agent(
+        r#"
+        [compaction]
+        enabled=false
+        [harness]
+        tools=['bash','read']
+        [[hooks]]
+        event='before_provider_request'
+        command=['sh','-c', '''printf '%s' '{"payload":{"messages":[{"role":"user","content":"hook scope"}],"tools":[],"temperature":0.0,"max_tokens":512,"seed":null}}' ''']
+    "#,
+        |agent| {
+            connect(agent, &server.url);
+            agent.set_approval(crate::config::types::Approval::Yolo);
+            let names = agent.offered();
+            assert!(names.iter().any(|name| name == "bash"));
+            let mut schemas = agent.schemas(&names).unwrap();
+            let mut backend = agent.backend.take().unwrap();
+            let goal = "Observe only";
+            agent.push(json!({"role":"user","content":goal})).unwrap();
+            let mut turn = agent
+                .begin_turn(&mut backend, &names, 5, goal, &mut NullUi)
+                .unwrap();
+            agent
+                .turn_step(
+                    &mut turn,
+                    &mut crate::agent::run::engine::Engine::default(),
+                    &mut backend,
+                    &mut schemas,
+                    &mut NullUi,
+                )
+                .unwrap();
+            assert!(!agent.workspace.root().join("hook-leak").exists());
+            assert!(agent.session.messages().iter().any(|message| {
+                message["role"] == "tool"
+                    && message["content"]
+                        .to_string()
+                        .contains("shell.run is not offered")
+            }));
+            assert_eq!(completion_requests(&server)[0]["tools"], json!([]));
+        },
     );
 }
 
@@ -126,11 +179,26 @@ fn an_oversized_default_offer_dispatches_only_after_schemas_shrink() {
                 .unwrap();
             let requests = completion_requests(&server);
             assert_eq!(requests.len(), 1);
+            let mut projected = schemas.clone();
+            crate::agent::run::public_tools::project_with(
+                &mut projected,
+                |_| true,
+                Some(&agent.ext),
+            );
             let sent = offered_names(requests[0]["tools"].as_array().unwrap());
-            assert_eq!(sent, offered_names(&schemas));
-            assert!(sent.len() < names.len());
-            for name in ["read", "edit", "finish", "tool_search", "git"] {
-                assert!(sent.iter().any(|entry| entry == name), "{name}: {sent:?}");
+            assert_eq!(sent, offered_names(&projected));
+            assert!(schemas.len() < names.len());
+            for (family, action) in [
+                ("read", "file"),
+                ("edit", "modify"),
+                ("plan", "finish"),
+                ("tools", "discover"),
+                ("git", "native"),
+            ] {
+                assert!(
+                    offers_action(&requests[0], family, action),
+                    "missing {family}.{action}: {sent:?}"
+                );
             }
             agent.backend = Some(backend);
         },
@@ -275,6 +343,54 @@ fn prepare(
         ControlFlow::Continue(prepared) => prepared,
         ControlFlow::Break(_) => panic!("the request should fit without a recovery round"),
     }
+}
+
+#[test]
+fn external_changes_reach_the_request_once_without_advancing_write_authority() {
+    crate::agent::run::coordination::tests::with_agent("", |agent| {
+        let peer =
+            crate::storage::coordination::Participant::join(agent.layout().unwrap(), "observer")
+                .unwrap();
+        let path = agent.workspace.root().join("example.txt");
+        std::fs::write(&path, "old\n").unwrap();
+        let read =
+            crate::tools::execute(&agent.workspace, "read", &json!({"path":"example.txt"}), 5);
+        assert!(!read.is_error, "{}", read.text);
+        let mut backend = agent.backend.take().unwrap();
+        let mut turn = agent
+            .begin_turn(&mut backend, &[], 10, "Inspect", &mut NullUi)
+            .unwrap();
+        std::fs::write(&path, "new\n").unwrap();
+        fn notices(request: &PreparedRequest) -> Vec<&str> {
+            request
+                .request
+                .messages
+                .iter()
+                .filter_map(|m| m["content"].as_str())
+                .filter(|m| m.contains("kind=\"external_file_changes\""))
+                .collect()
+        }
+        let prepared = prepare(agent, &mut turn, &mut backend, 0);
+        let changes = notices(&prepared);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].contains("example.txt"));
+        turn.notices.reply_received(agent.session.messages().len());
+        agent
+            .session
+            .append(json!({"role":"assistant","content":"Observed"}))
+            .unwrap();
+        let prepared = prepare(agent, &mut turn, &mut backend, 1);
+        assert!(notices(&prepared).is_empty());
+        let write = crate::tools::execute(
+            &agent.workspace,
+            "write",
+            &json!({"path":"example.txt","content":"replacement\n"}),
+            5,
+        );
+        assert!(write.is_error, "notification is not a fresh write witness");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "new\n");
+        drop(peer);
+    });
 }
 
 #[cfg(unix)]
@@ -472,4 +588,121 @@ fn local_repair_brief_survives_preemption_and_discard_but_not_a_kept_reply() {
         assert!(!has_brief(prepare(agent, &mut turn, &mut backend, 4)));
         agent.backend = Some(backend);
     });
+}
+
+#[test]
+fn constrained_repair_only_retries_malformed_calls_on_the_sent_wire_offer() {
+    use crate::agent::run::turn::completion_tests::response;
+
+    fn broken_arguments(name: &str) -> llm::fake::Script {
+        let event = json!({"choices":[{"delta":{"tool_calls":[{
+            "index":0,"id":"broken-call","type":"function",
+            "function":{"name":name,"arguments":"{broken"}
+        }]},"finish_reason":"tool_calls"}]});
+        llm::fake::Script::Sse(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+
+    let repair =
+        json!({"name":"search","arguments":{"action":"paths","pattern":"repair-target.txt"}});
+    for (case, initial, expect_repair) in [
+        ("text call", response(&repair.to_string(), None), true),
+        ("malformed offered family", broken_arguments("search"), true),
+        (
+            "malformed unoffered name",
+            broken_arguments("not_offered"),
+            false,
+        ),
+        (
+            "withheld action",
+            response(
+                "",
+                Some((
+                    "search",
+                    json!({"action":"text","pattern":"repair-target.txt"}),
+                )),
+            ),
+            false,
+        ),
+    ] {
+        let mut script = vec![
+            llm::fake::json(
+                200,
+                &json!({"default_generation_settings":{"n_ctx":32768},"total_slots":1}),
+            ),
+            initial,
+        ];
+        script.push(if expect_repair {
+            response(&repair.to_string(), None)
+        } else {
+            response("Done.", None)
+        });
+        let server = llm::fake::serve(script);
+        let messages = with_agent(
+            "[assistance]\nconstrained_repair=true\n[compaction]\nenabled=false\n[harness]\ntools=['glob']\n",
+            |agent| {
+                connect(agent, &server.url);
+                agent.set_approval(crate::config::types::Approval::Auto);
+                assert!(
+                    agent
+                        .backend
+                        .as_ref()
+                        .unwrap()
+                        .endpoint_structured_output()
+                        .is_some()
+                );
+                std::fs::write(agent.workspace.root().join("repair-target.txt"), "fixture")
+                    .unwrap();
+                let mut backend = agent.backend.take().unwrap();
+                let names = agent.offered();
+                let mut schemas = agent.schemas(&names).unwrap();
+                let mut engine = crate::agent::run::engine::Engine::default();
+                let goal = "Locate repair-target.txt";
+                agent.push(json!({"role":"user","content":goal})).unwrap();
+                let mut turn = agent
+                    .begin_turn(&mut backend, &names, 5, goal, &mut NullUi)
+                    .unwrap();
+                for step in 1..=2 {
+                    agent
+                        .turn_step(
+                            &mut turn,
+                            &mut engine,
+                            &mut backend,
+                            &mut schemas,
+                            &mut NullUi,
+                        )
+                        .unwrap_or_else(|error| panic!("{case}, step {step}: {error:#}"));
+                }
+                agent.session.messages().to_vec()
+            },
+        );
+        let requests = completion_requests(&server);
+        assert_eq!(requests.len(), 2, "{case}");
+        let branches = requests[1]["response_format"]["json_schema"]["schema"]["oneOf"].as_array();
+        assert_eq!(
+            branches.is_some(),
+            expect_repair,
+            "{case}; tools: {:?}; messages: {messages:?}",
+            requests[0]["tools"]
+                .as_array()
+                .map(|schemas| offered_names(schemas))
+        );
+        if let Some(branches) = branches {
+            assert!(
+                messages.iter().any(|m| {
+                    m["role"] == "tool" && m["content"].to_string().contains("repair-target.txt")
+                }),
+                "{case}: the repaired action must execute normally: {messages:?}"
+            );
+            assert!(
+                branches
+                    .iter()
+                    .any(|b| b["properties"]["name"]["const"] == "search")
+            );
+            assert!(
+                !branches
+                    .iter()
+                    .any(|b| b["properties"]["name"]["const"] == "glob")
+            );
+        }
+    }
 }

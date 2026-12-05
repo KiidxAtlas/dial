@@ -6,7 +6,7 @@ use crate::agent::*;
 mod admission;
 mod context;
 mod continuation;
-mod file_changes;
+pub(in crate::agent) mod file_changes;
 mod settlement;
 
 /// The hook-admitted text and its optional model draft have distinct provenance.
@@ -45,6 +45,18 @@ impl<'a> Agent<'a> {
     ) -> Result<TurnReport> {
         self.turn_with_state(user_text, ui, false, None, TurnOrigin::User)
     }
+
+    /// A status reply to an app-side delegation notice, with the session's normal tools so it
+    /// can check real state. Keep its data literal and never let it replace the user's intent.
+    pub fn turn_companion_notice(&mut self, text: &str, ui: &mut dyn Ui) -> Result<TurnReport> {
+        self.turn_with_state(
+            text,
+            ui,
+            false,
+            Some(json!({"role":"user","content":text})),
+            TurnOrigin::CompanionNotice,
+        )
+    }
     /// Set the Type the next turn was written in. The caller clears it once the turn returns.
     pub fn set_type_context(&mut self, context: Option<TypeContext>) {
         self.pending_type = context;
@@ -52,6 +64,10 @@ impl<'a> Agent<'a> {
     /// Set transient client UI context (e.g. from Dial Desktop) for the active turn only.
     pub fn set_client_context(&mut self, context: Option<ClientContext>) {
         self.active_client_context = context.filter(|ctx| !ctx.is_empty());
+    }
+    /// Set by RPC only while a turn has an active, unmuted speech lane.
+    pub fn set_live_speech(&mut self, active: bool) {
+        self.live_speech = active;
     }
     /// Set the active Identity persona for the active turn only, temporarily mounting its
     /// resource directory (if any) read-only for native file tools (`read`, `grep`, `glob`).
@@ -83,6 +99,30 @@ impl<'a> Agent<'a> {
         );
         self.turn_with_state(user_text, ui, false, Some(message), TurnOrigin::User)
     }
+    /// A native keyed send passes a validated submission through ordinary turn admission.
+    pub fn turn_submitted_preserving_interrupt(
+        &mut self,
+        user_text: &str,
+        prepared: Option<Value>,
+        submission: &crate::storage::session::RunSubmission,
+        ui: &mut dyn Ui,
+    ) -> Result<TurnReport> {
+        ensure!(
+            prepared.as_ref().is_none_or(|message| {
+                message["role"] == "user" && message["content"].as_str() == Some(user_text)
+            }),
+            "invalid prepared user message"
+        );
+        self.turn_with_submission(
+            user_text,
+            ui,
+            false,
+            prepared,
+            TurnOrigin::User,
+            Some(submission),
+        )
+    }
+
     pub(in crate::agent) fn turn_with_state(
         &mut self,
         user_text: &str,
@@ -91,6 +131,19 @@ impl<'a> Agent<'a> {
         prepared: Option<Value>,
         origin: TurnOrigin,
     ) -> Result<TurnReport> {
+        self.turn_with_submission(user_text, ui, reset_interrupt, prepared, origin, None)
+    }
+
+    fn turn_with_submission(
+        &mut self,
+        user_text: &str,
+        ui: &mut dyn Ui,
+        reset_interrupt: bool,
+        prepared: Option<Value>,
+        origin: TurnOrigin,
+        submission: Option<&crate::storage::session::RunSubmission>,
+    ) -> Result<TurnReport> {
+        self.session.check_run_admission()?;
         // A previous turn may have stopped on a full disk. Retry only its journal writer,
         // before admitting new work; never replay the failed model request or tool effects.
         if let Some(journal) = self.session.runtime().stream_writer() {
@@ -169,6 +222,10 @@ impl<'a> Agent<'a> {
         for backend in self.role_backends.values_mut() {
             backend.set_usage_scope(Some(self.usage_scope.clone()));
         }
+        let run_id = self.session.begin_run_with_submission(submission)?;
+        if let Some(run_id) = &run_id {
+            ui.run_started(run_id);
+        }
         let mut observed = crate::agent::ui::state_ui::StateUi::with_registry(
             ui,
             self.session.runtime(),
@@ -178,21 +235,23 @@ impl<'a> Agent<'a> {
         self.live_tasks.bind(self.session.runtime());
         let turn_clock = Instant::now();
         self.coordination_phase("working", Some(user_text));
-        let before_files = file_changes::Snapshot::capture(&self.workspace);
+        let before_files = {
+            let last_turn = self.file_snapshot.take();
+            file_changes::Snapshot::capture(&self.workspace, last_turn.as_ref())
+        };
         let result = self.turn_inner(user_text, &mut observed, reset_interrupt, prepared, origin);
         self.coordination_phase("idle", None);
         if let Err(error) = self.flush_local_evidence() {
             observed.diagnostic(&format!("Local model evidence not saved: {error:#}"));
         }
-        if let Ok(report) = &result {
-            let control = self.session.control_state();
-            if let Some(notice) = crate::agent::verify::completion::outstanding_notice(
-                &self.todo,
-                &control["working_state"],
-                report.outcome,
-            ) {
-                observed.notice(&notice);
-            }
+        if result.is_ok()
+            && let Some(notice) =
+                crate::agent::workflow::task_ledger::TaskLedger::outstanding_notice(
+                    &self.todo,
+                    &self.session.control_state(),
+                )
+        {
+            observed.notice(&notice);
         }
         // Observe after the final control append: it changes the branch revision that the
         // observation is bound to, so an earlier capture would be discarded as stale.
@@ -220,11 +279,11 @@ impl<'a> Agent<'a> {
                     .map(|checkpoints| checkpoints.changed_files(turn))
             })
             .unwrap_or_default();
-        let file_changes = before_files.changes(
-            file_changes::Snapshot::capture(&self.workspace),
-            self.workspace.root(),
-            &changed_files,
-        );
+        let after_files = file_changes::Snapshot::capture(&self.workspace, Some(&before_files));
+        let file_changes =
+            before_files.changes(&after_files, self.workspace.root(), &changed_files);
+        drop(before_files);
+        self.file_snapshot = Some(after_files);
         if let (Some(cp), Some(turn)) = (&self.checkpoints, self.step_checks.turn)
             && let Err(error) = cp.seal_review(turn)
         {
@@ -249,6 +308,14 @@ impl<'a> Agent<'a> {
                 observed.diagnostic(&format!("Code history not recorded: {error:#}"));
             }
         }
+        observed.finish(!result.as_ref().is_ok_and(|turn| !turn.interrupted));
+        let result = match (result, self.session.flush_runtime()) {
+            (Err(error), Err(journal)) => {
+                Err(error.context(format!("execution journal also failed: {journal:#}")))
+            }
+            (result, Ok(())) => result,
+            (Ok(_), Err(journal)) => Err(journal),
+        };
         let (outcome, steps) = match &result {
             Ok(report) => (
                 serde_json::to_value(report.outcome)
@@ -312,26 +379,83 @@ impl<'a> Agent<'a> {
         } else {
             json!(recorded_checks)
         };
-        let summary = json!({"outcome":outcome,"steps":steps,"error":error,"error_class":error_class,"checkpoint_turn":self.step_checks.turn,"changed_files":changed_files,"open_tasks":self.todo.tasks().iter().filter(|task| task.status.is_open()).count(),"recorded_checks":recorded_checks,"checks_current":checks_current,"effects_unknown":self.step_checks.effects_unknown,"evidence":state["completion_evidence"],"uncheckpointed_shell_commands":edit["uncheckpointed_shell_commands"],"uncheckpointed_extension_calls":edit["uncheckpointed_extension_calls"],"review":"/review-file","undo":"/undo"});
+        let review_files = self
+            .step_checks
+            .turn
+            .and_then(|turn| {
+                self.checkpoints
+                    .as_ref()
+                    .and_then(|cp| cp.review_turn(turn).ok())
+                    .map(|review| review.files)
+            })
+            .unwrap_or_default();
+        let abs_changed: Vec<std::path::PathBuf> = changed_files
+            .iter()
+            .map(|rel| self.workspace.root().join(rel))
+            .collect();
+        let contract_required = self.contract_required_checks(&abs_changed);
+        let focused_checks = self.current_focused_checks();
+        let changeset = crate::agent::verify::changeset::build_turn_changeset(
+            crate::agent::verify::changeset::BuildChangesetInput {
+                checkpoint_turn: self.step_checks.turn,
+                outcome: &outcome,
+                changed_files: &changed_files,
+                review_files: &review_files,
+                contract: &self.config.contract,
+                contract_required: &contract_required,
+                focused_checks: &focused_checks,
+                evidence: &self.step_checks.evidence,
+                revision,
+                shell_checks: &shell_checks,
+                uncheckpointed_shell_commands: edit["uncheckpointed_shell_commands"]
+                    .as_u64()
+                    .unwrap_or(0),
+                uncheckpointed_extension_calls: edit["uncheckpointed_extension_calls"]
+                    .as_u64()
+                    .unwrap_or(0),
+            },
+        );
+        let summary = json!({"outcome":outcome,"steps":steps,"error":error,"error_class":error_class,"checkpoint_turn":self.step_checks.turn,"changed_files":changed_files,"open_tasks":self.todo.tasks().iter().filter(|task| task.status.is_open()).count(),"recorded_checks":recorded_checks,"checks_current":checks_current,"effects_unknown":self.step_checks.effects_unknown,"evidence":state["completion_evidence"],"uncheckpointed_shell_commands":edit["uncheckpointed_shell_commands"],"uncheckpointed_extension_calls":edit["uncheckpointed_extension_calls"],"review":"/review files","undo":"/undo"});
         let mut summary = summary;
         summary["file_changes"] = json!(file_changes);
+        summary["changeset"] = json!(changeset);
         summary["main_request_receipt"] = self.route.turn_receipt(self.session.path().is_some());
         summary["step_limit"] = json!(
             result
                 .as_ref()
                 .is_ok_and(|r| r.reached_step_limit(self.config.harness.max_steps))
         );
-        if let Err(error) = self.session.settle_turn(summary.clone()) {
-            observed.diagnostic(&format!("Turn summary not saved: {error:#}"));
-        }
-        observed.completion(&summary);
-        observed.finish(!result.as_ref().is_ok_and(|turn| !turn.interrupted));
-        let result = match (result, self.session.flush_runtime()) {
-            (Err(error), Err(journal)) => {
-                Err(error.context(format!("execution journal also failed: {journal:#}")))
+        let saved = if let Some(run_id) = run_id.as_deref() {
+            summary["run_id"] = json!(run_id);
+            // An interrupted or failed turn may lack a result for effects it already started.
+            // The between-call boundary explicitly reconciles every admitted call before returning.
+            if !result.as_ref().is_ok_and(|report| {
+                !report.interrupted || self.step_checks.interrupted_batch_settled
+            }) {
+                summary["effects_unknown"] = json!(true);
             }
-            (result, Ok(())) => result,
-            (Ok(_), Err(journal)) => Err(journal),
+            self.session.settle_run(summary.clone())
+        } else {
+            self.session.settle_turn(summary.clone())
+        };
+        let result = match saved {
+            Ok(()) => {
+                observed.completion(&summary);
+                // The run receipt, not this optional presentation node, is terminal authority.
+                if let Err(error) = self.session.flush_runtime() {
+                    observed.diagnostic(&format!("Turn outcome presentation not saved: {error:#}"));
+                }
+                result
+            }
+            Err(error) => {
+                observed.diagnostic(&format!("Turn summary not saved: {error:#}"));
+                Err(match result {
+                    Err(turn_error) => {
+                        turn_error.context(format!("terminal evidence not confirmed: {error:#}"))
+                    }
+                    Ok(_) => error.context("terminal evidence not confirmed"),
+                })
+            }
         };
         if let Ok(report) = &result {
             self.retain_training_turn(report, user_text, &mut observed);

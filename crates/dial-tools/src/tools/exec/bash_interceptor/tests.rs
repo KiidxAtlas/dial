@@ -590,7 +590,7 @@ fn hint_mode_hints_a_batch_of_covered_lookups() {
     assert_eq!(
         check(&hint_mode(), TOOLS, "cat a.rs"),
         Some(Verdict::Hint(
-            "[hint] Use the `read` tool instead of cat/head/tail. It provides better context and handles binary files.".to_owned()
+            "[hint] Use `read` action=file instead of cat/head/tail. It provides better context and handles binary files.".to_owned()
         ))
     );
     assert_eq!(
@@ -598,7 +598,7 @@ fn hint_mode_hints_a_batch_of_covered_lookups() {
             Verdict::Hint(line) => line,
             Verdict::Block(_) => panic!("hint mode must not block"),
         }),
-        Some("[hint] Use the `grep` tool instead of grep/rg. It respects .gitignore and provides structured output.".to_owned())
+        Some("[hint] Use `search` action=text instead of grep/rg. It respects .gitignore and provides structured output.".to_owned())
     );
     let message = blocked(&on(), "cat a.rs; grep -n foo b.rs").expect("block mode");
     assert!(!message.contains(LOOKUP_BATCH_HINT), "{message}");
@@ -755,7 +755,7 @@ fn ci_poll_hint_fires_on_unfinished_status_or_sleep_loop() {
     let running = "run: in_progress \nBuild and package Windows release: in_progress \n";
     let hint = ci_poll_hint(&config, TOOLS, view, running).expect("in_progress view");
     assert!(
-        hint.contains("gh run watch") && hint.contains("bg"),
+        hint.contains("gh run watch") && hint.contains("`jobs` action=wait"),
         "{hint}"
     );
     assert!(!hint.contains('\n'));
@@ -766,16 +766,16 @@ fn ci_poll_hint_fires_on_unfinished_status_or_sleep_loop() {
     // Folded under an offered `git`, the hint names the route the model can actually call.
     let folded = ci_poll_hint(&config, &["git", "github"], view, running).expect("folded github");
     assert!(
-        folded.contains("`git` with forge `github`") && folded.contains("run_watch"),
+        folded.contains("`git` with action=github and operation=run_watch"),
         "{folded}"
     );
     assert!(
         ci_poll_hint(&config, &["github"], view, running)
-            .is_some_and(|hint| hint.contains("call `github` op"))
+            .is_some_and(|hint| hint.contains("`git` with action=github and operation=run_watch"))
     );
     assert!(
         ci_poll_hint(&config, &[], view, running)
-            .is_some_and(|hint| hint.contains("gh run watch") && !hint.contains("`bg`"))
+            .is_some_and(|hint| hint.contains("gh run watch") && !hint.contains("`jobs`"))
     );
     for (command, output) in [
         (
@@ -935,7 +935,7 @@ fn broadened_rules_cover_git_host_web_archives_and_verify() {
     // Watch-mode test commands still route to `bg`, not `verify`.
     let watch = check(&hint_mode(), full_tools, "pytest --watch");
     assert!(
-        matches!(watch, Some(Verdict::Hint(ref s)) if s.contains("Use `bg`")),
+        matches!(watch, Some(Verdict::Hint(ref s)) if s.contains("Use `jobs` action=start")),
         "{watch:?}"
     );
     // Mutating git, curl POST/downloads/localhost, and `git grep` stay untouched.
@@ -964,7 +964,7 @@ fn loadable_tools_get_discovery_hints_without_blocking() {
         panic!("expected discovery hint, got {hint:?}");
     };
     assert!(
-        line.contains("tool_search") && line.contains("names:[\"git\"]"),
+        line.contains("`tools` action=load") && line.contains("names:[\"git\"]"),
         "{line}"
     );
     // Block mode must never block for an unloaded tool.
@@ -1001,7 +1001,7 @@ fn lookup_batch_covers_compound_git_and_loadable_lookups() {
         panic!("expected deferred batch hint, got {deferred:?}");
     };
     assert!(
-        line.contains("tool_search") && line.contains("\"git\""),
+        line.contains("`tools` action=load") && line.contains("\"git\""),
         "{line}"
     );
 }

@@ -91,12 +91,14 @@ impl ArtifactStore {
     /// Read and authenticate a bounded manifest. Representations are read separately.
     pub fn evidence_record(&self, reference: &str) -> Result<StoredEvidence> {
         let bytes = self.read_verified_evidence_blob(reference, MAX_MANIFEST_BYTES)?;
+        Self::parse_evidence_record(&bytes)
+    }
+
+    pub(super) fn parse_evidence_record(bytes: &[u8]) -> Result<StoredEvidence> {
         let record: StoredEvidence =
-            serde_json::from_slice(&bytes).context("invalid stored evidence manifest")?;
+            serde_json::from_slice(bytes).context("invalid stored evidence manifest")?;
         record.validate()?;
-        // Discovery probes the canonical prefix without scanning arbitrary tool-output bodies.
-        // Accept exactly the encoding retain_evidence emits so every readable manifest's
-        // dependencies are also discoverable during pack, relocation and garbage collection.
+        // Discovery recognizes exactly the canonical encoding emitted by retain_evidence.
         ensure!(
             serde_json::to_vec(&record)? == bytes,
             "stored evidence manifest is not canonical"
@@ -125,12 +127,17 @@ impl ArtifactStore {
             bytes.len() <= max_bytes,
             "artifact exceeds evidence read limit"
         );
+        Self::verify_evidence_hash(uri, &bytes)?;
+        Ok(bytes)
+    }
+
+    pub(super) fn verify_evidence_hash(uri: &str, bytes: &[u8]) -> Result<()> {
         let id = artifact_id(uri).map_err(anyhow::Error::msg)?;
         ensure!(
-            format!("{:x}", Sha256::digest(&bytes)) == id,
+            format!("{:x}", Sha256::digest(bytes)) == id,
             "artifact content hash mismatch"
         );
-        Ok(bytes)
+        Ok(())
     }
 
     fn verify_evidence_snapshot(&self, uri: &str, digest: &str, bytes: u64) -> Result<()> {

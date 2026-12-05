@@ -137,8 +137,8 @@ pub fn check_in_with_loadable(
                         compiled.message
                     )),
                     InterceptMode::Hint if loadable => Verdict::Hint(format!(
-                        "[hint] Load `{}` via `tool_search` names:[\"{}\"] for the next round. {}",
-                        compiled.tool, compiled.tool, compiled.message
+                        "[hint] Use `tools` action=load with names:[\"{}\"] to load the eligible capability for the next request. {}",
+                        compiled.tool, compiled.message
                     )),
                     InterceptMode::Hint => Verdict::Hint(format!("[hint] {}", compiled.message)),
                 });
@@ -149,7 +149,7 @@ pub fn check_in_with_loadable(
 }
 
 /// The hint for a batch of lookups; `read` takes several paths and parallel calls cover the rest.
-const LOOKUP_BATCH_HINT: &str = "[hint] Every command here is a lookup that `read`/`grep`/`glob` cover; send them as parallel tool calls in one response (`read` takes `paths` for several files).";
+const LOOKUP_BATCH_HINT: &str = "[hint] Use `read` action=file, `search` action=text and `search` action=paths for these lookups; send them as parallel tool calls in one response (`read` action=file takes paths for several files).";
 
 struct BatchMatch {
     uses_workspace_file_tool: bool,
@@ -162,7 +162,7 @@ impl BatchMatch {
         if !self.uses_git && self.loadable.is_empty() {
             return LOOKUP_BATCH_HINT.to_owned();
         }
-        let mut msg = "[hint] Every command here is covered by dedicated tools (`read`/`grep`/`glob`/`git`); send them as parallel tool calls in one response.".to_owned();
+        let mut msg = "[hint] Every command here is covered by dedicated tools (`read` action=file, `search` action=text, `search` action=paths, `git`); send them as parallel tool calls in one response.".to_owned();
         if !self.loadable.is_empty() {
             let names = self
                 .loadable
@@ -171,7 +171,7 @@ impl BatchMatch {
                 .collect::<Vec<_>>()
                 .join(", ");
             msg.push_str(&format!(
-                " Load deferred tools via `tool_search` names:[{names}]."
+                " Load eligible capabilities with `tools` action=load names:[{names}]."
             ));
         }
         msg
@@ -306,6 +306,31 @@ pub fn trim_hint(config: &BashInterceptorConfig, command: &str) -> Option<String
     })
 }
 
+/// A failed batch containing a simple wildcard `ls` may be an optional lookup, not a reason
+/// to retry the batch. Do not attribute the exit to a specific segment or infer zero matches.
+pub(super) fn failed_path_lookup_hint(
+    config: &BashInterceptorConfig,
+    offered: &[&str],
+    command: &str,
+) -> Option<&'static str> {
+    if !config.enabled || !offered.contains(&"glob") {
+        return None;
+    }
+    let segments = extract_flat_shell_command_segments(command);
+    segments.iter().any(|segment| {
+        let mut words = segment.text.split_whitespace();
+        let (Some("ls"), Some(pattern)) = (words.next(), words.next()) else {
+            return false;
+        };
+        !segment.piped_stdin
+            && !pattern.starts_with(['-', '/'])
+            && pattern.contains(['*', '?'])
+            && pattern.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-*?".contains(&b))
+            && matches!(words.next(), None | Some("2>/dev/null"))
+            && words.next().is_none()
+    }).then_some("[hint] If the wildcard `ls` was only checking for optional files, use `search.paths` with `pattern` and the intended directory as `path`. No matches is a normal search result. The shell exit status above is unchanged.")
+}
+
 /// One line for a command that only prints text the model wrote itself: comment-only lines,
 /// `echo`/`printf` of literal text, or a `cat <<EOF` heredoc to stdout. Such a call runs no
 /// program and changes nothing, yet costs a round trip and re-sends the notes with every later
@@ -405,14 +430,9 @@ pub fn ci_poll_hint(
         return None;
     }
     Some(if available_tools.contains(&"github") {
-        // `github` folded under an offered `git` is reached through its forge selector.
-        if available_tools.contains(&"git") {
-            "[hint] To wait for CI, call `git` with forge `github` and op `run_watch` once (it returns when the run ends, with failed-job logs) instead of polling `gh run`.".to_owned()
-        } else {
-            "[hint] To wait for CI, call `github` op `run_watch` once (it returns when the run ends, with failed-job logs) instead of polling `gh run`.".to_owned()
-        }
+        "[hint] Use `git` with action=github and operation=run_watch to follow CI instead of polling `gh run`. It reports failed jobs while other jobs are still running, then returns their combined logs.".to_owned()
     } else if available_tools.contains(&"bg") {
-        "[hint] To wait for CI, run `gh run watch <id> --exit-status > /dev/null` once: it moves to the background, you are notified when the run ends, and `bg` action `wait` blocks on it. Do not poll `gh run`.".to_owned()
+        "[hint] To wait for CI, run `gh run watch <id> --exit-status > /dev/null` once: it moves to the background, you are notified when it ends, and `jobs` action=wait blocks on it. Do not poll `gh run`.".to_owned()
     } else {
         "[hint] To wait for CI, run `gh run watch <id> --exit-status > /dev/null` once instead of polling `gh run`.".to_owned()
     })

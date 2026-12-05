@@ -1,0 +1,18 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Workspace automation tasks for the Dial monorepo"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+dial-commands.workspace = true
+dial-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

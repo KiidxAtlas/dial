@@ -257,13 +257,17 @@ fn patch(
 }
 
 fn changed_document(path: &Path, changes: &[Change]) -> Result<toml::Table> {
-    let mut doc = match crate::platform::atomic::read_private(path)? {
+    let doc = match crate::platform::atomic::read_private(path)? {
         Some(bytes) => std::str::from_utf8(&bytes)
             .context("settings are not UTF-8")?
             .parse::<toml::Table>()
             .context("existing settings TOML is invalid; no changes saved")?,
         None => toml::Table::new(),
     };
+    apply_changes(doc, changes)
+}
+
+fn apply_changes(mut doc: toml::Table, changes: &[Change]) -> Result<toml::Table> {
     for change in changes {
         let (path, value) = match change {
             Change::Set { path, value } | Change::Insert { path, value } => (path, Some(value)),
@@ -324,6 +328,28 @@ pub fn save(layout: &Layout, scope: Scope, changes: &[Change]) -> Result<()> {
     check_other_layer_inserts(layout, scope, changes)?;
     let doc = changed_document(&files[selected], changes)?;
     write_private(&files[selected], toml::to_string_pretty(&doc)?.as_bytes())
+}
+
+/// Save the interactive first-run approval only when neither settings layer nor launch flags
+/// chose a policy. The insert rechecks both saved layers under lock before publishing.
+pub fn save_initial_interactive_approval(
+    layout: &Layout,
+    config: &mut crate::config::types::Config,
+) -> Result<bool> {
+    if config.setting_sources.get("approval") != Some(&"default") {
+        return Ok(false);
+    }
+    save(
+        layout,
+        Scope::Global,
+        &[Change::Insert {
+            path: "approval".into(),
+            value: "write".into(),
+        }],
+    )?;
+    config.approval = crate::config::types::Approval::Write;
+    config.setting_sources.insert("approval".into(), "global");
+    Ok(true)
 }
 
 /// Atomically replace global shortcut overrides while preserving other configuration values.
@@ -457,6 +483,59 @@ pub fn save_config_checked(
         &files[selected],
         toml::to_string_pretty(&layers[selected])?.as_bytes(),
     )
+}
+
+/// Inspect a coherent disk snapshot against writers using the settings store.
+pub fn with_locked_layers<T>(
+    layout: &Layout,
+    read: impl FnOnce(&[toml::Table; 2]) -> Result<T>,
+) -> Result<T> {
+    layout.ensure_project_outside_storage()?;
+    let files = layout.config_files();
+    let _global = interactive_lock(&files[0])?;
+    let _project = interactive_lock(&files[1])?;
+    read(&[
+        load_layer(layout, Scope::Global)?,
+        load_layer(layout, Scope::Project)?,
+    ])
+}
+
+/// Build the same single-layer candidate as publication. The caller must hold both layer locks
+/// via `with_locked_layers` so cross-scope inserts are checked against the same snapshot.
+pub fn candidate_config_layers(
+    layout: &Layout,
+    scope: Scope,
+    before: &[toml::Table; 2],
+    changes: &[Change],
+) -> Result<[toml::Table; 2]> {
+    check_other_layer_inserts(layout, scope, changes)?;
+    let selected = usize::from(scope == Scope::Project);
+    let mut after = before.clone();
+    after[selected] = apply_changes(after[selected].clone(), changes)?;
+    Ok(after)
+}
+
+/// Plan and check a single-layer publication against the exact before/after snapshots under both
+/// layer locks. The caller validates the raw candidate and its resolved settings. No migrations
+/// or other implicit changes are written, and neither a refusal nor an unchanged layer is saved.
+pub fn update_config_checked<T>(
+    layout: &Layout,
+    scope: Scope,
+    plan: impl FnOnce(&[toml::Table; 2]) -> Result<Vec<Change>>,
+    check: impl FnOnce(&[toml::Table; 2], &[toml::Table; 2]) -> Result<T>,
+) -> Result<T> {
+    with_locked_layers(layout, |before| {
+        let selected = usize::from(scope == Scope::Project);
+        let after = candidate_config_layers(layout, scope, before, &plan(before)?)?;
+        let result = check(before, &after)?;
+        if before[selected] != after[selected] {
+            write_private(
+                &layout.config_files()[selected],
+                toml::to_string_pretty(&after[selected])?.as_bytes(),
+            )?;
+        }
+        Ok(result)
+    })
 }
 
 /// Read-modify-write one project array (for example `verification.commands`) under both layer

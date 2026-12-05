@@ -130,6 +130,12 @@ pub(super) fn rank_until(
                 stopped.set(true);
                 return None;
             }
+            if lower.is_empty()
+                && command.kind == CommandKind::Builtin
+                && crate::ui::command_surface::expert_workflow(&command.name)
+            {
+                return None;
+            }
             // A scattered subsequence (`settings` in `skill:file-structure-cleanup`, `se` in
             // `shake`) is noise for commands: their names must match tightly or at a word start,
             // their descriptions as a word piece. File paths keep plain fuzzy matching (`mrs`
@@ -170,7 +176,7 @@ pub(super) fn rank_until(
     }
     if lower.is_empty() {
         // Nothing typed yet: everyday commands first, grouped (models, setup, sessions, …), each
-        // group led by what people reach for first; then everything else, grouped the same way.
+        // group led by what people reach for first. Expert workflows need a typed query.
         let priority = |name: &str| {
             START_HERE
                 .iter()
@@ -594,7 +600,8 @@ impl Composer {
                 let prefix: usize = spans.iter().map(|s| text::width(&s.content)).sum();
                 let name = text::ellipsize(&command.name, name_col, theme.ascii());
                 let name_cells = text::width(&name);
-                let unavailable = (command.kind == CommandKind::Builtin)
+                let builtin = command.kind == CommandKind::Builtin;
+                let unavailable = builtin
                     .then(|| {
                         crate::ui::command_surface::unavailable_reason(
                             &command.name,
@@ -604,7 +611,7 @@ impl Composer {
                     })
                     .flatten();
                 // While busy, a command that stops the turn says so in place of its description.
-                let busy_effect = (command.kind == CommandKind::Builtin && unavailable.is_none())
+                let busy_effect = (builtin && unavailable.is_none())
                     .then(|| {
                         crate::ui::command_surface::busy_effect(&command.name, self.command_context)
                     })

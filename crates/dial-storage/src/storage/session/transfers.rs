@@ -153,13 +153,23 @@ pub(super) fn rollback(layout: &Layout, session_id: &str, from: &Path, to: &Path
         .context("removing session transfer ledger entry")
 }
 
-/// Moves recorded as leaving `path`, in recording order.
+/// Moves recorded as leaving `path` that still hold, in recording order. A later record of the
+/// same session arriving at `path` supersedes its earlier departure: a move keeps the file name,
+/// so moving a session away and back recreates the original path, and the journal there is the
+/// live one again. Rolling the return back removes its record and restores the departure.
 pub(super) fn moved_away_from(layout: &Layout, path: &Path) -> Result<Vec<Transfer>> {
     let path = resolve_allowing_missing(path)?;
-    Ok(load(layout)?
-        .transfers
-        .into_iter()
-        .filter(|t| t.from == path)
+    let transfers = load(layout)?.transfers;
+    let returned_after = |index: usize, session_id: &str| {
+        transfers[index + 1..]
+            .iter()
+            .any(|later| later.session_id == session_id && later.to == path)
+    };
+    Ok(transfers
+        .iter()
+        .enumerate()
+        .filter(|(index, t)| t.from == path && !returned_after(*index, &t.session_id))
+        .map(|(_, t)| t.clone())
         .collect())
 }
 

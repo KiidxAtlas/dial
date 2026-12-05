@@ -6,8 +6,7 @@ license.workspace = true
 description = "Typed Rust client for Dial's `dial rpc` control protocol"
 publish = false
 
-# Independent of every engine crate: a frontend links only this crate (and the plain-data
-# `dial-protocol` vocabulary) and talks to the engine through the versioned wire protocol.
+# The stdio client shares the protocol vocabulary, not the engine implementation.
 [dependencies]
 dial-protocol.workspace = true
 serde_json.workspace = true
@@ -15,6 +14,10 @@ thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[features]
+# UniFFI-ready mobile facade (Swift/Kotlin bindings over diald / authenticated WebSocket relay).
+ffi = []
 
 [lints]
 workspace = true

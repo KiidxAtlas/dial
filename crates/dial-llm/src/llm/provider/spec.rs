@@ -177,13 +177,12 @@ impl Wire {
             | ApiProtocol::VertexAnthropic
             | ApiProtocol::AzureResponses
             | ApiProtocol::Copilot
-            | ApiProtocol::CloudCodeAssist
-            | ApiProtocol::Antigravity
             | ApiProtocol::GitlabDuo
             | ApiProtocol::FactoryDroid
             | ApiProtocol::DevinAgent
             | ApiProtocol::Cursor
-            | ApiProtocol::GitlabDuoAgent => Self::Transport,
+            | ApiProtocol::GitlabDuoAgent
+            | ApiProtocol::AgyAcp => Self::Transport,
         }
     }
 }

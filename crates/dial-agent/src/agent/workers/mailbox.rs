@@ -167,7 +167,7 @@ impl Receipt {
             )
             .chain(self.finished.iter().map(|(to, status)| {
                 json!({"to": to, "status": "finished", "worker_status": status,
-                    "note": "not delivered: this worker has already finished; read its result with `task` (status or wait) instead of messaging it"})
+                    "note": "not delivered: this worker has already finished; read its result with `agent` action=status or action=wait instead of messaging it"})
             }))
             .collect();
         json!({"receipts": rows})

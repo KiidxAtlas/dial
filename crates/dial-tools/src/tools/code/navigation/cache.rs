@@ -1,5 +1,5 @@
 //! Immutable, workspace-scoped evidence. Every lookup follows a bounded fresh read and SHA256.
-use super::{declarations, tokens};
+use super::{declarations, search_terms};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,7 +65,7 @@ impl Source {
             starts: Vec::new(),
             folded_starts: Vec::new(),
             postings: BTreeMap::new(),
-            path_terms: tokens(relative),
+            path_terms: search_terms(relative),
             declarations: Vec::new(),
             syntax_indexed: false,
         };
@@ -78,7 +78,7 @@ impl Source {
             source.folded_starts.push(source.folded.len());
             source.text.push_str(line);
             source.folded.push_str(&line.to_lowercase());
-            for term in tokens(line) {
+            for term in search_terms(line) {
                 source.postings.entry(term).or_default().push(index + 1);
             }
         }

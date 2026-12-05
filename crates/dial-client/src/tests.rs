@@ -106,6 +106,82 @@ fn negotiation_picks_the_highest_common_version() {
 }
 
 #[test]
+fn ready_request_limit_uses_legacy_fallback_and_clamps_peer_values() {
+    let limit = |limits: Value, ceiling| {
+        Ready::parse(json!({"event":"ready","protocol_version":1,"limits":limits}))
+            .unwrap()
+            .request_limit(ceiling)
+    };
+    for legacy in [
+        json!(null),
+        json!({}),
+        json!({"max_request_bytes":0}),
+        json!({"max_request_bytes":"128"}),
+        json!({"max_request_bytes":-1}),
+    ] {
+        assert_eq!(
+            limit(legacy, protocol::PRINT_REQUEST_BYTES),
+            protocol::RPC_REQUEST_BYTES
+        );
+    }
+    let large = json!({"max_request_bytes":protocol::PRINT_REQUEST_BYTES});
+    assert_eq!(
+        limit(large.clone(), protocol::PRINT_REQUEST_BYTES),
+        96 * 1024 * 1024
+    );
+    assert_eq!(limit(large, protocol::RPC_REQUEST_BYTES), 1024 * 1024);
+    assert_eq!(
+        limit(
+            json!({"max_request_bytes":u64::MAX}),
+            protocol::PRINT_REQUEST_BYTES
+        ),
+        protocol::PRINT_REQUEST_BYTES
+    );
+}
+
+#[test]
+fn request_limit_counts_json_payload_bytes_and_does_not_limit_incoming_events() {
+    let params = json!({"text":"é"});
+    let exact = json!({"id":1,"method":"send","params":params}).to_string();
+    for limit in [exact.len() - 1, exact.len()] {
+        let ready = json!({"event":"ready","protocol_version":1,"methods":["send"],"limits":{"max_request_bytes":limit}});
+        let incoming = json!({"event":"text","delta":"response can be larger than request limit"});
+        assert!(incoming.to_string().len() > limit);
+        let (tx, lines) = transport_queue::channel(4, TRANSPORT_BYTES, line_bytes);
+        read_frames(
+            Cursor::new(format!("{ready}\n{incoming}\n")),
+            MAX_FRAME_BYTES,
+            &tx,
+        );
+        let (sender, writes) = transport_queue::channel(4, TRANSPORT_BYTES, String::len);
+        let mut client = Client::from_transport(sender, lines);
+        client
+            .handshake(Duration::from_secs(1), false, true, false)
+            .unwrap();
+        let result = client.request("send", params.clone());
+        if limit < exact.len() {
+            assert!(
+                matches!(result, Err(ClientError::Io(error)) if error.kind() == io::ErrorKind::InvalidInput)
+            );
+            assert!(client.outstanding().is_empty());
+            assert!(matches!(
+                writes.recv_timeout(Duration::ZERO),
+                Err(RecvTimeoutError::Timeout)
+            ));
+        } else {
+            assert_eq!(result.unwrap().get(), 1);
+            assert_eq!(
+                writes.recv_timeout(Duration::ZERO).unwrap(),
+                format!("{exact}\n")
+            );
+        }
+        assert!(
+            matches!(client.poll(Duration::ZERO), Some(Message::Event(event)) if event.kind == "text")
+        );
+    }
+}
+
+#[test]
 fn only_queries_are_safe_to_repeat() {
     for method in ["state", "messages_page", "list_sessions", "hello"] {
         assert_eq!(effect(method), Effect::ReadOnly, "{method}");
@@ -207,6 +283,53 @@ fn handshake_failure_does_not_wait_for_drop_grace() {
     }
 }
 
+#[test]
+fn caller_supervised_stdio_does_not_claim_process_lifecycle() {
+    let mut client = Client::connect_stdio(
+        Vec::new(),
+        br#"{"event":"ready","protocol_version":1,"methods":["shutdown"]}"#.as_slice(),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert!(
+        client.supports("shutdown"),
+        "the caller may send the RPC request"
+    );
+    assert_eq!(
+        client.kill().unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    let Err(error) = client.restart_and_resume(&Launch::new("unused"), Duration::ZERO) else {
+        panic!("restart must not take over the caller's engine");
+    };
+    assert!(matches!(error.error, ClientError::Unsupported(_)));
+    assert!(matches!(
+        error.client.unwrap().shutdown(Duration::ZERO),
+        Err(ClientError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn a_required_draft_review_must_be_advertised_and_confirmed() {
+    for (interactive, version, advertised) in [
+        (false, 2, true),
+        (true, 1, false),
+        (true, 2, false),
+        (true, 2, true),
+    ] {
+        let ready = json!({"event":"ready", "protocol_version":version, "methods":["hello"], "features":{"draft_review":advertised}});
+        let hello = json!({"id":1,"result":{"protocol_version":2,"interactive":true}});
+        let input = std::io::Cursor::new(format!("{ready}\n{hello}\n").into_bytes());
+        let (sender, reader) = spawn_transport(Vec::new(), BufReader::new(input), MAX_FRAME_BYTES);
+        let mut client = Client::from_transport(sender, reader);
+        assert!(matches!(
+            client.handshake(Duration::from_secs(1), interactive, true, true),
+            Err(ClientError::Handshake(_))
+        ));
+        assert!(!client.draft_review());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn mcp_login_delivers_interaction_before_completion() {
@@ -269,7 +392,7 @@ fn tree_events_opt_out_is_sent_with_hello_and_reported_as_agreed() {
 #[cfg(unix)]
 fn nonreading_engine() -> (tempfile::TempDir, Client) {
     engine_script(
-        "printf '%s\\n' '{\"event\":\"ready\",\"protocol_version\":1,\"methods\":[\"send\",\"shutdown\"]}'\nexec sleep 10",
+        "printf '%s\\n' '{\"event\":\"ready\",\"protocol_version\":1,\"methods\":[\"send\",\"shutdown\"],\"limits\":{\"max_request_bytes\":4194304}}'\nexec sleep 10",
     )
 }
 

@@ -123,6 +123,26 @@ fn repeated_compaction_carries_user_intent_separately_from_model_working_state()
             .filter(|m| m["dial_compaction_critical"] == true)
             .collect();
         assert_eq!(carried.len(), 1);
+        let content = carried[0]["content"].as_str().unwrap();
+        let (_, encoded) = content.split_once('\n').unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(encoded).unwrap(),
+            carried[0]["dial_critical_state"]
+        );
+        let request_at = content.find("use v2 only").unwrap();
+        assert!(request_at < content.find("maybe v1").unwrap());
+        assert!(crate::agent::run::intent::request_context(&control, &carried).is_none());
+
+        let mut corrected = control.clone();
+        crate::agent::run::intent::record(
+            &mut corrected,
+            "use v3, not v2",
+            json!("new-entry"),
+            crate::agent::run::intent::Kind::Steering,
+        );
+        let replacement = crate::agent::run::intent::request_context(&corrected, &carried).unwrap();
+        assert!(replacement.contains("use v3, not v2"));
+        assert!(!replacement.contains("use v2 only"));
         let contract = &carried[0]["dial_critical_state"];
         let mut exact_intent = contract["runtime_user_request"]["user_intent"].clone();
         // Identical latest text is emitted as a JSON pointer into this same contract.

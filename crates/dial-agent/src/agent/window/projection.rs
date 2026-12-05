@@ -2,6 +2,11 @@
 
 use crate::agent::*;
 
+struct ProjectionScope<'a> {
+    rule_state: Option<&'a mut crate::agent::safety::rules::State>,
+    include_request_fallback: bool,
+}
+
 impl<'a> Agent<'a> {
     /// Context occupancy for display, including evidence added since the last request.
     pub fn context_usage(&self) -> (u64, bool) {
@@ -25,6 +30,28 @@ impl<'a> Agent<'a> {
         packet_cache: &mut crate::agent::workers::task_packet::PacketCache,
         superseded: &mut crate::agent::workflow::evidence::Supersession,
         rule_state: Option<&mut crate::agent::safety::rules::State>,
+    ) -> Result<usize> {
+        self.project_history_scoped(
+            messages,
+            schemas,
+            context_bytes,
+            packet_cache,
+            superseded,
+            ProjectionScope {
+                rule_state,
+                include_request_fallback: true,
+            },
+        )
+    }
+
+    fn project_history_scoped(
+        &self,
+        messages: &mut Vec<Value>,
+        schemas: &[Value],
+        context_bytes: usize,
+        packet_cache: &mut crate::agent::workers::task_packet::PacketCache,
+        superseded: &mut crate::agent::workflow::evidence::Supersession,
+        scope: ProjectionScope<'_>,
     ) -> Result<usize> {
         crate::agent::compact::snapcompact::views::project(messages);
         let local_route = self.local_profile_active() && !self.hermetic;
@@ -119,15 +146,6 @@ impl<'a> Agent<'a> {
                     .min(context_bytes),
             )
         };
-        // The optimizer's reviewed draft is the model-facing instruction. Keep originals in
-        // durable provenance, but do not bypass that boundary through a raw request-tail note.
-        let latest_request = if self.hermetic || self.turn_optimizer_enabled() {
-            None
-        } else {
-            crate::agent::run::intent::request_context(&control, |entry_id| {
-                self.session.message_visible(entry_id)
-            })
-        };
         if !self.hermetic {
             crate::agent::window::file_handles::project(&self.workspace, messages);
         }
@@ -150,35 +168,32 @@ impl<'a> Agent<'a> {
             .iter()
             .filter(|message| crate::storage::transcript::is_history(message))
             .count();
-        // After counting: re-sent notes are request messages, not session history.
-        self.project_sent_notes(messages);
-        self.project_context_notes(messages, rule_state)?;
-        let focus = messages
-            .last()
-            .filter(|m| m["role"] == "tool")
-            .filter(|_| packet.is_none())
-            .and_then(|_| self.todo.focus());
-        // Keep a bare todo focus advisory even when admitted user context is also present.
-        if let Some(focus) = focus {
-            let mut message = json!({"role":"user","content":focus,"dial_transient":true,"dial_task_context":true});
-            crate::agent::run::guidance::tag(
-                &mut message,
-                crate::agent::run::guidance::Priority::Todo,
-            );
-            messages.push(message);
-        }
         let mut task_context = String::new();
         if let Some(packet) = packet {
             task_context.push_str(&format!(
                 "\n[Current task evidence packet; harness context]\n{packet}"
             ));
         }
-        if let Some(latest_request) = latest_request {
+        // The optimizer's reviewed draft is model-facing; never reissue the raw original in
+        // its place. Otherwise inspect these projected messages, not the journal's active view.
+        if scope.include_request_fallback
+            && !self.hermetic
+            && !self.turn_optimizer_enabled()
+            && let Some(latest_request) =
+                crate::agent::run::intent::request_context(&control, messages)
+        {
             task_context.push('\n');
             task_context.push_str(&latest_request);
-        } else if control["steering_active"] == true {
-            task_context.push_str("\n<dial-notice kind=\"user_steering\">\nThe user sent new direction during this turn. Follow it before your next action: it takes precedence over conflicting older plans, todos, goals and summaries. Keep compatible unfinished work and revise or drop conflicting todos. The user's own messages are authoritative; task packets are context.\n</dial-notice>");
         }
+        // Source identities are only for the admission check above, not provider wire data
+        // or training-template fields.
+        for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+            message.remove("dial_context_source_entry_id");
+        }
+        // Replay preserved-thinking notes against the provider-facing history, after removing
+        // identities and before placing new request-local context.
+        self.project_sent_notes(messages);
+        self.project_context_notes(messages, scope.rule_state)?;
         if !task_context.is_empty() {
             let message = json!({"role":"user","content":task_context,"dial_transient":true,"dial_task_context":true});
             messages.push(message);
@@ -189,7 +204,10 @@ impl<'a> Agent<'a> {
             messages.push(json!({"role":"user","content":notice,"dial_transient":true,"dial_mode_notice":true}));
         }
         if let Some(ctx) = self.active_client_context.as_ref()
-            && let Some(notice) = crate::agent::window::workspace_state::format_client_context(ctx)
+            && let Some(notice) = crate::agent::window::workspace_state::format_client_context(
+                ctx,
+                control["current_instruction"].as_str().unwrap_or_default(),
+            )
         {
             messages.push(json!({"role":"user","content":notice,"dial_transient":true,"dial_client_context":true}));
         }
@@ -207,12 +225,28 @@ impl<'a> Agent<'a> {
         history: &[Value],
         template: Option<&Chat>,
     ) -> Result<Chat> {
+        self.projected_request_scoped(Some(history), template)
+    }
+
+    /// Estimate request overhead without treating missing history as a lost user request.
+    pub(in crate::agent) fn projected_fixed_request(
+        &self,
+        template: Option<&Chat>,
+    ) -> Result<Chat> {
+        self.projected_request_scoped(None, template)
+    }
+
+    fn projected_request_scoped(
+        &self,
+        history: Option<&[Value]>,
+        template: Option<&Chat>,
+    ) -> Result<Chat> {
         let tools = match template {
             Some(request) => request.tools.clone(),
             None => self.schemas(&self.offered())?,
         };
         let mut messages = self.system_messages();
-        messages.extend_from_slice(history);
+        messages.extend_from_slice(history.unwrap_or_default());
         let mut packet = self.task_packet.clone();
         let mut superseded = self.superseded.clone();
         let selection = crate::adaptive::select(
@@ -228,33 +262,39 @@ impl<'a> Agent<'a> {
                 hermetic: self.hermetic,
             },
         );
-        self.project_history(
+        self.project_history_scoped(
             &mut messages,
             &tools,
             selection.context_bytes,
             &mut packet,
             &mut superseded,
-            None,
+            ProjectionScope {
+                rule_state: None,
+                include_request_fallback: history.is_some(),
+            },
         )?;
         if let Some(template) = template {
-            // The context owner re-projects its own notes, carry, rules and task context above, so
-            // those come from this projection and the rest of the transient tail from the request
-            // being previewed; the owner's one-shot pressure guidance is not carried over.
-            const OWNED: [&str; 4] = [
+            // Intent follows the replacement history even without the experimental context owner.
+            // Preserve the rest of the live transient tail as before.
+            const OWNED: [&str; 3] = [
                 "dial_context_notes",
                 "dial_context_carry",
                 "dial_portable_rules",
-                "dial_task_context",
             ];
             let owner = self.experimental_context_owner();
             let tagged = |m: &Value, flags: &[&str]| flags.iter().any(|flag| m[*flag] == true);
-            messages.retain(|m| m["dial_transient"] != true || (owner && tagged(m, &OWNED)));
+            messages.retain(|m| {
+                m["dial_transient"] != true
+                    || m["dial_task_context"] == true
+                    || (owner && tagged(m, &OWNED))
+            });
             messages.extend(
                 template
                     .messages
                     .iter()
                     .filter(|m| {
                         m["dial_transient"] == true
+                            && m["dial_task_context"] != true
                             && !(owner && (tagged(m, &OWNED) || m["dial_context_pressure"] == true))
                     })
                     .cloned(),

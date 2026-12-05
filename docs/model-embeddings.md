@@ -11,8 +11,8 @@ Nothing downloads until you ask for it. When `memory.backend` is not `semantic`,
 assigning the role offers to switch to semantic memory (a single-key confirm); it never switches silently.
 
 - Settings → Semantic memory → Embedding model: assigns the `embedding` role. Ctrl+L sets up the model
-  chosen in the row: it shows the plan, then Ctrl+L again starts it. The row offers `nomic-embed-text`
-  until an embedding model is configured.
+  chosen in the row: it shows the plan, then Ctrl+L again starts it. The row offers `embeddinggemma`
+  until an embedding model is configured. Existing role assignments remain in place.
 - `/models`, then **Get models** and its Embedding shelf (Tab to reach it): lists every embedding
   model discovery found (Enter assigns a served one to the `embedding` role), then the curated
   catalog. Enter on a curated model sets it up exactly as `/setup embeddings:<model> yes` does.
@@ -21,6 +21,16 @@ assigning the role offers to switch to semantic memory (a single-key confirm); i
   `/setup embeddings:<model> yes` runs it in the background. Any other Ollama embedding model name
   also works.
 - `dial doctor --fix embeddings:<model>` previews and `--yes` runs the same setup from the shell.
+
+In Dial Desktop, **Roles & presets → Embedding** automatically lists installed Ollama embedders,
+downloaded checkpoints, and embedding models known to configured providers. Apple Silicon can use
+supported MLX checkpoints (including EmbeddingGemma) directly, with the existing MLX runtime. Dial
+opens the downloaded weights on demand without an Ollama pull. Other checkpoints remain visible but
+need a compatible embeddings endpoint. **Unassigned** clears the saved role; if it is a project
+override, the global assignment stays intact.
+  **Verify for this role** explicitly runs a small synthetic probe. A valid result needs nonempty,
+  finite vectors of one stable dimension across inputs. Merely appearing in a listing is not proof;
+  server declarations and successful probes are labeled separately. Listing does not run the probe.
 
 The setup uses the Ollama endpoint that `ollama` resolves to in config: the default local server, or a
 configured `providers.ollama` base URL with its headers and key (a trailing `/v1` is dropped). It starts
@@ -79,15 +89,15 @@ Curated models (Ollama library, sizes rounded; dimensions from each model card):
 
 | Model | Dims | Download | Notes |
 | --- | --- | --- | --- |
-| `nomic-embed-text` | 768 | 274 MB | General English, 8k context. Default. |
+| `embeddinggemma` | 768 | 622 MB | Default for new setups. Multilingual; useful for finding code by description. |
+| `nomic-embed-text` | 768 | 274 MB | Smaller English alternative, 8k context. |
 | `all-minilm` | 384 | 46 MB | Smallest and fastest; English only. |
 | `mxbai-embed-large` | 1024 | 670 MB | Larger English embedder. |
-| `embeddinggemma` | 768 | 622 MB | About 300M multilingual, Gemma 3 based. |
 | `bge-m3` | 1024 | 1.2 GB | Multilingual, long inputs. |
 | `snowflake-arctic-embed2` | 1024 | 1.2 GB | Multilingual retrieval, about 568M. |
 
-Dial does not run embedding inference itself. Ollama serves the model; an MLX or LM Studio
-embedding checkpoint needs an embeddings endpoint and the override or role settings above.
+Dial can run compatible MLX checkpoints locally. Other checkpoints need an embedding-capable server
+such as Ollama or LM Studio and the override or role settings above.
 
 ## Choosing the endpoint
 
@@ -121,7 +131,7 @@ model = "text-embedding-3-small"
 
 These are alternatives, not two tables to paste together. They configure the embedding role;
 semantic recall also requires the semantic memory backend to be selected. A role can be configured
-directly even when a server's model list omits purpose metadata and cannot offer it in the embedding picker.
+directly even when a server's model list omits purpose metadata or has not been verified.
 
 ## Wire formats
 
@@ -156,10 +166,23 @@ the message names the protocol. Choose a model served over one of the three form
   index is not a non-negative integer below the input count or is repeated, when counts differ from
   the inputs, or when vectors differ in length.
 
+## Embedding index compatibility
+
+Vector search uses an embedding-space key for the exact operation route, model, known revision,
+and embedding settings. Equal vector dimensions alone do not make two spaces compatible. If a
+provider exposes an immutable revision, Dial can distinguish it; for Ollama it uses the exact
+route's last-listed model digest when available. Refresh the provider catalog after replacing a tag.
+An unversioned route can change in place without detection; use an immutable model ID where possible,
+or run `/memory rebuild vectors` after a known replacement to start a fresh index generation.
+
+Legacy vectors and vectors from different spaces are ignored, not mixed. Existing facts remain
+intact and are eligible for backfill; keyword recall remains available while vectors are missing.
+
 ## Code-search embeddings
 
-`find` with `ranking: "embedding"` uses the configured embedding route, not only the model
-name, to identify cached vectors. Changing an endpoint cannot reuse another route's vectors.
+Ordinary `find` remains lexical. Use `ranking: "embedding"` to search code by meaning with the
+configured model. This mode uses the full embedding route, not only the model name, to identify
+cached vectors. Changing an endpoint cannot reuse another route's vectors.
 The shared cache evicts oldest entries incrementally within a 64 MiB accounting budget;
 oversized entries bypass it rather than clearing useful entries. This is a cache budget, not
 a bound on all process memory or a measured throughput improvement.

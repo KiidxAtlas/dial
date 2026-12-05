@@ -6,6 +6,7 @@ pub(crate) mod checks;
 pub mod cli;
 pub mod collab;
 pub(crate) mod peer_board;
+mod policy_history;
 pub mod release;
 pub mod repl;
 pub(crate) mod rewind;

@@ -80,6 +80,23 @@ fn parses_scalars_and_falls_back_to_string() {
 }
 
 #[test]
+fn value_with_extra_assignments_is_rejected_instead_of_truncated() {
+    for raw in ["1\nother = 2", "\"x\"\n[ui]\nmotion = \"off\""] {
+        let error = parse_value_checked(raw).expect_err(raw);
+        assert!(
+            error.to_string().contains("more than one TOML assignment"),
+            "{error}"
+        );
+        assert_eq!(
+            parse_value(raw),
+            toml::Value::String(raw.to_owned()),
+            "{raw:?}"
+        );
+    }
+    assert_eq!(parse_value_checked("7").unwrap(), toml::Value::Integer(7));
+}
+
+#[test]
 fn table_has_header_and_aligned_rows() {
     let table = format_table(&[]);
     assert!(table.starts_with("PROVIDER"));

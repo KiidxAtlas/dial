@@ -74,7 +74,51 @@ fn error_codes_round_trip_and_match_the_schema() {
 #[test]
 fn read_only_classification_is_conservative() {
     assert!(is_read_only("state") && is_read_only("list_sessions"));
+    assert!(is_read_only("schedule_log"));
     assert!(!is_read_only("send") && !is_read_only("set_setting"));
+    assert!(!is_read_only("set_settings"));
     assert!(!is_read_only("not_a_method"));
+    assert!(is_read_only("platform_capabilities"));
     assert!(SUPPORTED_PROTOCOL_VERSIONS.contains(&PROTOCOL_VERSION));
+}
+
+#[test]
+fn platform_capabilities_and_command_descriptor_round_trip() {
+    let caps = PlatformCapabilities {
+        os: "macos".into(),
+        arch: "aarch64".into(),
+        sandbox: CapabilityStatus::available("seatbelt"),
+        pty: CapabilityStatus::available("posix_pty"),
+        local_inference: CapabilityStatus::available("metal_local"),
+        webview_capture: CapabilityStatus::available("wkwebview"),
+        vm_hypervisor: CapabilityStatus::available("apple_virtualization"),
+        service_manager: CapabilityStatus::available("launchd"),
+        notifications: CapabilityStatus::available("user_notifications"),
+        learn: CapabilityStatus::requires_setup("not installed", "install dial-learn"),
+    };
+    let json = serde_json::to_string(&caps).unwrap();
+    let decoded: PlatformCapabilities = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, caps);
+
+    let cmd = CommandDescriptor {
+        name: "model".into(),
+        usage: "/model [name]".into(),
+        description: "Pick active model".into(),
+        category: "model".into(),
+        aliases: vec![CommandAliasDescriptor {
+            name: "switch".into(),
+            category: "model".into(),
+        }],
+        during_turn: CommandDuringTurn::Now,
+        availability: CommandAvailability::Always,
+        visible: true,
+        everyday: true,
+        expert_workflow: false,
+        cli: Some("--model".into()),
+        subcommands: vec!["restart".into()],
+        note: None,
+    };
+    let cmd_json = serde_json::to_string(&cmd).unwrap();
+    let decoded_cmd: CommandDescriptor = serde_json::from_str(&cmd_json).unwrap();
+    assert_eq!(decoded_cmd, cmd);
 }

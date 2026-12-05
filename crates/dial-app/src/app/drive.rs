@@ -119,9 +119,7 @@ pub(super) fn drive(
             agent.set_plan_mode(plan_mode);
             agent.restore_plan_carry(std::mem::take(&mut plan_carry));
             if let Some(flags) = startup_flags.take() {
-                for notice in flags.apply_to_agent(&mut agent)? {
-                    shell.transcript.notice("Mode", &notice);
-                }
+                flags.apply_to_agent(&mut agent)?;
                 // `--goal` excludes a positional prompt, so the objective is the first prompt.
                 if let Some(objective) = &flags.goal {
                     shell.startup = Some(objective.clone());
@@ -311,25 +309,12 @@ pub(super) fn onboarding_default(hint: &LocalHint) -> usize {
 /// the user's own choice, so headless runs, protocols, benchmarks and existing users (who already
 /// run with the `auto` default) keep their contracts. Returns the notice to show, if any.
 pub(super) fn adopt_first_run_approval(app: &mut App) -> Option<String> {
-    if app.config.setting_sources.get("approval") != Some(&"default") {
-        return None;
-    }
-    let change = crate::config::settings_store::Change::Insert {
-        path: "approval".into(),
-        value: "write".into(),
-    };
-    match crate::config::settings_store::save(
+    match crate::config::settings_store::save_initial_interactive_approval(
         &app.layout,
-        crate::config::settings_store::Scope::Global,
-        &[change],
+        &mut app.config,
     ) {
-        Ok(()) => {
-            app.config.approval = crate::config::types::Approval::Write;
-            app.config
-                .setting_sources
-                .insert("approval".into(), "global");
-            Some("Edit freely: edits and safe commands run without asking; destructive or out-of-project actions ask. Shift+Tab cycles ask, write and read-only; /approval auto removes all prompts.".into())
-        }
+        Ok(true) => Some("Edit freely: edits and safe commands run without asking; destructive or out-of-project actions ask. Shift+Tab cycles ask, write and read-only; /approval auto removes all prompts.".into()),
+        Ok(false) => None,
         Err(error) => Some(format!(
             "Could not save the starting approval mode ({error:#}); this session keeps the configured default."
         )),

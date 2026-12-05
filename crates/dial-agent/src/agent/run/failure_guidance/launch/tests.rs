@@ -61,7 +61,7 @@ fn launch_diagnostics_generalize_across_commands_without_changing_status() {
             let before = out.execution.clone();
             let advice = shell_launch_recovery(&call(), &mut out, &capabilities()).unwrap();
             let expected = if terminal {
-                json!({"command":call().arguments["command"],"cwd":"apps","pty":true})
+                json!({"action":"run","command":call().arguments["command"],"cwd":"apps","pty":true})
             } else {
                 json!({"command":call().arguments["command"],"cwd":"apps","action":"start","stdin":true})
             };
@@ -172,8 +172,8 @@ fn advice_retains_effect_termination_and_policy_boundaries() {
 #[test]
 fn capabilities_choose_offered_deferred_or_blocked_advice() {
     for (bg, no_pty, expected, available) in [
-        (Capability::Offered, false, "permitted bash launch", true),
-        (Capability::Loadable, false, "use tool_search", true),
+        (Capability::Offered, false, "permitted shell launch", true),
+        (Capability::Loadable, false, "tools action=load", true),
         (Capability::Prohibited, false, "prohibited", false),
         (Capability::Unavailable, false, "unavailable", false),
         (Capability::Offered, true, "disabled by shell.no_pty", false),
@@ -203,7 +203,7 @@ fn capabilities_choose_offered_deferred_or_blocked_advice() {
     assert!(
         shell_launch_recovery(&call(), &mut output(TERMINAL, 1), &caps)
             .unwrap()
-            .contains("permitted bg launch")
+            .contains("permitted jobs launch")
     );
     caps.launches_allowed = false;
     assert!(!caps.terminal_available());
@@ -220,7 +220,7 @@ fn existing_running_jobs_and_failed_observations_are_not_relaunch_instructions()
     out.execution.process.as_mut().unwrap().exit_code = None;
     out.execution.shell_launch.as_mut().unwrap().job = Some("probe-1".into());
     let advice = shell_launch_recovery(&call(), &mut out, &capabilities()).unwrap();
-    assert!(advice.contains("existing job") && advice.contains("bg output/wait"));
+    assert!(advice.contains("existing job") && advice.contains("Use permitted jobs"));
     assert!(!advice.contains("\"pty\":true"));
     for action in ["output", "wait"] {
         let call = ToolCall {
@@ -318,19 +318,19 @@ fn existing_job_control_preserves_owner_and_loads_deferred_capabilities_first() 
             out.execution.shell_launch.as_mut().unwrap().job = Some("same-name".into());
             let advice = shell_launch_recovery(&call, &mut out, &caps).unwrap();
             if capability == Capability::Prohibited {
-                assert!(!advice.contains("Use permitted bg"));
-                assert!(!advice.contains("tool_search"));
+                assert!(!advice.contains("Use permitted jobs"));
+                assert!(!advice.contains("tools action=load"));
             } else {
-                let mut identity = json!({"name":"same-name"});
+                let mut identity = json!({"action":"output","name":"same-name"});
                 if persist {
                     identity["persist"] = true.into();
                 }
                 assert!(advice.contains(&identity.to_string()), "{advice}");
                 assert_eq!(
-                    advice.contains("tool_search"),
+                    advice.contains("tools action=load"),
                     capability == Capability::Loadable
                 );
-                assert_eq!(advice.contains("input/resize"), !persist);
+                assert_eq!(advice.contains("input, resize"), !persist);
             }
         }
     }
@@ -345,10 +345,10 @@ fn structured_launch_candidates_are_schema_valid_and_do_not_execute() {
         let mut call = call();
         call.arguments["command"] = format!("touch '{}'", sentinel.display()).into();
         for (hint, state, offered_bash, expected_tool, expected_availability) in [
-            (TERMINAL, Capability::Offered, true, "bash", "offered"),
-            (TERMINAL, Capability::Loadable, false, "bg", "loadable"),
-            (INPUT, Capability::Offered, true, "bg", "offered"),
-            (INPUT, Capability::Loadable, true, "bg", "loadable"),
+            (TERMINAL, Capability::Offered, true, "shell", "offered"),
+            (TERMINAL, Capability::Loadable, false, "jobs", "loadable"),
+            (INPUT, Capability::Offered, true, "jobs", "offered"),
+            (INPUT, Capability::Loadable, true, "jobs", "loadable"),
             (TERMINAL, Capability::Prohibited, true, "bg", "prohibited"),
             (INPUT, Capability::Unavailable, true, "bg", "unavailable"),
         ] {
@@ -378,7 +378,7 @@ fn structured_launch_candidates_are_schema_valid_and_do_not_execute() {
                 assert!(candidate.get("arguments").is_none());
             }
             assert_eq!(
-                rendered.contains("tool_search"),
+                rendered.contains("tools action=load"),
                 state == Capability::Loadable
             );
             let (kind, advice) = classify(&call, &out).unwrap();
@@ -417,8 +417,8 @@ fn shell_tool_coaching_distinguishes_parent_loader_from_fixed_worker_surface() {
             LaunchCapabilities::child_tool(name, &names, agent.config, &agent.ext)
         })
         .unwrap();
-        assert!(parent.contains("tool_search"));
-        assert!(worker.contains("prohibited") && !worker.contains("tool_search"));
+        assert!(parent.contains("tools action=load"));
+        assert!(worker.contains("prohibited") && !worker.contains("tools action=load"));
         assert_eq!(agent.recovery_capability("not-a-dial-tool", &names), None);
         assert_eq!(
             LaunchCapabilities::child_tool("not-a-dial-tool", &names, agent.config, &agent.ext),
@@ -451,7 +451,7 @@ fn invalid_or_unbounded_launch_arguments_are_not_reconstructed() {
         };
         let mut out = output(TERMINAL, 1);
         let rendered = shell_launch_recovery(&call, &mut out, &capabilities()).unwrap();
-        assert!(!rendered.contains("permitted bash launch"));
+        assert!(!rendered.contains("permitted shell launch"));
         assert!(
             out.data.as_ref().unwrap()["recovery_advisory"][0]["candidates"][0]
                 .get("arguments")

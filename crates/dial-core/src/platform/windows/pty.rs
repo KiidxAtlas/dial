@@ -315,6 +315,9 @@ pub fn spawn_conpty(
         // cb and lpAttributeList are filled before passing it to CreateProcessW.
         let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        // Even with bInheritHandles=false, Windows may copy redirected standard handles
+        // from the parent. Explicit null handles let the child attach all three to ConPTY.
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.lpAttributeList = attrs;
         let prog = wide(program)?;
         let mut cmd = quote(&prog);

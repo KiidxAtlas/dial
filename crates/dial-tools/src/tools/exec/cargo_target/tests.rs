@@ -173,6 +173,17 @@ fn session_leases_protect_idle_targets_until_all_workspaces_release_them() {
         .with_cargo_session("live")
         .unwrap();
     let clone = ws.clone();
+    // A concurrent fork can hold a copy of the descriptor until it execs, even with CLOEXEC.
+    // Keep a duplicate of the same Unix open-file description alive to model that interval
+    // deterministically rather than racing the scheduler or starting an actual child here.
+    #[cfg(unix)]
+    let inherited = clone
+        .cargo_lease
+        .as_ref()
+        .unwrap()
+        .file
+        .try_clone()
+        .unwrap();
     let dir = ws.cargo_target_dir().unwrap();
     std::fs::create_dir_all(dir.join("debug")).unwrap();
     drop(ws);
@@ -180,12 +191,16 @@ fn session_leases_protect_idle_targets_until_all_workspaces_release_them() {
     assert_eq!(adopt_idle(&root, "fresh", Duration::ZERO), None);
     drop(clone);
     assert_eq!(adopt_idle(&root, "fresh", Duration::ZERO), Some(dir));
+    #[cfg(unix)]
+    drop(inherited);
 }
 
 #[test]
 fn maintenance_lease_refuses_new_session_exports_until_released() {
     let project = tempfile::tempdir().unwrap();
     let lease = maintenance_lease(project.path(), "old").unwrap();
+    #[cfg(unix)]
+    let inherited = lease.file.try_clone().unwrap();
     assert!(
         Workspace::new(project.path())
             .unwrap()
@@ -199,4 +214,6 @@ fn maintenance_lease_refuses_new_session_exports_until_released() {
             .with_cargo_session("old")
             .is_ok()
     );
+    #[cfg(unix)]
+    drop(inherited);
 }

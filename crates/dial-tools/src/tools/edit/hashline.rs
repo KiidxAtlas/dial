@@ -29,7 +29,8 @@
 
 use crate::tools::Workspace;
 use crate::tools::fs::select::{
-    self, MAX_READ_LINE, READ_FOOTER_RESERVE, Selector, empty_read, plan_spans,
+    self, LineCoverage, MAX_READ_LINE, ReadRecovery, RecoveryPath, RecoveryStep, RecoveryUnknown,
+    Selector, empty_read, plan_spans,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -38,6 +39,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod read_context;
 mod recovery;
 
 pub const MAX_INPUT: usize = 256 * 1024;
@@ -433,19 +435,11 @@ impl EditStore {
                 .find(|snap| snap.text.as_ref() == lf && snap.raw_revision == revision)
         });
         match snapshot {
-            None => {
-                let hint = if snapshots.is_some() {
-                    "witness was dropped from memory pressure; re-read its affected lines"
-                } else {
-                    "read its affected lines"
-                };
-                Err(format!(
-                    "{} has no current source/read witness ({} with a targeted read such as `{}:START-END`); for a hashline edit, retry with the fresh [path#TAG] header that read returns; otherwise retry the edit after the refreshed read",
-                    path.display(),
-                    hint,
-                    path.display()
-                ))
-            }
+            None => Err(format!(
+                "{} has no current source/read witness for this revision; use a targeted read such as `{}:START-END` for the affected lines; for a hashline edit, retry with the fresh [path#TAG] header that read returns; otherwise retry the edit after the refreshed read",
+                path.display(),
+                path.display()
+            )),
             Some(snapshot) => {
                 for &(a, b) in ranges {
                     if let Some((first, last)) = snapshot.seen.first_unseen(a, b) {
@@ -914,19 +908,37 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
     let rows = &lines[start..end];
     // Inside a PUT body, treat non-command lines as content even when the model forgot `+`.
     // Indented lines (`  * doc`, `  - item`, `  [a, b]`, `  + 1`) stay content; only real
-    // operations, `[PATH#TAG]` headers, or unindented unified-diff markers terminate the body.
-    let bare_row = |raw: &str| {
+    // operations, `[PATH#TAG]` / tagless `[PATH]` section headers followed by an op, or
+    // unindented unified-diff markers terminate the body.
+    let is_tagless_section = |idx: usize| -> bool {
+        let raw = rows[idx];
+        if raw.starts_with([' ', '\t']) {
+            return false;
+        }
         let t = raw.trim();
-        if t.is_empty() || is_body_terminator(t) {
+        if !(t.starts_with('[') && t.ends_with(']') && t.len() > 2) {
+            return false;
+        }
+        rows[idx + 1..]
+            .iter()
+            .find(|l| !l.trim().is_empty())
+            .is_some_and(|next| is_op_line(next.trim()))
+    };
+    let bare_row = |idx: usize| {
+        let raw = rows[idx];
+        let t = raw.trim();
+        if t.is_empty() {
             return false;
         }
         let indented = raw.starts_with([' ', '\t']);
+        if indented {
+            return true;
+        }
+        if is_body_terminator(t) || is_tagless_section(idx) {
+            return false;
+        }
         // Only an unindented unified-diff marker ends the body; indented lines stay content.
-        indented
-            || !(t.starts_with('-')
-                || t.starts_with('+')
-                || t.starts_with("@@")
-                || t.starts_with("***"))
+        !(t.starts_with('-') || t.starts_with('+') || t.starts_with("@@") || t.starts_with("***"))
     };
     for (offset, raw) in rows.iter().enumerate() {
         let line_no = start + offset + 1;
@@ -936,11 +948,12 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
             let continues = t.is_empty()
                 && rows[offset + 1..]
                     .iter()
-                    .find(|l| !l.trim().is_empty())
-                    .is_some_and(|next| next.starts_with('+') || bare_row(next));
+                    .enumerate()
+                    .find(|(_, l)| !l.trim().is_empty())
+                    .is_some_and(|(rel, next)| next.starts_with('+') || bare_row(offset + 1 + rel));
             let (row, bare) = match raw.strip_prefix('+') {
                 Some(text) => (Some(text), false),
-                None if bare_row(raw) => (Some(*raw), true),
+                None if bare_row(offset) => (Some(*raw), true),
                 None if continues => (Some(""), true),
                 None => (None, false),
             };
@@ -987,11 +1000,12 @@ fn parse_patch(input: &str) -> Result<Vec<Section>, String> {
                 parse_anchor(rest_trimmed).ok().filter(|anchor| {
                     rows[offset + 1..]
                         .iter()
-                        .find(|l| !l.trim().is_empty())
-                        .is_some_and(|next| {
+                        .enumerate()
+                        .find(|(_, l)| !l.trim().is_empty())
+                        .is_some_and(|(rel, next)| {
                             next.starts_with('+')
                                 || (matches!(anchor, Anchor::Range(..) | Anchor::Block(_))
-                                    && bare_row(next))
+                                    && bare_row(offset + 1 + rel))
                         })
                 })
             } else {
@@ -1078,12 +1092,78 @@ fn body_is_empty(section: Option<&Section>) -> bool {
     )
 }
 
+fn is_op_line(t: &str) -> bool {
+    t.starts_with("PUT ") || t.starts_with("CUT ") || t == "REM" || t.starts_with("MV ")
+}
+
 fn is_body_terminator(t: &str) -> bool {
-    t.starts_with("PUT ")
-        || t.starts_with("CUT ")
-        || t == "REM"
-        || t.starts_with("MV ")
-        || (t.starts_with('[') && t.ends_with(']') && t[1..t.len() - 1].contains('#'))
+    if is_op_line(t) {
+        return true;
+    }
+    let Some(inner) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return false;
+    };
+    let Some((path, tag)) = inner.rsplit_once('#') else {
+        return false;
+    };
+    !path.is_empty()
+        && !path.starts_with('"')
+        && !path.starts_with('\'')
+        && tag.len() == 4
+        && tag.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A `+` row holding the `[PATH#TAG]` header of a snapshot this session read, followed by an
+/// operation or ending its body, is a later section that was prefixed by mistake: its header
+/// (and `+`-prefixed operations) would be written into this file as source text, or its
+/// unprefixed operations would apply to this file at another file's line numbers. Text about
+/// the patch format stays writable: an unread path or tag, or a header followed by ordinary
+/// content, is not refused.
+fn embedded_section_error(
+    ws: &Workspace,
+    store: &EditStore,
+    sections: &[Section],
+) -> Option<String> {
+    for section in sections {
+        for op in &section.ops {
+            let OpKind::Put {
+                src: Src::Body(body),
+                ..
+            } = &op.kind
+            else {
+                continue;
+            };
+            for (index, row) in body.iter().enumerate() {
+                let t = row.trim();
+                if !(t.starts_with('[') && is_body_terminator(t)) {
+                    continue;
+                }
+                let next = body[index + 1..]
+                    .iter()
+                    .map(|row| row.trim())
+                    .find(|row| !row.is_empty());
+                if next.is_some_and(|next| !is_body_terminator(next)) {
+                    continue;
+                }
+                let Ok(header) = parse_header(t, 0) else {
+                    continue;
+                };
+                let known = !header.tag.is_empty()
+                    && ws
+                        .resolve(&header.path)
+                        .is_ok_and(|abs| store.snapshot(&abs, &header.tag).is_some());
+                if known {
+                    return Some(format!(
+                        "line {}: `+{t}` is a content row of the `PUT` on line {}, but it is the header of a file read in this session, so it and any `+`-prefixed operations after it would be written into {:?} as text. Nothing was changed. Write the section header and its `PUT`/`CUT`/`REM`/`MV` lines without the `+`; only final-content rows take it.",
+                        op.line_no + index + 1,
+                        op.line_no,
+                        section.path
+                    ));
+                }
+            }
+        }
+    }
+    None
 }
 
 // ------------------------------------------------------------------ block heuristic
@@ -2216,18 +2296,26 @@ fn show_unseen(job: &mut Job, store: &mut EditStore, error: String) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let displayed = Seen::from_ranges(&shown);
-    let complete = ranges
+    let remaining: Vec<_> = ranges
         .iter()
-        .all(|&(a, b)| displayed.first_unseen(a, b).is_none());
-    let next = if complete {
+        .flat_map(|&(a, b)| displayed.unseen_ranges(a, b))
+        .collect();
+    let next = if remaining.is_empty() {
         format!(
             "{UNSEEN_LINES_NOW_READ}; check them, then re-issue the edit against [{rel}#{tag}].",
             rel = job.rel,
             tag = job.tag
         )
     } else {
+        // Read selectors use comma-separated ranges without spaces. A bare line number
+        // selects through EOF, so use an explicit end even for singletons.
+        let selector = remaining
+            .iter()
+            .map(|&(a, b)| format!("{a}-{b}"))
+            .collect::<Vec<_>>()
+            .join(",");
         format!(
-            "Only complete lines shown below now count as read. Before retrying, read the remaining affected ranges: `{rel}:{spans}` (ranges use snapshot numbering).",
+            "Only complete lines shown below now count as read. Before retrying, read the remaining affected ranges: `{rel}:{selector}` (ranges use snapshot numbering).",
             rel = job.rel
         )
     };
@@ -2474,6 +2562,9 @@ pub(crate) fn edit_output_with(
         None
     };
     let mut store = ws.store();
+    if let Some(error) = embedded_section_error(ws, &store, &sections) {
+        return Err(error);
+    }
     let mut regs = Registers {
         named: store.named.clone(),
         ..Registers::default()
@@ -2983,7 +3074,47 @@ pub(crate) fn read(
     limit: usize,
     budget: usize,
 ) -> Result<String, String> {
-    read_impl(ws, path_text, sel, offset, limit, budget, false)
+    read_impl(
+        ws,
+        path_text,
+        sel,
+        offset,
+        limit,
+        budget,
+        ReadPurpose::Exact,
+    )
+    .map(|(text, _)| text)
+}
+
+pub(in crate::tools) struct ReadInspection {
+    pub requested_limit: Option<usize>,
+    pub structural_context: bool,
+}
+
+pub(in crate::tools) fn read_selection(
+    ws: &Workspace,
+    path_text: &str,
+    sel: &Selector,
+    offset: usize,
+    limit: usize,
+    budget: usize,
+    inspection: ReadInspection,
+) -> Result<(String, Option<LineCoverage>), String> {
+    read_impl(
+        ws,
+        path_text,
+        sel,
+        offset,
+        limit,
+        budget,
+        ReadPurpose::Inspect(inspection),
+    )
+}
+
+enum ReadPurpose {
+    Exact,
+    Navigation,
+    Inspect(ReadInspection),
 }
 
 /// Automatic navigation excerpts screen the exact same snapshot that is rendered and witnessed.
@@ -3001,8 +3132,9 @@ pub(crate) fn read_navigation(
         offset,
         limit,
         budget,
-        true,
+        ReadPurpose::Navigation,
     )
+    .map(|(text, _)| text)
 }
 
 /// Smallest clipped first row worth showing when one line alone exceeds the read budget.
@@ -3015,8 +3147,9 @@ fn read_impl(
     offset: usize,
     limit: usize,
     budget: usize,
-    screen: bool,
-) -> Result<String, String> {
+    purpose: ReadPurpose,
+) -> Result<(String, Option<LineCoverage>), String> {
+    let screen = matches!(purpose, ReadPurpose::Navigation);
     let abs = ws.resolve_read(path_text)?;
     let meta = fs::metadata(&abs).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("reading {path_text:?}: no such file or directory"),
@@ -3027,15 +3160,18 @@ fn read_impl(
         return Err("automatic source excerpt requires a regular file".into());
     }
     if meta.is_dir() {
-        return crate::tools::fs::files::list_dir(ws, &abs);
+        return crate::tools::fs::files::list_dir(ws, &abs).map(|text| (text, None));
     }
     if sel.raw {
-        return crate::tools::fs::files::read_plain(ws, path_text, sel, offset, limit, budget);
+        return crate::tools::fs::files::read_plain(ws, path_text, sel, offset, limit, budget)
+            .map(|text| (text, None));
     }
-    let rel = super::edit_source::display_path(ws.rel(&abs));
+    let relative = ws.rel(&abs);
+    let rel = super::edit_source::display_path(relative.clone());
     if meta.len() > MAX_FILE {
         return if sel.raw {
             crate::tools::fs::files::read_plain(ws, path_text, sel, offset, limit, budget)
+                .map(|text| (text, None))
         } else {
             Err(format!(
                 "{rel} is {} bytes, over the {MAX_FILE}-byte limit for anchored reads/edits; page it with `{rel}:raw:A-B` or use bash",
@@ -3059,14 +3195,11 @@ fn read_impl(
     let len = lines.len();
     let spans = plan_spans(sel, offset, limit, len);
 
-    let row_limit = if budget <= READ_FOOTER_RESERVE {
-        budget.saturating_sub(128).max(64)
-    } else {
-        budget.saturating_sub(READ_FOOTER_RESERVE)
-    };
+    let row_limit = select::row_budget(budget);
     let mut out = String::new();
     let mut shown: Vec<(usize, usize)> = Vec::new();
     let mut witnessed = Vec::new();
+    let mut clipped_ranges = Vec::new();
     let mut stopped_at = None;
     let mut clipped = false;
     'spans: for span in &spans {
@@ -3094,6 +3227,7 @@ fn read_impl(
                         .unwrap_or(0);
                     out.push_str(&format!("{prefix}{}{MARKER}", &text[..end]));
                     shown.push((n, n));
+                    select::push_line(&mut clipped_ranges, n);
                     clipped = true;
                     stopped_at = (n < len).then_some(n + 1);
                 } else {
@@ -3111,6 +3245,8 @@ fn read_impl(
             out.push_str(&row);
             if !cut {
                 witnessed.push((n, n));
+            } else {
+                select::push_line(&mut clipped_ranges, n);
             }
             last = Some(n);
         }
@@ -3128,31 +3264,31 @@ fn read_impl(
                 .filter(|s| s.bounded && s.end < len)
                 .map(|s| format!("{}-", s.end + 1))
         });
+    // The display footer predates typed coverage. Do not advertise its selector when it would
+    // open a different literal file (or parse differently from this source's selector).
+    let next = next.filter(|suffix| {
+        relative == rel
+            && ws.resolve_read(&relative).is_ok_and(|path| path == abs)
+            && select::checked_continuation(ws, &relative, suffix).is_some()
+    });
     let footer = select::footer(&rel, sel, &shown, len, next.as_deref(), capped);
     // Nothing fit at all: say why instead of claiming the range holds no lines.
     let empty = match stopped_at {
-        Some(n) if shown.is_empty() => format!(
-            "(line {n} does not fit the remaining output budget; read `{rel}:{n}` directly)"
-        ),
+        Some(n) if shown.is_empty() => {
+            format!("(line {n} does not fit the remaining output budget)")
+        }
         _ => empty_read(len),
     };
-    if sel.raw {
-        return Ok(if shown.is_empty() {
-            empty
-        } else {
-            out + &footer
-        });
-    }
+    let source_sha256 = crate::hex(
+        &source
+            .raw_revision
+            .unwrap_or_else(|| super::edit_source::revision(&raw_text)),
+    );
     let tag = ws
         .store()
         .record_version(&abs, lf, source.raw_revision, &witnessed);
     let mut text = format!(
-        "[{rel}#{tag}]\n[Source raw SHA256:{}]\n{}",
-        crate::hex(
-            &source
-                .raw_revision
-                .unwrap_or_else(|| super::edit_source::revision(&raw_text))
-        ),
+        "[{rel}#{tag}]\n[Source raw SHA256:{source_sha256}]\n{}",
         if source.raw_revision.is_some() {
             "[Notebook cell-source projection]\n"
         } else {
@@ -3165,7 +3301,113 @@ fn read_impl(
     }
     text.push_str(&out);
     text.push_str(&footer);
-    Ok(text)
+    let coverage = if let ReadPurpose::Inspect(inspection) = purpose {
+        let requested = select::requested_spans(sel, offset, inspection.requested_limit, len);
+        let missing_ranges = select::missing_ranges(&requested, &shown);
+        if !missing_ranges.is_empty() || !clipped_ranges.is_empty() {
+            let count =
+                |ranges: &[(usize, usize)]| ranges.iter().map(|&(a, b)| b - a + 1).sum::<usize>();
+            let first_unseen = missing_ranges
+                .first()
+                .map_or_else(String::new, |&(a, b)| format!("; first unseen run {a}-{b}"));
+            let note = format!(
+                "{}{} requested rows not shown; {} clipped{first_unseen}]\n",
+                select::PARTIAL_COVERAGE_PREFIX,
+                count(&missing_ranges),
+                count(&clipped_ranges),
+            );
+            if note.len() <= budget.saturating_sub(text.len()) {
+                text.push_str(&note);
+            }
+        }
+        let mut shown_ranges = Vec::new();
+        for &(line, _) in &witnessed {
+            select::push_line(&mut shown_ranges, line);
+        }
+        let context_shown = inspection.structural_context.then(|| {
+            let context = read_context::render(
+                &abs,
+                lf,
+                &shown_ranges,
+                budget.saturating_sub(text.len()).min(768),
+            );
+            text.push_str(&context);
+            !context.is_empty()
+        });
+        // At most one actionable step per kind. The receipt's range lists preserve the remaining
+        // gaps; a caller can choose one follow-up without triggering another read implicitly.
+        let mut steps = Vec::new();
+        let next = missing_ranges.first().and_then(|&(a, b)| {
+            let range = (a, b);
+            let target = select::checked_continuation(ws, path_text, &format!("{a}-{b}"));
+            steps.push(match &target {
+                Some(path) => RecoveryStep::ContinueUnseen {
+                    range,
+                    args: RecoveryPath { path: path.clone() },
+                },
+                None => RecoveryStep::Unknown {
+                    range,
+                    reason: RecoveryUnknown::AmbiguousTarget,
+                },
+            });
+            target
+        });
+        if let Some(&(line, _)) = clipped_ranges.first() {
+            steps.push(if source.raw_revision.is_some() {
+                // Projection row numbers do not identify raw file rows.
+                RecoveryStep::Unknown {
+                    range: (line, line),
+                    reason: RecoveryUnknown::Projection,
+                }
+            } else {
+                crate::tools::fs::files::exact_line_recovery(ws, path_text, &raw_text, line)
+            });
+        }
+        let recovery = (!steps.is_empty()).then_some(ReadRecovery {
+            retry_unchanged: false,
+            steps,
+        });
+        let status = if recovery.is_none() {
+            "complete"
+        } else {
+            "partial"
+        };
+        const MAX_RECEIPT_RANGES: usize = 32;
+        let ranges_truncated = [
+            requested.len(),
+            shown_ranges.len(),
+            clipped_ranges.len(),
+            missing_ranges.len(),
+        ]
+        .into_iter()
+        .any(|len| len > MAX_RECEIPT_RANGES);
+        Some(LineCoverage {
+            status,
+            source_sha256,
+            total_lines: len,
+            requested_ranges: requested
+                .iter()
+                .take(MAX_RECEIPT_RANGES)
+                .map(|s| (s.start, s.end))
+                .collect(),
+            shown_ranges: shown_ranges.into_iter().take(MAX_RECEIPT_RANGES).collect(),
+            clipped_ranges: clipped_ranges
+                .into_iter()
+                .take(MAX_RECEIPT_RANGES)
+                .collect(),
+            missing_ranges: missing_ranges
+                .into_iter()
+                .take(MAX_RECEIPT_RANGES)
+                .collect(),
+            ranges_truncated,
+            next,
+            recovery,
+            context_shown,
+        })
+    } else {
+        None
+    };
+    Ok((text, coverage))
 }
 
 /// Restore authentic returned rows, not inferred content from a four-digit tag alone.

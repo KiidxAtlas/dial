@@ -13,7 +13,6 @@ fn bare_undo_opens_one_chooser_whose_first_row_is_the_old_bare_undo() {
     for args in ["1", "3", "files", "files 2"] {
         assert!(command_panel("undo", args).is_none(), "/undo {args}");
     }
-    assert_eq!(expand("undo", "files 2"), ("rollback", "2"));
 }
 
 #[test]
@@ -21,8 +20,6 @@ fn hubs_route_to_original_handlers_and_keep_their_turn_boundaries() {
     for (hub, args, target, rest) in [
         ("mode", "plan on", "plan", "on"),
         ("mode", "approval readonly", "approval", "readonly"),
-        ("mode", "vibe status", "vibe", "status"),
-        ("mode", "skillful off", "skillful", "off"),
         (
             "dirs",
             "add path with spaces",
@@ -55,11 +52,25 @@ fn hubs_route_to_original_handlers_and_keep_their_turn_boundaries() {
 }
 
 #[test]
+fn bare_read_only_tools_opens_a_picker_instead_of_toggling() {
+    assert_eq!(
+        expand("mode", "read-only-tools"),
+        ("mode", "read-only-tools")
+    );
+    let Some(Which::Choice(spec)) = command_panel("mode", "read-only-tools") else {
+        panic!("Read-only tools needs a picker")
+    };
+    assert_eq!(spec.title, "Read-only tools");
+    let values: Vec<_> = spec.items.iter().map(|item| item.value.as_str()).collect();
+    assert_eq!(values, ["status", "on", "off"]);
+}
+
+#[test]
 fn bare_hubs_are_pickers_and_legacy_execution_records_stay_available() {
     let entries = command_entries(&[], &[]);
     let completions = crate::app::commands::completions(&crate::config::types::Config::default());
     assert!(completions.iter().any(|value| value == "/collab join"));
-    for old in ["/vibe ", "/skillful ", "/dump ", "/join"] {
+    for old in ["/dump ", "/join"] {
         assert!(
             completions.iter().all(|value| !value.starts_with(old)),
             "{old}"
@@ -88,8 +99,6 @@ fn bare_hubs_are_pickers_and_legacy_execution_records_stay_available() {
         "leave",
         "add-dir",
         "remove-dir",
-        "vibe",
-        "skillful",
     ] {
         let spec = command_spec(name).unwrap();
         assert_eq!(spec.name, name);

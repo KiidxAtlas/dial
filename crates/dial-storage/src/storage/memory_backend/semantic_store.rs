@@ -825,20 +825,20 @@ impl Store {
             .collect())
     }
 
-    /// Live facts with no cached vector for `model`, as (id, content).
-    pub fn missing_vectors(&self, model: &str, limit: usize) -> Result<Vec<(i64, String)>> {
+    /// Live facts with no cached vector for the space; all live facts if no space is known yet.
+    pub fn missing_vectors(&self, space: Option<&str>, limit: usize) -> Result<Vec<(i64, String)>> {
         let mut statement = self.conn.prepare(
             "SELECT f.id, f.content FROM facts f WHERE f.forgotten=0 AND NOT EXISTS(
                 SELECT 1 FROM embeddings e WHERE e.content_hash=f.content_hash AND e.model=?1)
              ORDER BY f.id LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![model, limit as i64], |row| {
+        let rows = statement.query_map(params![space, limit as i64], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Stores vectors keyed by the content they were computed from.
+    /// Stores vectors, signatures and bands under the same content hash and embedding space.
     pub fn store_vectors(&mut self, model: &str, items: &[(String, Vec<f32>)]) -> Result<()> {
         let tx = self
             .conn
@@ -942,6 +942,16 @@ impl Store {
         self.conn.execute(
             "INSERT INTO meta(key,value)VALUES(?1,?2)ON CONFLICT(key)DO UPDATE SET value=excluded.value",
             params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Invalidate the previous vector generation without touching lexical facts or racing another
+    /// session that requested a rebuild of the same bank.
+    pub fn increment_meta(&mut self, key: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta(key,value) VALUES(?1,'1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1",
+            [key],
         )?;
         Ok(())
     }

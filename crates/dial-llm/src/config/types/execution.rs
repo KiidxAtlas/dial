@@ -143,6 +143,40 @@ impl Approval {
     }
 }
 
+/// Session-owned approval policy, also read by a provider while its prompt streams.
+#[derive(Debug, Clone)]
+pub struct LiveApproval(std::sync::Arc<parking_lot::RwLock<Approval>>);
+
+impl LiveApproval {
+    pub fn new(mode: Approval) -> Self {
+        Self(std::sync::Arc::new(parking_lot::RwLock::new(mode)))
+    }
+
+    pub fn get(&self) -> Approval {
+        *self.0.read()
+    }
+
+    /// Keep the current policy stable through a checked publication. The callback must not
+    /// acquire the same approval lock again.
+    pub fn with_current<T>(&self, check: impl FnOnce(Approval) -> T) -> T {
+        let current = self.0.read();
+        check(*current)
+    }
+
+    pub fn replace_if_current(&self, expected: Approval, next: Approval) -> bool {
+        let mut current = self.0.write();
+        if *current != expected {
+            return false;
+        }
+        *current = next;
+        true
+    }
+
+    pub fn set(&self, mode: Approval) {
+        *self.0.write() = mode;
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum SandboxMode {

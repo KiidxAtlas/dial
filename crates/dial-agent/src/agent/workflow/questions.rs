@@ -48,7 +48,7 @@ fn null_as_false<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bo
 struct Arguments {
     questions: Vec<Question>,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QuestionRequest {
     pub question_id: String,
     pub generation: u64,
@@ -89,7 +89,7 @@ pub enum QuestionOutcome {
 }
 
 pub fn schema() -> Value {
-    let mut schema = json!({"type":"function","function":{"name":"ask","description":"Ask human questions (no permission grant), or action=directory with path/reason for a yes/no directory-access popup. Existing approvals, sandbox and protected-storage rules remain. sensitive=true requires a SECOND native-file-only approval; never shell or credential access. Exclusive; no unattended approval.","parameters":{"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":MAX_QUESTIONS,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":256},"question":{"type":"string","minLength":1,"maxLength":MAX_TEXT},"header":{"type":"string","maxLength":256},"options":{"type":"array","maxItems":MAX_OPTIONS,"items":{"type":"object","properties":{"label":{"type":"string","minLength":1,"maxLength":1024},"description":{"type":"string","maxLength":MAX_TEXT},"preview":{"type":"string","maxLength":MAX_TEXT}},"required":["label"],"additionalProperties":false}},"multi":{"type":"boolean"},"recommended":{"type":"integer","minimum":0,"maximum":MAX_OPTIONS-1}},"required":["id","question","options"],"additionalProperties":false}}},"additionalProperties":false}}});
+    let mut schema = json!({"type":"function","function":{"name":"ask","description":"Ask the user questions with answer options, or ask for access to a directory (action=directory, path, reason). Answers grant no permission and change no approval, sandbox or protected-storage rule. sensitive=true needs a second approval and allows native file access only, never shell or credentials. Must be the only call in its batch; unavailable in unattended runs.","parameters":{"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":MAX_QUESTIONS,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":256},"question":{"type":"string","minLength":1,"maxLength":MAX_TEXT},"header":{"type":"string","maxLength":256},"options":{"type":"array","maxItems":MAX_OPTIONS,"items":{"type":"object","properties":{"label":{"type":"string","minLength":1,"maxLength":1024},"description":{"type":"string","maxLength":MAX_TEXT},"preview":{"type":"string","maxLength":MAX_TEXT}},"required":["label"],"additionalProperties":false}},"multi":{"type":"boolean"},"recommended":{"type":"integer","minimum":0,"maximum":MAX_OPTIONS-1}},"required":["id","question","options"],"additionalProperties":false}}},"additionalProperties":false}}});
     let properties = schema["function"]["parameters"]["properties"]
         .as_object_mut()
         .expect("ask properties");
@@ -225,22 +225,67 @@ pub fn prepare(
             }
         }
     }
-    let generation = NEXT
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-        .map_err(|_| "question identity counter exhausted")?;
-    Ok(QuestionRequest {
-        question_id: format!("question-{:032x}-{generation}", rand::random::<u128>()),
-        generation,
-        session_id: session_id.to_owned(),
-        owner_task_id: None,
-        questions: args.questions,
-        timeout_seconds: if plan_mode {
+    QuestionRequest::new(
+        session_id,
+        args.questions,
+        if plan_mode {
             0
         } else {
             config.ask.timeout_seconds
         },
-        notify: config.ask.notify,
-    })
+        config.ask.notify,
+    )
+}
+
+const DRAFT_REVIEW_ID: &str = "accept_draft";
+const DRAFT_ACCEPT_LABEL: &str = "Accept and send";
+
+impl QuestionRequest {
+    fn new(
+        session_id: &str,
+        questions: Vec<Question>,
+        timeout_seconds: u64,
+        notify: bool,
+    ) -> Result<Self, String> {
+        let generation = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| "question identity counter exhausted")?;
+        Ok(Self {
+            question_id: format!("question-{:032x}-{generation}", rand::random::<u128>()),
+            generation,
+            session_id: session_id.to_owned(),
+            owner_task_id: None,
+            questions,
+            timeout_seconds,
+            notify,
+        })
+    }
+
+    /// Engine-owned consent about this exact draft, independent of model `ask` settings.
+    pub fn draft_review(session_id: &str, draft: &str) -> Result<Self, String> {
+        let mut display = draft.to_owned();
+        bounded(&mut display, MAX_TEXT, true)?;
+        if display != draft {
+            return Err("draft contains control characters and cannot be reviewed verbatim".into());
+        }
+        Self::new(
+            session_id,
+            vec![Question {
+                id: DRAFT_REVIEW_ID.into(),
+                question: display,
+                header: Some("Turn drafter · review before sending".into()),
+                options: vec![QuestionOption {
+                    label: DRAFT_ACCEPT_LABEL.into(),
+                    description: None,
+                    preview: None,
+                }],
+                multi: false,
+                recommended: None,
+            }],
+            0,
+            false,
+        )
+    }
 }
 
 pub fn empty_answers(request: &QuestionRequest) -> Vec<QuestionAnswer> {
@@ -500,6 +545,28 @@ pub struct SubmittedAnswer {
     pub note_images: Vec<String>,
 }
 impl Submission {
+    /// Draft consent has no freeform answers, notes, grants or filesystem inputs.
+    pub fn draft_review_outcome(self) -> Result<QuestionOutcome, String> {
+        match (self.kind.as_str(), self.results.as_slice()) {
+            ("cancel", []) => Ok(QuestionOutcome::Cancelled),
+            ("answers", [answer])
+                if answer.id == DRAFT_REVIEW_ID
+                    && answer.selected_options == [DRAFT_ACCEPT_LABEL]
+                    && answer.custom_input.is_none()
+                    && answer.note.is_none()
+                    && answer.custom_input_images.is_empty()
+                    && answer.note_images.is_empty() =>
+            {
+                Ok(QuestionOutcome::Answered(vec![QuestionAnswer {
+                    id: DRAFT_REVIEW_ID.into(),
+                    selected_options: vec![DRAFT_ACCEPT_LABEL.into()],
+                    ..QuestionAnswer::default()
+                }]))
+            }
+            _ => Err("draft review requires the exact acceptance choice or cancellation".into()),
+        }
+    }
+
     pub fn correlation(&self) -> Correlation {
         Correlation {
             question_id: self.question_id.clone(),

@@ -112,6 +112,8 @@ fn sampling_defaults_are_read_from_float_and_integer_keys() {
     top_p.extend(0.95f64.to_le_bytes());
     let mut min_p = 6u32.to_le_bytes().to_vec();
     min_p.extend(0.05f32.to_le_bytes());
+    let mut penalty = 6u32.to_le_bytes().to_vec();
+    penalty.extend(1.05f32.to_le_bytes());
     let mut other = 6u32.to_le_bytes().to_vec();
     other.extend(0.5f32.to_le_bytes());
     fs::write(
@@ -122,6 +124,7 @@ fn sampling_defaults_are_read_from_float_and_integer_keys() {
             ("general.sampling.top_p", top_p),
             ("general.sampling.top_k", uint32(20)),
             ("general.sampling.min_p", min_p),
+            ("general.sampling.penalty_repeat", penalty),
             ("general.sampling.xtc_probability", other),
         ]),
     )
@@ -131,4 +134,5 @@ fn sampling_defaults_are_read_from_float_and_integer_keys() {
     assert_eq!(info.sampling_top_p, Some(0.95));
     assert_eq!(info.sampling_top_k, Some(20));
     assert_eq!(info.sampling_min_p, Some(f64::from(0.05f32)));
+    assert_eq!(info.sampling_penalty_repeat, Some(f64::from(1.05f32)));
 }

@@ -135,7 +135,8 @@ fn byte_limit_bounds_recognized_manifest_bodies() {
     record.captured_at_unix_ms = 0;
     let minimum_bytes = serde_json::to_vec(&record).unwrap().len() as u64;
     let mut refs = HashSet::new();
-    for n in 0..=MAX_SCAN_BYTES / (2 * minimum_bytes) {
+    // The traversal authenticates and parses the same buffer, so each body is charged once.
+    for n in 0..=MAX_SCAN_BYTES / minimum_bytes {
         record.captured_at_unix_ms = n;
         let bytes = serde_json::to_vec(&record).unwrap();
         refs.insert(store.retain_exact_bytes(&bytes).unwrap());

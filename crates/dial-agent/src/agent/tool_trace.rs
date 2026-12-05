@@ -11,6 +11,9 @@ pub const MAX_CALL_RECORDS: usize = 256;
 /// Tool name used when the model named a tool that was not offered on the request.
 pub const UNOFFERED_TOOL: &str = "unoffered";
 
+/// A family and action returned by the trusted public-route adapter, never by the model.
+pub(in crate::agent) type PublicAction = (&'static str, &'static str);
+
 /// One call that reached the dispatcher, in arrival order.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ToolCallRecord {
@@ -60,6 +63,8 @@ pub struct ToolTraceCounts {
     pub offered: BTreeMap<String, u64>,
     /// Admitted calls that reached dispatch, per tool. Rejected forms and pre-dispatch skips are excluded.
     pub invoked: BTreeMap<String, u64>,
+    /// Exact public operation admitted to its owner, separate from the original tool counts.
+    pub invoked_actions: BTreeMap<String, u64>,
     /// Every call that reached dispatch, including rejected, skipped and reused ones, up to
     /// `MAX_CALL_RECORDS`. Use `invoked` for execution counts; this list explains each call.
     pub calls: Vec<ToolCallRecord>,
@@ -81,6 +86,13 @@ impl ToolTraceCounts {
 
     pub fn record_invoked(&mut self, name: &str) {
         *self.invoked.entry(name.to_owned()).or_default() += 1;
+    }
+
+    pub(in crate::agent) fn record_invoked_action(&mut self, (family, action): PublicAction) {
+        *self
+            .invoked_actions
+            .entry(format!("{family}.{action}"))
+            .or_default() += 1;
     }
 
     pub fn record_call(&mut self, observation: CallObservation<'_>) {

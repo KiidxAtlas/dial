@@ -24,6 +24,19 @@ pub(in crate::tools) const READ_FOOTER_RESERVE: usize = 1024;
 pub(in crate::tools) const MAX_READ_LINE: usize = 2000;
 pub(in crate::tools) const DEFAULT_READ_LINES: usize = 2000;
 pub(in crate::tools) const MAX_READ_LINES: usize = 10_000;
+pub(in crate::tools) const READ_CONTEXT_PREFIX: &str = "[Context: syntax; not edit witnesses] ";
+pub(in crate::tools) const PARTIAL_COVERAGE_PREFIX: &str = "[Read coverage: partial; ";
+
+/// Reserve room for metadata without taking away row space as the budget grows.
+pub(in crate::tools) fn row_budget(budget: usize) -> usize {
+    const SMALL_METADATA_RESERVE: usize = 128;
+    const SMALL_ROW_BUDGET: usize = READ_FOOTER_RESERVE - SMALL_METADATA_RESERVE;
+    budget.saturating_sub(READ_FOOTER_RESERVE).max(
+        budget
+            .saturating_sub(SMALL_METADATA_RESERVE)
+            .min(SMALL_ROW_BUDGET),
+    )
+}
 
 /// A trailing `:`-selector parsed off a read path.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -295,6 +308,173 @@ pub(in crate::tools) fn plan_spans(
             },
         })
         .collect()
+}
+
+/// Logical selection before the default page size or renderer limits are applied.
+pub(in crate::tools) fn requested_spans(
+    sel: &Selector,
+    offset: usize,
+    limit: Option<usize>,
+    len: usize,
+) -> Vec<Span> {
+    if let Some(n) = sel.tail {
+        return (len > 0)
+            .then(|| Span {
+                start: len.saturating_sub(n) + 1,
+                end: len,
+                bounded: false,
+            })
+            .into_iter()
+            .collect();
+    }
+    plan_spans(sel, offset, limit.unwrap_or(usize::MAX), len)
+}
+
+/// Subtract sorted displayed runs from a selection without enumerating unseen lines.
+pub(in crate::tools) fn missing_ranges(
+    requested: &[Span],
+    displayed: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    let mut missing = Vec::new();
+    for &Span { start, end, .. } in requested {
+        let mut cursor = start;
+        let first = displayed.partition_point(|&(_, b)| b < start);
+        for &(a, b) in &displayed[first..] {
+            if a > end || cursor > end {
+                break;
+            }
+            if a > cursor {
+                missing.push((cursor, a - 1));
+            }
+            cursor = cursor.max(b + 1);
+        }
+        if cursor <= end {
+            missing.push((cursor, end));
+        }
+    }
+    missing
+}
+
+/// Coverage describes renderer output, not authorization to edit or visibility after compaction.
+#[derive(serde::Serialize)]
+pub(in crate::tools) struct LineCoverage {
+    pub status: &'static str,
+    pub source_sha256: String,
+    pub total_lines: usize,
+    pub requested_ranges: Vec<(usize, usize)>,
+    pub shown_ranges: Vec<(usize, usize)>,
+    pub clipped_ranges: Vec<(usize, usize)>,
+    pub missing_ranges: Vec<(usize, usize)>,
+    /// At least one range list has more runs than the receipt's bounded prefix.
+    pub ranges_truncated: bool,
+    /// Legacy selector for the first unseen run, if unambiguous.
+    pub next: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<ReadRecovery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_shown: Option<bool>,
+}
+
+/// A bounded description of follow-up reads, not a retry policy or an edit witness. Each
+/// follow-up still goes through normal admission and may observe a newer source revision.
+#[derive(serde::Serialize)]
+pub(in crate::tools) struct ReadRecovery {
+    pub retry_unchanged: bool,
+    pub steps: Vec<RecoveryStep>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(in crate::tools) enum RecoveryStep {
+    ContinueUnseen {
+        range: (usize, usize),
+        args: RecoveryPath,
+    },
+    RetryWithBudget {
+        range: (usize, usize),
+        args: BudgetReadArgs,
+    },
+    /// The existing lossless `format: text` reader; this does not witness the line for edits.
+    ReadExactLine { line: usize, args: ExactLineArgs },
+    /// An exact hex window for a raw line too large for the lossless line reader. Byte ranges
+    /// are half-open, and the read may page the range under its ordinary hex output cap.
+    ReadExactBytes {
+        line: usize,
+        byte_range: (usize, usize),
+        args: RecoveryPath,
+    },
+    Unknown {
+        range: (usize, usize),
+        reason: RecoveryUnknown,
+    },
+}
+
+#[derive(serde::Serialize)]
+pub(in crate::tools) struct RecoveryPath {
+    pub path: String,
+}
+
+#[derive(serde::Serialize)]
+pub(in crate::tools) struct BudgetReadArgs {
+    pub path: String,
+    pub budget: usize,
+}
+
+#[derive(serde::Serialize)]
+pub(in crate::tools) struct ExactLineArgs {
+    pub path: String,
+    pub format: &'static str,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::tools) enum RecoveryUnknown {
+    AmbiguousTarget,
+    Projection,
+    EditorBuffer,
+}
+
+/// Verify a generated continuation using literal-file precedence. A selector-like
+/// literal or an alternate interpretation must not be recommended as this file's next page.
+pub(in crate::tools) fn checked_continuation(
+    ws: &Workspace,
+    path: &str,
+    suffix: &str,
+) -> Option<String> {
+    checked_line_target(ws, path, suffix, false)
+}
+
+pub(in crate::tools) fn checked_line_target(
+    ws: &Workspace,
+    path: &str,
+    suffix: &str,
+    raw: bool,
+) -> Option<String> {
+    let mode = if raw { "raw:" } else { "" };
+    let target = format!("{path}:{mode}{suffix}");
+    let expanded = ws.expand_file_handle(&target).ok()?;
+    if super::outline::target(ws, &target).is_some()
+        || expanded.contains('?') // A document query can take precedence over line selection.
+        || super::binary::split_bytes_selector(ws, &expanded).is_some()
+        || (expanded != target && ws.resolve_read(&expanded).is_ok_and(|p| p.exists()))
+    {
+        return None;
+    }
+    let (base, selector) = split_target(ws, &target).ok()?;
+    (base == path && selector.selects_lines() && selector.raw == raw).then_some(target)
+}
+
+/// Append a line or extend the preceding run when reads emit neighboring rows.
+pub(in crate::tools) fn push_line(ranges: &mut Vec<(usize, usize)>, n: usize) {
+    if let Some((_, end)) = ranges.last_mut()
+        && *end + 1 == n
+    {
+        *end = n;
+    } else {
+        ranges.push((n, n));
+    }
 }
 
 fn describe_spans(shown: &[(usize, usize)]) -> String {

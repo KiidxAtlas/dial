@@ -35,7 +35,6 @@ mod cursor;
 mod devin;
 mod factory;
 mod gitlab;
-mod google;
 mod kilo;
 mod kimi;
 pub mod muse_code;
@@ -205,8 +204,6 @@ pub struct Flow {
 
 static FLOWS: &[&Flow] = &[
     &copilot::FLOW,
-    &google::GEMINI_CLI,
-    &google::ANTIGRAVITY,
     &kimi::FLOW,
     &zai::FLOW,
     &xai::FLOW,
@@ -289,8 +286,7 @@ pub fn identity(user_dir: &Path, id: &str) -> Option<String> {
     load(&path(user_dir, id)).ok()?.active().and_then(label)
 }
 
-/// Account and project of the active grant, read without any network request. A saved Antigravity
-/// listing is usable only while this identity still matches the one it was fetched under.
+/// Account and project of the active grant, read without any network request.
 pub fn active_listing_identity(user_dir: &Path, id: &str) -> Option<(String, String)> {
     let grant = load(&path(user_dir, id)).ok()?;
     listing_identity(grant.active()?)
@@ -316,16 +312,6 @@ fn listing_identity(grant: &Credentials) -> Option<(String, String)> {
         }
     };
     Some((account, project.clone()))
-}
-
-/// Take the request and cache identity from the same grant snapshot, even across account switches.
-pub(super) fn antigravity_listing_access(
-    user_dir: &Path,
-    cancel: &Arc<AtomicBool>,
-) -> Result<(Access, Option<(String, String)>)> {
-    let flow = require("google-antigravity")?;
-    let grant = fresh_credentials(user_dir, flow, None, cancel, false)?;
-    Ok(((flow.access)(&grant)?, listing_identity(&grant)))
 }
 
 /// Enterprise host recorded at login (Copilot GitHub Enterprise), when the active grant has one.

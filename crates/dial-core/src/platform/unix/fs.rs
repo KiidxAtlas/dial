@@ -302,6 +302,11 @@ pub(in crate::platform) fn read_dir_beneath(root: &File) -> io::Result<Vec<std::
     Ok(names)
 }
 
+pub(in crate::platform) fn default_owner_key() -> io::Result<String> {
+    // SAFETY: geteuid has no preconditions.
+    Ok(unsafe { libc::geteuid() }.to_string())
+}
+
 pub(in crate::platform) fn owned_by_current_user(file: &File) -> io::Result<bool> {
     // SAFETY: geteuid has no preconditions.
     Ok(file.metadata()?.uid() == unsafe { libc::geteuid() })

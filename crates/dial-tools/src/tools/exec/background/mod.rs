@@ -36,7 +36,9 @@ use crate::config::types::Config;
 use crate::runtime::execution::{
     Completeness, ObservationKind, OutputIntegrity, ProcessOutcome, ShellLaunch, ShellStdin,
 };
-use crate::tools::integrations::ext::{JobEntry, JobsView, Tool, ToolContext, ToolEvent};
+use crate::tools::integrations::ext::{
+    JobEntry, JobPtyView, JobsView, Tool, ToolContext, ToolEvent,
+};
 use crate::tools::{
     ToolOutput, Workspace, opt_bool, opt_str, opt_u64, present, req_str, tool_schema,
 };
@@ -75,20 +77,19 @@ pub struct ToolCallRequest {
 }
 
 pub fn tool_call_request(args: &Value) -> Result<Option<ToolCallRequest>, String> {
-    let Some(call) = args.get("call") else {
+    let Some(call) = args.get("call").filter(|v| !v.is_null()) else {
         return Ok(None);
     };
     if req_str(args, "action")? != "start" {
         return Err("call is only supported by bg start".into());
     }
-    if args.get("command").is_some() {
+    if args.get("command").is_some_and(|v| !v.is_null()) {
         return Err("bg start requires exactly one of command or call".into());
     }
     let object = args.as_object().ok_or("bg arguments must be an object")?;
-    if let Some(field) = object
-        .keys()
-        .find(|key| !matches!(key.as_str(), "action" | "name" | "call"))
-    {
+    if let Some((field, _)) = object.iter().find(|(key, value)| {
+        !value.is_null() && !matches!(key.as_str(), "action" | "name" | "call")
+    }) {
         return Err(format!(
             "{field} is not supported for background tool calls"
         ));
@@ -173,6 +174,38 @@ pub fn tools(config: &Config) -> Vec<Arc<dyn Tool>> {
 impl Background {
     /// Write keyboard bytes to a running PTY job from the interactive UI.
     pub fn attach_user_pty(&self, name: &str, bytes: &[u8]) -> Result<usize, String> {
+        self.write_user_pty(name, None, bytes, None)
+    }
+
+    fn running_pty<'a>(table: &'a Table, name: &str) -> Result<&'a table::Proc, String> {
+        table
+            .procs
+            .iter()
+            .find(|proc| proc.name == name && proc.terminal && proc.is_running())
+            .ok_or_else(|| format!("{name:?} is not a running PTY job"))
+    }
+
+    fn pty_input<'a>(
+        proc: &'a table::Proc,
+        instance: Option<&str>,
+    ) -> Result<&'a Arc<input::Input>, String> {
+        let input = proc
+            .input
+            .as_ref()
+            .ok_or_else(|| format!("{:?} has no PTY input", proc.name))?;
+        if instance.is_some_and(|id| id != input.instance) {
+            return Err("the attached PTY instance changed; inspect and attach again".into());
+        }
+        Ok(input)
+    }
+
+    fn write_user_pty(
+        &self,
+        name: &str,
+        instance: Option<&str>,
+        bytes: &[u8],
+        end: Option<Instant>,
+    ) -> Result<usize, String> {
         static NO_CANCEL: AtomicBool = AtomicBool::new(false);
         if bytes.len() > MAX_INPUT {
             return Err(format!("interactive PTY input exceeds {MAX_INPUT} bytes"));
@@ -180,20 +213,10 @@ impl Background {
         let input = {
             let mut table = self.table();
             table.refresh();
-            let index = table
-                .procs
-                .iter()
-                .position(|proc| proc.name == name)
-                .ok_or_else(|| format!("no background process named {name:?}"))?;
-            let proc = &table.procs[index];
-            if !proc.is_running() || !proc.terminal {
-                return Err(format!("{name:?} is not a running PTY job"));
-            }
-            proc.input
-                .clone()
-                .ok_or_else(|| format!("{name:?} has no PTY input"))?
+            Self::pty_input(Self::running_pty(&table, name)?, instance)?.clone()
         };
-        input.write(bytes, None, &NO_CANCEL, &NO_CANCEL)
+        // A clone can only write to this exact process's master, never to a name reused later.
+        input.write(bytes, end, &NO_CANCEL, &NO_CANCEL)
     }
 
     /// Job table and the attached job's output. Pipe views never consume the tool-output cursor.
@@ -205,6 +228,7 @@ impl Background {
             .iter()
             .map(|proc| JobEntry {
                 name: proc.name.clone(),
+                instance: proc.instance,
                 command: proc.command.clone(),
                 status: proc.state.label(),
                 process_outcome: {
@@ -876,7 +900,7 @@ fn compile(pattern: &str) -> Result<Regex, String> {
 
 /// Plain text of a terminal byte stream: escape sequences and control characters are removed,
 /// CRLF becomes LF and a bare CR (a redraw) is dropped, so patterns match what a reader sees.
-fn plain_terminal(raw: &str) -> String {
+pub(in crate::tools) fn plain_terminal(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
@@ -1394,11 +1418,43 @@ impl Tool for Background {
     fn attach_user_pty(&self, name: &str, bytes: &[u8]) -> Result<usize, String> {
         Background::attach_user_pty(self, name, bytes)
     }
+    fn job_pty_view(&self, name: &str, instance: Option<&str>) -> Result<JobPtyView, String> {
+        const SCREEN_LIMIT: usize = 16 * 1024;
+        let mut table = self.table();
+        table.refresh();
+        let proc = Self::running_pty(&table, name)?;
+        let input = Self::pty_input(proc, instance)?;
+        let mut text = lock(&proc.ring)
+            .screen_text()
+            .ok_or("PTY screen is unavailable")?;
+        // The emulator interprets escapes; keep only visible text and newlines in clients.
+        text.retain(|ch| ch == '\n' || !ch.is_control());
+        let shortened = text.len() > SCREEN_LIMIT;
+        text.drain(..text.ceil_char_boundary(text.len().saturating_sub(SCREEN_LIMIT)));
+        Ok(JobPtyView {
+            instance: input.instance.clone(),
+            text,
+            truncated: shortened,
+        })
+    }
+
+    fn job_pty_input(&self, name: &str, instance: &str, bytes: &[u8]) -> Result<usize, String> {
+        self.write_user_pty(
+            name,
+            Some(instance),
+            bytes,
+            Some(Instant::now() + Duration::from_millis(500)),
+        )
+    }
     fn jobs_view(&self, attached: Option<&str>) -> Option<JobsView> {
         Some(Background::jobs_view(self, attached))
     }
     fn kill_job(&self, name: &str) -> Result<String, String> {
         let state = kill_entry(&self.table, name)?;
+        Ok(self.kill_message(name, &state))
+    }
+    fn kill_reviewed_job(&self, name: &str, instance: u64) -> Result<String, String> {
+        let state = table::kill_instance(&self.table, name, Some(instance))?;
         Ok(self.kill_message(name, &state))
     }
     fn dismiss_job(&self, name: &str) -> Result<String, String> {
@@ -1473,7 +1529,8 @@ impl Tool for Background {
 
     fn interruptible(&self, args: &Value) -> bool {
         args["action"] == "wait"
-            || (args["action"] == "start" && (args.get("ready").is_some() || args["pty"] == true))
+            || (args["action"] == "start"
+                && (args.get("ready").is_some_and(|v| !v.is_null()) || args["pty"] == true))
     }
 
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
@@ -1583,7 +1640,7 @@ impl Tool for Background {
 fn duplicate_note(running: &[String]) -> Option<String> {
     (!running.is_empty()).then(|| {
         format!(
-            "\nAlready running the same work: {}. Two copies compete for CPU and write the same outputs; `bg kill` one unless both are intended.",
+            "\nAlready running the same work: {}. Two copies compete for CPU and may write the same outputs; use `jobs` action=kill on one unless both are intended.",
             running.join(", ")
         )
     })

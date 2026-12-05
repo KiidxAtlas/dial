@@ -1,5 +1,4 @@
 use super::*;
-use crate::agent::workflow::todo::Task;
 use ratatui::{Terminal, backend::TestBackend};
 use state::{Peers, Thread, Worker};
 
@@ -33,16 +32,15 @@ fn state() -> Snapshot {
         version: state::VERSION,
         updated_ms: 1_000,
         busy: true,
-        plan: vec![Task {
-            content: "Wire the publisher".into(),
-            status: Status::InProgress,
-            kind: crate::agent::workflow::todo::Kind::Step,
-            phase: None,
-            note: None,
-            investigation: false,
-            finding: Some("refresh_workers runs on both paths".into()),
-            evidence: vec!["paint.rs:349".into()],
-        }],
+        plan: serde_json::from_value(serde_json::json!([{
+            "content": "Wire the publisher",
+            "status": "in_progress",
+            "kind": "step",
+            "investigation": false,
+            "finding": "refresh_workers runs on both paths",
+            "evidence": ["paint.rs:349"]
+        }]))
+        .unwrap(),
         jobs: vec![
             Job {
                 kind: JobKind::Process,

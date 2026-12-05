@@ -106,6 +106,56 @@ fn lora_runtime_distinguishes_loading_use_failure_and_release() {
 use super::*;
 
 #[test]
+fn grouped_actions_retain_branch_requirements_in_provider_conversions() {
+    let mut req = request();
+    let parameters = json!({
+        "type":"object",
+        "properties":{"action":{"type":"string","enum":["paths","text"]},"pattern":{"type":"string"},"regex":{"type":"string"}},
+        "required":["action"],
+        "oneOf":[
+            {"properties":{"action":{"enum":["paths"]},"pattern":{}},"required":["pattern"],"additionalProperties":false},
+            {"properties":{"action":{"enum":["text"]},"regex":{}},"required":["regex"],"additionalProperties":false}
+        ]
+    });
+    req.tools = vec![
+        json!({"type":"function","function":{"name":"search","parameters":parameters},
+        (llm::tool_offer::PUBLIC_ROUTES):{"paths":"glob","text":"grep"},(llm::tool_offer::PUBLIC_LEGACY):[]}),
+    ];
+    let chat = super::super::request_body("gpt", &req, 10, false).unwrap();
+    let messages = anthropic_request_body("claude-test", &req, false, None).unwrap();
+    let mut profile = llm::profiles::ModelProfile::minimal("openai", "gpt");
+    profile.capabilities.strict_tools = true;
+    let responses = llm::responses::request("gpt", &req, Some(&profile)).unwrap();
+    let response_tool = &responses["tools"][0]["tools"][0];
+    assert_eq!(response_tool["strict"], false);
+    for (tool, parameter_key) in [
+        (&chat["tools"][0]["function"], "parameters"),
+        (response_tool, "parameters"),
+    ] {
+        assert_eq!(tool["name"], "search");
+        assert_eq!(tool[parameter_key], parameters);
+    }
+    let anthropic_tool = &messages["tools"][0];
+    assert_eq!(anthropic_tool["name"], "search");
+    assert_eq!(
+        anthropic_tool["input_schema"],
+        json!({
+            "type":"object", "properties":parameters["properties"], "required":["action"]
+        })
+    );
+    for key in [
+        llm::tool_offer::PUBLIC_ROUTES,
+        llm::tool_offer::PUBLIC_LEGACY,
+    ] {
+        assert!(
+            chat["tools"][0].get(key).is_none()
+                && messages["tools"][0].get(key).is_none()
+                && response_tool.get(key).is_none()
+        );
+    }
+}
+
+#[test]
 fn diagnostic_controls_match_native_wire_and_never_include_prompt_or_tools() {
     let model = "claude-sonnet-4-6";
     let mut profile = llm::profiles::ModelProfile::minimal("anthropic", model);
@@ -1538,6 +1588,328 @@ fn tool_free_auxiliary_requests_keep_an_array_tools_field_on_the_wire() {
 }
 
 #[test]
+fn tool_dialect_frame_table_covers_every_selectable_dialect() {
+    use llm::tool_dialect::ToolDialect;
+    let mut table: Vec<&str> = TOOL_DIALECT_FRAMES.iter().map(|(name, _)| *name).collect();
+    let mut names = ToolDialect::NAMES.to_vec();
+    table.sort_unstable();
+    names.sort_unstable();
+    assert_eq!(
+        table, names,
+        "every selectable dialect needs one captured frame"
+    );
+    assert_eq!(ToolDialect::ALL.len(), ToolDialect::NAMES.len());
+    for dialect in ToolDialect::ALL {
+        let name = serde_json::to_value(dialect).unwrap();
+        assert!(
+            ToolDialect::NAMES.contains(&name.as_str().unwrap()),
+            "{dialect:?}"
+        );
+    }
+}
+
+#[test]
+fn every_dialect_hides_its_frame_from_the_stream_and_replays_arguments_on_the_wire() {
+    for (name, frame) in TOOL_DIALECT_FRAMES {
+        let dialect = dialect_named(name);
+        let tools = vec![read_tool_definition()];
+        let text = format!("{}{frame}", reasoning_frame(dialect));
+        let stream = sse_stream(&text.chars().map(String::from).collect::<Vec<_>>());
+        let server = fake::serve(vec![Script::Sse(stream), ok("the file says apricot")]);
+        let mut local =
+            backend(endpoint(&format!("{}/v1", server.url))).with_profile(dialect_profile(dialect));
+        let mut req = request();
+        req.tools = tools;
+        let mut visible = String::new();
+        let reply = local
+            .chat(
+                None,
+                &req,
+                5,
+                Some(&mut |piece| {
+                    visible.push_str(piece);
+                    true
+                }),
+            )
+            .unwrap();
+        assert!(
+            visible.trim().is_empty(),
+            "{name}: frame leaked: {visible:?}"
+        );
+        assert!(reply.text_calls_lifted, "{name}");
+        assert_eq!(
+            reply.reasoning, "plan",
+            "{name}: reasoning mixed with calls"
+        );
+        assert_eq!(reply.tool_calls.len(), 1, "{name}: {reply:?}");
+        assert_eq!(reply.tool_calls[0].name, "read", "{name}");
+        assert_eq!(
+            reply.tool_calls[0].arguments,
+            json!({"path":"<think>file","limit":2}),
+            "{name}"
+        );
+        assert_eq!(
+            reply.wire_form,
+            llm::messages::WireForm::Dialect(dialect),
+            "{name}"
+        );
+        req.messages.push(llm::assistant_message(&reply));
+        req.messages
+            .push(llm::tool_message(&reply.tool_calls[0].id, "apricot"));
+        assert_eq!(
+            local.chat(None, &req, 5, None).unwrap().text,
+            "the file says apricot",
+            "{name}"
+        );
+        let requests = server.requests();
+        let first = fake::body(&requests[0]);
+        assert_eq!(first["tools"], json!([]), "{name}");
+        assert!(
+            first["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("read"),
+            "{name}"
+        );
+        let second = fake::body(&requests[1]);
+        let messages = second["messages"].as_array().unwrap();
+        assert_eq!(second["tools"], json!([]), "{name}");
+        assert!(
+            messages
+                .iter()
+                .all(|m| m.get("tool_calls").is_none() && m["role"] != "tool"),
+            "{name}"
+        );
+        assert_eq!(messages.last().unwrap()["role"], "user", "{name}");
+        assert!(
+            messages.last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("apricot"),
+            "{name}"
+        );
+        let replayed = messages
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .and_then(|m| m["content"].as_str())
+            .unwrap();
+        assert!(
+            replayed.contains("<think>file"),
+            "{name}: arguments lost on replay: {replayed}"
+        );
+        assert_eq!(
+            req.messages.last().unwrap()["role"],
+            "tool",
+            "{name}: history rewritten"
+        );
+    }
+}
+
+#[test]
+fn every_dialect_keeps_plain_answers_as_text_on_streamed_and_plain_chat() {
+    let answer = "the file says apricot";
+    for (name, _) in TOOL_DIALECT_FRAMES {
+        let dialect = dialect_named(name);
+        let pieces: Vec<String> = answer.chars().map(String::from).collect();
+        let server = fake::serve(vec![Script::Sse(sse_stream(&pieces)), ok(answer)]);
+        let mut local =
+            backend(endpoint(&format!("{}/v1", server.url))).with_profile(dialect_profile(dialect));
+        let mut req = request();
+        req.tools = vec![read_tool_definition()];
+        let mut visible = String::new();
+        let streamed = local
+            .chat(
+                None,
+                &req,
+                5,
+                Some(&mut |piece| {
+                    visible.push_str(piece);
+                    true
+                }),
+            )
+            .unwrap();
+        let plain = local.chat(None, &req, 5, None).unwrap();
+        for reply in [&streamed, &plain] {
+            assert_eq!(reply.text, answer, "{name}");
+            assert!(
+                reply.tool_calls.is_empty() && !reply.text_calls_lifted,
+                "{name}: {reply:?}"
+            );
+        }
+        assert_eq!(visible, answer, "{name}");
+    }
+}
+
+#[test]
+fn every_dialect_delivers_an_unoffered_frame_as_text_and_never_executes_it() {
+    for (name, frame) in TOOL_DIALECT_FRAMES {
+        let dialect = dialect_named(name);
+        let frame = frame.replace("read", "not_offered");
+        let server = fake::serve(vec![Script::Sse(sse_stream(std::slice::from_ref(&frame)))]);
+        let mut local =
+            backend(endpoint(&format!("{}/v1", server.url))).with_profile(dialect_profile(dialect));
+        let mut req = request();
+        req.tools = vec![read_tool_definition()];
+        let mut visible = String::new();
+        let reply = local
+            .chat(
+                None,
+                &req,
+                5,
+                Some(&mut |piece| {
+                    visible.push_str(piece);
+                    true
+                }),
+            )
+            .unwrap();
+        assert_eq!(reply.text, frame, "{name}");
+        assert_eq!(visible, reply.text, "{name}");
+        assert!(reply.tool_calls.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn unoffered_frame_after_leading_unicode_whitespace_stays_text_across_chunks() {
+    let pieces = [
+        "\u{3000}",
+        "<tool",
+        "_call>{\"name\":\"not_offered\",\"arguments\":{}}</tool_call>",
+    ];
+    let server = fake::serve(vec![Script::Sse(sse_stream(&pieces.map(String::from)))]);
+    let mut local = backend(endpoint(&format!("{}/v1", server.url)))
+        .with_profile(dialect_profile(llm::tool_dialect::ToolDialect::Qwen3));
+    let mut req = request();
+    req.tools = vec![read_tool_definition()];
+    let mut visible = String::new();
+    let reply = local
+        .chat(
+            None,
+            &req,
+            5,
+            Some(&mut |piece| {
+                visible.push_str(piece);
+                true
+            }),
+        )
+        .unwrap();
+    assert_eq!(reply.text, pieces.concat());
+    assert_eq!(visible, reply.text);
+    assert!(reply.tool_calls.is_empty());
+}
+
+#[test]
+fn every_dialect_training_example_extends_the_request_sent_on_the_wire() {
+    for (name, frame) in TOOL_DIALECT_FRAMES {
+        let dialect = dialect_named(name);
+        let server = fake::serve(vec![ok(frame)]);
+        let mut local =
+            backend(endpoint(&format!("{}/v1", server.url))).with_profile(dialect_profile(dialect));
+        let mut req = request();
+        req.tools = vec![read_tool_definition()];
+        let reply = local.chat(None, &req, 5, None).unwrap();
+        assert_eq!(
+            reply.wire_form,
+            llm::messages::WireForm::Dialect(dialect),
+            "{name}"
+        );
+        let example = reply
+            .wire_form
+            .training_example(&req.messages, &req.tools, llm::assistant_message(&reply))
+            .unwrap_or_else(|error| panic!("{name}: {error:#}"));
+        let captured = fake::body(&server.requests()[0]);
+        let sent = captured["messages"].as_array().unwrap();
+        let trained = example["messages"].as_array().unwrap();
+        assert_eq!(&trained[..sent.len()], sent.as_slice(), "{name}");
+        assert_eq!(example["tools"], captured["tools"], "{name}");
+    }
+}
+
+/// Reference frames, one per selectable dialect, as an illustrative example of the emitted text
+/// for `read {"path": "<think>file", "limit": 2}`. They are hand-written from each dialect's
+/// documented grammar, not recorded from a model. Adding a dialect requires a row here; the
+/// coverage test fails until the table names every entry of `ToolDialect::NAMES`.
+const TOOL_DIALECT_FRAMES: &[(&str, &str)] = &[
+    (
+        "qwen3",
+        "<tool_call>\n{\"name\": \"read\", \"arguments\": {\"path\": \"<think>file\", \"limit\": 2}}\n</tool_call>",
+    ),
+    (
+        "qwen3-coder",
+        "<tool_call>\n<function=read>\n<parameter=path>\n<think>file\n</parameter>\n<parameter=limit>\n2\n</parameter>\n</function>\n</tool_call>",
+    ),
+    (
+        "mistral",
+        r#"[TOOL_CALLS][{"name": "read", "arguments": {"path": "<think>file", "limit": 2}}]"#,
+    ),
+    (
+        "llama-json",
+        r#"<|python_tag|>{"name": "read", "parameters": {"path": "<think>file", "limit": 2}}"#,
+    ),
+    (
+        "deep-seek",
+        "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>read\n```json\n{\"path\": \"<think>file\", \"limit\": 2}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>",
+    ),
+    (
+        "kimi",
+        r#"<|tool_calls_section_begin|><|tool_call_begin|>functions.read:0<|tool_call_argument_begin|>{"path": "<think>file", "limit": 2}<|tool_call_end|><|tool_calls_section_end|>"#,
+    ),
+    (
+        "inkling",
+        r#"<|message_model|>read<|content_invoke_tool_json|>{"name":"read","args":{"path":"<think>file","limit":2}}<|end_message|>"#,
+    ),
+    (
+        "harmony",
+        r#"<|start|>assistant to=functions.read<|channel|>commentary json<|message|>{"path": "<think>file", "limit": 2}<|call|>"#,
+    ),
+    (
+        "glm",
+        "<tool_call>read\n<arg_key>path</arg_key>\n<arg_value><think>file</arg_value>\n<arg_key>limit</arg_key>\n<arg_value>2</arg_value>\n</tool_call>",
+    ),
+    ("pythonic", r#"[read(path="<think>file", limit=2)]"#),
+    (
+        "fenced-json",
+        "```json\n{\"name\": \"read\", \"arguments\": {\"path\": \"<think>file\", \"limit\": 2}}\n```",
+    ),
+];
+
+fn dialect_named(name: &str) -> llm::tool_dialect::ToolDialect {
+    serde_json::from_value(json!(name)).unwrap()
+}
+
+/// Reasoning the model emits before its frame. Inkling has its own thinking frame; every other
+/// dialect uses the generic `<think>` tags, which the healer turns into reasoning.
+fn reasoning_frame(dialect: llm::tool_dialect::ToolDialect) -> &'static str {
+    if dialect == llm::tool_dialect::ToolDialect::Inkling {
+        "<|message_model|><|content_thinking|>plan<|end_message|>"
+    } else {
+        "<think>plan</think>"
+    }
+}
+
+fn dialect_profile(dialect: llm::tool_dialect::ToolDialect) -> llm::profiles::ModelProfile {
+    let mut profile = llm::profiles::ModelProfile::minimal("llama-cpp", "gpt-x");
+    profile.tool_dialect = Some(dialect);
+    profile
+}
+
+fn read_tool_definition() -> serde_json::Value {
+    json!({"type":"function","function":{"name":"read","parameters":{"type":"object","properties":{"path":{"type":"string"},"limit":{"type":"integer"}}}}})
+}
+
+/// An SSE body with one chunk per piece and a final `stop`.
+fn sse_stream(pieces: &[String]) -> String {
+    let mut stream = String::new();
+    for piece in pieces {
+        stream += &format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"content":piece}}]})
+        );
+    }
+    stream += "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    stream
+}
+
+#[test]
 fn image_references_reach_both_provider_wire_formats() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let root = tempfile::tempdir().unwrap();
@@ -1640,7 +2012,91 @@ fn image_references_reach_both_provider_wire_formats() {
     assert!(!content.to_string().contains("image_url"));
     assert!(!text.contains("Attached image file"));
 }
+#[test]
+fn anthropic_opus_receives_screenshot_pixels_after_tool_results() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(32, 32, image::Rgb([12u8, 143, 201]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let screenshot = llm::images::inline_attachment(&png).unwrap();
+    let endpoint_reply =
+        json!({"content":[{"type":"text","text":"received"}],"stop_reason":"end_turn"});
+    let server = fake::serve(vec![
+        Script::Sse(anthropic_sse(&thinking_tool_events())),
+        fake::json(200, &endpoint_reply),
+        fake::json(200, &endpoint_reply),
+    ]);
+    let mut remote = backend(ProviderKind::AnthropicEndpoint {
+        base_url: server.url.clone(),
+        model: "claude-opus-4-6".into(),
+        api_key: None,
+    });
+    let mut req = request();
+    req.tools = vec![read_tool_definition()];
+    let reply = remote.chat(None, &req, 5, Some(&mut |_| true)).unwrap();
+    let call = &reply.tool_calls[0];
+    let mut result = llm::tool_message(&call.id, "Screenshot captured");
+    result["dial_images"] = json!([screenshot]);
+    req.messages.push(llm::assistant_message(&reply));
+    req.messages.push(result);
 
+    remote.chat(None, &req, 5, None).unwrap();
+    let mut text_only = remote.with_metadata(llm::catalog::ModelMetadata {
+        vision: Some(false),
+        ..Default::default()
+    });
+    let mut notices = Vec::new();
+    text_only
+        .chat_with_control(
+            None,
+            &req,
+            5,
+            None,
+            &mut |notice| notices.push(notice.to_owned()),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+    assert!(notices.iter().any(|n| n.contains("cannot view images")));
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    for (request, vision) in requests[1..].iter().zip([true, false]) {
+        let body = fake::body(request);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[1]["content"][0]["signature"], "signed-block");
+        assert_eq!(messages[2]["role"], "user");
+        let result = &messages[2]["content"][0];
+        assert_eq!(result["type"], "tool_result");
+        assert_eq!(result["tool_use_id"], call.id);
+        assert_eq!(result["content"], "Screenshot captured");
+        assert_eq!(messages[3]["role"], "user");
+        let content = &messages[3]["content"];
+        if vision {
+            assert_eq!(content.as_array().unwrap().len(), 1);
+            assert_eq!(content[0]["type"], "image");
+            assert_eq!(content[0]["source"]["type"], "base64");
+            assert_eq!(content[0]["source"]["media_type"], "image/png");
+            let sent = STANDARD
+                .decode(content[0]["source"]["data"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(sent, png);
+        } else {
+            // Anthropic's cache marker can wrap plain text in a text block.
+            let text = if let Some(blocks) = content.as_array() {
+                assert_eq!(blocks.len(), 1);
+                assert_eq!(blocks[0]["type"], "text");
+                blocks[0]["text"].as_str().unwrap()
+            } else {
+                content.as_str().unwrap()
+            };
+            assert!(text.contains("not viewable by this model"));
+        }
+        assert!(!body.to_string().contains("dial_images"));
+    }
+}
 #[test]
 fn stale_image_notice_is_once_per_conversation_with_stable_wire_history() {
     let root = tempfile::tempdir().unwrap();
@@ -1999,6 +2455,35 @@ fn a_rebuilt_backend_adopts_the_resident_server_without_reloading_the_model() {
 
 #[cfg(unix)]
 #[test]
+fn idle_managed_server_unloads_and_reloads_lazily() {
+    let root = tempfile::tempdir().unwrap();
+    let model = root.path().join("model");
+    std::fs::create_dir(&model).unwrap();
+    let mut backend = Backend::new(
+        ProviderKind::Local {
+            model_dir: model.to_string_lossy().into_owned(),
+        },
+        server::fixtures::fake_python(root.path()),
+        5,
+    );
+    assert!(!backend.release_if_idle(Duration::ZERO));
+    assert_eq!(
+        backend.chat(None, &request(), 5, None).unwrap().text,
+        "pong"
+    );
+    assert!(!backend.release_if_idle(Duration::from_secs(120)));
+    assert!(backend.has_resident_server());
+    assert!(backend.release_if_idle(Duration::ZERO));
+    assert!(!backend.has_resident_server());
+    assert_eq!(
+        backend.chat(None, &request(), 5, None).unwrap().text,
+        "pong"
+    );
+    assert!(backend.has_resident_server());
+}
+
+#[cfg(unix)]
+#[test]
 fn failed_local_inference_preserves_diagnostics_and_restarts_before_reuse() {
     let root = tempfile::tempdir().unwrap();
     let model = root.path().join("model");
@@ -2040,6 +2525,63 @@ fn failed_local_inference_preserves_diagnostics_and_restarts_before_reuse() {
     let new: serde_json::Value =
         serde_json::from_slice(&std::fs::read(model.join("info.json")).unwrap()).unwrap();
     assert_ne!(old["pid"], new["pid"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_process_exit_fails_a_silent_exchange() {
+    let root = tempfile::tempdir().unwrap();
+    let model = root.path().join("model");
+    std::fs::create_dir(&model).unwrap();
+    let mut backend = Backend::new(
+        ProviderKind::Local {
+            model_dir: model.to_string_lossy().into_owned(),
+        },
+        server::fixtures::fake_python(root.path()),
+        10,
+    );
+    let mut request = request();
+    request.messages = vec![json!({"role":"user","content":"dial-test-exit"})];
+    let interrupt = Arc::new(AtomicBool::new(false));
+    // Give a broken monitor a bounded escape hatch, without relying on the HTTP timeout.
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let error = std::thread::scope(|scope| {
+        let guard = Arc::clone(&interrupt);
+        scope.spawn(move || {
+            if wait.recv_timeout(Duration::from_secs(8)).is_err() {
+                guard.store(true, Ordering::SeqCst);
+            }
+        });
+        let mut events = Vec::new();
+        let result = backend.chat_with_control_events(
+            None,
+            &request,
+            llm::Limits {
+                timeout_secs: 0,
+                interrupt,
+            },
+            Some(&mut |_| true),
+            &mut |_| {},
+            &mut |event| {
+                events.push(event.clone());
+                true
+            },
+        );
+        done.send(()).unwrap_or_default();
+        assert_eq!(
+            events,
+            [
+                llm::StreamEvent::Progress(llm::ModelProgress::new(llm::InferencePhase::Loading)),
+                llm::StreamEvent::WaitingForResponse,
+            ]
+        );
+        result.unwrap_err()
+    });
+    assert!(
+        format!("{error:#}").contains("managed model server exited during the request"),
+        "{error:#}"
+    );
+    assert!(!backend.has_resident_server());
 }
 
 #[cfg(unix)]
@@ -4112,7 +4654,6 @@ fn snapcompact_wire_family_follows_declared_protocol_not_model_name() {
         (Some(Protocol::VertexAnthropic), Family::Anthropic),
         (Some(Protocol::Gemini), Family::Google),
         (Some(Protocol::Vertex), Family::Google),
-        (Some(Protocol::CloudCodeAssist), Family::Google),
         (Some(Protocol::Responses), Family::OpenAi),
         (Some(Protocol::AzureResponses), Family::OpenAi),
         (Some(Protocol::Ollama), Family::Unknown),

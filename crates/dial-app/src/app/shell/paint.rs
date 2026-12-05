@@ -72,7 +72,7 @@ pub(super) fn update_model_status(
     }
     status.provider = provider;
     status.model = model;
-    // `auto` keeps no profile level: each user turn's effort is judged from its prompt.
+    // Show the selected mode, not a cached choice for a particular turn.
     status.thinking = if config.thinking_auto {
         "auto".to_owned()
     } else {
@@ -208,7 +208,7 @@ impl Shell {
     }
 
     /// Names the tab after the session's scope (see [`tab_title`]); an empty title clears it.
-    pub(super) fn set_scope(&mut self, session_title: &str) {
+    pub(in crate::app) fn set_scope(&mut self, session_title: &str) {
         self.tab_scope = crate::ui::text::one_line(session_title.trim());
     }
 
@@ -598,7 +598,7 @@ impl Shell {
 /// What the transcript says after Shift+Tab: the mode's own name (as the status line shows it), and,
 /// when the cycle has just left Full auto or YOLO, how to get back, since the cycle never returns to
 /// them.
-pub(super) fn cycled_approval_note(previous: Approval, next: Approval) -> String {
+pub(in crate::app) fn cycled_approval_note(previous: Approval, next: Approval) -> String {
     let name = |mode: Approval| {
         crate::ui::status::approval_label(&format!("{mode:?}").to_lowercase()).to_owned()
     };
@@ -615,7 +615,7 @@ pub(super) fn cycled_approval_note(previous: Approval, next: Approval) -> String
 }
 
 /// The approval mode Shift+Tab moves to; never `Auto` or `Yolo`, which are chosen explicitly.
-pub(super) fn next_cycled_approval(current: Approval) -> Approval {
+pub(in crate::app) fn next_cycled_approval(current: Approval) -> Approval {
     match current {
         Approval::Ask => Approval::Write,
         Approval::Write => Approval::Readonly,

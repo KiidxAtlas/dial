@@ -199,6 +199,103 @@ fn partial_snapshot_withholds_findings_and_unobserved_sources() {
 }
 
 #[test]
+fn explicit_outline_recall_and_navigation_recover_only_verified_ranked_owners() {
+    let (_home, project, layout, ws) = fixture();
+    let root = project.path();
+    let cases = [
+        ("z_owner/one.rs", "one", "fresh"),
+        ("z_owner/two.rs", "two", "changed"),
+        ("z_owner/three.rs", "three", "unchecked"),
+    ];
+    fs::create_dir(root.join("z_owner")).unwrap();
+    for (path, name, _) in cases {
+        fs::write(
+            root.join(path),
+            format!("pub fn ranked_locator_{name}() {{}}\n"),
+        )
+        .unwrap();
+    }
+    let cache = Codebase::open(&layout).unwrap();
+    cache.refresh(&ws, &AtomicBool::new(false)).unwrap();
+    cache
+        .remember(
+            "ranked_locator",
+            "Saved claim requiring whole scope.",
+            &["z_owner/one.rs".into()],
+            "s",
+            0,
+        )
+        .unwrap();
+    cache
+        .record_behavior_check("configured checks", true)
+        .unwrap();
+
+    // Sorted traversal exhausts the snapshot's byte budget before z_owner. A targeted
+    // walk can prune the padding directory and still verify a matched path's admission.
+    fs::create_dir(root.join("w_padding")).unwrap();
+    let pad = " ".repeat(MAX_FILE as usize);
+    for i in 0..MAX_SCAN_BYTES.div_ceil(pad.len()) {
+        fs::write(root.join(format!("w_padding/{i:03}.rs")), &pad).unwrap();
+    }
+    // Same length as the indexed version; size alone cannot confirm freshness.
+    fs::write(
+        root.join("z_owner/two.rs"),
+        "pub fn ranked_locator_new() {}\n",
+    )
+    .unwrap();
+    fs::write(root.join(".gitignore"), "z_owner/three.rs\n").unwrap();
+    let snapshot = cache.freshness_snapshot().unwrap();
+    assert!(!snapshot.complete);
+    for (path, _, _) in cases {
+        assert!(snapshot.digest(path).is_none(), "snapshot observed {path}");
+    }
+
+    let recall = cache.context("ranked_locator", 8000).unwrap();
+    let packet = cache.navigation_packet("ranked_locator", 8000).unwrap();
+    let owners: BTreeMap<String, Value> = packet
+        .lines()
+        .filter_map(|line| line.strip_prefix("Owner "))
+        .map(|row| {
+            let row: Value = serde_json::from_str(row).unwrap();
+            (row["path"].as_str().unwrap().to_owned(), row)
+        })
+        .collect();
+    for (path, name, status) in cases {
+        let symbol = format!("pub fn ranked_locator_{name}");
+        let owner = &owners[path];
+        assert_eq!(
+            (
+                recall.contains(&symbol),
+                owner["freshness"].as_str(),
+                owner["symbols"].as_str().unwrap().contains(&symbol)
+            ),
+            (status == "fresh", Some(status), status == "fresh"),
+            "{path}: {recall}\n{packet}"
+        );
+    }
+    assert!(!recall.contains("Saved claim requiring whole scope."));
+    assert!(recall.contains("needs refresh"), "{recall}");
+    let checks: Value = serde_json::from_str(
+        packet
+            .lines()
+            .find_map(|line| line.strip_prefix("Checks "))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(checks["status"], "unchecked");
+
+    // Broad or unrelated recall cannot spend fallback reads on otherwise unobserved rows.
+    for query in ["", "unrelatedxyz"] {
+        SOURCE_READS.with(|reads| reads.borrow_mut().clear());
+        let recall = cache.context(query, 8000).unwrap();
+        assert!(!recall.contains("pub fn ranked_locator"), "{recall}");
+        assert!(
+            SOURCE_READS.with(|reads| !reads.borrow().iter().any(|p| p.starts_with("z_owner/")))
+        );
+    }
+}
+
+#[test]
 fn snapshot_digest_is_an_observation_not_a_persistent_freshness_cache() {
     let (_home, project, layout, ws) = fixture();
     let cache = Codebase::open(&layout).unwrap();

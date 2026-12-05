@@ -20,6 +20,8 @@ const MAX_EXTRACTED_BYTES: u64 = 1 << 30;
 pub enum Format {
     /// `.tar.gz`: one top-level folder, then the files.
     TarGz,
+    /// `.tar.bz2`: one top-level folder, then the files.
+    TarBz2,
     /// `.zip`: one top-level folder, then the files.
     Zip,
     /// `.zip` with the files at its root and no top-level folder (llama.cpp's Windows builds).
@@ -358,6 +360,7 @@ pub fn fetch(
         fs::create_dir_all(&staging)?;
         match asset.format {
             Format::TarGz => extract_tar_gz(&archive, &staging)?,
+            Format::TarBz2 => extract_tar_bz2(&archive, &staging)?,
             Format::Zip => extract_zip(&archive, &staging, true)?,
             Format::FlatZip => extract_zip(&archive, &staging, false)?,
         }
@@ -370,6 +373,90 @@ pub fn fetch(
         let _ = fs::remove_dir_all(&staging);
     }
     result
+}
+
+pub(super) struct ArchiveSource<'a> {
+    pub url: &'a str,
+    pub digest: &'a str,
+    pub format: Format,
+}
+
+/// Replace a Dial-owned archive through a unique staging tree. Verify the digest and the expected
+/// executable before taking the old installation out of service; keep it if publishing fails.
+pub(super) fn fetch_update(
+    ArchiveSource {
+        url,
+        digest,
+        format,
+    }: ArchiveSource<'_>,
+    dest: &Path,
+    binary: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+    validate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let parent = dest.parent().context("install directory has no parent")?;
+    let staging = tempfile::tempdir_in(parent)?;
+    let archive = staging.path().join("download");
+    progress(&format!("downloading {url}"));
+    download_to(url, &archive, 0, cancel, progress)?;
+    ensure!(
+        sha256_file(&archive)? == digest,
+        "download checksum mismatch"
+    );
+    progress("archive verified (sha256 ok)");
+    stage_update(&archive, format, dest, binary, staging, cancel, validate)
+}
+
+pub(super) fn stage_update(
+    archive: &Path,
+    format: Format,
+    dest: &Path,
+    binary: &Path,
+    staging: tempfile::TempDir,
+    cancel: &AtomicBool,
+    validate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let unpacked = staging.path().join("unpacked");
+    fs::create_dir(&unpacked)?;
+    match format {
+        Format::TarGz => extract_tar_gz(archive, &unpacked)?,
+        Format::TarBz2 => extract_tar_bz2(archive, &unpacked)?,
+        Format::Zip => extract_zip(archive, &unpacked, true)?,
+        Format::FlatZip => extract_zip(archive, &unpacked, false)?,
+    }
+    let expected = unpacked.join(binary);
+    ensure!(
+        crate::platform::fs::is_executable(&expected)
+            && expected
+                .canonicalize()?
+                .starts_with(unpacked.canonicalize()?),
+        "verified archive does not contain its expected executable: {}",
+        binary.display()
+    );
+    ensure!(
+        !cancel.load(std::sync::atomic::Ordering::Acquire),
+        "update cancelled"
+    );
+    validate(&expected)?;
+    ensure!(
+        !cancel.load(std::sync::atomic::Ordering::Acquire),
+        "update cancelled"
+    );
+    let old = staging.path().join("previous");
+    fs::rename(dest, &old).context("backing up active installation")?;
+    if let Err(error) = fs::rename(&unpacked, dest) {
+        if let Err(restore) = fs::rename(&old, dest) {
+            let kept = staging.keep();
+            bail!(
+                "could not publish update ({error}) or restore it ({restore}); prior install kept at {}",
+                kept.join("previous").display()
+            );
+        }
+        return Err(error)
+            .context("publishing verified installation (the previous version was restored)");
+    }
+    Ok(())
 }
 
 /// The path inside the archive without its top-level folder. `None` for that folder itself.
@@ -418,9 +505,15 @@ fn link_stays_inside(link_at: &Path, target: &Path) -> bool {
 }
 
 fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<()> {
-    let file = File::open(archive).with_context(|| format!("reading {}", archive.display()))?;
-    let reader = flate2::read::GzDecoder::new(file).take(MAX_EXTRACTED_BYTES);
-    let mut tar = tar::Archive::new(reader);
+    extract_tar(flate2::read::GzDecoder::new(File::open(archive)?), dest)
+}
+
+pub(super) fn extract_tar_bz2(archive: &Path, dest: &Path) -> Result<()> {
+    extract_tar(bzip2_rs::DecoderReader::new(File::open(archive)?), dest)
+}
+
+fn extract_tar(reader: impl Read, dest: &Path) -> Result<()> {
+    let mut tar = tar::Archive::new(reader.take(MAX_EXTRACTED_BYTES));
     tar.set_preserve_permissions(true);
     for entry in tar.entries().context("reading the runtime archive")? {
         let mut entry = entry?;

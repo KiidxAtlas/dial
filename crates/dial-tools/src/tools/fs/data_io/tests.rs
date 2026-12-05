@@ -208,6 +208,32 @@ fn retained_sources_survive_removal_of_the_original() {
 }
 
 #[test]
+fn artifact_tail_reads_retained_lines_through_the_public_read_route() {
+    let (dir, ws) = testkit::workspace();
+    let store =
+        crate::storage::artifact::ArtifactStore::new(&dir.path().join("artifacts")).unwrap();
+    let uri = store.retain("first\nmiddle\nlast\n").unwrap();
+    let ws = ws.with_artifacts(store);
+    let args = json!({"path":format!("{uri}:-2")});
+    let output = crate::tools::read_tool_streaming(&ws, &args, &AtomicBool::new(false), 4096);
+    assert!(!output.is_error, "{}", output.text);
+    assert!(
+        output.text.ends_with("2:middle\n3:last\n"),
+        "{}",
+        output.text
+    );
+    assert!(!output.text.contains("first"));
+    let mut args = args;
+    args["limit"] = json!(1);
+    let output = crate::tools::read_tool_streaming(&ws, &args, &AtomicBool::new(false), 4096);
+    assert!(
+        output.is_error && output.text.contains("not both"),
+        "{}",
+        output.text
+    );
+}
+
+#[test]
 fn artifact_byte_reads_return_whole_inputs_and_page_losslessly_within_the_budget() {
     let (dir, ws) = testkit::workspace();
     let ws = ws.with_artifacts(

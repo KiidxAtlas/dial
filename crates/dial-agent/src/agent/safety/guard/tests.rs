@@ -554,11 +554,7 @@ fn a_tool_that_keeps_failing_with_different_arguments_is_warned_then_escalated()
     let Stall::Warn(advice) = guard.call(&edit(5), true) else {
         panic!("warns at the fifth")
     };
-    assert!(
-        advice.contains("`edit`")
-            && advice.contains("5 times in a row")
-            && advice.contains("different arguments")
-    );
+    assert!(advice.contains("`edit`") && advice.contains("5 times in a row"));
     for n in 6..10 {
         assert!(
             matches!(guard.call(&edit(n), true), Stall::None),
@@ -572,33 +568,23 @@ fn a_tool_that_keeps_failing_with_different_arguments_is_warned_then_escalated()
 }
 
 #[test]
-fn escalation_text_names_the_last_error_of_the_failing_tool() {
+fn escalation_names_the_latest_failed_result_id() {
     let mut guard = StallGuard::default();
-    let edit = |n: u32| {
-        call(
+    let edit = |n: u32| ToolCall {
+        id: format!("edit-{n}"),
+        ..call(
             "edit",
             json!({"path": "a.rs", "old_string": format!("guess {n}"), "new_string": "x"}),
         )
     };
     for n in 1..10 {
-        guard.note_error(
-            "edit",
-            &format!("\n  old_string not found in a.rs\nattempt {n}"),
-        );
         guard.call(&edit(n), true);
     }
-    guard.note_error("edit", "old_string not found in a.rs\nattempt 10");
     let Stall::Warn(text) = guard.call(&edit(10), true) else {
         panic!("escalates at the tenth")
     };
-    assert!(
-        text.contains("`edit`") && text.contains("Last error: old_string not found in a.rs."),
-        "{text}"
-    );
-    assert!(
-        !text.contains("attempt"),
-        "only the first line is kept: {text}"
-    );
+    assert!(text.contains("tool_call_id `edit-10`"), "{text}");
+    assert!(!text.contains("tool_call_id `edit-9`"), "{text}");
 }
 
 #[test]
@@ -875,6 +861,60 @@ fn a_long_run_of_single_lookups_is_told_each_streak_interval_to_batch() {
     for _ in 0..SERIAL_WARN * 2 {
         assert!(pace.round(&write).is_none());
     }
+}
+
+#[test]
+fn a_lone_edit_followed_again_by_a_lone_edit_or_check_is_told_to_send_them_together() {
+    let edit = [call("edit", json!({"path": "a"}))];
+    let check = [call("bash", json!({"command": "cargo test"}))];
+    let lookup = [call("read", json!({"path": "a"}))];
+    let mut pace = PaceGuard::default();
+    // One fix and its check is not a habit; the second such pair is.
+    for round in [&edit, &check, &edit] {
+        pace.observe_round(round, true);
+        assert!(pace.split_advice(false).is_none());
+    }
+    pace.observe_round(&check, true);
+    let advice = pace.split_advice(false).unwrap();
+    assert!(advice.starts_with("[2 single edits"), "{advice}");
+    assert!(advice.contains(crate::agent::prompts::recovery::SPLIT_EDITS));
+    // A route limited to one call cannot act on it, and it is not repeated on later requests.
+    assert!(pace.split_advice(true).is_none());
+    pace.observe_round(&lookup, true);
+    assert!(pace.split_advice(false).is_none());
+    // Consecutive lone edits count the same way; a check after a lookup does not.
+    let mut pace = PaceGuard::default();
+    for round in [&edit, &edit, &lookup, &check] {
+        pace.observe_round(round, true);
+        assert!(pace.split_advice(false).is_none());
+    }
+    pace.observe_round(&edit, true);
+    pace.observe_round(&edit, true);
+    assert!(pace.split_advice(false).is_some());
+    // A failed edit's follow-on needed the failure, a batch shows the habit is not fixed, and
+    // an empty round starts over.
+    for reset in [&[edit[0].clone(), check[0].clone()][..], &[][..]] {
+        let mut pace = PaceGuard::default();
+        pace.observe_round(&edit, true);
+        pace.observe_round(&check, true);
+        pace.observe_round(reset, true);
+        pace.observe_round(&edit, true);
+        pace.observe_round(&check, true);
+        assert!(pace.split_advice(false).is_none());
+    }
+    let mut pace = PaceGuard::default();
+    pace.observe_round(&edit, true);
+    pace.observe_round(&check, true);
+    pace.observe_round(&edit, false);
+    pace.observe_round(&edit, true);
+    assert!(pace.split_advice(false).is_none());
+    // Bookkeeping beside the lone call does not make it a batch.
+    let mut pace = PaceGuard::default();
+    let with_todo = [call("todo", json!({"op": "done"})), check[0].clone()];
+    for round in [&edit[..], &check, &edit, &with_todo] {
+        pace.observe_round(round, true);
+    }
+    assert!(pace.split_advice(false).is_some());
 }
 
 #[test]

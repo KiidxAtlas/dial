@@ -7,14 +7,31 @@ const MAX_TEXT_ITEMS: usize = 16;
 impl Agent<'_> {
     pub(super) fn verification_plan(&self) -> ToolOutput {
         let revision = self.step_checks.revision();
-        let mut focused = self.current_focused_checks();
+        let paths = self.current_check_paths();
+        let skipped = self.current_skipped_check_paths();
+        let mut focused = self.current_check_selection(&paths);
         for failed in &self.step_checks.failed_checks {
             if !crate::agent::verify::verification::obsolete_check(self.workspace.root(), failed)
-                && !focused.iter().any(|check| check.command == failed.command)
+                && !focused
+                    .iter()
+                    .any(|(check, _)| check.command == failed.command)
             {
-                focused.push(failed.clone());
+                focused.push((failed.clone(), "unresolved_previous_failure"));
             }
         }
+        let path_rows = paths
+            .iter()
+            .take(MAX_CHECKS)
+            .map(|path| {
+                let boundary = crate::agent::verify::verification::check_path_boundary(
+                    self.workspace.root(),
+                    path,
+                )
+                .map(|(kind, path)| json!({"kind":kind,"path":path}));
+                json!({"path": path, "checkpoint_skipped":skipped.contains(path.to_string_lossy().as_ref()), "verification_boundary": boundary})
+            })
+            .collect::<Vec<_>>();
+        let plan_limits = self.related_test_plan(&paths).limits;
         let configured = &self.config.verification;
         let coverage = crate::agent::verify::requirements::snapshot(
             configured,
@@ -35,7 +52,7 @@ impl Agent<'_> {
                 )
             })
             .collect();
-        for check in &focused {
+        for (check, _) in &focused {
             if !checks
                 .iter()
                 .any(|(name, command, _)| *name == check.name && *command == check.command)
@@ -43,30 +60,61 @@ impl Agent<'_> {
                 checks.push((&check.name, &check.command, check.timeout_secs));
             }
         }
-        let rows: Vec<_> = checks.iter().take(MAX_CHECKS).map(|(name, command, timeout)| {
-            let requirements: Vec<_> = configured.requirements.iter()
-                .filter(|(_, requirement)| requirement.checks.iter().any(|check| check == name))
-                .map(|(id, _)| id.as_str()).collect();
-            json!({"name":name,"command":command,"timeout_secs":timeout,
-                "selected":focused.iter().any(|check| check.name == *name && check.command == *command),
+        let rows: Vec<_> = checks
+            .iter()
+            .take(MAX_CHECKS)
+            .map(|(name, command, timeout)| {
+                let requirements: Vec<_> = configured
+                    .requirements
+                    .iter()
+                    .filter(|(_, requirement)| requirement.checks.iter().any(|check| check == name))
+                    .map(|(id, _)| id.as_str())
+                    .collect();
+                let reason = focused
+                    .iter()
+                    .find(|(check, _)| check.name == *name && check.command == *command)
+                    .map(|(_, reason)| *reason);
+                json!({"name":name,"command":command,"timeout_secs":timeout,
+                "selected":reason.is_some(), "selection_reason":reason,
                 "recorded_status":self.step_checks.evidence.current_status(command, revision),
+                "prior_verdict":self.step_checks.evidence.latest_status(command),
+                "observation_revision":self.step_checks.evidence.observed_revision(command),
                 "requirements":requirements})
-        }).collect();
+            })
+            .collect();
         let mut text = vec![
             "Verification plan: nothing ran; no configuration or evidence was changed.".to_owned(),
             "Command statuses are effect-revision observations, not revalidated input freshness or new verification credit.".to_owned(),
         ];
+        if !paths.is_empty() {
+            text.push(format!(
+                "Checkpoint-tracked paths: {} ({} skipped; symbol consumers not resolved here).",
+                paths.len(),
+                skipped.len()
+            ));
+            for row in path_rows.iter().take(MAX_TEXT_ITEMS) {
+                text.push(format!(
+                    "  {}: {}",
+                    plan_label(row["path"].as_str().unwrap_or_default()),
+                    row["verification_boundary"]["path"]
+                        .as_str()
+                        .map_or_else(|| "unknown verification boundary".into(), plan_label)
+                ));
+            }
+            for limit in plan_limits.iter().take(MAX_TEXT_ITEMS) {
+                text.push(format!("Selection gap: {}", plan_label(limit)));
+            }
+        }
         for row in rows.iter().take(MAX_TEXT_ITEMS) {
             let name = row["name"].as_str().unwrap_or_default();
             let status = row["recorded_status"].as_str().unwrap_or_default();
             text.push(format!(
                 "Check {}: {status}; {}",
                 plan_label(name),
-                if row["selected"] == true {
-                    "in focused selection"
-                } else {
-                    "configured, not currently selected"
-                }
+                row["selection_reason"]
+                    .as_str()
+                    .unwrap_or("configured, not currently selected")
+                    .replace('_', " ")
             ));
         }
         if checks.len() > MAX_TEXT_ITEMS {
@@ -164,6 +212,15 @@ impl Agent<'_> {
             data: Some(json!({
             "mode":"plan", "ran":false, "revision":revision,
             "evidence_basis":"recorded_effect_revision_not_revalidated",
+            "change_impact": {
+                "basis":"checkpointed_turn_paths_only",
+                "paths":path_rows, "path_count":paths.len(),
+                "omitted_paths":paths.len().saturating_sub(MAX_CHECKS),
+                "symbol_consumers":"not_resolved",
+                "uncheckpointed_effects":self.step_checks.has_uncheckpointed_operations(),
+                "selection_limits":plan_limits.iter().take(MAX_CHECKS).collect::<Vec<_>>(),
+                "omitted_selection_limits":plan_limits.len().saturating_sub(MAX_CHECKS),
+            },
             "checks":rows,"check_count":checks.len(),
             "omitted_checks":checks.len().saturating_sub(MAX_CHECKS),
             "requirements":coverage,

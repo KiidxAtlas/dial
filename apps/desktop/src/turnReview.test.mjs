@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { checksLabel, turnSummary } from "./toolFolds.ts";
+import { keepReviews, turnFilesLabel, turnReviews } from "./turnReview.ts";
+
+const tool = (key, extra = {}) =>
+  ({ kind: "tool", key, label: "Edit", target: key, state: "succeeded", check: false, changedPaths: [], images: [], output: null, ...extra });
+const user = { kind: "user", text: "go", images: 0 };
+const answer = { kind: "assistant", text: "done", reasoning: "", streaming: false, abandoned: false };
+const edit = (key, path, text) => tool(key, { changedPaths: [path], output: { caption: "result", text } });
+const check = (key, state) => tool(key, { label: "Run", check: true, state });
+
+test("a finished turn is reviewed at its last entry; a running one and a plain answer are not", () => {
+  const entries = [user, answer, user, edit("a", "/p/a.rs", "a.rs (+3)"), answer, user, check("c", "running")];
+  assert.deepEqual([...turnReviews(entries, true).keys()], [4]);
+  assert.deepEqual([...turnReviews(entries, false).keys()], [4, 6]);
+});
+
+test("the summary adds up each file's reported lines once per call and counts checks by outcome", () => {
+  const entries = [
+    user,
+    edit("a", "/p/a.rs", "Created a.rs (+86)"),
+    edit("b", "/p/b.rs", "b.rs (+4 -1)"),
+    check("c1", "failed"),
+    edit("a2", "/p/a.rs", "a.rs (+9)"),
+    check("c2", "succeeded"),
+    check("c3", "unknown"),
+    answer,
+  ];
+  const [review] = turnReviews(entries, false).get(7);
+  const summary = turnSummary(review);
+  assert.deepEqual(summary.files, [
+    { path: "/p/a.rs", added: 95, removed: 0 },
+    { path: "/p/b.rs", added: 4, removed: 1 },
+  ]);
+  assert.deepEqual([summary.added, summary.removed], [99, 1]);
+  assert.deepEqual([summary.passed, summary.failed, summary.unknown], [1, 1, 1]);
+  assert.equal(checksLabel(summary), "3 checks: 1 failed, 1 passed, 1 unknown");
+});
+
+test("the turn summary does not count a recovered failure or a tool error as a failed check", () => {
+  const attempt = (key, state, outcome, retryKey) => ({ ...check(key, state), outcome, retryKey });
+  const entries = [user,
+    attempt("red", "failed", "checkFailed", "unit"),
+    attempt("tool", "failed", "toolError"),
+    attempt("green", "succeeded", "checkPassed", "unit"),
+    answer,
+  ];
+  const [review] = turnReviews(entries, false).get(4);
+  assert.equal(checksLabel(turnSummary(review)), "2 checks: 1 passed, 1 unknown");
+});
+
+test("one call that changed two files counts each file once, and unreported lines stay unknown", () => {
+  const entries = [user, tool("m", { changedPaths: ["/p/a.rs", "/p/b.rs"], output: { caption: "result", text: "moved (+2)" } }), answer];
+  const [review] = turnReviews(entries, false).get(2);
+  const summary = turnSummary(review);
+  assert.deepEqual(summary.files.map((f) => f.path), ["/p/a.rs", "/p/b.rs"]);
+  assert.deepEqual([summary.added, summary.removed], [null, null]);
+  assert.equal(checksLabel(summary), "No checks run");
+  assert.equal(checksLabel({ passed: 1, failed: 0, unknown: 0 }), "1 check: 1 passed");
+});
+
+test("a later turn keeps the earlier turns' reviews; a changed receipt replaces its own", () => {
+  const first = edit("a", "/p/a.rs", "a.rs (+3)"), second = check("c", "running");
+  const before = turnReviews([user, first, answer, user, second, answer], false);
+  assert.equal(keepReviews(undefined, before), before);
+  const later = keepReviews(before, turnReviews([user, first, answer, user, second, answer, user, answer], false));
+  assert.equal(later.get(2), before.get(2));
+  assert.equal(later.get(5), before.get(5));
+  const passed = { ...second, state: "succeeded" };
+  const changed = keepReviews(before, turnReviews([user, first, answer, user, passed, answer], false));
+  assert.equal(changed.get(2), before.get(2));
+  assert.notEqual(changed.get(5), before.get(5));
+  assert.equal(changed.get(5)[0].checks[0].tool, passed);
+});
+
+test("settled filesystem receipts include shell-only changes and exclude reverted edits", () => {
+  const entries = [user, edit("a", "/p/reverted", "reverted (+1)"), answer];
+  const [review] = turnReviews(entries, false, { 0: { paths: ["nested/new"], incomplete: null } }, "/p").get(2);
+  assert.equal(turnFilesLabel(review), "1 file changed");
+  assert.deepEqual(turnSummary(review).files, [{ path: "nested/new", added: null, removed: null }]);
+});
+
+test("only complete coverage permits saying no files changed", () => {
+  const entries = [user, check("c", "succeeded"), answer];
+  const label = (tracking) => turnFilesLabel(turnReviews(entries, false, tracking && { 0: tracking }).get(2)[0]);
+  assert.equal(label(), "File changes not recorded");
+  assert.equal(label({ paths: [], incomplete: "budget" }), "File tracking incomplete");
+  assert.equal(label({ paths: [], incomplete: null }), "No files changed");
+});
+
+test("the file count says how many files no longer differ, matching the Changes panel", () => {
+  const entries = [user, edit("a", "/p/a", "a (+1)"), edit("b", "/p/b", "b (+1)"), answer];
+  const [review] = turnReviews(entries, false, { 0: { paths: ["a", "b"], incomplete: null } }, "/p").get(3);
+  assert.equal(turnFilesLabel(review, 1), "2 files changed · 1 no longer differs");
+  assert.equal(turnFilesLabel(review, 2), "2 files changed · none still differ");
+  const [receipts] = turnReviews(entries, false).get(3);
+  assert.equal(turnFilesLabel(receipts, 1), "2 file changes recorded · 1 no longer differs · tool receipts only");
+});
+
+for (const [platform, root, sep] of [
+  ['macOS', '/Users/Test/日本語 project', '/'],
+  ['Linux', '/home/test/日本語 project', '/'],
+  ['Windows', 'C:\\Users\\Test\\日本語 project', '\\'],
+  ['Windows UNC', '\\\\host\\share\\日本語 project', '\\'],
+]) {
+  test(`${platform}: tracked review attaches only in-workspace tool receipts`, () => {
+    const suffix = `${sep}nested${sep}notes.txt`;
+    const inside = tool('inside', { changedPaths: [root + suffix], output: { caption: 'result', text: 'notes.txt (+2 -1)' } });
+    const outside = edit('outside', `${root}-old${suffix}`, 'notes.txt (+80)');
+    const tracking = { 0: { paths: ['nested/notes.txt', 'nested/notes.txt', 'new.txt'], incomplete: null } };
+    const [review] = turnReviews([user, inside, outside, answer], false, tracking, root + sep).get(3);
+    assert.deepEqual(review.files.map(({ path, calls }) => [path, calls.map(({ tool }) => tool.key)]), [
+      ['nested/notes.txt', ['inside']], ['new.txt', []],
+    ]);
+    assert.deepEqual(turnSummary(review).files, [
+      { path: 'nested/notes.txt', added: 2, removed: 1 }, { path: 'new.txt', added: null, removed: null },
+    ]);
+  });
+}
+
+test('identical file rows with a replaced checkpoint invalidate the prior review', () => {
+  const entries = [user, edit('edit', '/p/note.txt', 'note.txt (+1)'), answer];
+  const review = changeset => turnReviews(entries, false, { 0: { paths: ['note.txt'], incomplete: null, changeset } }, '/p');
+  const old = review('old-checkpoint');
+  assert.equal(keepReviews(old, review('old-checkpoint')).get(2), old.get(2));
+  const updated = keepReviews(old, review('replacement')).get(2);
+  assert.notEqual(updated, old.get(2));
+  assert.equal(updated[0].tracking.changeset, 'replacement');
+});

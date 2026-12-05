@@ -1,0 +1,22 @@
+{
+  "name": "@kiidxatlas/dial-backgrounds",
+  "version": "0.1.0",
+  "description": "Canvas and ASCII artwork painters shared by Dial Desktop and Dial Web",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KiidxAtlas/dial.git",
+    "directory": "packages/backgrounds"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ]
+}

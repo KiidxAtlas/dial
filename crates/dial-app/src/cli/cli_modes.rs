@@ -27,6 +27,8 @@ pub struct Resolved {
 }
 
 /// Parse `--mode`; `None` keeps Dial's default chat path with the given `--output-format`.
+/// `no_ui` is refused unless `--mode` selects RPC; a caller whose RPC route comes from the `rpc`
+/// subcommand passes `false`.
 pub fn resolve(mode: Option<&str>, no_ui: bool) -> Result<Option<Resolved>, String> {
     let resolved = match mode {
         None => None,
@@ -60,7 +62,7 @@ pub fn resolve(mode: Option<&str>, no_ui: bool) -> Result<Option<Resolved>, Stri
         })
     );
     if no_ui && !is_rpc {
-        return Err("--no-ui requires --mode rpc or --mode rpc-ui".into());
+        return Err("--no-ui requires `dial rpc`, --mode rpc or --mode rpc-ui".into());
     }
     Ok(resolved)
 }

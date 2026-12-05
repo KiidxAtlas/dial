@@ -28,7 +28,13 @@ const FFMPEG_HINT: &str =
     "video reads need ffmpeg and ffprobe (install with `brew install ffmpeg`)";
 /// Smallest longest edge for a rasterized SVG, so icons stay legible.
 const MIN_SVG_EDGE: f32 = 1024.0;
-const PREVIEW_FRAMES: u32 = 9;
+/// Frames on the whole-video preview sheet, and the most on any sheet a read asks for.
+const PREVIEW_FRAMES: usize = 12;
+const MAX_SHEET_FRAMES: usize = 24;
+/// Frames on a range sheet when no rate is given.
+const RANGE_FRAMES: usize = 12;
+/// Width a contact sheet's cells share.
+const SHEET_WIDTH: usize = 1440;
 /// Rendered page viewport; content below it is not captured.
 const PAGE_VIEWPORT: (u32, u32) = (1280, 1600);
 const MAX_PAGE_SOURCE: usize = 4 * 1024 * 1024;
@@ -169,16 +175,20 @@ fn retain(ws: &Workspace, mut output: ToolOutput) -> Result<ToolOutput> {
     Ok(output)
 }
 
-/// Splits `file.ext:selector` at the first colon after the last dot, so clock selectors such as
-/// `clip.mp4:01:23` keep their own colons.
+/// Splits `file.ext:selector` at the first colon that follows a file name with an extension, so
+/// clock selectors such as `clip.mp4:01:23` keep their own colons and `clip.mp4:12.5s` its dot.
 fn split(path: &str) -> (&str, &str) {
-    let Some(dot) = path.rfind('.') else {
-        return (path, "");
-    };
-    match path[dot..].find(':') {
-        Some(colon) => (&path[..dot + colon], &path[dot + colon + 1..]),
-        None => (path, ""),
+    for (colon, _) in path.match_indices(':') {
+        let head = &path[..colon];
+        let name = head.rsplit(['/', '\\']).next().unwrap_or(head);
+        let named = name.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty() && !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        });
+        if named {
+            return (head, &path[colon + 1..]);
+        }
     }
+    (path, "")
 }
 
 /// Returns the page number for a `page=N:img` selector.
@@ -491,18 +501,52 @@ struct Probe {
 fn video(path: &Path, file: &str, selector: &str, cancel: &AtomicBool) -> Result<ToolOutput> {
     let probe = probe(path, cancel)?;
     if selector.is_empty() {
-        let text = describe_video(file, &probe);
-        let grid = preview_grid(path, &probe, cancel)?;
+        let Some(duration) = probe.duration else {
+            bail!("video has no duration; a preview sheet cannot be built");
+        };
+        let times: Vec<f64> = (0..PREVIEW_FRAMES)
+            .map(|i| duration * (i as f64 + 0.5) / PREVIEW_FRAMES as f64)
+            .collect();
+        let (png, _) = contact_sheet(path, &probe, &times, cancel)?;
         return derived(
-            text,
-            &grid,
+            describe_video(file, &probe),
+            &png,
             Origin {
                 source: file,
                 location: Location::Whole,
                 method: Method::Sample,
                 producer: "ffmpeg",
                 limitations: &[
-                    "Preview grid is sparse sampling, not continuous video coverage. Cell timestamps are not established. Audio was not interpreted.",
+                    "Preview sheet is sparse sampling, not continuous video coverage. Labels are requested seek times, not measured presentation timestamps. Audio was not interpreted.",
+                ],
+            },
+        );
+    }
+    if let Some(times) = range_times(selector, &probe)? {
+        let (start, end) = (times[0], times[times.len() - 1]);
+        let (png, taken) = contact_sheet(path, &probe, &times, cancel)?;
+        let spacing = if times.len() > 1 {
+            format!(", {:.2} s apart", (end - start) / (times.len() - 1) as f64)
+        } else {
+            String::new()
+        };
+        return derived(
+            format!(
+                "Sheet of {file} from {} to {}: {taken} frames{spacing}, in time order, each labelled with its number and requested time. Read `{file}:<time>` for one frame at full size, or a narrower range for more detail.",
+                sheet::label_clock(start),
+                sheet::label_clock(end)
+            ),
+            &png,
+            Origin {
+                source: file,
+                location: Location::Time {
+                    start_ms: (start * 1000.0).round() as u64,
+                    end_ms: (end * 1000.0).round() as u64,
+                },
+                method: Method::Sample,
+                producer: "ffmpeg",
+                limitations: &[
+                    "Frames at requested seeks only; the moments between them are unseen. Labels are requested seek times, not measured presentation timestamps. Audio was not interpreted.",
                 ],
             },
         );
@@ -533,6 +577,61 @@ fn video(path: &Path, file: &str, selector: &str, cancel: &AtomicBool) -> Result
             ],
         },
     )
+}
+
+/// Frame times for a `START-END` selector with an optional `@RATE` (`4fps` or `4`): every
+/// 1/RATE s from START, or [`RANGE_FRAMES`] spread from START to END inclusive. `None` when the
+/// selector is not a range. END past the video's end means its last moments.
+fn range_times(selector: &str, probe: &Probe) -> Result<Option<Vec<f64>>> {
+    let (span, rate) = match selector.split_once('@') {
+        Some((span, rate)) => (span, Some(rate)),
+        None => (selector, None),
+    };
+    let Some((from, to)) = span.split_once('-') else {
+        ensure!(
+            rate.is_none(),
+            "a rate needs a range, such as `9s-12s@4fps`"
+        );
+        return Ok(None);
+    };
+    let start = locate(from.trim(), probe)?;
+    let mut end = seconds(to.trim(), probe)?;
+    if let Some(duration) = probe.duration {
+        let last = probe.fps.map_or(0.05, |fps| 1.0 / fps);
+        end = end.min((duration - last).max(0.0));
+    }
+    ensure!(end > start, "range `{span}` ends before it starts");
+    let times: Vec<f64> = match rate {
+        Some(rate) => {
+            let per_second: f64 = rate
+                .trim()
+                .trim_end_matches("fps")
+                .parse()
+                .ok()
+                .filter(|r: &f64| r.is_finite() && *r > 0.0)
+                .with_context(|| {
+                    format!(
+                        "unrecognized rate `{rate}`; use a number of frames per second such as 4fps"
+                    )
+                })?;
+            let count = ((end - start) * per_second + 1e-9).floor() as usize + 1;
+            ensure!(
+                count <= MAX_SHEET_FRAMES,
+                "{count} frames at {per_second} fps is more than the {MAX_SHEET_FRAMES} one sheet holds; narrow the range or lower the rate"
+            );
+            (0..count).map(|i| start + i as f64 / per_second).collect()
+        }
+        None => {
+            let available = probe.fps.map_or(RANGE_FRAMES, |fps| {
+                ((end - start) * fps).floor() as usize + 1
+            });
+            let count = RANGE_FRAMES.min(available).max(2);
+            (0..count)
+                .map(|i| start + (end - start) * i as f64 / (count - 1) as f64)
+                .collect()
+        }
+    };
+    Ok(Some(times))
 }
 
 fn probe(path: &Path, cancel: &AtomicBool) -> Result<Probe> {
@@ -600,38 +699,75 @@ fn describe_video(file: &str, probe: &Probe) -> String {
         .as_deref()
         .map_or_else(String::new, |codec| format!(", {codec} audio"));
     format!(
-        "Video: {file} ({}x{} {}{audio}, {duration}{fps}). Preview grid attached; read `{file}:<time>` (e.g. 90s, 01:23, 1h5m42s) or `{file}:<frame>` for one frame.",
+        "Video: {file} ({}x{} {}{audio}, {duration}{fps}). Preview sheet attached: {PREVIEW_FRAMES} evenly spaced frames, each labelled with its number and requested time. Read `{file}:9s-12s` for a sheet of one stretch (add `@4fps` for a set rate, at most {MAX_SHEET_FRAMES} frames), or `{file}:<time>` (e.g. 90s, 12.5s, 01:23) or `{file}:<frame>` for one frame.",
         probe.width, probe.height, probe.video_codec
     )
 }
 
-fn preview_grid(path: &Path, probe: &Probe, cancel: &AtomicBool) -> Result<Vec<u8>> {
-    let ffmpeg = tool("ffmpeg", FFMPEG_HINT)?;
-    let Some(duration) = probe.duration else {
-        bail!("video has no duration; a preview grid cannot be built");
+/// Cell size for `count` frames of this video: three across up to 12, four beyond.
+fn sheet_cells(probe: &Probe, count: usize) -> (usize, usize, usize) {
+    let columns = if count <= 12 { 3 } else { 4 };
+    let width = (SHEET_WIDTH / columns) & !1;
+    let height = if probe.width > 0 && probe.height > 0 {
+        width * probe.height as usize / probe.width as usize
+    } else {
+        width * 9 / 16
     };
-    // Sampling across the full duration yields at least PREVIEW_FRAMES frames for the 3x3 tile.
-    let rate = PREVIEW_FRAMES as f64 / duration;
-    let spec = CommandSpec::new(ffmpeg)
-        .arg("-nostdin")
-        .arg("-v")
-        .arg("error")
-        .arg("-i")
-        .arg(path.as_os_str())
-        .arg("-vf")
-        .arg(format!(
-            "fps={rate:.9},scale=320:320:force_original_aspect_ratio=decrease,tile=3x3"
-        ))
-        .arg("-frames:v")
-        .arg("1")
-        .arg("-f")
-        .arg("image2pipe")
-        .arg("-vcodec")
-        .arg("png")
-        .arg("-");
-    let out = run(&spec, None, cancel, COMMAND_TIMEOUT).context("building video preview grid")?;
-    ensure!(!out.stdout.is_empty(), "ffmpeg produced no preview grid");
-    Ok(out.stdout)
+    (columns, width, height.clamp(120, width * 4 / 3) & !1)
+}
+
+/// A labelled contact sheet of the frames at `times`, as PNG, and how many frames it holds.
+/// Frames that cannot be decoded leave a gap in the numbering rather than a wrong label.
+fn contact_sheet(
+    path: &Path,
+    probe: &Probe,
+    times: &[f64],
+    cancel: &AtomicBool,
+) -> Result<(Vec<u8>, usize)> {
+    let ffmpeg = tool("ffmpeg", FFMPEG_HINT)?;
+    let (columns, width, height) = sheet_cells(probe, times.len());
+    let fit = format!(
+        "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+    );
+    let mut cells = Vec::new();
+    for (i, at) in times.iter().enumerate() {
+        let spec = CommandSpec::new(&ffmpeg)
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-ss")
+            .arg(format!("{at:.3}"))
+            .arg("-i")
+            .arg(path.as_os_str())
+            .arg("-frames:v")
+            .arg("1")
+            .arg("-an")
+            .arg("-vf")
+            .arg(&fit)
+            .arg("-f")
+            .arg("rawvideo")
+            .arg("-pix_fmt")
+            .arg("rgb24")
+            .arg("-");
+        let out = run(&spec, None, cancel, COMMAND_TIMEOUT).context("extracting a sheet frame")?;
+        if out.stdout.len() == width * height * 3 {
+            cells.push(sheet::Cell {
+                rgb: out.stdout,
+                label: format!("#{} {}", i + 1, sheet::label_clock(*at)),
+                marked: false,
+            });
+        }
+    }
+    ensure!(!cells.is_empty(), "ffmpeg produced no frames for the sheet");
+    let taken = cells.len();
+    let (w, h, rgb) = sheet::compose(&cells, width, height, columns);
+    let image = image::RgbImage::from_raw(w as u32, h as u32, rgb)
+        .context("contact sheet has the wrong size")?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .context("encoding the contact sheet")?;
+    Ok((png, taken))
 }
 
 fn frame(path: &Path, at: f64, cancel: &AtomicBool) -> Result<Vec<u8>> {
@@ -664,6 +800,18 @@ fn frame(path: &Path, at: f64, cancel: &AtomicBool) -> Result<Vec<u8>> {
 /// Resolves a video selector to seconds: a frame number (0-based), a clock (`01:23`,
 /// `1:02:03`), or a unit duration (`90s`, `1h5m42s`, `12.5s`).
 fn locate(selector: &str, probe: &Probe) -> Result<f64> {
+    let seconds = seconds(selector, probe)?;
+    if let Some(duration) = probe.duration {
+        ensure!(
+            seconds < duration,
+            "position {selector} is beyond the video duration of {duration:.3} s"
+        );
+    }
+    Ok(seconds)
+}
+
+/// [`locate`] without the duration check, for the end of a range.
+fn seconds(selector: &str, probe: &Probe) -> Result<f64> {
     let seconds = if selector.bytes().all(|b| b.is_ascii_digit()) {
         let frame: u64 = selector
             .parse()
@@ -678,7 +826,7 @@ fn locate(selector: &str, probe: &Probe) -> Result<f64> {
     } else {
         parse_units(selector).with_context(|| {
             format!(
-                "unrecognized video selector `{selector}`; use a frame number, 01:23, or 1h5m42s"
+                "unrecognized video selector `{selector}`; use a frame number, 01:23, 1h5m42s, or a range such as 9s-12s"
             )
         })?
     };
@@ -686,12 +834,6 @@ fn locate(selector: &str, probe: &Probe) -> Result<f64> {
         seconds.is_finite() && seconds >= 0.0,
         "video position must be a non-negative time"
     );
-    if let Some(duration) = probe.duration {
-        ensure!(
-            seconds < duration,
-            "position {selector} is beyond the video duration of {duration:.3} s"
-        );
-    }
     Ok(seconds)
 }
 
@@ -728,5 +870,6 @@ fn parse_units(text: &str) -> Option<f64> {
 }
 
 mod markdown;
+mod sheet;
 #[cfg(test)]
 mod tests;

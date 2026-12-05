@@ -89,18 +89,26 @@ pub fn call_owned(layout: Option<&Layout>, session: &Session, args: &Value) -> T
                 let mut last_page = None;
                 let mut scanned_pages = 0usize;
                 while matched.len() < limit && scanned_pages < 8 {
-                    let page = session.context_history(cursor.as_deref(), 64, all_branches)?;
+                    let mut page = session.context_history(cursor.as_deref(), 64, all_branches)?;
                     scanned_pages += 1;
+                    let mut stopped_inside_page = None;
                     if let Some(entries) = page["entries"].as_array() {
-                        for entry in entries {
+                        for (index, entry) in entries.iter().enumerate() {
                             let hay = entry.to_string().to_ascii_lowercase();
                             if terms.iter().all(|term| hay.contains(term)) {
                                 matched.push(entry.clone());
                                 if matched.len() >= limit {
+                                    if index + 1 < entries.len() {
+                                        stopped_inside_page = Some(entry["id"].clone());
+                                    }
                                     break;
                                 }
                             }
                         }
+                    }
+                    if let Some(id) = stopped_inside_page {
+                        page["next_entry_id"] = id;
+                        page["complete"] = json!(false);
                     }
                     let next = page["next_entry_id"].as_str().map(str::to_owned);
                     let complete = page["complete"].as_bool().unwrap_or(true);
@@ -111,6 +119,7 @@ pub fn call_owned(layout: Option<&Layout>, session: &Session, args: &Value) -> T
                     cursor = next;
                 }
                 let mut out = last_page.unwrap_or_else(|| json!({}));
+                out["after_entry_id"] = json!(after);
                 out["query"] = json!(query);
                 out["filtered"] = json!(true);
                 out["entries"] = Value::Array(matched);

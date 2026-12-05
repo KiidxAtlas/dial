@@ -590,6 +590,68 @@ fn compaction_backend() -> Backend {
     )
 }
 
+#[test]
+fn layered_snapcompact_refuses_when_the_backend_offer_withholds_layer_recovery() {
+    let user_dir = tempfile::tempdir().unwrap();
+    let mut policy = CompactionConfig::default();
+    policy.snapcompact.overlay = true;
+    for tools in [
+        vec![],
+        vec![crate::storage::session::session_search_tool::schema_owned()],
+    ] {
+        let request = Chat {
+            messages: vec![
+                json!({"role":"user","content":"earlier details".repeat(1024)}),
+                json!({"role":"assistant","content":"prior answer"}),
+                json!({"role":"user","content":"latest request"}),
+            ],
+            tools,
+            temperature: 0.0,
+            max_tokens: 64,
+            seed: None,
+        };
+        let result = compact_history(
+            &mut compaction_backend(),
+            HistoryCompaction {
+                request: &request,
+                policy: &policy,
+                context: CompactionContext {
+                    identity: CompactionIdentity {
+                        provider: "endpoint",
+                        model: "summarizer",
+                        agent: None,
+                    },
+                    window: 32_768,
+                    summary_window: 32_768,
+                    summary_output_limit: None,
+                    timeout_secs: 5,
+                    user_dir: user_dir.path(),
+                    native_request: None,
+                    retained_overhead_tokens: 0,
+                    supplemental_context: None,
+                },
+                options: &CompactionOptions {
+                    method: Some(CompactionMethod::Snapcompact),
+                    require_method: true,
+                    keep_recent_tokens: Some(32),
+                    ..Default::default()
+                },
+            },
+            Arc::new(AtomicBool::new(false)),
+            &mut crate::agent::NullUi,
+            &mut |_, _, _| {
+                panic!("an explicitly required Snapcompact must not call a summary model")
+            },
+            None,
+        );
+        let error = result.err().expect("refuse inaccessible layers");
+        assert!(
+            format!("{error:#}").contains("memory action=session with view=layers"),
+            "{error:#}"
+        );
+    }
+}
+
 fn png_header(width: u32, height: u32) -> String {
     use base64::Engine;
     let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -833,6 +895,7 @@ fn shake_keeps_archive_reference_without_replaying_old_tool_output() {
             }]}),
             json!({"role":"tool","tool_call_id":"read-1","content":old_output,
                    "dial_model_content":old_output,"dial_evidence":{"artifact":reference,"is_error":false}}),
+            json!({"role":"assistant","content":"I inspected the workspace."}),
             json!({"role":"user","content":"latest exact request"}),
         ],
         tools: vec![],
@@ -891,6 +954,63 @@ fn shake_keeps_archive_reference_without_replaying_old_tool_output() {
     assert_eq!(tool["tool_call_id"], "read-1");
     assert_eq!(request.messages[3]["content"], old_output);
     assert_eq!(history.last(), request.messages.last());
+}
+
+#[test]
+fn overflow_keeps_unread_parallel_results_before_generated_user_context() {
+    let request = Chat {
+        messages: vec![
+            json!({"role":"user","content":"older context ".repeat(2_000)}),
+            json!({"role":"assistant","content":null,"tool_calls":[
+                {"id":"a","type":"function","function":{"name":"read","arguments":"{}"}},
+                {"id":"b","type":"function","function":{"name":"read","arguments":"{}"}}
+            ]}),
+            json!({"role":"tool","tool_call_id":"a","content":"exact source ".repeat(100)}),
+            json!({"role":"tool","tool_call_id":"b","content":"exact failure ".repeat(100),"dial_evidence":{"is_error":true}}),
+            json!({"role":"user","content":"generated attachment context","dial_generated_user":true}),
+        ],
+        tools: vec![],
+        temperature: 0.0,
+        max_tokens: 64,
+        seed: None,
+    };
+    let policy = CompactionConfig::default();
+    let prepared = compact_history(
+        &mut compaction_backend(),
+        HistoryCompaction {
+            request: &request,
+            policy: &policy,
+            context: CompactionContext {
+                identity: CompactionIdentity {
+                    provider: "endpoint",
+                    model: "test",
+                    agent: None,
+                },
+                window: 8_192,
+                summary_window: 32_768,
+                summary_output_limit: Some(128),
+                timeout_secs: 5,
+                user_dir: std::path::Path::new("."),
+                native_request: None,
+                retained_overhead_tokens: 0,
+                supplemental_context: None,
+            },
+            options: &CompactionOptions {
+                reason: CompactionReason::Overflow,
+                method: Some(CompactionMethod::Soft),
+                require_method: true,
+                keep_recent_tokens: Some(1),
+                ..Default::default()
+            },
+        },
+        Arc::new(AtomicBool::new(false)),
+        &mut crate::agent::NullUi,
+        &mut |_, _, _| Ok("prior context summary".into()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(prepared.first_kept, 1);
+    assert_eq!(&prepared.history(&request)[1..], &request.messages[1..]);
 }
 
 #[test]

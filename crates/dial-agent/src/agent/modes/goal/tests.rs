@@ -60,15 +60,14 @@ fn rendering_preserves_literal_template_markers_in_objective() {
     );
     state.account(12, 3);
     let goal = state.goal.as_ref().unwrap();
-    for template in [GOAL_MODE_ACTIVE, CONTINUATION, BUDGET_LIMIT] {
+    for (template, budget_state) in [
+        (GOAL_MODE_ACTIVE, "Tokens remaining: 88"),
+        (CONTINUATION, "Remaining tokens: 88"),
+        (BUDGET_LIMIT, "12/100"),
+    ] {
         let prompt = render(template, goal);
         assert!(prompt.contains("<objective>\nCheck &lt;tag&gt; &amp; {{objective}} {{tokensUsed}} {{tokenBudget}} {{remainingTokens}} {{timeUsedSeconds}}\n</objective>"));
-        assert!(prompt.contains("Tokens used: 12"));
-        assert!(prompt.contains("Token budget: 100"));
-        if template != BUDGET_LIMIT {
-            assert!(prompt.contains("Tokens remaining: 88"));
-        }
-        assert!(prompt.contains("Time used: 3 seconds"));
+        assert!(prompt.contains(budget_state), "{prompt}");
     }
 }
 
@@ -289,7 +288,7 @@ fn coach_respects_readonly_approval_without_contacting_backend() {
     let config = coached_config(&server.url);
     let dir = workspace();
     let mut agent = new_agent(&config, &server.url, dir.path());
-    agent.approval = crate::config::types::Approval::Readonly;
+    agent.set_approval(crate::config::types::Approval::Readonly);
     agent.set_advisor(true);
     assert_eq!(
         agent.turn("Answer the question", &mut NullUi).unwrap().text,
@@ -358,51 +357,88 @@ fn automatic_coach_uses_observed_results_to_recover_during_turn() {
 
 #[test]
 fn goal_runs_two_continuations_then_completes_through_the_goal_tool() {
-    let server = fake::serve(vec![
-        sse_reply("started"),
-        sse_tool_call("read", json!({"path": "notes.txt"})),
-        sse_reply("checked the file"),
-        sse_tool_call("read", json!({"path": "missing.txt"})),
-        sse_reply("checked the missing file too"),
-        sse_tool_call("goal", json!({"op": "complete"})),
-        sse_reply("done"),
-    ]);
-    let config = Config::default();
-    let dir = workspace();
-    let mut agent = new_agent(&config, &server.url, dir.path());
-    agent
-        .goal_mutate(|goal| goal.start("ship the parser", None))
+    for (resumed, cancelled) in [(false, false), (true, false), (true, true)] {
+        let scripts = vec![
+            sse_reply("started"),
+            sse_tool_call("read", json!({"path": "notes.txt"})),
+            sse_reply("checked the file"),
+            sse_tool_call("read", json!({"path": "missing.txt"})),
+            sse_reply("checked the missing file too"),
+            sse_tool_call("goal", json!({"op": "complete"})),
+            sse_reply("done"),
+        ];
+        let server = fake::serve(if cancelled { Vec::new() } else { scripts });
+        let config = Config {
+            model: "test".into(),
+            endpoint: Some(crate::config::types::EndpointConfig {
+                base_url: format!("{}/v1", server.url),
+                api_key_env: None,
+                headers: None,
+                allow_insecure: false,
+                protocol: None,
+                account_id: None,
+            }),
+            ..Default::default()
+        };
+        let dir = workspace();
+        let mut agent = new_agent(&config, &server.url, dir.path());
+        agent
+            .goal_mutate(|goal| goal.start("ship the parser", None))
+            .unwrap();
+
+        if resumed {
+            let parked = agent
+                .swap_session(crate::storage::session::Session::ephemeral())
+                .unwrap();
+            assert!(agent.modes().goal.goal.is_none());
+            agent.swap_session(parked).unwrap();
+        }
+        agent
+            .interrupt
+            .store(cancelled, std::sync::atomic::Ordering::SeqCst);
+        let report = if resumed {
+            agent.turn_with_goal_preserving_interrupt("begin", &mut NullUi)
+        } else {
+            agent.turn("begin", &mut NullUi)
+        }
         .unwrap();
+        if cancelled {
+            assert!(report.interrupted);
+            assert!(
+                server.requests().is_empty(),
+                "cancelled send must not call the provider"
+            );
+            continue;
+        }
 
-    let report = agent.turn("begin", &mut NullUi).unwrap();
-
-    assert_eq!(report.text, "done");
-    let goal = agent.modes().goal.goal.clone().unwrap();
-    assert_eq!(goal.status, Status::Complete);
-    let requests = server.requests();
-    assert_eq!(
-        requests.len(),
-        7,
-        "one user turn, three continuations, each with its follow-up reply"
-    );
-    let last = messages(requests.last().unwrap());
-    assert_eq!(
-        last.matches("Continue active goal.").count(),
-        3,
-        "every continuation is sent to the model"
-    );
-    let offered: Vec<String> = fake::body(&requests[1])["tools"]
-        .as_array()
-        .map(|t| {
-            t.iter()
-                .map(|x| x["function"]["name"].to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    assert!(
-        offered.iter().any(|n| n == "\"goal\""),
-        "goal tool is offered: {offered:?}"
-    );
+        assert_eq!(report.text, "done");
+        let goal = agent.modes().goal.goal.clone().unwrap();
+        assert_eq!(goal.status, Status::Complete);
+        let requests = server.requests();
+        assert_eq!(
+            requests.len(),
+            7,
+            "one user turn, three continuations, each with its follow-up reply"
+        );
+        let last = messages(requests.last().unwrap());
+        assert_eq!(
+            last.matches("goal_continuation").count(),
+            3,
+            "every continuation is sent to the model"
+        );
+        let offered: Vec<String> = fake::body(&requests[1])["tools"]
+            .as_array()
+            .map(|t| {
+                t.iter()
+                    .map(|x| x["function"]["name"].to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            offered.iter().any(|n| n == "\"goal\""),
+            "goal tool is offered: {offered:?}"
+        );
+    }
 }
 
 #[test]
@@ -433,7 +469,7 @@ fn goal_stops_with_budget_limit_message_when_the_budget_is_spent() {
         2,
         "one budget-limit turn, then the loop stops"
     );
-    assert!(messages(requests.last().unwrap()).contains("Active goal token budget reached."));
+    assert!(messages(requests.last().unwrap()).contains("goal_budget_limit"));
 }
 
 #[test]
@@ -517,6 +553,37 @@ fn guided_goal_asks_questions_before_any_goal_exists() {
     // Mode guidance travels as ambient context, not inside the admitted user text.
     let guided = json!(GUIDED_RULES).to_string();
     assert!(messages(&requests[0]).contains(&guided[1..guided.len() - 1]));
+}
+
+#[test]
+fn human_edits_preserve_budget_and_refuse_replacement_by_interview_while_live() {
+    let started = Edit::Set {
+        objective: "ship the parser",
+        token_budget: NonZeroU64::new(10),
+    }
+    .prepare(&State::default())
+    .unwrap();
+    assert_eq!(started.prompt.as_deref(), Some("ship the parser"));
+    let mut state = started.next;
+    state.account(10, 0);
+    assert_eq!(state.goal.as_ref().unwrap().status, Status::BudgetLimited);
+
+    let raised = Edit::Budget(NonZeroU64::new(20)).prepare(&state).unwrap();
+    assert_eq!(raised.prompt.as_deref(), Some("/goal budget 20"));
+    assert_eq!(state.goal.as_ref().unwrap().token_budget, Some(10));
+    let paused = Edit::Pause.prepare(&raised.next).unwrap().next;
+    assert!(matches!(
+        Edit::Guided("replace").prepare(&paused),
+        Err(EditRefusal::ExistingGoal)
+    ));
+    let resumed = Edit::Resume.prepare(&paused).unwrap().next;
+    assert_eq!(resumed.goal.as_ref().unwrap().status, Status::Active);
+    let dropped = Edit::Drop.prepare(&resumed).unwrap().next;
+    assert!(Edit::Resume.prepare(&dropped).is_err());
+    assert!(Edit::Budget(None).prepare(&dropped).is_err());
+    let interview = Edit::Guided("replace").prepare(&dropped).unwrap();
+    assert_eq!(interview.prompt.as_deref(), Some("replace"));
+    assert!(interview.next.interview);
 }
 
 #[test]
@@ -641,7 +708,7 @@ fn goal_continuations_carry_the_admitted_instruction_as_context_not_as_a_new_ins
     let requests = server.requests();
     assert_eq!(requests.len(), 3);
     let continuation = messages(&requests[1]);
-    assert!(continuation.contains("Continue active goal."));
+    assert!(continuation.contains("goal_continuation"));
     assert!(continuation.contains("Runtime-recorded admitted user messages"));
     assert!(continuation.contains("user_turn"));
     let control = agent.session.control_state();
@@ -651,7 +718,7 @@ fn goal_continuations_carry_the_admitted_instruction_as_context_not_as_a_new_ins
     assert!(
         !control["user_intent"]
             .to_string()
-            .contains("Continue active goal.")
+            .contains("goal_continuation")
     );
 }
 
@@ -692,14 +759,14 @@ fn admitted_steering_amendment_stays_latest_through_goal_continuations_and_keeps
     assert_eq!(intent["earlier"][0]["text"], "ship the parser");
     assert_eq!(intent["earlier"][0]["kind"], "user_turn");
     assert_eq!(control["current_instruction"], "use the v2 parser instead");
-    assert!(!intent.to_string().contains("Continue active goal."));
+    assert!(!intent.to_string().contains("goal_continuation"));
 
     // The continuation that follows the amendment carries both the original and the amendment.
     let continuation = server
         .requests()
         .into_iter()
         .map(|request| messages(&request))
-        .find(|body| body.contains("Continue active goal."))
+        .find(|body| body.contains("goal_continuation"))
         .expect("a goal continuation was sent");
     assert!(continuation.contains("ship the parser"));
     assert!(continuation.contains("use the v2 parser instead"));
@@ -791,7 +858,7 @@ fn goal_turns_mirror_progress_to_the_configured_workspace_file_only() {
             .unwrap();
         // One user turn; the continuation that follows has no scripted reply and is not needed.
         let _ = agent
-            .goal_turn("begin", &mut NullUi, TurnOrigin::User)
+            .goal_turn("begin", &mut NullUi, TurnOrigin::User, true)
             .unwrap();
         let path = dir.path().join(".dial/progress.md");
         if configured {

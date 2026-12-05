@@ -22,7 +22,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -175,7 +175,7 @@ impl Ring {
     /// A ring whose bytes are also rendered by a `rows` x `cols` terminal emulator.
     pub(super) fn terminal(cap: usize, rows: u16, cols: u16) -> Self {
         Ring {
-            screen: Some(vt100::Parser::new(rows.max(1), cols.max(1), 0)),
+            screen: Some(vt100::Parser::new(nonzero(rows), nonzero(cols), 0)),
             ..Ring::new(cap)
         }
     }
@@ -202,7 +202,7 @@ impl Ring {
     /// Resize the emulated screen after the PTY was resized.
     pub(super) fn resize_screen(&mut self, rows: u16, cols: u16) {
         if let Some(screen) = self.screen.as_mut() {
-            screen.set_size(rows.max(1), cols.max(1));
+            screen.set_size(nonzero(rows), nonzero(cols));
         }
     }
 
@@ -252,6 +252,7 @@ impl Ring {
             vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
         };
         let (rows, cols) = screen.size();
+        let (rows, cols) = (rows.get(), cols.get());
         Some(Screen {
             rows: (0..rows)
                 .map(|row| {
@@ -259,7 +260,7 @@ impl Ring {
                         .filter_map(|col| {
                             let cell = screen.cell(row, col)?;
                             Some(Cell {
-                                contents: cell.contents(),
+                                contents: cell.contents().to_owned(),
                                 width: if cell.is_wide_continuation() {
                                     0
                                 } else if cell.is_wide() {
@@ -605,7 +606,10 @@ pub struct CellJob {
     pub network: bool,
     pub work: Box<dyn FnOnce(Arc<AtomicBool>) -> String + Send>,
 }
+static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
 pub(super) struct Proc {
+    pub(super) instance: u64,
     pub(super) name: String,
     pub(super) command: String,
     pub(super) pid: u32,
@@ -822,6 +826,7 @@ impl Proc {
             pid,
             group,
             ring,
+            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             started: Instant::now(),
             state: State::Running,
             stop,
@@ -988,7 +993,7 @@ impl Proc {
                 if omitted > 0 {
                     text.insert_str(
                         0,
-                        &format!("[{omitted} earlier live bytes omitted; use bg output or the saved artifact]\n"),
+                        &format!("[{omitted} earlier live bytes omitted; use jobs.output or the saved artifact]\n"),
                     );
                 }
                 proc.notice_cursor = ring.total;
@@ -1331,6 +1336,7 @@ impl Table {
             pid,
             group,
             ring,
+            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             started: Instant::now(),
             state: State::Running,
             stop,
@@ -1395,6 +1401,7 @@ impl Table {
             pid: 0,
             group: ManagedProcess::Cell { cancel, done },
             ring,
+            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             started: Instant::now(),
             state: State::Running,
             stop: Arc::new(AtomicBool::new(false)),
@@ -1485,6 +1492,7 @@ impl Table {
             pid: 0,
             group: ManagedProcess::Cell { cancel, done },
             ring,
+            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             started: Instant::now(),
             state: State::Running,
             stop: Arc::new(AtomicBool::new(false)),
@@ -1596,11 +1604,22 @@ impl Table {
 /// Request stop without forgetting the owner or inventing a termination receipt.
 /// Readers drain outside the table lock; cooperative tool work remains owned until done.
 pub(super) fn kill_entry(table: &Mutex<Table>, name: &str) -> Result<State, String> {
+    kill_instance(table, name, None)
+}
+
+pub(super) fn kill_instance(
+    table: &Mutex<Table>,
+    name: &str,
+    instance: Option<u64>,
+) -> Result<State, String> {
     let (previous, reader, ring) = {
         let mut table = lock(table);
         table.snapshot(name)?;
         let index = table.position(name).ok_or("job no longer exists")?;
         let proc = &mut table.procs[index];
+        if instance.is_some_and(|id| id != proc.instance || !proc.is_running()) {
+            return Err("the reviewed job is no longer running".into());
+        }
         let previous = proc.state.clone();
         if proc.is_running() {
             lock(&proc.ring).stop_requested = true;
@@ -1640,3 +1659,7 @@ pub(super) fn kill_all_entries(table: &Mutex<Table>) -> usize {
 
 #[cfg(test)]
 mod reader_tests;
+
+fn nonzero(value: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(value).unwrap_or(std::num::NonZeroU16::MIN)
+}

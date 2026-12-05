@@ -148,7 +148,7 @@ pub(super) fn run(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &st
 }
 
 /// Single-line editor for amendment text. Enter submits, Esc or Ctrl-C cancels.
-fn read_amendment(shell: &mut Shell, title: &str) -> Option<String> {
+pub(in crate::app) fn read_amendment(shell: &mut Shell, title: &str) -> Option<String> {
     let mut editor = crate::ui::editor::Editor::default();
     let prompt = format!("{title} (Enter sends, Esc cancels)");
     let mut answer = None;

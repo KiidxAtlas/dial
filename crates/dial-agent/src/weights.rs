@@ -1,7 +1,7 @@
 //! Weight inspection and evaluation-gated weight edits of Dial-owned local MLX models.
 //!
 //! One owner for every surface (`dial weights`, `/weights`, the `model_weights` tool and the
-//! dashboard): requests are validated here, run by the Python worker (`python/dial_weights.py`)
+//! dashboard): requests are validated here, run by the Python worker (`runtimes/python/dial_weights.py`)
 //! and the latest result per operation is stored under `<state>/weights/`. Inspections never write
 //! model files. Edits ([`edits`]) write a new model copy under the state directory and never touch
 //! the base model; a copy becomes the project's model only after its own held-out evaluation
@@ -170,6 +170,19 @@ pub fn target(config: &Config) -> Result<PathBuf> {
         resolved.display()
     );
     Ok(resolved)
+}
+
+/// Validate the target and enable the tool in this session's runtime settings only.
+pub fn enable_improvement(config: &mut Config) -> Result<()> {
+    target(config)?;
+    if !config
+        .integrations
+        .iter()
+        .any(|name| name == "model_weights")
+    {
+        config.integrations.push("model_weights".into());
+    }
+    Ok(())
 }
 
 /// A name for an experiment, direction or edit; it names a file under `<state>/weights/`.

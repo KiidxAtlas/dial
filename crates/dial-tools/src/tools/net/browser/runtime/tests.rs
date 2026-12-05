@@ -34,7 +34,7 @@ fn layout_points_at_playwright_and_readability_inside_node_modules() {
 fn provision_cached_dependencies_offline_without_private_chromium() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = layout(dir.path());
-    for path in [&runtime.entry, &runtime.readability] {
+    for path in [&runtime.entry, &runtime.cli, &runtime.readability] {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "// cached dependency").unwrap();
     }
@@ -71,7 +71,7 @@ fn cache_only_prerequisites_never_create_missing_dependencies() {
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     let runtime = layout(dir.path());
-    for path in [&runtime.entry, &runtime.readability] {
+    for path in [&runtime.entry, &runtime.cli, &runtime.readability] {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "// existing runtime").unwrap();
     }
@@ -139,4 +139,79 @@ fn bun_source_prefers_override_then_dial_install_then_path_else_installs() {
     let private = install_dir(&user, "bun").join("node_modules/.bin/bun");
     fake(&private);
     assert_eq!(bun_source(None, &env), BunSource::Ready(private));
+}
+
+#[cfg(unix)]
+#[test]
+fn update_reprovisions_only_the_private_manifest_with_its_existing_owners() {
+    use crate::setup::deps::Env;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("cache");
+    let bin = root.path().join("bin");
+    let env = Env {
+        path: vec![bin.clone()],
+        user_dir: root.path().join("user"),
+    };
+    let old = cache.join(manifest_digest("old manifest", "old lock"));
+    let old_runtime = layout(&old);
+    fs::create_dir_all(old_runtime.cli.parent().unwrap()).unwrap();
+    fs::write(old.join("package.json"), "old manifest").unwrap();
+    fs::write(old.join("bun.lock"), "old lock").unwrap();
+    let browser_manifest = r#"{"browsers":[{"name":"chromium","revision":"1234"}]}"#;
+    fs::write(
+        old_runtime.cli.with_file_name("browsers.json"),
+        browser_manifest,
+    )
+    .unwrap();
+    let chromium = old_runtime.browsers.join("chromium-1234");
+    fs::create_dir_all(&chromium).unwrap();
+    fs::write(chromium.join("INSTALLATION_COMPLETE"), "").unwrap();
+    assert!(
+        matches!(update_state_at(&cache, &env, None), Some(UpdateState::Blocked(detail)) if detail.contains("Bun"))
+    );
+    fs::create_dir_all(&bin).unwrap();
+    let fake = |name: &str, script: &str| {
+        let path = bin.join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    fake(
+        "bun",
+        &format!(
+            r#"#!/bin/sh
+[ "$*" = 'install --frozen-lockfile --ignore-scripts' ] || exit 2
+[ -f package.json ] && [ -f bun.lock ] || exit 3
+/bin/mkdir -p node_modules/playwright-core node_modules/@mozilla/readability
+: > node_modules/playwright-core/index.js
+: > node_modules/playwright-core/cli.js
+: > node_modules/@mozilla/readability/Readability.js
+printf '%s' '{browser_manifest}' > node_modules/playwright-core/browsers.json
+"#
+        ),
+    );
+    fake(
+        "node",
+        r#"#!/bin/sh
+[ "$2 $3" = 'install chromium' ] || exit 2
+/bin/mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium-1234"
+: > "$PLAYWRIGHT_BROWSERS_PATH/chromium-1234/INSTALLATION_COMPLETE"
+"#,
+    );
+    let Some(UpdateState::Available(plan)) = update_state_at(&cache, &env, None) else {
+        panic!("expected an update for old browser runtime");
+    };
+    assert_eq!(plan.destination, cache.join(digest_dir()));
+    assert!(!plan.destination.exists(), "review is read-only");
+    plan.apply_at(&layout(&plan.destination), &AtomicBool::new(false))
+        .unwrap();
+    assert!(
+        matches!(update_state_at(&cache, &env, None), Some(UpdateState::Current(path)) if path == plan.destination)
+    );
+    assert!(
+        old_runtime
+            .browsers
+            .join("chromium-1234/INSTALLATION_COMPLETE")
+            .is_file()
+    );
 }

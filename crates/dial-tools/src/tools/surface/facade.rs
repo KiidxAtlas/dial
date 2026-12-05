@@ -97,6 +97,55 @@ impl Facade {
             })
     }
 
+    /// Removes explicit `null` values for facade selector fields and sibling-member properties
+    /// that are not part of the chosen owner's schema, so strict-tools/null-padded payloads still
+    /// validate cleanly against the selected owner's `additionalProperties: false` schema.
+    fn strip_sibling_nulls(&self, owner: &Arc<dyn Tool>, own: &mut Value) {
+        let Some(object) = own.as_object_mut() else {
+            return;
+        };
+        if !object.values().any(Value::is_null) {
+            return;
+        }
+        let owner_schema = owner.schema();
+        let owner_props = owner_schema
+            .pointer("/function/parameters/properties")
+            .and_then(Value::as_object);
+        let null_keys: Vec<String> = object
+            .iter()
+            .filter(|(k, v)| {
+                v.is_null() && !owner_props.is_some_and(|props| props.contains_key(*k))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        if null_keys.is_empty() {
+            return;
+        }
+        let is_select_field = |key: &str| {
+            self.members.iter().any(|member| match &member.route {
+                Route::Select { field, .. } => *field == key,
+                Route::Action { .. } => false,
+            })
+        };
+        let sibling_schemas: Vec<Value> = self
+            .owners()
+            .filter(|candidate| !Arc::ptr_eq(candidate, owner))
+            .map(|candidate| candidate.schema())
+            .collect();
+        for key in null_keys {
+            let known_sibling = is_select_field(&key)
+                || sibling_schemas.iter().any(|schema| {
+                    schema
+                        .pointer("/function/parameters/properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(|props| props.contains_key(&key))
+                });
+            if known_sibling {
+                object.remove(&key);
+            }
+        }
+    }
+
     /// The owner of a call and the owner's own arguments. `None` when nothing matches.
     pub fn resolve(&self, args: &Value) -> Option<(&Arc<dyn Tool>, Value)> {
         for member in &self.members {
@@ -105,6 +154,7 @@ impl Facade {
                     if args.get(*field).and_then(Value::as_str) == Some(value.as_str()) {
                         let mut own = args.clone();
                         own.as_object_mut()?.remove(*field);
+                        self.strip_sibling_nulls(&member.tool, &mut own);
                         return Some((&member.tool, own));
                     }
                 }
@@ -120,19 +170,24 @@ impl Facade {
                                 object.remove("action");
                             }
                         }
+                        self.strip_sibling_nulls(&member.tool, &mut own);
                         return Some((&member.tool, own));
                     }
                 }
             }
         }
         let selected = self.members.iter().any(|member| match &member.route {
-            Route::Select { field, .. } => args.get(*field).is_some(),
+            Route::Select { field, .. } => args.get(*field).is_some_and(|v| !v.is_null()),
             Route::Action { .. } => false,
         });
         if selected {
             return None;
         }
-        self.native.as_ref().map(|tool| (tool, args.clone()))
+        self.native.as_ref().map(|tool| {
+            let mut own = args.clone();
+            self.strip_sibling_nulls(tool, &mut own);
+            (tool, own)
+        })
     }
 
     fn unresolved(&self, args: &Value) -> ToolOutput {
@@ -609,6 +664,18 @@ impl Tool for Facade {
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
         self.call_streaming(ctx, args, &|_| {}, &AtomicBool::new(false))
     }
+    fn project_memory_search(
+        &self,
+        root: &std::path::Path,
+        query: &str,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Option<anyhow::Result<Value>> {
+        // A folded specialist must never answer a native project fact lookup.
+        self.native
+            .as_ref()?
+            .project_memory_search(root, query, limit, max_bytes)
+    }
     fn call_streaming(
         &self,
         ctx: &ToolContext,
@@ -692,6 +759,22 @@ impl Tool for Facade {
     fn attach_user_pty(&self, name: &str, bytes: &[u8]) -> Result<usize, String> {
         first_ok(self.owners().map(|tool| tool.attach_user_pty(name, bytes)))
     }
+    fn job_pty_view(
+        &self,
+        name: &str,
+        instance: Option<&str>,
+    ) -> Result<crate::tools::integrations::ext::JobPtyView, String> {
+        self.native
+            .as_ref()
+            .ok_or("no native PTY owner")?
+            .job_pty_view(name, instance)
+    }
+    fn job_pty_input(&self, name: &str, instance: &str, bytes: &[u8]) -> Result<usize, String> {
+        self.native
+            .as_ref()
+            .ok_or("no native PTY owner")?
+            .job_pty_input(name, instance, bytes)
+    }
     /// Every owner's jobs (background processes and watches) in one panel.
     fn jobs_view(&self, attached: Option<&str>) -> Option<JobsView> {
         let mut merged: Option<JobsView> = None;
@@ -711,6 +794,12 @@ impl Tool for Facade {
     }
     fn kill_job(&self, name: &str) -> Result<String, String> {
         first_ok(self.owners().map(|tool| tool.kill_job(name)))
+    }
+    fn kill_reviewed_job(&self, name: &str, instance: u64) -> Result<String, String> {
+        self.native
+            .as_ref()
+            .ok_or("no native job owner")?
+            .kill_reviewed_job(name, instance)
     }
     fn dismiss_job(&self, name: &str) -> Result<String, String> {
         first_ok(self.owners().map(|tool| tool.dismiss_job(name)))
@@ -1035,7 +1124,10 @@ pub fn member_call(name: &str, args: &Value) -> Option<(&'static str, Value)> {
         }
         return Some((owner, own));
     }
-    if name == "tool_search" && (args.get("names").is_some() || args.get("unload").is_some()) {
+    if name == "tool_search"
+        && (args.get("names").is_some_and(|v| !v.is_null())
+            || args.get("unload").is_some_and(|v| !v.is_null()))
+    {
         let mut own = args.clone();
         let object = own.as_object_mut()?;
         object.remove("query");
@@ -1045,24 +1137,25 @@ pub fn member_call(name: &str, args: &Value) -> Option<(&'static str, Value)> {
     if name == "grep" && args.get("ast").and_then(Value::as_bool) == Some(true) {
         let mut own = args.clone();
         let object = own.as_object_mut()?;
-        if object
-            .keys()
-            .any(|key| !matches!(key.as_str(), "pattern" | "lang" | "path" | "limit" | "ast"))
-        {
+        if object.iter().any(|(key, value)| {
+            !value.is_null()
+                && !matches!(key.as_str(), "pattern" | "lang" | "path" | "limit" | "ast")
+        }) {
             return None;
         }
+        object.retain(|_, value| !value.is_null());
         object.remove("ast");
         return Some(("ast_search", own));
     }
     if name == "read" && args.get("fetch").and_then(Value::as_bool) == Some(true) {
         let mut own = args.clone();
         let object = own.as_object_mut()?;
-        if object
-            .keys()
-            .any(|key| !matches!(key.as_str(), "path" | "fetch" | "raw" | "max_chars"))
-        {
+        if object.iter().any(|(key, value)| {
+            !value.is_null() && !matches!(key.as_str(), "path" | "fetch" | "raw" | "max_chars")
+        }) {
             return None;
         }
+        object.retain(|_, value| !value.is_null());
         let path = object.remove("path")?;
         if !path.as_str().is_some_and(crate::tools::net::web::is_url) {
             return None;

@@ -25,7 +25,7 @@ pub enum EventKind {
     Verification,
     /// Investigation checkpoints and rewinds.
     Investigation,
-    /// Model routing: fallbacks, prewalk switches, lean tool sets.
+    /// Model routing: fallbacks, context promotions, lean tool sets.
     Model,
     /// The loop corrected itself: stalls, repeated calls, output-limit retries.
     Recovery,
@@ -119,8 +119,6 @@ pub enum SwitchReason {
     Restore,
     /// The context outgrew the window and a larger-window model took over instead of compacting.
     Promotion,
-    /// Prewalk handed the turn to its target model after the first tool call.
-    Prewalk,
 }
 
 /// Structured facts behind an event, so a rich surface can draw a card instead of a sentence.

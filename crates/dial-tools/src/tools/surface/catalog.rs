@@ -277,7 +277,7 @@ impl Catalog {
         let definition = self
             .get(name)
             .ok_or_else(|| format!("unknown or unavailable tool: {name}"))?;
-        validate_arguments(&definition.schema, arguments)
+        validate_tool_arguments(name, &definition.schema, arguments)
     }
 }
 pub fn validate_definition(schema: &Value) -> Result<&str> {
@@ -341,12 +341,37 @@ pub fn validate_tool_arguments(
         if name != "edit" {
             return Err(error);
         }
-        let detected = crate::tools::edit::editing::effective_mode(
-            crate::config::types::EditMode::default(),
-            arguments,
-        );
+        let offered_mode = if schema
+            .pointer("/function/parameters/properties/edits")
+            .is_some()
+        {
+            crate::config::types::EditMode::Patch
+        } else if schema
+            .pointer("/function/parameters/properties/old_string")
+            .is_some()
+        {
+            crate::config::types::EditMode::Replace
+        } else {
+            crate::config::types::EditMode::default()
+        };
+        let detected = crate::tools::edit::editing::effective_mode(offered_mode, arguments);
+        if detected == offered_mode {
+            return Err(error);
+        }
         let alt = crate::tools::edit::editing::schema(detected);
-        validate_arguments(&alt, arguments)
+        let mut alt_args = arguments.clone();
+        if let Some(object) = alt_args.as_object_mut() {
+            let alt_props = alt
+                .pointer("/function/parameters/properties")
+                .and_then(Value::as_object);
+            let accepted = crate::tools::edit::editing::accepted_argument_names();
+            object.retain(|key, value| {
+                !(value.is_null()
+                    && !alt_props.is_some_and(|props| props.contains_key(key))
+                    && accepted.iter().any(|name| name == key))
+            });
+        }
+        validate_arguments(&alt, &alt_args)
     })
 }
 

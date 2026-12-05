@@ -12,13 +12,12 @@ that every model will suggest it. You can request it directly:
 
 > Monitor the existing `site` background job for errors.
 
-The agent calls `monitor` with `action: "start"` and exactly one of `job`, `run`, `path` or
-`after_secs`; in the consolidated tool list these are `bg` with `action: "watch"`, `"watches"` and
-`"unwatch"`. `name` is optional: without it the watch is named after its job, run, log file name
-or `timer`, with a `-2`, `-3`, ... suffix when that name is taken, and the receipt reports the
-name to use with `stop`. Sending a watch argument such as `after_secs` with `bg`'s own `start`
-is refused with a hint naming the `watch` route. **Every start/rearm asks for explicit approval**, even in automatic mode
-or with a reusable tool grant. Read-only mode refuses starts; deny rules still apply.
+Use `bg` with `action: "watch"` (or `monitor` with `action: "start"`) and one source:
+`job`, `run`, `path`, `pid`, `after_secs`, or `github_repo` with `head_sha`. `name` is optional;
+the receipt reports the assigned name to use with `bg unwatch` (or `monitor stop`). Sending
+a watch argument with `bg`'s own `start` is refused with a hint naming the `watch` route.
+**Every start/rearm asks for explicit approval**, even in automatic mode or with a reusable
+tool grant. Read-only mode refuses starts; deny rules still apply.
 There is no blanket approval of repairs: edits, commands, extra access and process control
 continue to follow existing permissions. Approving observation does not authorize killing
 or restarting an external application.
@@ -44,6 +43,36 @@ To be told when a job or named run finishes even if it never prints an error, ad
 ```json
 {"action":"start","name":"build-done","job":"build","on_exit":true,"note":"run the integration suite once the build finishes"}
 ```
+
+## GitHub Actions failures on an exact revision
+
+When you ask Dial to follow CI during a task, the read-only GitHub `run_watch` tool
+streams failed jobs and available log tails as GitHub Actions reports them. It keeps
+checking for later failures and returns the combined result when the runs finish.
+It pins the selected commit or run and does not need a separate idle-watch approval.
+
+To keep receiving failures after the turn ends, arm an approved idle watch:
+
+In an interactive Dial terminal, ask: “Watch the GitHub Actions jobs for PR #138 on its
+current head SHA. Tell me which jobs fail without waiting for the workflow to finish.”
+Dial should look up the PR's repository and full head SHA, then ask for approval to arm:
+
+```json
+{"action":"watch","name":"pr-138-ci","github_repo":"KiidxAtlas/dial","head_sha":"a5e553b2be5a537a7adaa24e1d572a97667d8feb","duration_secs":7200}
+```
+
+This is `bg` with `action: "watch"` (or `monitor` with `action: "start"`). The SHA above
+is an example, not a lookup of the current PR head. A new push does not move the watch;
+use `bg` `action: "unwatch"` with the name and approve a new watch for the new SHA.
+
+The watch uses your authenticated `gh` CLI to read Actions data. It reports completed
+failures, including those already present on the first poll, and ignores successful,
+skipped and cancelled jobs. Each failed job is reported once per watch. Failures found
+together are delivered in one wake, with job links, failed steps when GitHub provides
+them, and short log tails when available. The watch stays armed for later failures.
+It polls roughly every 15 seconds while idle, subject to API latency, rate limits and
+the normal wake cooldown. This is not a webhook, a daemon, or a watch for checks outside
+GitHub Actions. It cannot rerun checks or push changes. GitHub watches cannot be saved.
 
 ## Timed wake-ups
 
@@ -149,7 +178,8 @@ Monitoring failures are reported as monitoring problems, not proof the applicati
 
 - Human input, open panels and pending reconfiguration take priority. A busy agent does
   not receive a competing repair turn; new output is checked once it becomes idle.
-- Each watch is **one-shot**. Rearming requires another approved start.
+- Log, process and timer watches are **one-shot**. GitHub job watches stay armed until
+  stopped, revoked, expired or a source error ends them. Starting again requires approval.
 - Up to eight watches; default lifetime one hour, configurable from 1 to 86,400 seconds.
 - Automatic continuations are limited to eight per user task, with a 30-second cooldown.
 - A new submitted user task, cancellation, a blocked/failed/interrupted turn or a turn

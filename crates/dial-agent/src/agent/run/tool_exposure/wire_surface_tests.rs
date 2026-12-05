@@ -92,7 +92,7 @@ fn narrowing_and_unloads_keep_the_deferred_surface() {
         agent
             .wire_tool_surface(Exposure::Deferred, &offer, &mut full)
             .unwrap();
-        // The planning gate offers only `todo` and `finish` for one request.
+        // A synthetic narrow offer exercises wire compatibility independently of its cause.
         let (offer, mut gated) = request(agent, loaded_history(&output.text));
         gated
             .tools

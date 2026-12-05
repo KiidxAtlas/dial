@@ -71,6 +71,21 @@ impl std::fmt::Display for Blocked {
 /// download is the last resort, and only on platforms that have a pinned archive.
 /// Callers check `requires` themselves, because readiness depends on other recipes.
 pub fn plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
+    if recipe.id == "whisper-cpp"
+        && let Some(expected) = locate(recipe, env)
+    {
+        return Ok(Plan {
+            id: recipe.id,
+            method: "reuse installed whisper-cli".into(),
+            destination: super::whisper_model_path(&env.user_dir)
+                .parent()
+                .expect("Whisper model has a parent directory")
+                .to_path_buf(),
+            fetch: None,
+            steps: Vec::new(),
+            expected,
+        });
+    }
     let destination = install_dir(&env.user_dir, recipe.id);
     let mut missing = Vec::new();
     for method in recipe.methods {
@@ -127,7 +142,7 @@ fn program_text(path: &Path) -> String {
 }
 
 /// `npm` on `PATH`, or the one that comes with a Node.js Dial installed.
-fn find_npm(env: &Env) -> Option<PathBuf> {
+pub(super) fn find_npm(env: &Env) -> Option<PathBuf> {
     env.find("npm").or_else(|| {
         let node = locate(recipe("node")?, env)?;
         let npm = node.parent()?.join("npm");
@@ -176,7 +191,7 @@ fn npm_plan(recipe: &Recipe, env: &Env, destination: &Path, packages: &[&str], n
     }
 }
 
-fn uv_plan(recipe: &Recipe, destination: &Path, package: &str, uv: &Path) -> Plan {
+pub(super) fn uv_plan(recipe: &Recipe, destination: &Path, package: &str, uv: &Path) -> Plan {
     let mut args = vec!["tool".into(), "install".into()];
     let mut env = vec![
         ("UV_TOOL_DIR".into(), program_text(&destination.join("uv"))),
@@ -346,6 +361,55 @@ pub fn unmet_requirements(recipe: &Recipe, env: &Env) -> Vec<&'static str> {
         .copied()
         .filter(|id| super::recipe(id).is_none_or(|required| locate(required, env).is_none()))
         .collect()
+}
+
+/// Plan a preview for a missing tool, accounting for a `uv` that the runner installs first.
+/// The actual installer always resolves the executable again after the prerequisite is installed.
+pub(super) fn preview_plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
+    let planned = plan(recipe, env);
+    if planned.is_ok() || !unmet_requirements(recipe, env).contains(&"uv") {
+        return planned;
+    }
+    let Some(package) = recipe.methods.iter().find_map(|method| match method {
+        Method::Uv(package) => Some(*package),
+        _ => None,
+    }) else {
+        return planned;
+    };
+    let uv = plan(super::recipe("uv").expect("registered uv"), env)?;
+    let command = if uv.expected.as_os_str().is_empty() {
+        PathBuf::from("uv")
+    } else {
+        uv.expected
+    };
+    Ok(uv_plan(
+        recipe,
+        &install_dir(&env.user_dir, recipe.id),
+        package,
+        &command,
+    ))
+}
+
+/// A local, read-only check of whether setup can run, including declared prerequisites.
+pub fn setup_blocker(recipe: &Recipe, env: &Env) -> Option<String> {
+    if recipe.id == "mlx-runtime" && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        let uv = super::recipe("uv").expect("registered uv");
+        return locate(uv, env)
+            .is_none()
+            .then(|| setup_blocker(uv, env))
+            .flatten();
+    }
+    for id in unmet_requirements(recipe, env) {
+        let Some(required) = super::recipe(id) else {
+            return Some(format!("Unknown setup prerequisite: {id}"));
+        };
+        if let Some(blocked) = setup_blocker(required, env) {
+            return Some(format!("Set up {} first: {blocked}", required.title));
+        }
+    }
+    preview_plan(recipe, env)
+        .err()
+        .map(|blocked| blocked.to_string())
 }
 
 #[cfg(test)]

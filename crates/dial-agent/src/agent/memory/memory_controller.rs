@@ -119,7 +119,7 @@ impl Runner<'_, '_> {
         if writes {
             ensure!(
                 !self.agent.plan_mode
-                    && self.agent.approval != crate::config::types::Approval::Readonly,
+                    && self.agent.approval() != crate::config::types::Approval::Readonly,
                 "memory mutation denied by read-only execution policy"
             );
         }
@@ -649,7 +649,7 @@ impl Agent<'_> {
         if busy
             || self.hermetic
             || self.plan_mode
-            || self.approval == crate::config::types::Approval::Readonly
+            || self.approval() == crate::config::types::Approval::Readonly
             || self.interrupt.load(std::sync::atomic::Ordering::SeqCst)
         {
             return Ok(false);
@@ -681,6 +681,26 @@ impl Agent<'_> {
         }
         self.memory_controller.compaction_advice = None;
     }
+    /// A bounded project-only view of the already-open provenance store. Never invokes the
+    /// selected backend's command runner, which can schedule maintenance, inference, and writes.
+    pub fn project_memory_view(&self, query: &str) -> Result<Value> {
+        use crate::tools::knowledge::provenance::Scope;
+        let Some(memory) = self.memory.as_ref().filter(|_| self.config.memory.enabled) else {
+            return Ok(json!({"available": false}));
+        };
+        let call = memory_call("recall", json!({"query": query, "scope": "project"}));
+        ensure!(
+            !approval::denied_by_rule(&self.always, &call, self.workspace.root()),
+            "memory search denied by recall policy"
+        );
+        let found = memory.recall(query, Some(Scope::Project), 20, 24_000)?;
+        Ok(
+            json!({"available": true, "truncated": found.truncated, "facts": found.entries.iter()
+            .map(|entry| crate::storage::redact::redact_text(&entry.content))
+            .collect::<Vec<_>>() }),
+        )
+    }
+
     pub fn selected_memory_command(&mut self, input: &str, ui: &mut dyn Ui) -> Result<Value> {
         if let Some(memory) = self.memory.clone() {
             if input.trim() == "help" {
@@ -740,14 +760,14 @@ impl Agent<'_> {
                     json!({"scope":if scope == Scope::Global {"global"}else{"project"}}),
                 );
                 ensure!(
-                    !self.plan_mode && self.approval != crate::config::types::Approval::Readonly,
+                    !self.plan_mode && self.approval() != crate::config::types::Approval::Readonly,
                     "memory clear denied by read-only policy"
                 );
                 ensure!(
                     !approval::denied_by_rule(&self.always, &call, self.workspace.root()),
                     "memory clear denied by forget policy"
                 );
-                if !self.approval.is_automatic() {
+                if !self.approval().is_automatic() {
                     ensure!(
                         matches!(
                             ui.approve_with_cancel("memory", input, self.interrupt.as_ref()),
@@ -821,10 +841,10 @@ impl Agent<'_> {
         ensure!(
             !mutating
                 || (!runner.agent.plan_mode
-                    && runner.agent.approval != crate::config::types::Approval::Readonly),
+                    && runner.agent.approval() != crate::config::types::Approval::Readonly),
             "memory command denied by read-only execution policy"
         );
-        if mutating && !runner.agent.approval.is_automatic() {
+        if mutating && !runner.agent.approval().is_automatic() {
             ensure!(
                 matches!(
                     runner
@@ -850,7 +870,7 @@ impl Agent<'_> {
         ensure!(
             memory_backend::call_action(&call.name, &call.arguments)
                 .is_some_and(memory_backend::reads)
-                || (!self.plan_mode && self.approval != crate::config::types::Approval::Readonly),
+                || (!self.plan_mode && self.approval() != crate::config::types::Approval::Readonly),
             "memory mutation denied by read-only execution policy"
         );
         let memory = self
@@ -1079,7 +1099,7 @@ impl Agent<'_> {
             && !busy
             && !self.plan_mode
             && !self.interrupt.load(std::sync::atomic::Ordering::SeqCst)
-            && self.approval != crate::config::types::Approval::Readonly
+            && self.approval() != crate::config::types::Approval::Readonly
             && ui.maintenance_ready()
             && !self.maintenance_has_live_work()
             && controller.pass_due()

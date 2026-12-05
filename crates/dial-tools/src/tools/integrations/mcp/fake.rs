@@ -15,8 +15,17 @@ use std::io::{BufRead, Write};
 pub const ENV: &str = "DIAL_FAKE_MCP_SERVER";
 /// With the `gate` flag: the file whose existence releases the `initialize` answer.
 pub const GATE_ENV: &str = "DIAL_FAKE_MCP_GATE";
+pub const LAUNCH_LOG_ENV: &str = "DIAL_FAKE_MCP_LAUNCH_LOG";
 
 pub fn run(flags: &str) -> ! {
+    if let Ok(path) = std::env::var(LAUNCH_LOG_ENV) {
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(log, "launch").unwrap();
+    }
     let has = |flag: &str| flags.split(',').any(|f| f == flag);
     let mut ping_answered = false;
     let mut lists = 0usize;

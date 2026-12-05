@@ -179,6 +179,71 @@ pub(super) fn restore(
     Ok(json!({"turn":turn,"restored":restored}))
 }
 
+pub(super) fn restore_hunk(
+    checkpoints: Option<&std::sync::Arc<Checkpoints>>,
+    params: &Value,
+) -> Result<Value> {
+    let checkpoints = journal(checkpoints)?;
+    let turn = turn(params)?;
+    let path = params["path"]
+        .as_str()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| invalid("restore_checkpoint_hunk requires string params.path"))?;
+    let token = params["token"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| invalid("restore_checkpoint_hunk requires string params.token"))?;
+    let hunk_index = params["hunk_index"]
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or_else(|| {
+            invalid("restore_checkpoint_hunk requires non-negative integer params.hunk_index")
+        })?;
+    let overlap_confirmed = match params.get("overlap_confirmed").filter(|v| !v.is_null()) {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid("overlap_confirmed must be a boolean"))?,
+        None => false,
+    };
+    let review = review(checkpoints, turn)?;
+    if let Some(session) = params["session_id"].as_str() {
+        let (_, current, unchanged) = checkpoints.conversation_diff(session, turn, path)?;
+        if overlap_confirmed || !unchanged || current != token {
+            return Err(coded(
+                ErrorCode::Conflict,
+                "File changed or final edit unknown; hunk not restored",
+            ));
+        }
+    }
+    let file = review
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .ok_or_else(|| {
+            coded(
+                ErrorCode::NotFound,
+                format!("{path} is not in turn {turn}'s checkpoint"),
+            )
+        })?;
+    if let Some(reason) = file.overlap()
+        && !overlap_confirmed
+    {
+        return Err(coded(
+            ErrorCode::Conflict,
+            format!("{path} overlaps other work ({reason}); confirm with overlap_confirmed"),
+        ));
+    }
+    let (_, current) = checkpoints.review_file(turn, path)?;
+    if current != token {
+        return Err(coded(
+            ErrorCode::Conflict,
+            format!("{path} changed since it was reviewed; read checkpoint_diff again"),
+        ));
+    }
+    let restored = checkpoints.restore_hunk(turn, path, hunk_index, token, overlap_confirmed)?;
+    Ok(json!({"turn": turn, "path": restored, "hunk_index": hunk_index}))
+}
+
 /// The number of user turns `undo` drops (default 1).
 pub(super) fn undo_turns(params: &Value) -> Result<usize> {
     match params.get("turns").filter(|value| !value.is_null()) {

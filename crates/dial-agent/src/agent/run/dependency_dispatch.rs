@@ -493,9 +493,7 @@ pub(in crate::agent) fn plan_wave(
     mut preflight: impl FnMut(&ToolCall) -> std::result::Result<ToolCall, &'static str>,
 ) -> Plan {
     plan_prefix(calls, scope.limit, |call| {
-        let verifies = call.arguments["verify"]
-            .as_array()
-            .is_some_and(|entries| !entries.is_empty());
+        let verifies = crate::agent::verify::verify_tool::check_option(call).is_some();
         if (!policy.bookkeeping && bookkeeping(call))
             || (!policy.verify_closes && verifies)
             || ["pre_tool_use", "post_tool_use"].iter().any(|event| {
@@ -545,9 +543,7 @@ pub(in crate::agent) fn plan_prefix(
             break;
         }
         plan.footprints.push(resources);
-        let verifies = call.arguments["verify"]
-            .as_array()
-            .is_some_and(|entries| !entries.is_empty());
+        let verifies = crate::agent::verify::verify_tool::check_option(&call).is_some();
         if verifies {
             plan.barrier = "verification";
             plan.barrier_tool = Some(call.name.clone());
@@ -716,7 +712,7 @@ impl Agent<'_> {
             {
                 return Err(WavePolicy::PARENT.refusal);
             }
-            if self.verification_option_disabled(&effective)
+            if self.mutation_check_refusal(&effective).is_some()
                 || self.repro_first_pending(&effective, crate::config::types::ReproFirst::Gate)
             {
                 return Err(WavePolicy::PARENT.refusal);

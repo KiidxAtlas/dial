@@ -1,7 +1,7 @@
 //! `/switch [model]`: a session-only model override. The selection drives
 //! later turns, fallbacks and role display; the config on disk is never written.
 
-use crate::agent::{Agent, make_session_backend, session_auth_config};
+use crate::agent::{Agent, make_session_backend, session_auth_control};
 use crate::config::types::Config;
 use crate::llm::model_config::ModelSelection;
 use crate::llm::profiles::ReasoningEffort;
@@ -202,13 +202,14 @@ impl Agent<'_> {
         selection: &ModelSelection,
         effort: Option<ReasoningEffort>,
     ) -> Result<()> {
-        self.switch_model_with_preparation(selection, effort, false, None)
+        self.switch_model_with_preparation(selection, effort, false, false, None)
     }
 
     pub fn switch_model_with_preparation(
         &mut self,
         selection: &ModelSelection,
         effort: Option<ReasoningEffort>,
+        reset: bool,
         prepare_local_model: bool,
         saved_engines: Option<BTreeMap<String, crate::llm::local_runtime::LocalEngine>>,
     ) -> Result<()> {
@@ -223,6 +224,8 @@ impl Agent<'_> {
             pins.get(&key).copied().unwrap_or_default() != self.effective_config().local_engine()
         });
         if prepare_local_model
+            && effort.is_none()
+            && !reset
             && same_model
             && !pin_changed
             && let Some(backend) = self
@@ -232,7 +235,12 @@ impl Agent<'_> {
         {
             return backend.prepare_local_model(self.interrupt.clone());
         }
-        let mut base = self.effective_config().clone();
+        let mut base = if reset {
+            self.config
+        } else {
+            self.effective_config()
+        }
+        .clone();
         if let Some(pins) = saved_engines {
             base.local_model_engines = pins;
         }
@@ -243,21 +251,54 @@ impl Agent<'_> {
         } else {
             backend
         };
-        backend.bind_session(&config, &mut self.session)?;
-        let auth = session_auth_config(&config, &backend, &mut self.session)?;
-        // Transfer ownership before startup: never hold two sets of weights during a switch.
-        // The server owner checks the full launch identity before reusing a resident server.
-        if (prepare_local_model || same_model)
+        let mut control = self.session.control_state();
+        backend.bind_session_control(&config, &self.session, &mut control)?;
+        let auth = session_auth_control(&config, &backend, self.session.id(), &mut control)?;
+        // Preparation may need to evict the previous server: never load two sets of weights
+        // during a switch. On failure, return the old process if it survived; otherwise the
+        // unchanged backend can start its own server on the next prompt.
+        let previous_url = if prepare_local_model {
+            self.backend
+                .as_mut()
+                .and_then(|prior| prior.take_resident_server())
+                .map(|server| {
+                    let url = server.base_url().to_owned();
+                    backend.adopt_resident_server(server);
+                    url
+                })
+        } else {
+            None
+        };
+        let mut modes = self.modes.clone();
+        modes.switch = Some(Saved {
+            selection: selection.clone(),
+            effort,
+        });
+        let commit = (|| {
+            if prepare_local_model {
+                backend.prepare_local_model(self.interrupt.clone())?;
+            }
+            self.session.set_control_state(modes.persisted(&control))
+        })();
+        if let Err(error) = commit {
+            if let Some(server) = backend.take_resident_server()
+                && previous_url.as_deref() == Some(server.base_url())
+                && let Some(prior) = &mut self.backend
+            {
+                prior.adopt_resident_server(server);
+            }
+            return Err(error);
+        }
+        if !prepare_local_model
+            && same_model
             && let Some(server) = self
                 .backend
                 .as_mut()
-                .and_then(|backend| backend.take_resident_server())
+                .and_then(|prior| prior.take_resident_server())
         {
             backend.adopt_resident_server(server);
         }
-        if prepare_local_model {
-            backend.prepare_local_model(self.interrupt.clone())?;
-        }
+        self.modes = modes;
         self.backend = Some(backend);
         self.auth_config = auth;
         self.cache_warm = None;
@@ -267,11 +308,6 @@ impl Agent<'_> {
         // The loaded-size cap belonged to the previous server/model; the next probe re-reads it.
         self.context_cap = None;
         self.memory_ceiling = None;
-        self.modes.switch = Some(Saved {
-            selection: selection.clone(),
-            effort,
-        });
-        self.save_modes()?;
         Ok(())
     }
 
@@ -279,21 +315,13 @@ impl Agent<'_> {
     /// its configuration gives it. Refused while a turn holds the backend.
     pub fn reset_thinking(&mut self) -> Result<()> {
         let selection = self.effective_config().selection();
-        let prior = self.model_override.take();
-        let result = self.switch_model(&selection, None);
-        if result.is_err() {
-            self.model_override = prior;
-        }
-        result
+        self.switch_model_with_preparation(&selection, None, true, false, None)
     }
 
     /// Reapplies this session's saved `/switch` selection when no override is in memory (a rebuilt agent).
     /// A saved selection that fails to resolve is reported and the configured model is used instead.
-    pub(crate) fn switch_resume(&mut self) {
-        if self.model_override.is_some()
-            || self.plan_model_prior.is_some()
-            || self.modes.prewalk.handoff.is_some()
-        {
+    pub fn switch_resume(&mut self) {
+        if self.model_override.is_some() || self.plan_model_prior.is_some() {
             return;
         }
         let Some(saved) = self.modes.switch.clone() else {

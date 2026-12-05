@@ -4,6 +4,7 @@ mod history_search;
 mod io_metrics;
 mod recovery_search;
 mod relocation_artifacts;
+mod run;
 mod schema;
 mod timing;
 mod tree;
@@ -169,9 +170,9 @@ fn failed_reopen_after_stream_copy_removes_destination_and_keeps_source() {
     // A second hard link makes the copied stream journal invalid, so the reopen fails only
     // after `stream_journal::copy` has already written it.
     let extra_link = e._home.path().join("extra-link.streams");
-    let reopen = |moved: &Path| {
+    let reopen = |moved: &Path, writer: File| {
         fs::hard_link(crate::runtime::stream_journal::path(moved), &extra_link).unwrap();
-        Session::open(moved)
+        Session::adopt_claimed(moved, writer)
     };
     assert!(session.relocate_with(&target, reopen).is_err());
     fs::remove_file(&extra_link).unwrap();
@@ -332,6 +333,118 @@ fn deleting_a_session_removes_its_side_thread_and_root_listing_ignores_it() {
 }
 
 #[test]
+fn delete_with_pin_drops_the_pin_once_the_journal_is_gone_even_if_a_companion_fails() {
+    let e = env();
+    let session = new_session(&e);
+    let id = session.id().to_owned();
+    let path = session.path().unwrap().to_owned();
+    session_pins::set(&e.layout.user_dir, &id, true).unwrap();
+    // A directory where the side-thread file belongs cannot be removed as a file.
+    let side = side_thread::path_for(&path);
+    fs::create_dir(&side).unwrap();
+
+    let error = session
+        .delete_with_pin(&e.layout.user_dir, &id)
+        .unwrap_err();
+    assert!(error.journal_removed, "{error}");
+    assert!(error.to_string().contains("side thread"), "{error}");
+    assert!(!path.exists());
+    assert!(
+        !session_pins::load(&e.layout.user_dir)
+            .unwrap()
+            .contains(&id)
+    );
+    fs::remove_dir(&side).unwrap();
+}
+
+#[test]
+fn delete_with_pin_keeps_journal_and_pin_when_the_session_is_only_a_read_only_snapshot() {
+    let e = env();
+    let session = new_session(&e);
+    let id = session.id().to_owned();
+    let path = session.path().unwrap().to_owned();
+    session_pins::set(&e.layout.user_dir, &id, true).unwrap();
+    let snapshot = Session::read(&path).unwrap();
+
+    let error = snapshot
+        .delete_with_pin(&e.layout.user_dir, &id)
+        .unwrap_err();
+    assert!(!error.journal_removed, "{error}");
+    assert!(path.exists());
+    assert!(
+        session_pins::load(&e.layout.user_dir)
+            .unwrap()
+            .contains(&id)
+    );
+    drop(session);
+}
+
+#[test]
+fn a_retried_delete_removes_the_companions_a_failed_cleanup_left_behind() {
+    let e = env();
+    let session = new_session(&e);
+    let id = session.id().to_owned();
+    let path = session.path().unwrap().to_owned();
+    let streams = crate::runtime::stream_journal::path(&path);
+    let side = side_thread::path_for(&path);
+    let kept = new_session(&e);
+    let kept_side = side_thread::path_for(kept.path().unwrap());
+    fs::write(&kept_side, PENDING_SIDE).unwrap();
+    fs::write(&side, PENDING_SIDE).unwrap();
+    // Companions beside their journal belong to a live session.
+    assert!(!Session::remove_leftover_companions(&e.layout, &id).unwrap());
+    assert!(side.exists());
+
+    // A directory where the side-thread file belongs cannot be removed as a file.
+    fs::remove_file(&side).unwrap();
+    fs::create_dir(&side).unwrap();
+    assert!(session.remove_file().is_err());
+    assert!(!path.exists());
+    // While the cause persists, the retry reports it instead of an absent session.
+    let error = Session::remove_leftover_companions(&e.layout, &id).unwrap_err();
+    assert!(format!("{error:#}").contains("side thread"), "{error:#}");
+
+    fs::remove_dir(&side).unwrap();
+    fs::write(&side, PENDING_SIDE).unwrap();
+    fs::write(&streams, b"").unwrap();
+    assert!(Session::remove_leftover_companions(&e.layout, &id).unwrap());
+    assert!(!side.exists());
+    assert!(!streams.exists());
+    assert!(!Session::remove_leftover_companions(&e.layout, &id).unwrap());
+    // Another session's files are never part of the cleanup.
+    assert!(!Session::remove_leftover_companions(&e.layout, kept.id()).unwrap());
+    assert_eq!(fs::read(&kept_side).unwrap(), PENDING_SIDE);
+    assert!(kept.path().unwrap().exists());
+}
+
+#[test]
+fn leftover_cleanup_keeps_the_companions_of_a_move_still_in_progress() {
+    let e = env();
+    let dir = e.layout.sessions_dir();
+    crate::platform::atomic::private_dir(&dir).unwrap();
+    let journal = dir.join("20240101T000000000Z_moving01.jsonl");
+    let side = side_thread::path_for(&journal);
+    fs::write(&side, PENDING_SIDE).unwrap();
+    // A running move holds the writer lock of its hidden journal copy.
+    let hidden = dir.join(".0011223344556677.20240101T000000000Z_moving01.jsonl.tmp");
+    let writer = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create_new(true)
+        .open(&hidden)
+        .unwrap();
+    platform_fs::try_lock_journal(&writer, true).unwrap();
+    let error = Session::remove_leftover_companions(&e.layout, "moving01").unwrap_err();
+    assert!(error.to_string().contains("being moved"), "{error:#}");
+    assert_eq!(fs::read(&side).unwrap(), PENDING_SIDE);
+
+    // An abandoned copy holds no lock, so its companions are leftovers.
+    drop(writer);
+    assert!(Session::remove_leftover_companions(&e.layout, "moving01").unwrap());
+    assert!(!side.exists());
+}
+
+#[test]
 fn relocation_refuses_a_preexisting_destination_side_thread_and_writes_nothing() {
     let e = env();
     let session = new_session(&e);
@@ -378,7 +491,7 @@ fn failed_reopen_after_side_copy_removes_only_the_side_copy_it_created() {
     let target_project = tempfile::tempdir().unwrap();
     let target = Layout::with_user_dir(target_project.path(), e._home.path().join("dial")).unwrap();
     let dst = target.sessions_dir().join(src.file_name().unwrap());
-    let refuse = |_: &Path| -> Result<Session> { bail!("reopen refused") };
+    let refuse = |_: &Path, _: File| -> Result<Session> { bail!("reopen refused") };
     assert!(session.relocate_with(&target, refuse).is_err());
     assert!(!dst.exists());
     assert!(
@@ -830,7 +943,19 @@ fn runtime_journal_recovers_typed_results_and_rewind_prunes_only_the_active_view
         if let Some(parent) = &node.parent {
             assert!(tree.iter().any(|n| &n.id == parent), "orphan {}", node.id);
         }
+        // The history itself is paged separately; `state` must not carry it twice.
+        if node.kind == "message" {
+            assert!(
+                node.result.data.is_none(),
+                "message node {} repeats its message",
+                node.id
+            );
+        }
     }
+    assert!(
+        tree.iter()
+            .any(|n| n.kind == "message" && !n.result.text.is_empty())
+    );
     let fork = reopened.fork(&e.layout).unwrap();
     assert_eq!(fork.runtime().snapshots().len(), 2);
     reopened.rewind(1).unwrap();
@@ -1142,6 +1267,16 @@ fn share_records_are_the_active_branch_without_abandoned_or_internal_records() {
     assert!(!text.contains("abandoned"), "{text}");
     let journal = fs::read_to_string(s.path().unwrap()).unwrap();
     assert!(journal.contains("abandoned"));
+    let path = s.path().unwrap().to_owned();
+    drop(s);
+    use crate::storage::share::{Scope, decrypt_share, prepare};
+    for (scope, includes_abandoned) in [(Scope::ActiveBranch, false), (Scope::WholeJournal, true)] {
+        let fitted = prepare(&path, scope).unwrap();
+        let plain = decrypt_share(&fitted.share.bytes, &fitted.share.key_fragment).unwrap();
+        let text = String::from_utf8(plain).unwrap();
+        assert!(text.contains("\"kept\""));
+        assert_eq!(text.contains("abandoned"), includes_abandoned);
+    }
 }
 
 #[test]
@@ -1672,6 +1807,41 @@ fn search_tool_formats_hits_and_reports_bad_args() {
 }
 
 #[test]
+fn filtered_raw_history_paginates_without_skipping_matches() {
+    let e = env();
+    let mut s = new_session(&e);
+    s.append(user("fixture title")).unwrap();
+    let expected = ["needle first", "needle second", "needle third"];
+    for (i, text) in expected.iter().enumerate() {
+        if i == 2 {
+            for _ in 0..65 {
+                s.append(user("unrelated")).unwrap();
+            }
+        }
+        s.append(user(text)).unwrap();
+    }
+
+    let mut args = json!({"history": true, "query": "NEEDLE", "limit": 1});
+    for (i, expected) in expected.iter().enumerate() {
+        let out = session_search_tool::call_owned(Some(&e.layout), &s, &args);
+        assert!(!out.is_error, "{}", out.text);
+        let page = out.data.unwrap();
+        assert_eq!(page["after_entry_id"], args["entry_id"]);
+        let rows = page["entries"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["message"]["content"], *expected);
+        let last = i == 2;
+        assert_eq!(page["complete"], last);
+        if last {
+            assert!(page["next_entry_id"].is_null());
+        } else {
+            assert_eq!(page["next_entry_id"], rows[0]["id"]);
+            args["entry_id"] = page["next_entry_id"].clone();
+        }
+    }
+}
+
+#[test]
 fn iso_formats_known_instants() {
     assert_eq!(iso(0), "1970-01-01T00:00:00.000Z");
     assert_eq!(iso(951_782_400_000 + 1_234), "2000-02-29T00:00:01.234Z");
@@ -1912,6 +2082,31 @@ fn context_reset_rewind_mints_a_generation_and_stays_monotonic_after_reopen() {
     );
 }
 
+#[test]
+fn recovery_archive_keeps_reset_bootstrap_and_only_post_reset_messages() {
+    let e = env();
+    let mut s = new_session(&e);
+    s.append(user("before reset")).unwrap();
+    s.append(assistant("old evidence")).unwrap();
+    let owner = s.id().to_owned();
+    let leaf = s.branch_leaf().map(str::to_owned);
+    let bootstrap = user("reset bootstrap");
+    s.reset_context(
+        &owner,
+        leaf.as_deref(),
+        vec![bootstrap.clone()],
+        false,
+        "a".repeat(64),
+    )
+    .unwrap();
+    let newest = user("after reset");
+    s.append(newest.clone()).unwrap();
+    let path = s.path().unwrap().to_path_buf();
+    drop(s);
+    let reopened = Session::read(&path).unwrap();
+    assert_eq!(reopened.archive_since_context_reset(), [bootstrap, newest]);
+}
+
 /// Reads a complete artifact by following `retrieve_bytes` pages; the store caps one page at 16 KiB.
 fn artifact_text(path: &Path, uri: &str) -> String {
     use base64::Engine;
@@ -2110,6 +2305,63 @@ fn resume_opens_an_unowned_journal_in_place_without_forking() {
     assert_eq!(session_files(&e), before);
 }
 
+#[cfg(unix)]
+#[test]
+fn pinned_fork_journal_refuses_foreign_ambiguous_and_redirected_sources() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let e = env();
+    let owner = new_session(&e);
+    let path = owner.path().context("missing source journal")?.to_owned();
+    let id = owner.id().to_owned();
+    let (pin, _source_handle) = ForkJournal::capture(&e.layout, &path)?;
+    drop(owner);
+
+    let other = env();
+    let foreign = new_session(&other);
+    let outside = foreign.path().context("missing foreign journal")?;
+    assert!(ForkJournal::capture(&e.layout, outside).is_err());
+
+    let duplicate = e
+        .layout
+        .sessions_dir()
+        .join(format!("duplicate_{id}.jsonl"));
+    let foreign_bytes = fs::read(outside)?;
+    let source_bytes = fs::read(&path)?;
+    fs::copy(&path, &duplicate)?;
+    assert!(ForkJournal::capture(&e.layout, &path).is_err());
+    assert!(pin.fork(&e.layout, &id, &Session::ephemeral()).is_err());
+    fs::remove_file(&duplicate)?;
+
+    let saved = path.with_extension("saved");
+    fs::rename(&path, &saved)?;
+    symlink(outside, &path)?;
+    assert!(ForkJournal::capture(&e.layout, &path).is_err());
+    assert!(pin.fork(&e.layout, &id, &Session::ephemeral()).is_err());
+    fs::remove_file(&path)?;
+    fs::hard_link(&saved, &path)?;
+    assert!(ForkJournal::capture(&e.layout, &path).is_err());
+    assert!(pin.fork(&e.layout, &id, &Session::ephemeral()).is_err());
+    fs::remove_file(&path)?;
+    fs::copy(&saved, &path)?;
+    // Same name, valid header and byte-for-byte history, but a different file object.
+    assert!(pin.fork(&e.layout, &id, &Session::ephemeral()).is_err());
+    fs::rename(&saved, &path)?;
+
+    let sessions = e.layout.sessions_dir();
+    let moved = sessions.with_extension("moved");
+    fs::rename(&sessions, &moved)?;
+    symlink(&moved, &sessions)?;
+    assert!(ForkJournal::capture(&e.layout, &path).is_err());
+    assert!(pin.fork(&e.layout, &id, &Session::ephemeral()).is_err());
+    fs::remove_file(&sessions)?;
+    fs::rename(&moved, &sessions)?;
+    assert_eq!(session_files(&e), std::slice::from_ref(&path));
+    assert_eq!(fs::read(&path)?, source_bytes);
+    assert_eq!(fs::read(outside)?, foreign_bytes);
+    Ok(())
+}
+
 #[test]
 fn exact_resume_preserves_identity_and_refuses_busy_or_moved_sources_without_writing() {
     let e = env();
@@ -2298,6 +2550,37 @@ fn fork_at_no_target_creates_an_empty_ancestry_and_leaves_the_source_untouched()
     assert_ne!(root.id(), owner_id);
     assert_eq!(fs::read(&path).unwrap(), owner_bytes);
     assert_eq!(current_leaf(&owner), leaf_before);
+}
+
+#[test]
+fn fork_before_prompt_resolves_duplicates_before_creating_a_journal() {
+    let e = env();
+    let mut owner = new_session(&e);
+    owner.append(user("continue")).unwrap();
+    owner.append(assistant("continue")).unwrap();
+    owner.append(user("continue")).unwrap();
+    owner.append(assistant("later")).unwrap();
+    let path = owner.path().unwrap();
+    let bytes = fs::read(path).unwrap();
+    let before = session_files(&e);
+    for (occurrence, count) in [(0, 2), (3, 2), (1, 1), (2, 3)] {
+        assert!(
+            owner
+                .fork_before_prompt(&e.layout, occurrence, count, |message| {
+                    message["content"] == "continue"
+                })
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(session_files(&e), before);
+    }
+    let copy = owner
+        .fork_before_prompt(&e.layout, 2, 2, |message| message["content"] == "continue")
+        .unwrap()
+        .unwrap();
+    assert_eq!(contents(&copy.messages()), ["continue", "continue"]);
+    assert_eq!(session_files(&e).len(), before.len() + 1);
+    assert_eq!(fs::read(path).unwrap(), bytes);
 }
 
 #[test]

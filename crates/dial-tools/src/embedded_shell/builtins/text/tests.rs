@@ -99,7 +99,8 @@ fn grep_reports_matches_and_exit_codes() {
     assert_eq!(run(grep, cwd, &["-n", "b"], input).1, "1:abc\n3:bb\n");
     assert_eq!(run(grep, cwd, &["-c", "b"], input).1, "2\n");
     assert_eq!(run(grep, cwd, &["-i", "ABC"], input).1, "abc\n");
-    assert_eq!(run(grep, cwd, &["("], input).0, 2);
+    assert_eq!(run(grep, cwd, &["("], input).0, 1);
+    assert_eq!(run(grep, cwd, &[r"\("], input).0, 2);
 }
 
 #[test]
@@ -157,6 +158,20 @@ fn grep_matches_extended_fixed_and_repeated_patterns() {
 }
 
 #[test]
+fn grep_basic_alternation_accepts_literal_parentheses() {
+    let args = ["-n", r"^pub\|^fn\|^pub("];
+    let input = "pub(super) fn fetch()\nfn helper()\n    pub(extra)\nstruct Foo\n";
+    assert_eq!(
+        run(grep, Path::new("."), &args, input),
+        (
+            0,
+            "1:pub(super) fn fetch()\n2:fn helper()\n".into(),
+            String::new()
+        )
+    );
+}
+
+#[test]
 fn grep_rejects_invalid_options_and_patterns() {
     let cwd = Path::new(".");
     let (code, _, err) = run(grep, cwd, &["-P", "a"], "a\n");
@@ -166,7 +181,7 @@ fn grep_rejects_invalid_options_and_patterns() {
     assert_eq!(code, 2);
     assert!(err.contains("option requires an argument -- 'e'"));
     assert_eq!(run(grep, cwd, &["-E", "("], "a\n").0, 2);
-    assert_eq!(run(grep, cwd, &["-e", "a", "-e", "("], "a\n").0, 2);
+    assert_eq!(run(grep, cwd, &["-e", "a", "-e", r"\("], "a\n").0, 2);
     assert_eq!(run(grep, cwd, &[], "a\n").0, 2);
 }
 

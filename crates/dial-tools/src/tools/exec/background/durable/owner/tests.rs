@@ -15,7 +15,11 @@ fn controller_fixture() {
             .unwrap()
             .without_sandbox()
             .with_shell_backend(crate::config::types::ShellBackend::System);
-        let args = json!({"action":"start", "name":"survive", "command":"printf x >> once; printf ready; sleep 0.2; printf done", "lifetime": 3});
+        let args = if std::env::var_os("DIAL_BG_ADMIN_FIXTURE").is_some() {
+            json!({"action":"start", "name":"survive", "command":"printf x >> once; printf ready; sleep 30; printf unexpected > late", "lifetime": 15})
+        } else {
+            json!({"action":"start", "name":"survive", "command":"printf x >> once; printf ready; sleep 0.2; printf done", "lifetime": 3})
+        };
         let output = start(&ws, &args, &registry, &AtomicBool::new(false)).unwrap();
         assert!(!output.is_error, "{}", output.text);
         std::process::exit(0);
@@ -91,22 +95,103 @@ fn await_finished(directory: &Path) {
     }
 }
 
-#[test]
-fn owner_survives_controller_drop_reconnects_and_never_replays() {
-    let (_temp, ws, registry) = fixture();
-    let status = Command::new(std::env::current_exe().unwrap())
+fn launch_from_fixture_controller(ws: &Workspace, registry: &Path, admin: bool) {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    if admin {
+        command.env("DIAL_BG_ADMIN_FIXTURE", "1");
+    }
+    let status = command
         .args([
             "--exact",
             "tools::exec::background::durable::owner::tests::controller_fixture",
             "--nocapture",
         ])
         .env("DIAL_BG_CONTROLLER_ROOT", &ws.root)
-        .env("DIAL_BG_CONTROLLER_JOBS", &registry)
+        .env("DIAL_BG_CONTROLLER_JOBS", registry)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .unwrap();
     assert!(status.success(), "fixture controller failed: {status}");
+}
+
+#[test]
+fn guarded_admin_reconnects_after_controller_exit_without_replay_or_forget() {
+    let (temp, ws, _) = fixture();
+    let home = temp.path().join("h");
+    create_dir(&home).unwrap();
+    let home = home.as_path();
+    let jobs = crate::config::paths::background_jobs_dir(home);
+    create_dir(&jobs).unwrap();
+    let registry = project_registry(&jobs, &ws.root);
+    create_dir(&registry).unwrap();
+    launch_from_fixture_controller(&ws, &registry, true);
+    let directory = registry.join("survive");
+    let rows = discover(home, &ws.root).unwrap();
+    let pin = rows[0].pin.as_deref().unwrap();
+    assert_eq!(rows[0].name, "survive");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let log = admin_log(home, &ws.root, "survive").unwrap();
+        assert!(!log.final_observation);
+        if log.text.contains("ready") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "fixture never produced output");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    for (root, name, pin) in [
+        (ws.root.join("other"), "survive", pin),
+        (ws.root.clone(), "../survive", pin),
+        (
+            ws.root.clone(),
+            "survive",
+            "00000000000000000000000000000000",
+        ),
+    ] {
+        assert!(admin_stop(home, &root, name, pin).is_err());
+    }
+
+    // Refuse symlink endpoints even when they point at the correct owner's socket.
+    let endpoint = directory.join(CONTROL);
+    let moved = directory.join("saved.sock");
+    fs::rename(&endpoint, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &endpoint).unwrap();
+    assert!(admin_log(home, &ws.root, "survive").is_err());
+    assert!(admin_stop(home, &ws.root, "survive", pin).is_err());
+    fs::remove_file(&endpoint).unwrap();
+    fs::rename(&moved, &endpoint).unwrap();
+
+    // A selector from a replaced readiness record cannot authorize the live owner.
+    let ready_path = directory.join("ready.json");
+    let original: Ready = read_json(&ready_path).unwrap();
+    let replacement = Ready {
+        owner: original.owner,
+        token: "00".repeat(32),
+    };
+    publish(&ready_path, &replacement).unwrap();
+    assert!(admin_stop(home, &ws.root, "survive", &replacement.pin()).is_err());
+    publish(&ready_path, &original).unwrap();
+
+    assert!(admin_stop(home, &ws.root, "survive", pin).unwrap());
+    await_finished(&directory);
+    let log = admin_log(home, &ws.root, "survive").unwrap();
+    assert!(log.final_observation && log.is_error);
+    assert!(log.text.contains("ready") && log.text.contains("effects may be partial"));
+    assert!(discover(home, &ws.root).unwrap()[0].pin.is_none());
+    assert!(admin_stop(home, &ws.root, "survive", pin).is_err());
+    assert!(
+        directory.exists(),
+        "administrative stop must not forget evidence"
+    );
+    assert_eq!(fs::read(ws.root.join("once")).unwrap(), b"x");
+    assert!(!ws.root.join("late").exists());
+}
+
+#[test]
+fn owner_survives_controller_drop_reconnects_and_never_replays() {
+    let (_temp, ws, registry) = fixture();
+    launch_from_fixture_controller(&ws, &registry, false);
     let root = ws.root.clone();
     drop(ws);
     let reattached = Workspace::new(&root).unwrap();

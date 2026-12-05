@@ -77,3 +77,12 @@ fn wrapping_lines_in_a_new_block_keeps_them_inside_it() {
         "def f():\n        try:\n            x = 1\n            y = 2\n        except E:\n            pass\n"
     );
 }
+
+#[test]
+fn empty_file_addition_and_delete_all_unified_hunks_apply_cleanly() {
+    let added = apply("", "@@ -0,0 +1,2 @@\n+first\n+second\n").unwrap();
+    assert_eq!(added, "first\nsecond");
+
+    let emptied = apply("first\nsecond\n", "@@ -1,2 +0,0 @@\n-first\n-second\n").unwrap();
+    assert_eq!(emptied, "");
+}

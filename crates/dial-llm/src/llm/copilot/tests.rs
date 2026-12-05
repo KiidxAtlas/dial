@@ -6,6 +6,7 @@ use serde_json::json;
 fn request(base_url: &str) -> Result<Reply> {
     exchange(
         &Route {
+            cwd: None,
             protocol: ApiProtocol::Copilot,
             base_url,
             model: "claude-opus-5.5",

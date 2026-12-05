@@ -262,7 +262,7 @@ impl Agent<'_> {
             },
             &checks,
             live_tasks::ApprovalGate {
-                approval: self.approval,
+                approval: self.approval(),
                 read_only: self.plan_mode,
                 rules: &mut self.always,
                 root: self.workspace.root(),

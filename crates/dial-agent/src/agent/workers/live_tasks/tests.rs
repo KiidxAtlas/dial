@@ -1055,6 +1055,7 @@ fn status_polling_does_not_revalidate_or_mutate_acceptance() {
     let mut acceptance = Acceptance::unverified("snapshot at explicit verification boundary");
     acceptance.state = State::Accepted;
     let job = ControlJob {
+        transcript: None,
         interrupt: Arc::new(AtomicBool::new(false)),
         active_tool: Default::default(),
         body,
@@ -1224,3 +1225,131 @@ fn finished_worker_reports_tool_dispatches_and_elapsed_time() {
         assert_eq!(data["elapsed_ms"].as_u64(), Some(finished - started));
     }
 }
+
+#[test]
+fn resume_rejects_inputs_before_loading_saved_history() {
+    let project = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(project.path()).unwrap();
+    let mut config = Config {
+        project_root: project.path().to_owned(),
+        ..Config::default()
+    };
+    config.task.persist = true;
+    let ext = Registry::new();
+    let harness = Harness::default();
+    let mut tasks = LiveTasks::default();
+    for inputs in [json!(null), json!([]), json!(["task-1/spec"])] {
+        let error = tasks
+            .start(
+                StartContext {
+                    config: &config,
+                    workspace: &workspace,
+                    ext: &ext,
+                    layout: None,
+                    session_id: "parent",
+                    harness: &harness,
+                    usage: None,
+                    context_cap: None,
+                    memory: None,
+                    plan_mode: false,
+                    agents_messages: &[],
+                    handoff: subagents::Handoff::capture(&json!({}), &[]),
+                },
+                &json!({"action":"resume", "id":"task-2", "message":"continue", "inputs":inputs}),
+            )
+            .unwrap_err();
+        assert_eq!(error, "inputs requires a non-contracted single task start");
+    }
+}
+
+#[test]
+fn collaboration_start_at_capacity_only_retires_unrelated_history_after_validation() {
+    let project = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(project.path()).unwrap();
+    let mut config = Config {
+        project_root: project.path().to_owned(),
+        ..Config::default()
+    };
+    config.task.persist = false;
+    let ext = Registry::new();
+    let harness = Harness::default();
+    let mut tasks = LiveTasks::default();
+    for number in 1..=outputs::MAX_JOBS {
+        let id = format!("task-{number}");
+        let inputs = if number == 2 {
+            vec!["task-1/spec".into()]
+        } else {
+            Vec::new()
+        };
+        tasks.outputs.register(&id, &inputs, None).unwrap();
+        if number == 2 {
+            tasks
+                .outputs
+                .call(&id, &json!({"consume":"task-1/spec"}))
+                .unwrap();
+        }
+        tasks
+            .outputs
+            .call(&id, &json!({"publish":"spec", "data":number}))
+            .unwrap();
+        tasks.outputs.finish(&id, true);
+        let body = tasks.tree.start("worker", &id, None);
+        settle_result(&body, &json!({"id":id, "status":"done"}));
+        tasks.jobs.insert(
+            id,
+            JobState {
+                body,
+                control: None,
+                interrupt: Arc::default(),
+                worker: None,
+                active_tool: Arc::default(),
+                delivered: false,
+            },
+        );
+    }
+    tasks.next = outputs::MAX_JOBS as u64;
+
+    let start = |tasks: &mut LiveTasks, input: &str| {
+        tasks.start(
+            StartContext {
+                config: &config,
+                workspace: &workspace,
+                ext: &ext,
+                layout: None,
+                session_id: "parent",
+                harness: &harness,
+                usage: None,
+                context_cap: None,
+                memory: None,
+                plan_mode: false,
+                agents_messages: &[],
+                handoff: subagents::Handoff::capture(&json!({}), &[]),
+            },
+            &json!({"action":"start", "agent":"scout", "task":"read the draft",
+                "solution_space":"fixture", "inputs":[input]}),
+        )
+    };
+    let error = start(&mut tasks, "task-9999/spec").unwrap_err();
+    assert!(
+        error.contains("earlier tracked collaborating job"),
+        "{error}"
+    );
+    assert_eq!(tasks.jobs.len(), outputs::MAX_JOBS);
+    assert!(tasks.jobs.contains_key("task-1"));
+    assert_eq!(
+        tasks.outputs.status("task-1")["outputs"],
+        json!(["task-1/spec@1"])
+    );
+
+    let reply = start(&mut tasks, "task-2/spec").unwrap();
+    let id = reply[0]["id"].as_str().unwrap();
+    assert_eq!(id, format!("task-{}", outputs::MAX_JOBS + 1));
+    assert_eq!(tasks.outputs.readiness(id), Readiness::Ready);
+    assert_eq!(tasks.jobs.len(), outputs::MAX_JOBS);
+    assert!(tasks.jobs.contains_key("task-1"));
+    assert!(tasks.jobs.contains_key("task-2"));
+    assert!(!tasks.jobs.contains_key("task-3"));
+    assert!(tasks.outputs.status("task-3").is_null());
+}
+
+mod collaboration;

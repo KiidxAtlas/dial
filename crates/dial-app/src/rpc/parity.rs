@@ -26,7 +26,6 @@ impl Parity {
 
 const PRESENTATION: &str = "presentation the client renders itself";
 const PANEL: &str = "terminal panel or workflow; not an RPC method yet";
-const GIT: &str = "git workflows run in the terminal or through `dial commit` / `git`";
 const LEARNING: &str = "learning and evaluation tooling runs from the terminal or the `dial` CLI";
 const COLLAB: &str =
     "relay administration remains terminal-only; use collaboration_status for room metadata";
@@ -41,8 +40,6 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "cancel" => Method("task_cancel"),
         "processes" => Method("list_jobs"),
         "benchmark" => Method("benchmark"),
-        "review-file" => Method("checkpoint_diff"),
-        "rollback" => Method("restore_checkpoint_files"),
         "undo" => Method("undo"),
         "model" | "switch" => Method("set_model"),
         "effort" => Method("set_thinking"),
@@ -57,8 +54,7 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "rename" => Method("rename"),
         "export" => Method("export"),
         "plan" => Method("plan"),
-        "cost" | "context" => Method("get_session_stats"),
-        "tools" | "status" | "session" => Method("state"),
+        "cost" | "context" | "tools" | "status" | "session" => Method("session_panel"),
         "compact" => Method("compact"),
         "memory" => Method("memory"),
         "commands" => Method("get_available_commands"),
@@ -90,16 +86,20 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "schedule" => Method("list_schedules"),
         "btw" => Method("side_thread"),
         "handoff" => Method("compact"),
-        "goal" | "guided-goal" => Method("goal"),
+        "goal" => Method("goal"),
+        "seance" => Method("seance"),
+        "compute" => Method("compute_status"),
         "join" => Method("collaboration_join"),
         "leave" => Method("collaboration_leave"),
         "collab" => Method("collaboration_start"),
         "mode" => Client("mode navigation hub; use get_modes, set_mode and set_approval"),
-        "vibe" | "skillful" | "drafter" | "advisor" | "external-thinking" | "plan-yolo"
-        | "fast" | "slow" | "extended-context" | "prewalk" => Method("set_mode"),
+        "drafter" | "advisor" | "external-thinking" | "fast" | "slow" | "extended-context" => {
+            Method("set_mode")
+        }
         "activity" | "controls" | "help" | "theme" | "hotkeys" | "copy" | "queue" | "draft"
         | "attachments" | "watch" => Client(PRESENTATION),
         "restart" => Client("restart the `dial rpc` process; `resume` reopens the session"),
+        "inbox" => Client("session notifications collected and marked read by the frontend"),
         // `/computer on|off` is a set_setting `integrations` write followed by apply_settings.
         "computer" => Method("computer_status"),
         "tree" => Method("session_tree"),
@@ -108,14 +108,18 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "setup" => Terminal("interactive repair and setup flows; use `dial doctor`"),
         "update" => Terminal("installs a new binary; use `dial update`"),
         "providers" => Terminal("provider setup wizard; use set_setting, login and remove_api_key"),
-        "commit" | "git" => Terminal(GIT),
+        "commit" | "git" => Method("git_panel"),
+        "image" => Terminal(
+            "image generation runs in the terminal; saved settings are available via image_settings",
+        ),
         // Listing is native; worktree mutations still use the terminal workflow.
         "wt" => Method("list_worktrees"),
         "changes" => Method("list_changes"),
         "understanding" => Method("project_understanding"),
         "experience" => Method("project_experience"),
-        "learn" | "improve" | "weights" | "steering" | "autoresearch" | "ratchet" | "outcome"
-        | "laya" => Terminal(LEARNING),
+        "learn" | "improve" | "weights" | "steering" | "autoresearch" | "laya" => {
+            Terminal(LEARNING)
+        }
         "peers" => Method("list_peers"),
         // `/ssh add|remove` and hook edits are `set_setting`/`reset_setting` writes.
         "hooks" => Method("list_hooks"),
@@ -123,11 +127,15 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "relay" => Terminal(COLLAB),
         "accounts" => Method("auth_accounts"),
         "share" => Method("share_session"),
-        "dump" | "trace" => Method("session_diagnostic"),
-        "compute" | "review" | "seance" | "profile" | "todo" | "security" | "graphify"
-        | "image" | "modelpreset" | "loop" | "fresh" | "shake" | "tan" | "debug" | "rule"
-        | "plan-review" | "contract" | "cleanse" | "gc" | "anonymize" | "images"
-        | "marketplace" | "inbox" => Terminal(PANEL),
+        "dump" | "trace" | "anonymize" => Method("session_diagnostic"),
+        "todo" => Method("work_plan"),
+        "fresh" => Method("reset_provider_stream"),
+        "plan-review" => Method("review_plan"),
+        "review" => Method("review"),
+        "profile" | "security" | "modelpreset" | "loop" | "shake" | "debug" | "gc" | "images"
+        | "marketplace" => Terminal(PANEL),
+        "cleanse" => Method("cleanse"),
+        "rule" => Method(super::rule_author::METHOD),
         _ => return None,
     })
 }

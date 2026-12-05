@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde_json::Value;
 
 use crate::agent::window::context::expand_message;
@@ -15,25 +15,6 @@ pub(crate) struct PreparedTurn {
     pub text: String,
     pub message: Value,
     pub warnings: Vec<String>,
-}
-
-/// Fails before any session work when `--image` is used with a model that cannot read images.
-pub(super) fn ensure_image_input(supported: bool, images: usize) -> Result<()> {
-    ensure!(
-        images == 0 || supported,
-        "--image needs a vision-capable model; the configured model does not accept image input"
-    );
-    Ok(())
-}
-
-pub(super) fn prepare_turn(
-    root: &Path,
-    prompt: &str,
-    images: &[PathBuf],
-    stdin_image: Option<&[u8]>,
-    interrupt: &AtomicBool,
-) -> Result<PreparedTurn> {
-    prepare_attached_turn(root, prompt, images, stdin_image.as_slice(), &[], interrupt)
 }
 
 /// One user turn with explicit image files and inline image bytes, shared by `--image` print runs

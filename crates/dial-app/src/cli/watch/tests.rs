@@ -13,6 +13,7 @@ fn start(layout: &Layout, session: &str) {
     append(
         layout,
         session,
+        true,
         Event::Text {
             title: "Start".into(),
             body: "Ready".into(),
@@ -160,6 +161,7 @@ fn large_unicode_previews_remain_valid_bounded_json() {
     append(
         &layout,
         "session",
+        true,
         Event::Text {
             title: "é".repeat(2000),
             body: "🦀\u{1b}".repeat(50000),
@@ -187,6 +189,7 @@ fn append_rejects_symlink_and_hardlink_targets() {
         append(
             &layout,
             "session",
+            true,
             Event::Text {
                 title: "no".into(),
                 body: "no".into()
@@ -200,6 +203,7 @@ fn append_rejects_symlink_and_hardlink_targets() {
         append(
             &layout,
             "session",
+            true,
             Event::Text {
                 title: "no".into(),
                 body: "no".into()

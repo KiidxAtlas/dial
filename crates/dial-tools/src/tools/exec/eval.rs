@@ -297,7 +297,7 @@ impl Tool for EvalTool {
             "eval",
             &crate::tools::surface::catalog::execution_description(
                 "eval",
-                "Persistent JavaScript (default) or Python 3.8+; separate namespaces keep top-level bindings (var in JS): patch earlier definitions, don't resend whole scripts. Embedded JS: only fs/path require() shims; OS containment required; subprocesses/native addons denied. Portable dial helpers are dial.* methods (JS await, Python sync): read/readText/readJson/readBytes(path), readLines/lines, writeText/writeJson (overwrite only with expectedSha256, Python expected_sha256=, from a whole-file read receipt; never read implicitly), writeBytes (create only), run, batch (raises unless collect:true), check(name, bool, optional dial.read receipt; local only), snapshot/fresh/restore, hex/pack/unpack; 1 MiB/whole-file call; paths are project-relative. tool.<name>({...}) and tool.batch([{name,args},...]) take objects; denials raise ToolError. Generated files: one cell reads inputs, computes, writes, rechecks saved bytes; prove tricky logic on a tiny known-answer case; never print then transcribe. Big scans: size first; read files once; one regex for all patterns. Print short summaries; stdout isn't check evidence. Failed cells can leave effects.",
+                "Run JavaScript (default) or Python 3.8+ in a persistent session: top-level bindings survive between calls (use var in JS), so patch earlier definitions instead of resending whole scripts. Embedded JS can only require fs/path; no subprocesses or native addons. Helpers on dial.* (await in JS, plain calls in Python): read/readText/readJson/readBytes(path), readLines/lines; writeText/writeJson (to overwrite, pass expectedSha256, Python expected_sha256=, from a whole-file read; never read implicitly); writeBytes (new files only); run; batch (raises on failure unless collect:true); check(name, bool, optional dial.read result; local only); snapshot/fresh/restore; hex/pack/unpack. Max 1 MiB per whole-file call; paths are relative to the project. Call tools with tool.<name>({...}) or tool.batch([{name,args},...]); a denial raises ToolError. To generate a file, read inputs, compute, write and re-check the saved bytes in one cell; test tricky logic on a tiny known answer; never print a result and retype it. For big scans, check sizes first and read each file once. Print short summaries; printed output is not check evidence. A failed cell may still have made changes.",
             ),
             json!({
                 "language":{"type":"string","enum":["js","py"],"description":"Default js. Windows Python needs explicit unsandboxed opt-in."},
@@ -311,11 +311,11 @@ impl Tool for EvalTool {
         );
         if !self.js.config.portable_helpers
             && let Some(description) = schema["function"]["description"].as_str()
-            && let Some((start, remaining)) = description.split_once("Portable dial helpers")
+            && let Some((start, remaining)) = description.split_once("Helpers on dial.*")
             && let Some((_, rest)) = remaining.split_once("tool.<name>")
         {
             schema["function"]["description"] = json!(format!(
-                "{start}Portable helpers are disabled. tool.<name>{rest}"
+                "{start}Portable helpers are disabled. Call tools with tool.<name>{rest}"
             ));
         }
         schema
@@ -405,7 +405,7 @@ impl Tool for EvalTool {
             // reports its settlement, so the hand-off itself must not stop the turn as uncertain.
             Ok(CellOutcome::Moved(job)) => {
                 let mut output = ToolOutput::ok(format!(
-                    "eval cell moved to the background as job {job}; this runtime stays busy until it finishes. Use the bg tool to read its output, wait for it, or kill it."
+                    "eval cell moved to the background as job {job}; this runtime stays busy until it finishes. Use `jobs` (action=output, wait, or kill) to inspect or stop it."
                 ));
                 output.data = Some(json!({"background_job": job}));
                 output

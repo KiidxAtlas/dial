@@ -49,6 +49,7 @@ fn read_request(stream: &mut TcpStream) {
 
 fn route<'a>(base_url: &'a str, model: &'a str) -> Route<'a> {
     Route {
+        cwd: None,
         protocol: ApiProtocol::DevinAgent,
         base_url,
         model,

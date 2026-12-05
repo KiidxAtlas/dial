@@ -53,6 +53,8 @@ Typing moves to the query, and Enter searches Hugging Face. Results receive list
 selects rather than repeating the search. Clearing the query restores offline suggestions while
 refreshing the live catalog. F5 refreshes installed models and retries catalog metadata.
 
+In Desktop, **Settings → Models → Model library → Image models** offers offline starting points and an explicit online text-to-image search. Open **Files & size** to inspect the repository size before confirming a download into the Hugging Face cache. Desktop downloads the whole repository (which may include several variants), unlike the terminal’s component selection below. Downloading does not assign an image role or switch chat models.
+
 The **Images** shelf searches Hugging Face for **Diffusers** repositories tagged **text-to-image**,
 the layouts Dial runs itself, not models guessed from names or vision-input capabilities. Browsing
 and searching only read metadata. Enter on a result lists its files and downloads only what

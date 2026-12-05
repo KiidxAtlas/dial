@@ -2,14 +2,23 @@
 
 # dial
 
-**A coding agent that checkpoints file edits, shows evidence before it says "done", and can confine
-commands to an OS sandbox. It works with your own models or anyone else's.**
+### The coding agent that proves its work.
+
+Dial checkpoints every edit, runs the checks before it says "done", and asks before it does
+anything you haven't allowed. Use it with your own models or anyone else's.
 
 [![CI](https://github.com/KiidxAtlas/dial/actions/workflows/ci.yml/badge.svg)](https://github.com/KiidxAtlas/dial/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/KiidxAtlas/dial?sort=semver)](https://github.com/KiidxAtlas/dial/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/kiidxatlas)
 
-<img src="docs/images/home.png" alt="Dial's home screen: the dial wordmark, a centered composer asking what are we building, and the active model, project and branch" width="640">
+[Install](#install) · [Quickstart](docs/quickstart.md) · [Docs](docs/README.md) · [Dial Desktop](#dial-desktop) · [Contributing](#contributing)
+
+<br>
+
+<img src="docs/images/readme/hero.png" alt="A Dial turn in the terminal: it reads src/slug.py and its test, registers the failing test as a reproduction (1 failed), edits one line to strip trailing dashes, reruns the checks (3 passed) and answers with the change and the check it ran" width="860">
+
+<sub>A real Dial turn: reproduce the failure, make a one-line fix, rerun the checks, then answer with the evidence.</sub>
 
 </div>
 
@@ -20,46 +29,89 @@ cd your-project && dial
 
 On first launch Dial asks which model to use. Then you tell it what you want.
 
-## What makes it different
+## Why Dial
 
-- **Optional OS sandbox.** Commands run unconfined by default. With `sandbox.mode = "dev"` or
-  `"strict"` on macOS and Linux/WSL2, shell commands run inside the OS sandbox
-  (`sandbox-exec` or bubblewrap), with optional per-domain network rules. On Windows, `dev`
-  runs commands, PowerShell included, at Low integrity so they can write only the project. If the
-  sandbox is missing, commands are refused rather than run unprotected. A git guard stops subagents from running
-  `reset --hard`, `clean -f` and similar commands that would throw away your uncommitted work.
-- **Review before undoing.** `/review files` lets you inspect checkpointed edits and keep or revert
-  individual files. `/undo files` restores a checkpoint without rewinding the conversation, even after a restart.
-- **Evidence, not "done".** After making changes, Dial runs the relevant tests and shows you the
-  commands and results before it reports the work as finished.
-- **Any model, including fully local.** MLX on Apple Silicon, GGUF through llama.cpp, LM Studio,
-  Ollama, any OpenAI-compatible endpoint, a hosted API key, or your Claude or ChatGPT/Codex
-  subscription. If a local server is already running, first launch finds it and needs no API key.
-- **Teach your local model.** On Apple Silicon, Dial can optionally train LoRA adapters from your
-  own sessions. A candidate is kept only if it passes held-out checks
-  ([improvement](docs/improvement.md)).
-- **Interruptible.** You can send a message while it works and choose whether to steer the current
-  task or queue the message for later.
+| What you get | How it works |
+| --- | --- |
+| **🧪 Evidence, not "done"** | After making changes, Dial runs the relevant tests and shows you the commands and results before it reports the work as finished. A failing test can be registered as a reproduction that must fail before the fix and pass after it. |
+| **↩️ Review before undoing** | `/review files` lets you inspect checkpointed edits and keep or revert individual files. `/undo files` restores a checkpoint without rewinding the conversation, even after a restart. |
+| **🛡️ Optional OS sandbox** | Commands run unconfined by default. With `sandbox.mode = "dev"` or `"strict"` on macOS and Linux/WSL2, shell commands run inside the OS sandbox (`sandbox-exec` or bubblewrap), with optional per-domain network rules. On Windows, `dev` runs commands, PowerShell included, at Low integrity so they can write only the project, and `strict` runs them in an AppContainer ([details](docs/windows.md#security)). If the sandbox is missing, commands are refused rather than run unprotected. A git guard stops subagents from running `reset --hard`, `clean -f` and similar commands that would throw away your uncommitted work. |
+| **🧠 Any model, including fully local** | MLX on Apple Silicon, GGUF through llama.cpp, LM Studio, Ollama, any OpenAI-compatible endpoint, a hosted API key, or your Claude or ChatGPT/Codex subscription. If a local server is already running, first launch finds it and needs no API key. |
+| **🎓 Teach your local model** | On Apple Silicon, Dial can optionally train LoRA adapters from your own sessions. A candidate is kept only if it passes held-out checks ([improvement](docs/improvement.md)). |
+| **✋ Interruptible** | You can send a message while it works and choose whether to steer the current task or queue the message for later. |
+
+## A closer look
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/work-evidence.png" alt="A turn showing the user's request, a cargo test run with 18 passed, and the agent's verified answer"><br><sub>Test results in the transcript</sub></td>
-<td width="50%"><img src="docs/images/steering.png" alt="While Dial is working, a picker asks whether a new message should steer the task or be queued for after the turn"><br><sub>Steer or queue while it works</sub></td>
+<td width="50%" valign="top">
+<img src="docs/images/readme/review.png" alt="The Review file screen for src/slug.py: the diff against the checkpoint, the recorded checks that passed, and options to keep the reviewed version, revert the file, or move to the next file">
+<p><b>Review, keep or revert.</b> <code>/review files</code> shows each changed file against its checkpoint, with the checks that ran. Keep it or revert it, one file at a time.</p>
+</td>
+<td width="50%" valign="top">
+<img src="docs/images/readme/steer.png" alt="While Dial is still working, a new message opens a picker: let Dial choose, redirect the current task now, queue it after this turn, or run it independently">
+<p><b>Steer or queue while it works.</b> Type while a turn runs and pick what happens: redirect the current task now, queue the message for after this turn, or run it on its own.</p>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/images/readme/approval.png" alt="An Allow bash? prompt in Ask first mode, showing the exact command the verification wants to run, what undo can and cannot restore, and Allow once or Deny">
+<p><b>You decide what runs.</b> In <code>ask</code> mode every command that isn't a read-only inspection waits for you, and the prompt says exactly what will run and what <code>/undo</code> can restore.</p>
+</td>
+<td width="50%" valign="top">
+<img src="docs/images/readme/home.png" alt="Dial's terminal home screen: the version, model, project and branch on top, and the composer with its shortcuts at the bottom">
+<p><b>A terminal home.</b> The model, project and branch are always visible. Press <code>F1</code> to search actions, <code>F2</code> to switch models, or <code>/</code> for commands.</p>
+</td>
 </tr>
 </table>
 
+## Dial Desktop
+
+<div align="center">
+<img src="docs/images/readme/desktop.png" alt="Dial Desktop: a chat list with a session that needs approval, a finished reply with recorded file changes and a Review changes button, verification in progress, and an approval card for git push" width="860">
+<br>
+<sub>Dial Desktop, shown with its built-in sample data.</sub>
+</div>
+
+<br>
+
+On macOS and graphical Linux the installer also sets up the
+[Dial Desktop](https://github.com/KiidxAtlas/dial-desktop) app. It's the same agent in a native
+window, with your chats side by side, approvals inline, and changes you can review before keeping them.
+
 ## Install
 
-| Platform                              | Command                                                                                     |
-| ------------------------------------- | ------------------------------------------------------------------------------------------- |
-| macOS 13+, Linux (x86-64/arm64), WSL2 | `curl -fsSL https://dial.rootatlas.dev/install \| sh`                                       |
-| Windows (PowerShell)                  | `irm https://github.com/KiidxAtlas/dial/releases/latest/download/install.ps1 \| iex`        |
+| Platform                              | Command                                                                              |
+| ------------------------------------- | ------------------------------------------------------------------------------------ |
+| macOS 13+, Linux (x86-64/arm64), WSL2 | `curl -fsSL https://dial.rootatlas.dev/install \| sh`                                |
+| Windows (PowerShell)                  | `irm https://github.com/KiidxAtlas/dial/releases/latest/download/install.ps1 \| iex` |
+
+`dial.rootatlas.dev/install` serves the website's installer. It installs the `dial` CLI by running
+the release's own `install.sh`, and on macOS and graphical Linux it also installs
+[Dial Desktop](https://github.com/KiidxAtlas/dial-desktop). For the CLI alone (a server, a
+container, an SSH host), add `--cli`:
+
+```sh
+curl -fsSL https://dial.rootatlas.dev/install | sh -s -- --cli
+```
+
+On WSL2, musl Linux and Linux without a graphical session, the installer leaves Dial Desktop out
+automatically. The Windows command above is the release's `install.ps1`, which installs the CLI only.
+
+<details>
+<summary><b>Requirements, other install methods and updates</b></summary>
+
+<br>
 
 You don't need Rust or bash: the installer is plain `sh` and checks release signatures with the
-`ssh-keygen` already on your machine. Homebrew, Nix, Docker and source
-builds are also supported. To update, run `dial update`. On Linux the optional sandbox needs `bubblewrap`.
-Step-by-step commands for your platform are at [dial.rootatlas.dev/install](https://dial.rootatlas.dev/install?cli).
-For all options and requirements, see [docs/release-and-install.md](docs/release-and-install.md).
+`ssh-keygen` already on your machine. Homebrew, Nix, Docker and source builds are also supported.
+To update, run `dial update`. On Linux the optional sandbox needs `bubblewrap`.
+
+Step-by-step commands for your platform are at
+[dial.rootatlas.dev/install](https://dial.rootatlas.dev/install?cli). For all options and
+requirements, see [docs/release-and-install.md](docs/release-and-install.md).
+
+</details>
 
 ## Use it
 
@@ -80,22 +132,41 @@ Inside Dial:
 | `/review files`         | Review, keep or undo changes |
 | `/help`                 | Commands and shortcuts       |
 
-Use `/approval` to choose `ask`, `write`, `readonly`, `auto` (Full auto), or `yolo`. Unlike Full auto, YOLO can execute tool calls recovered from model text without asking. An interactive first run starts in `write`; `-p` and protocol runs default to `auto`. See [configuration](docs/configuration.md).
+**Approval modes.** Use `/approval` to choose `ask`, `write`, `readonly`, `auto` (Full auto), or
+`yolo`. Unlike Full auto, YOLO can execute tool calls recovered from model text without asking. An
+interactive first run starts in `write`; `-p` and protocol runs default to `auto`. See
+[configuration](docs/configuration.md).
+
+**One writer per session.** The terminal runs its own engine. Dial Desktop launches its own engine,
+and editors and scripts can launch one over [RPC or ACP](docs/rpc-and-acp.md). Close the session in
+its current client before resuming it in another; the saved conversation has one writer at a time.
+
+> [!TIP]
+> Small local models (under about 7B parameters) often produce broken tool calls. If results are
+> poor, try a larger model.
 
 ## Learn more
 
-- [Quickstart](docs/quickstart.md): install to a reviewed, undoable fix in five minutes
-- [Everyday Dial](docs/everyday.md): start, steer, review, undo and resume
-- [Configuration](docs/configuration.md) and [choosing a model](docs/provider-catalog.md)
-- [Tools](docs/tools.md), [subagents](docs/subagents.md), and [MCP, hooks and skills](docs/extensibility.md)
-- [Editor integration (RPC/ACP)](docs/rpc-and-acp.md)
-- [All documentation](docs/README.md)
-
-Small local models (under about 7B parameters) often produce broken tool calls. If results are
-poor, try a larger model.
+| Guide | What's inside |
+| --- | --- |
+| 🚀 [Quickstart](docs/quickstart.md) | Install to a reviewed, undoable fix in five minutes |
+| 🧭 [Everyday Dial](docs/everyday.md) | Start, steer, review, undo and resume |
+| ⚙️ [Configuration](docs/configuration.md) · [Choosing a model](docs/provider-catalog.md) | Settings, providers and models |
+| 🧰 [Tools](docs/tools.md) · [Subagents](docs/subagents.md) · [MCP, hooks and skills](docs/extensibility.md) | What the agent can do, and how to extend it |
+| 🔌 [Editor integration (RPC/ACP)](docs/rpc-and-acp.md) | Drive Dial from your editor or scripts |
+| 📚 [All documentation](docs/README.md) | Everything else |
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
+If Dial saves you time, you can [buy me a coffee](https://buymeacoffee.com/kiidxatlas).
+
 MIT licensed; see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+
+<!--
+README screenshots (docs/images/readme/): the terminal images are the real `dial` 0.4.4 TUI,
+recorded in a PTY against a scripted OpenAI-compatible endpoint in a throwaway project and replayed
+byte-for-byte into xterm.js; some are cropped to whole terminal rows. desktop.png is the real Dial
+Desktop UI from `npm run preview:ui` (sample data, state=session).
+-->

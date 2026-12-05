@@ -8,13 +8,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
 
 use super::common::{parse_iso_ms_lenient, to_number, usage_status};
-use super::gemini::{add_one_month_ms, flow_base_url};
 use super::{UsageAmount, UsageLimit, UsageReport, UsageScope, UsageUnit, UsageWindow};
 use crate::llm::oauth::{self, util};
+use crate::platform::time::calendar::{MILLIS_PER_DAY, civil_from_days, days_from_civil};
 
 const ID: &str = "cursor";
 const SUMMARY_URL: &str = "https://cursor.com/api/usage-summary";
@@ -448,6 +448,26 @@ fn parse_cursor_usage(payload: &Value, fetched_at_ms: u64) -> Option<UsageReport
         limits.push(window_limit(&id, &label, &window, amount));
     }
     report(limits, fetched_at_ms)
+}
+
+/// Configured base URL of a flow, without a trailing slash.
+fn flow_base_url(id: &str) -> Result<String> {
+    let flow = oauth::flow(id).with_context(|| format!("unknown OAuth flow `{id}`"))?;
+    Ok(flow.base_url.trim_end_matches('/').to_owned())
+}
+
+/// `Date.prototype.setUTCMonth(getUTCMonth() + 1)` on a Unix ms value. Day overflow rolls into
+/// the following month, matching JavaScript (Jan 31 → Mar 3 in a non-leap year).
+fn add_one_month_ms(ms: i64) -> Option<i64> {
+    let days = ms.div_euclid(MILLIS_PER_DAY);
+    let time = ms.rem_euclid(MILLIS_PER_DAY);
+    let date = civil_from_days(days);
+    let total = date.year * 12 + (date.month - 1) + 1;
+    let first = days_from_civil(total.div_euclid(12), total.rem_euclid(12) + 1, 1)?;
+    first
+        .checked_add(date.day - 1)?
+        .checked_mul(MILLIS_PER_DAY)?
+        .checked_add(time)
 }
 
 #[cfg(test)]

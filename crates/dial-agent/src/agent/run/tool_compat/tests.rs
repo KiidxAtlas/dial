@@ -12,6 +12,14 @@ fn aliases_are_catalog_scoped_and_real_names_win() {
 }
 
 #[test]
+fn search_actions_only_resolve_offered_backends() {
+    let catalog = vec!["glob".into()];
+    assert_eq!(canonical_name("search.paths", &catalog), "glob");
+    assert_eq!(canonical_name("search.text", &catalog), "search.text");
+    assert_eq!(canonical_name("search.text", &["grep".into()]), "grep");
+}
+
+#[test]
 fn namespace_prefixes_call_indexes_and_case_resolve_to_one_offered_tool() {
     let catalog = vec!["read".into(), "web_fetch".into(), "Mixed_Tool".into()];
     for (given, want) in [
@@ -166,12 +174,12 @@ fn compat_wraps_singletons_converts_read_end_line_and_coerces_case_insensitive_b
 }
 
 #[test]
-fn extension_scalars_are_recursive_but_strings_are_not_array_guesses() {
+fn extension_scalars_are_recursive_and_a_plain_string_is_a_one_item_list() {
     let schema = json!({"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"investigation":{"type":"boolean"}}}},"evidence":{"type":"array","items":{"type":"string"}}}});
     let mut args = json!({"tasks":[{"investigation":"true"}],"evidence":"a:1"});
     normalize("todo", &schema, &mut args);
     assert_eq!(args["tasks"][0]["investigation"], true);
-    assert_eq!(args["evidence"], "a:1");
+    assert_eq!(args["evidence"], json!(["a:1"]));
 }
 
 #[test]
@@ -192,7 +200,7 @@ fn structural_repair_is_schema_directed_and_preserves_invalid_conflicts() {
     for mut args in [
         json!({"path":"a","\"path\"":"b"}),
         json!({"path":null}),
-        json!({"path":"a","unknown":null}),
+        json!({"path":"a","unknown":"value"}),
         json!({"path":"a","tasks":"not JSON"}),
     ] {
         normalize("read", &schema, &mut args);
@@ -201,6 +209,10 @@ fn structural_repair_is_schema_directed_and_preserves_invalid_conflicts() {
             "{args}"
         );
     }
+    // Undeclared fields that carry no value ask for nothing and are dropped from closed records.
+    let mut args = json!({"path":"a","unknown":null,"blank":"","none":[],"empty":{}});
+    normalize("read", &schema, &mut args);
+    assert_eq!(args, json!({"path":"a"}));
     let schema = json!({"type":"object","properties":{"nullable":{"type":["null","string"]}}});
     let mut args = json!({"nullable":null});
     normalize("extension", &schema, &mut args);
@@ -231,20 +243,22 @@ fn common_client_spellings_map_only_onto_declared_properties() {
 }
 
 #[test]
-fn a_list_without_brackets_is_decoded_but_other_tools_strings_stay_errors() {
+fn a_list_without_brackets_is_decoded_and_only_possible_lists_stay_errors() {
     let schema = json!({"type":"object","properties":{"query":{"type":"string"},"keywords":{"type":"array","items":{"type":"string"}},"ids":{"type":"array","items":{"type":"integer"}}},"required":["query"],"additionalProperties":false});
     // The JSON text of `["calc", "add"]` without its brackets, as Claude sent it to `find`.
     let mut args = json!({"query":"q","keywords":"calc\", \"add"});
     normalize("find", &schema, &mut args);
     assert_eq!(args["keywords"], json!(["calc", "add"]));
     assert!(crate::agent::run::calls::validate(&schema, &args).is_ok());
-    // Outside find's singleton-keyword compatibility, other strings remain errors.
-    for text in [
-        "calc",
-        "DEFAULT_PAGE_SIZE, page_size",
-        "say \"hi\"",
-        "a\\nb\", 1",
-    ] {
+    // Any tool: a plain string is a one-item list.
+    for text in ["calc", "say \"hi\""] {
+        let mut args = json!({"query":"q","keywords":text});
+        normalize("extension", &schema, &mut args);
+        assert_eq!(args["keywords"], json!([text]), "{text}");
+        assert!(crate::agent::run::calls::validate(&schema, &args).is_ok());
+    }
+    // A comma or line break may be a list that lost its brackets: not guessed outside `find`.
+    for text in ["DEFAULT_PAGE_SIZE, page_size", "a\\nb\", 1", "a\nb"] {
         let mut args = json!({"query":"q","keywords":text});
         normalize("extension", &schema, &mut args);
         assert_eq!(args["keywords"], json!(text), "{text}");
@@ -281,10 +295,14 @@ fn find_single_keyword_is_one_literal_not_a_split_list() {
     }
     let mut args = json!({"query":"units", "keywords":"SI"});
     normalize("extension", &schema, &mut args);
-    assert_eq!(args["keywords"], "SI");
+    assert_eq!(args["keywords"], json!(["SI"]));
     let mut args = json!({"query":"units", "paths":"SI"});
     normalize("find", &schema, &mut args);
-    assert_eq!(args["paths"], "SI");
+    assert_eq!(args["paths"], json!(["SI"]));
+    // Outside `find`'s keyword field, a string that may be a list is left for the validator.
+    let mut args = json!({"query":"units", "paths":"a, b"});
+    normalize("find", &schema, &mut args);
+    assert_eq!(args["paths"], "a, b");
     let string_schema = json!({"type":"object","properties":{"keywords":{"type":"string"}}});
     let mut args = json!({"keywords":"SI"});
     normalize("find", &string_schema, &mut args);
@@ -418,6 +436,33 @@ fn quoted_keys_are_data_in_open_maps_and_must_not_break_ties_in_closed_records()
         normalize("custom", &schema, &mut actual);
         assert_eq!(actual, both);
     }
+}
+
+#[test]
+fn empty_string_aliases_are_renamed_before_empty_field_pruning() {
+    let edit_schema = crate::tools::edit::editing::schema(crate::config::types::EditMode::Replace);
+    let edit_params = &edit_schema["function"]["parameters"];
+    let mut delete_edit = json!({"file_path":"a.rs","old":"remove_me","new":""});
+    assert!(normalize("edit", edit_params, &mut delete_edit));
+    assert_eq!(
+        delete_edit,
+        json!({"path":"a.rs","old_string":"remove_me","new_string":""})
+    );
+    assert!(crate::agent::run::calls::validate(edit_params, &delete_edit).is_ok());
+
+    let write_schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "content"],
+        "properties": {
+            "path": {"type": "string"},
+            "content": {"type": "string"}
+        }
+    });
+    let mut empty_write = json!({"file_path":"empty.txt","text":""});
+    assert!(normalize("write", &write_schema, &mut empty_write));
+    assert_eq!(empty_write, json!({"path":"empty.txt","content":""}));
+    assert!(crate::agent::run::calls::validate(&write_schema, &empty_write).is_ok());
 }
 
 #[test]

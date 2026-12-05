@@ -26,6 +26,21 @@ fn missing_reference() -> String {
 }
 
 #[test]
+fn inspecting_a_raw_screenshot_names_the_manifest_requirement_and_read_route() {
+    let (_work, _state, ws) = testkit::workspace_with_artifacts();
+    let raw = ws
+        .artifacts()
+        .unwrap()
+        .retain_exact_bytes(b"\x89PNG\r\n\x1a\n")
+        .unwrap();
+    let error = call(&ws, json!({"action":"inspect", "reference":raw})).unwrap_err();
+    let diagnostic = format!("{error:#}");
+    assert!(diagnostic.contains("expected a retained evidence manifest citation"));
+    assert!(diagnostic.contains("use read on a plain artifact URI"));
+    assert!(diagnostic.contains("invalid stored evidence manifest"));
+}
+
+#[test]
 fn capture_preserves_exact_bytes_and_reopens_durable_citations_with_original_context() {
     let (work, state, ws) = testkit::workspace_with_artifacts();
     let original = "first\r\nsecond café\r\nthird\nlast";

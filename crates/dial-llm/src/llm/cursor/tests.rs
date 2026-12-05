@@ -408,6 +408,7 @@ fn fake_server_receives_the_run_request_and_streams_the_reply() {
     frames.extend(frame(FLAG_END_STREAM, b"{}").unwrap());
     let (base, appends) = spawn_fake_server(frames);
     let route = Route {
+        cwd: None,
         protocol: ApiProtocol::Cursor,
         base_url: &base,
         model: "model-x",

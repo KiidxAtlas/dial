@@ -19,8 +19,22 @@ pub struct RecommendedSampling {
     pub top_p: Option<f64>,
     pub top_k: Option<u32>,
     pub min_p: Option<f64>,
+    /// `repetition_penalty` (`generation_config.json`) or `general.sampling.penalty_repeat` (GGUF).
+    pub repetition_penalty: Option<f64>,
     /// Where the values came from: `generation_config.json` or `gguf metadata`.
     pub source: &'static str,
+}
+
+impl RecommendedSampling {
+    /// Whether a sampler value (temperature, top-p, top-k or min-p) is recommended. A repetition
+    /// penalty alone leaves the sampler to the server, so it is not a sampling selection and its
+    /// `source` must not be reported as one.
+    pub fn has_sampler_values(&self) -> bool {
+        self.temperature.is_some()
+            || self.top_p.is_some()
+            || self.top_k.is_some()
+            || self.min_p.is_some()
+    }
 }
 
 const GENERATION_CONFIG: &str = "generation_config.json";
@@ -50,35 +64,70 @@ pub fn recommended_sampling(model: &str) -> Option<RecommendedSampling> {
 }
 
 fn read_model(path: &Path) -> Option<RecommendedSampling> {
-    if path.is_dir()
-        && let Some(config) = read_json(&path.join(GENERATION_CONFIG))
+    let config = path
+        .is_dir()
+        .then(|| read_json(&path.join(GENERATION_CONFIG)))
+        .flatten();
+    if let Some(config) = &config
+        && config.get("do_sample").and_then(Value::as_bool) == Some(false)
     {
-        if config.get("do_sample").and_then(Value::as_bool) == Some(false) {
-            return Some(RecommendedSampling {
-                temperature: Some(0.0),
-                source: GENERATION_CONFIG,
-                ..Default::default()
-            });
-        }
-        let found = validated(
+        // Greedy decoding has no sampler values, but a repetition penalty still shapes logits.
+        return Some(RecommendedSampling {
+            temperature: Some(0.0),
+            repetition_penalty: penalty_in_range(
+                config.get("repetition_penalty").and_then(Value::as_f64),
+            ),
+            source: GENERATION_CONFIG,
+            ..Default::default()
+        });
+    }
+    let config_found = config.as_ref().and_then(|config| {
+        validated(
             GENERATION_CONFIG,
             config.get("temperature").and_then(Value::as_f64),
             config.get("top_p").and_then(Value::as_f64),
             config.get("top_k").and_then(Value::as_u64),
             config.get("min_p").and_then(Value::as_f64),
-        );
-        if found.is_some() {
-            return found;
-        }
+            config.get("repetition_penalty").and_then(Value::as_f64),
+        )
+    });
+    // A sampler value in generation_config wins outright, as before.
+    if config_found
+        .as_ref()
+        .is_some_and(RecommendedSampling::has_sampler_values)
+    {
+        return config_found;
     }
-    let info = gguf_info(path)?;
-    validated(
-        GGUF_METADATA,
-        info.sampling_temp,
-        info.sampling_top_p,
-        info.sampling_top_k,
-        info.sampling_min_p,
-    )
+    // generation_config holding only a repetition penalty must not hide the GGUF sampler values:
+    // each field keeps its own source, and the config penalty still wins over the header's.
+    let config_penalty = config_found.and_then(|found| found.repetition_penalty);
+    let gguf = gguf_info(path).and_then(|info| {
+        validated(
+            GGUF_METADATA,
+            info.sampling_temp,
+            info.sampling_top_p,
+            info.sampling_top_k,
+            info.sampling_min_p,
+            info.sampling_penalty_repeat,
+        )
+    });
+    match (gguf, config_penalty) {
+        (Some(mut gguf), Some(penalty)) => {
+            gguf.repetition_penalty = Some(penalty);
+            // Only a header sampler value keeps the GGUF source; a penalty-only header is replaced.
+            if !gguf.has_sampler_values() {
+                gguf.source = GENERATION_CONFIG;
+            }
+            Some(gguf)
+        }
+        (Some(gguf), None) => Some(gguf),
+        (None, Some(penalty)) => Some(RecommendedSampling {
+            repetition_penalty: Some(penalty),
+            source: GENERATION_CONFIG,
+            ..Default::default()
+        }),
+        (None, None) => None,
+    }
 }
 
 /// Keeps each value inside the sampler's valid range and drops the rest; `None` when nothing remains.
@@ -88,6 +137,7 @@ fn validated(
     top_p: Option<f64>,
     top_k: Option<u64>,
     min_p: Option<f64>,
+    repetition_penalty: Option<f64>,
 ) -> Option<RecommendedSampling> {
     let found = RecommendedSampling {
         temperature: temperature.filter(|value| (0.0..=2.0).contains(value)),
@@ -96,13 +146,16 @@ fn validated(
             .filter(|value| (1..=1000).contains(value))
             .and_then(|value| u32::try_from(value).ok()),
         min_p: min_p.filter(|value| (0.0..1.0).contains(value)),
+        repetition_penalty: penalty_in_range(repetition_penalty),
         source,
     };
-    let any = found.temperature.is_some()
-        || found.top_p.is_some()
-        || found.top_k.is_some()
-        || found.min_p.is_some();
+    let any = found.has_sampler_values() || found.repetition_penalty.is_some();
     any.then_some(found)
+}
+
+/// A repetition penalty is a multiplier on logits: positive, and above 2.0 only degrades output.
+fn penalty_in_range(value: Option<f64>) -> Option<f64> {
+    value.filter(|value| *value > 0.0 && *value <= 2.0)
 }
 
 #[cfg(test)]

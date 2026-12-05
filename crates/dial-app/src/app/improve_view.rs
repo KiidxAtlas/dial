@@ -43,21 +43,38 @@ pub(super) fn improve_stop_text(app: &App, id: &str) -> String {
     }
 }
 
-/// The `/improve` panel's snapshot: the facts of `/improve status` as plain values. It reads the
-/// store and job files, so the controller calls it on open and while a job runs, never from draw.
+/// Reads the snapshot outside of paint. The private controller may already have an open store.
 pub(super) fn improve_view(app: &App) -> crate::ui::overlay::improve::View {
-    use crate::ui::overlay::improve::{JobRow, VersionRow, View};
-    let cached = Store::open_read_only(&app.config.state_dir).ok();
-    let needed = crate::learn::improve::min_examples(&app.config);
-    let Some(store) = app.store.as_ref().or(cached.as_ref()) else {
-        return View {
-            enabled: app.config.improve.enabled,
-            readiness: "the learning store is unavailable".into(),
-            state: "unavailable".into(),
-            needed,
-            weights: weights_lines(app),
-            ..View::default()
-        };
+    let cached = app
+        .store
+        .is_none()
+        .then(|| Store::open_read_only(&app.config.state_dir).ok())
+        .flatten();
+    dashboard(
+        &app.layout,
+        &app.config,
+        app.store.as_ref().or(cached.as_ref()),
+    )
+}
+
+/// Saved learning evidence only; opening the shared dashboard must not initialize a store.
+pub(crate) fn dashboard(
+    layout: &crate::config::paths::Layout,
+    config: &crate::config::types::Config,
+    store: Option<&Store>,
+) -> crate::ui::overlay::improve::View {
+    use crate::ui::overlay::improve::{VersionRow, View};
+    let mut view = View {
+        enabled: config.improve.enabled,
+        needed: crate::learn::improve::min_examples(config),
+        jobs: job_rows(layout),
+        weights: weights_lines(config),
+        ..View::default()
+    };
+    let Some(store) = store else {
+        view.readiness = "the learning store is unavailable".into();
+        view.state = "unavailable".into();
+        return view;
     };
     let status = store
         .get_meta("auto_status")
@@ -104,7 +121,31 @@ pub(super) fn improve_view(app: &App) -> crate::ui::overlay::improve::View {
     let active = store.active().ok();
     let live = active.as_ref().map(|version| version.id);
     let previous = active.as_ref().and_then(|version| version.parent);
-    let mut jobs: Vec<JobRow> = auto::jobs(&app.layout)
+    view.versions = store
+        .versions()
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .map(|version| VersionRow {
+            id: version.id,
+            text: version_line(version, None),
+            live: live == Some(version.id),
+            previous: previous == Some(version.id),
+        })
+        .collect();
+    view.readiness =
+        auto::readiness(config, store).unwrap_or_else(|error| format!("unavailable ({error:#})"));
+    view.state = state_words(state);
+    view.live_version = live;
+    view.approved = store.verified_live_turns().unwrap_or(0);
+    view.progress = progress;
+    view.last_cycle = last_cycle;
+    view
+}
+
+fn job_rows(layout: &crate::config::paths::Layout) -> Vec<crate::ui::overlay::improve::JobRow> {
+    use crate::ui::overlay::improve::JobRow;
+    let mut jobs: Vec<JobRow> = auto::jobs(layout)
         .ok()
         .and_then(|jobs| jobs["project_jobs"].as_array().cloned())
         .unwrap_or_default()
@@ -134,37 +175,12 @@ pub(super) fn improve_view(app: &App) -> crate::ui::overlay::improve::View {
         })
         .collect();
     jobs.sort_by_key(|job| !job.active);
-    let versions = store
-        .versions()
-        .unwrap_or_default()
-        .iter()
-        .rev()
-        .map(|version| VersionRow {
-            id: version.id,
-            text: version_line(version, None),
-            live: live == Some(version.id),
-            previous: previous == Some(version.id),
-        })
-        .collect();
-    View {
-        enabled: app.config.improve.enabled,
-        readiness: auto::readiness(&app.config, store)
-            .unwrap_or_else(|error| format!("unavailable ({error:#})")),
-        state: state_words(state),
-        live_version: live,
-        approved: store.verified_live_turns().unwrap_or(0),
-        needed,
-        progress,
-        last_cycle,
-        jobs,
-        versions,
-        weights: weights_lines(app),
-    }
+    jobs
 }
 
 /// The Weights tab: the stored inspections' terminal summary, or nothing when none ran yet.
-fn weights_lines(app: &App) -> Vec<String> {
-    let status = crate::weights::status(&app.config);
+fn weights_lines(config: &crate::config::types::Config) -> Vec<String> {
+    let status = crate::weights::status(config);
     if crate::weights::Operation::ALL
         .iter()
         .all(|op| status[op.name()].is_null())

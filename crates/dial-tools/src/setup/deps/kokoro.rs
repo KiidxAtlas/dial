@@ -1,0 +1,174 @@
+//! Verified, Python-free Kokoro setup. Publish the native runtime and model together.
+use super::prebuilt::{Asset, Format, Prebuilt};
+use crate::{runtime::fingerprint::sha256_file, voice::kokoro};
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+// GitHub's release API publishes size and SHA-256 for each of these assets:
+// https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.12.39
+macro_rules! runtime {
+    ($platform:literal, $build:literal, $sha:literal) => {
+        Asset {
+            platform: $platform,
+            url: concat!("https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.39/sherpa-onnx-v1.12.39-", $build, ".tar.bz2"),
+            sha256: $sha,
+            format: Format::TarBz2,
+        }
+    };
+}
+pub(super) const RUNTIME: Prebuilt = Prebuilt {
+    version: kokoro::VERSION,
+    binary: kokoro::LIBRARY,
+    assets: &[
+        runtime!(
+            "darwin-arm64",
+            "osx-arm64-shared",
+            "c32432a7929a1953c1e79bec7540ceaa65d8572522984d470eb6013b6a0ffb2f"
+        ),
+        runtime!(
+            "darwin-x64",
+            "osx-x64-shared",
+            "588e84fb99949c16c723d23ba6d92c028a0b7f3726bc763b721a83d19a15a8a8"
+        ),
+        runtime!(
+            "linux-x64",
+            "linux-x64-shared",
+            "a6c3ab358e26781f82cf7464461d68162d72dfc8110d4c1eeb1e2ac9e6cc8e6f"
+        ),
+        runtime!(
+            "linux-arm64",
+            "linux-aarch64-shared-cpu",
+            "22eeb808ce01ecc4bf0ebfca5848c7540ac623d9e92592000496f156848caff1"
+        ),
+        runtime!(
+            "win32-x64",
+            "win-x64-shared-MT-Release",
+            "faf9ede03fa62dd3252bd06d890e7c0d348cdf198beb682c03b36a9165013343"
+        ),
+        runtime!(
+            "win32-arm64",
+            "win-arm64-shared-MT-Release",
+            "08c0a826791cbc61fe6b905bd8682e10707010e50789b64615f295f86ced7a0d"
+        ),
+    ],
+};
+const RUNTIME_BYTES: [u64; 6] = [
+    25_848_179, 28_845_812, 26_753_041, 26_571_773, 23_270_427, 21_760_417,
+];
+// https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/tts-models
+const MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-en-v0_19.tar.bz2";
+const MODEL_SHA256: &str = "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd";
+const MODEL_BYTES: u64 = 103_248_205;
+
+fn runtime_asset() -> Option<(&'static Asset, u64)> {
+    let platform = super::prebuilt::current_platform()?;
+    RUNTIME
+        .assets
+        .iter()
+        .zip(RUNTIME_BYTES)
+        .find(|(asset, _)| asset.platform == platform)
+}
+
+pub(super) fn preview(home: &Path) -> String {
+    let Some((runtime, bytes)) = runtime_asset() else {
+        return "Kokoro has no prebuilt runtime for this platform.".into();
+    };
+    format!(
+        "Kokoro-82M English voice (Apache-2.0) and sherpa-onnx CPU runtime (Apache-2.0)\nDownloads about {} MB into {}. Both archives are SHA-256 checked.\n{}\n{}\nSynthesizes a short test phrase before selecting Kokoro for speech output; does not enable the microphone.",
+        (MODEL_BYTES + bytes).div_ceil(1_000_000),
+        kokoro::destination(home).display(),
+        MODEL_URL,
+        runtime.url
+    )
+}
+
+fn unpack(
+    url: &str,
+    sha: &str,
+    bytes: u64,
+    archive: &Path,
+    dest: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<()> {
+    super::run::download_to(url, archive, bytes, cancel, progress)?;
+    ensure!(
+        fs::metadata(archive)?.len() == bytes && sha256_file(archive)? == sha,
+        "Kokoro archive size or SHA-256 mismatch: {url}"
+    );
+    ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
+    super::prebuilt::extract_tar_bz2(archive, dest)?;
+    fs::remove_file(archive)?;
+    Ok(())
+}
+
+pub(super) fn install(
+    home: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<PathBuf> {
+    ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
+    let (runtime, runtime_bytes) =
+        runtime_asset().context("Kokoro has no prebuilt runtime for this platform")?;
+    let dest = kokoro::destination(home);
+    let parent = dest.parent().context("Kokoro has no install directory")?;
+    fs::create_dir_all(parent)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(parent.join("setup.lock"))?;
+    lock.try_lock()
+        .map_err(std::io::Error::from)
+        .context("locking Kokoro setup")?;
+    if let Some(root) = kokoro::installed(home) {
+        return Ok(root);
+    }
+    ensure!(
+        !dest.join("verified").exists(),
+        "the verified Kokoro installation is incomplete"
+    );
+    let temp = tempfile::tempdir_in(parent)?;
+    if dest.try_exists()? {
+        // A previous process may have stopped between moving the files and verifying them.
+        fs::rename(&dest, temp.path().join("interrupted"))
+            .context("moving interrupted Kokoro setup")?;
+    }
+    let root = temp.path().join("install");
+    let model = root.join("model");
+    let archive = temp.path().join("download");
+    fs::create_dir_all(&model)?;
+    progress("Downloading and verifying the sherpa-onnx runtime");
+    unpack(
+        runtime.url,
+        runtime.sha256,
+        runtime_bytes,
+        &archive,
+        &root,
+        cancel,
+        progress,
+    )?;
+    progress("Downloading and verifying the Kokoro-82M model");
+    unpack(
+        MODEL_URL,
+        MODEL_SHA256,
+        MODEL_BYTES,
+        &archive,
+        &model,
+        cancel,
+        progress,
+    )?;
+    ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
+    fs::rename(&root, &dest).context("moving Kokoro into place")?;
+    // sherpa-onnx remembers the first eSpeak data directory for the process. Probe at its
+    // final path, but don't expose the installation to playback until verification succeeds.
+    progress("Testing local Kokoro synthesis");
+    kokoro::probe(&dest, &temp.path().join("probe.wav"), cancel)?;
+    ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
+    fs::File::create_new(dest.join("verified"))?;
+    Ok(dest)
+}

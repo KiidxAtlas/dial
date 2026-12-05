@@ -146,6 +146,8 @@ Execution results carry typed terminal status, effect certainty and committed pa
 
 For stdio MCP, a terminal reply also waits for local writer bookkeeping before the request returns, so a fast server reply cannot be mistaken for a blocked pipe and close a healthy connection. The existing cancellation and request deadlines still bound that wait; an actually blocked write is torn down and reaped rather than left running.
 
+On normal session startup, Dial can offer previously discovered tools from a private, 24-hour cache without launching the stdio server. Only tool-only servers without server instructions, lifecycle hooks or trusted read-only hints are eligible. Inventory reports these servers as `not_started`. The first use starts the server and rechecks the live catalog before dispatch; a removed or changed definition is refused, and the next turn offers the updated catalog. Cached tools never bypass approval. Explicit discovery still connects live.
+
 ## Discover, import and toggle skills
 
 Browse compatible skills from Claude, Codex, Agents (`.agents`/`.agent`) and pi
@@ -203,7 +205,7 @@ see [Writing and evaluating skills](skills.md). Skills are procedures, not execu
 
 ## Python plugin SDK
 
-[`sdk/python`](../sdk/python/README.md) (`dial_sdk`, standard library only, Python 3.9+) lets you
+[`packages/sdk-python`](../packages/sdk-python/README.md) (`dial_sdk`, standard library only, Python 3.9+) lets you
 write custom tools and lifecycle hooks as decorated Python functions in one file. It adds no new
 runtime: a plugin compiles to ordinary `[tools.<name>]` and `[[hooks]]` entries, so everything in
 [Custom tools](#custom-tools) and the hooks section below applies unchanged, including trust (plugins run
@@ -227,7 +229,7 @@ hooks: 0–600; zero means no timeout). The engine still validates generated con
 
 A configured tool that fails now reports `configured subprocess failed (exit N): <stderr tail>`
 (up to 4 KiB), for SDK and hand-written tools alike. See
-[`sdk/python/examples/word_tools.py`](../sdk/python/examples/word_tools.py).
+[`packages/sdk-python/examples/word_tools.py`](../packages/sdk-python/examples/word_tools.py).
 
 ## Rust embedding SDK
 
@@ -301,10 +303,17 @@ copy started from; others are reported as conflicts, never overwritten, and the 
 go through checkpoints (`/undo` works). On remote endpoints isolated workers run concurrently. This is a
 file copy, not `git worktree`, so it works with dirty trees and non-git projects.
 
-**Schedules.** `dial schedule add "prompt" --every 30m --watch 'src/**/*.rs' [--allow read,edit | -y]`,
+### Schedules
+
+`dial schedule add "prompt" --every 30m --watch 'src/**/*.rs' [--allow read,edit | -y]`,
 `list`, `remove <id>`, `log <id>` and `run [--once]` (a foreground scheduler, one per project; keep it in
 tmux or launchd). Runs are ordinary `dial -p` children, read-only unless `--allow`/`-y` was given at add
-time, one at a time. Watch triggers wait for edits to settle. A run starts on the watched content it sees
+time, one at a time. Nobody answers approval prompts during a scheduled run, so `schedule add` stores one
+of two policies: read-only (the default, also `--approval readonly`) with the `--allow` list, or every
+tool call approved (`-y`/`--yes`, `--approval auto` or `--approval-mode yolo`). Any other approval mode
+(`--approval ask`, `write` or `yolo`; `--approval-mode always-ask` or `write`) is refused with an error
+and nothing is saved, as is `-y` combined with an explicit approval mode other than `auto`. Watch
+triggers wait for edits to settle. A run starts on the watched content it sees
 at launch; that content is the acknowledged baseline. Any change to the watched files between launch and the
 end of the run is kept as a pending change, whether the run wrote it or an editor did: the two cannot be told
 apart, so an edit made while the run is active is never absorbed silently. The pending change gets exactly one
@@ -321,10 +330,11 @@ error naming the file rather than re-running every interval schedule. Move the n
 Definition and checkpoint publication flush the file and, on Unix, synchronize its parent directory
 before acknowledging success. A post-publication sync error reports uncertain durability: the new
 file may already be visible, so inspect it rather than assuming the write never happened.
-The interactive `/schedule add` accepts the same repeated or comma-separated `--allow` values
-and reports the resulting access policy when saving. `/schedule run` runs due entries once in a
-background job; `dial schedule run` remains the persistent foreground scheduler unless `--once`
-is supplied. Neither confirmation nor a named allow list grants approval to unlisted write tools.
+In the terminal, `/schedule add` accepts the same repeated or comma-separated `--allow` values
+and reports the resulting access policy when saving. `/schedule run` runs due entries once in
+a background job. Use `/schedule log <id>` for retained output. `dial schedule run` runs the
+scheduler in the foreground unless `--once` is supplied. A named allow list does not grant
+approval to unlisted write tools.
 
 Failed child starts preserve the pending watch trigger and interval timestamp; retries use a
 separate exponential backoff from 2 seconds up to 60 seconds. Filesystem notifications are bounded
@@ -350,7 +360,11 @@ remain readable and conservatively cause one change observation.
 (no approval) and `add`, `unstage`, `commit`, `branch_create`, `switch`, `push`, `pr_create` (approval),
 plus `pr_view`, `pr_checks`, `issue_view` through the `gh` CLI. Arguments are validated and never pass
 through a shell; external diff drivers and textconv are disabled, read actions run without repository hooks, and approved `commit` and `push` run repository hooks unless `git.bypass_hooks` is set; push never forces.
-Host-side reads refuse configured textconv drivers. Configured clean/smudge/process filters (for example a global git-lfs install) never run on host-side reads: `status`, `diff` and `blame` disable them for that one invocation with `-c filter.<name>.*=` overrides and add a note naming the drivers, because files they track are then compared unconverted and can appear modified or show raw content. `log`, `reflog`, `show` and `branches` read only objects and refs, so filters cannot run for them. Use approved `bash` when the converted view matters.
+Host-side reads, including history and ref reads, disable configured clean/smudge/process filters
+for the invocation. Worktree comparisons can therefore show raw content or report modified files
+that would be clean after conversion. Tool output names disabled drivers, not their commands. The
+read is refused if configuration cannot be checked, a driver cannot be disabled, or a textconv
+driver is configured. Use approved `bash` when the converted view matters.
 Path permission rules apply to `git` `paths`. Default prompt commands `/review`, `/commit-work` and `/pr` use
 it; a file in `.dial/commands/` with the same name replaces them. The former `commit` prompt command is now `/commit-work`, since `/commit` is the commit command that generates the message and commits.
 
@@ -495,6 +509,14 @@ requests. It does not advertise sampling or elicitation; `sampling/createMessage
 explanation if attempted. A connected server can still require an unsupported callback for a
 particular tool workflow. Connection success is not full protocol compatibility, and neither a
 server request nor its capability declaration authorizes model calls or human-input prompts.
+
+Large MCP tool results that consist solely of one JSON array (or a one-field object containing
+it) show the exact number of entries **in the reply** and a few example field names from its
+first three entries instead of dumping the rows. This applies from 8 KiB and only after Dial
+retains the complete protocol result. Follow the artifact link to inspect the values; `eval`
+callbacks still get the original structured data and can select fields without printing the full
+payload. Errors, separate text or media, and objects with pagination fields keep their ordinary
+presentation. The entry count is not a count of all pages on the server.
 
 MCP lists refresh while the session runs. A server that sends `notifications/tools/list_changed`, `resources/list_changed`, or `prompts/list_changed` is re-listed once: tool announcements are debounced for 100 ms and a refresh that is already running is not repeated, so a burst of announcements costs one `tools/list`. Tools change only at the next model request, never mid-request. A tool the server removed refuses calls with "removed by its server", and a tool whose definition changed gets a new identity and is offered from the next request. A failed re-list keeps the previous list and shows a notice. Each session keeps at most 16 notices, dropping the oldest first. Resource and prompt listings are cached until the server announces a change.
 

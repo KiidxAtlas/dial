@@ -25,6 +25,96 @@ fn hook(event: &str, fail_closed: Option<bool>) -> HookConfig {
 }
 
 #[test]
+fn runtime_update_refusals_are_coded_and_keep_their_message() {
+    let (_home, _project, layout) = layout();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut cfg = Config::default();
+    cfg.sandbox.allow_network = false;
+    assert_eq!(
+        code_of(runtime_update(&layout, &cfg, &json!({"action":"check"}), &cancel).unwrap_err()),
+        ErrorCode::Refused
+    );
+    cfg.sandbox.allow_network = true;
+    cfg.sandbox.mode = crate::config::types::SandboxMode::Off;
+    for (params, code, message) in [
+        // No receipt at all is a malformed confirmation.
+        (
+            json!({"action":"apply", "id":"mlx-runtime"}),
+            ErrorCode::InvalidParams,
+            "Confirm a reviewed update first",
+        ),
+        // A receipt with no review behind it (never reviewed, consumed or revoked): review again.
+        (
+            json!({"action":"apply", "id":"mlx-runtime", "receipt":"stale"}),
+            ErrorCode::Conflict,
+            "review /setup update mlx-runtime first, then explicitly confirm with yes",
+        ),
+        (
+            json!({"action":"review", "id":"no-such-runtime"}),
+            ErrorCode::NotFound,
+            "unknown external tool recipe",
+        ),
+        (
+            json!({"action":"apply", "id":"no-such-runtime", "receipt":"stale"}),
+            ErrorCode::NotFound,
+            "unknown external tool recipe",
+        ),
+    ] {
+        let error = runtime_update(&layout, &cfg, &params, &cancel).unwrap_err();
+        assert_eq!(error.to_string(), message, "{params}");
+        assert_eq!(code_of(error), code, "{params}");
+    }
+}
+
+#[test]
+fn runtime_refusals_map_to_review_again_and_other_failures_stay_uncoded() {
+    use crate::setup::deps::updates::Refusal;
+    for (refusal, code) in [
+        (Refusal::UnknownTool, ErrorCode::NotFound),
+        (Refusal::NotReviewed("bun".into()), ErrorCode::Conflict),
+        (Refusal::StaleReceipt, ErrorCode::Conflict),
+        (Refusal::PlanChanged("bun".into()), ErrorCode::Conflict),
+    ] {
+        let text = refusal.to_string();
+        let error = runtime_refusal(refusal.into());
+        assert_eq!(error.to_string(), text);
+        assert_eq!(code_of(error), code, "{text}");
+    }
+    // A failure of the update itself is not a refusal: it keeps the default `failed`.
+    let failed = runtime_refusal(anyhow::anyhow!("query failed (1): registry unavailable"));
+    assert!(
+        failed
+            .downcast_ref::<super::super::RequestError>()
+            .is_none()
+    );
+}
+
+#[test]
+fn runtime_check_status_values_are_the_stable_wire_strings() {
+    use crate::setup::deps::updates::Status;
+    // Clients (the desktop Runtime updates page) match these exact strings.
+    for (status, wire) in [
+        (Status::Current, "Current"),
+        (Status::Available, "Available"),
+        (Status::Manual, "Manual"),
+        (Status::Failed, "Failed"),
+    ] {
+        assert_eq!(runtime_status(status), wire);
+    }
+}
+
+#[test]
+fn runtime_check_observes_the_connection_cancel_token_before_probing() {
+    let (_home, _project, layout) = layout();
+    let mut cfg = Config::default();
+    cfg.sandbox.allow_network = true;
+    cfg.sandbox.mode = crate::config::types::SandboxMode::Off;
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    let error = runtime_update(&layout, &cfg, &json!({"action":"check"}), &cancel).unwrap_err();
+    assert!(error.to_string().contains("cancelled"), "{error:#}");
+}
+
+#[test]
 fn hooks_report_their_effective_failure_mode_and_the_usable_events() {
     let config = Config {
         hooks: vec![

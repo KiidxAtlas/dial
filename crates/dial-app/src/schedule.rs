@@ -25,7 +25,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -151,16 +151,17 @@ impl Entry {
         }
     }
 
+    /// Schedule ids are file-name safe: they name `schedule-logs/<id>.log`.
+    pub fn valid_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 32
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    }
+
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.id.is_empty()
-                && self.id.len() <= 32
-                && self
-                    .id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-            "invalid schedule id"
-        );
+        ensure!(Self::valid_id(&self.id), "invalid schedule id");
         ensure!(
             !self.prompt.trim().is_empty() && self.prompt.len() <= MAX_PROMPT,
             "prompt must be 1..{MAX_PROMPT} bytes"
@@ -456,6 +457,75 @@ impl Store {
     }
     pub fn log_path(&self, id: &str) -> PathBuf {
         self.dir.join("schedule-logs").join(format!("{id}.log"))
+    }
+
+    /// A bounded, printable view of the current retained log, including removed schedules.
+    /// The path is derived from the project store only; never follow a log-directory or file link.
+    pub(crate) fn log_tail(layout: &Layout, id: &str) -> Result<Option<(String, bool)>> {
+        use crate::platform::fs::{link_count, open_beneath, owned_by_current_user};
+        const TAIL_BYTES: u64 = 32 * 1024;
+        ensure!(Entry::valid_id(id), "invalid schedule id");
+        let path = Self::new(layout)?.log_path(id);
+        let relative = path
+            .strip_prefix(&layout.user_dir)
+            .context("schedule log outside Dial storage")?;
+        let mut file = match open_beneath(&layout.user_dir, relative, false) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).context("opening schedule log"),
+        };
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file() && owned_by_current_user(&file)? && link_count(&file)? == 1,
+            "schedule log is not an ordinary owned file"
+        );
+        let start = meta.len().saturating_sub(TAIL_BYTES);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.take(TAIL_BYTES).read_to_end(&mut bytes)?;
+        let text = String::from_utf8_lossy(&bytes)
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+        Ok(Some((text, start != 0)))
+    }
+
+    fn readonly_receipt(&self, entries: &[Entry]) -> Result<String> {
+        let eligible: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.is_unattended_readonly())
+            .collect();
+        let snapshot = (self.dir.as_os_str().as_encoded_bytes(), &eligible);
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&snapshot)?)
+        ))
+    }
+
+    fn verify_readonly(&self, receipt: &str) -> Result<Vec<Entry>> {
+        let fresh = self.load()?;
+        if self.readonly_receipt(&fresh)? != receipt {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "read-only schedule definitions changed; review them again before running",
+            )
+            .into());
+        }
+        Ok(fresh)
+    }
+
+    fn acquire_runner(&self) -> Result<fs::File> {
+        fs::create_dir_all(&self.dir)?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.dir.join("schedule.lock"))?;
+        lock.try_lock().map_err(io::Error::from).context(
+            "acquiring the project scheduler lease (another `dial schedule run` may be active)",
+        )?;
+        Ok(lock)
     }
 
     pub fn load(&self) -> Result<Vec<Entry>> {
@@ -1524,7 +1594,7 @@ enum RunFailure {
 /// zero remains unlimited. Stop is checked during output/wait, not only between schedules.
 fn run_entry(
     exe: &Path,
-    root: &Path,
+    layout: &Layout,
     entry: &Entry,
     log: &Path,
     timeout_secs: u64,
@@ -1539,7 +1609,8 @@ fn run_entry(
     let mut command = Command::new(exe);
     command
         .arg("-C")
-        .arg(root)
+        .arg(&layout.project_root)
+        .env("DIAL_HOME", &layout.user_dir)
         .args(["-p", "--output-format", "json"]);
     if entry.approval == "auto" {
         command.arg("-y");
@@ -2045,30 +2116,58 @@ fn needs_watch_check(
         })
 }
 
+impl Entry {
+    fn is_unattended_readonly(&self) -> bool {
+        self.approval == "readonly" && self.allow.is_empty()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum RunMode<'a> {
+    Continuous,
+    Once,
+    ReviewedReadOnly(&'a str),
+    ReviewedContinuous(&'a str),
+}
+
+impl<'a> RunMode<'a> {
+    fn receipt(self) -> Option<&'a str> {
+        match self {
+            Self::ReviewedReadOnly(receipt) | Self::ReviewedContinuous(receipt) => Some(receipt),
+            _ => None,
+        }
+    }
+}
+
 /// The scheduler loop. Only one per project runs: a second instance fails fast on the lock.
 /// Watch/fingerprint failures and invalid entries are isolated to their entry. Only an
 /// uncertain process-ownership outcome (`RunFailure::Active`) stops the scheduler, because
 /// launching another run could then overlap an orphaned one.
 pub fn run(
     layout: &Layout,
-    once: bool,
+    mode: RunMode<'_>,
+    timeout_secs: u64,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    let store = Store::new(layout)?;
+    let lease = store.acquire_runner()?;
+    let scheduler = store.load_scheduler()?;
+    run_with_lease(layout, store, lease, scheduler, mode, timeout_secs, stop)
+}
+
+fn run_with_lease(
+    layout: &Layout,
+    store: Store,
+    _lease: fs::File,
+    mut scheduler: Scheduler,
+    mode: RunMode<'_>,
     timeout_secs: u64,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
     use std::sync::atomic::Ordering;
-    let store = Store::new(layout)?;
-    fs::create_dir_all(&store.dir)?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(store.dir.join("schedule.lock"))?;
-    lock.try_lock().map_err(std::io::Error::from).map_err(|_| {
-        anyhow::anyhow!("another `dial schedule run` is already running for this project")
-    })?;
+    let once = !matches!(mode, RunMode::Continuous | RunMode::ReviewedContinuous(_));
     let exe = std::env::current_exe()?;
     let root = &layout.project_root;
-    let mut scheduler = store.load_scheduler()?;
     let events = if once {
         None
     } else {
@@ -2098,14 +2197,30 @@ pub fn run(
         // Re-parse only when the file changed; a broken replacement keeps the last good set.
         let current_stamp = store.stamp();
         if !loaded || current_stamp != stamp {
-            match store.load_lenient() {
+            // Reviewed runners fail closed when eligible definitions change. Ordinary runners
+            // keep their lenient load policy.
+            let load = match mode.receipt() {
+                Some(receipt) => Ok((store.verify_readonly(receipt)?, Vec::new())),
+                None => store.load_lenient(),
+            };
+            match load {
                 Ok((fresh, problems)) => {
                     for problem in problems {
                         if reported.insert(problem.clone()) {
                             eprintln!("dial schedule: {problem}");
                         }
                     }
+                    // Do not reconcile with the filtered set: skipping privileged entries
+                    // must not discard their history or pending watch baselines.
                     scheduler.reconcile(&fresh);
+                    let fresh = if mode.receipt().is_some() {
+                        fresh
+                            .into_iter()
+                            .filter(Entry::is_unattended_readonly)
+                            .collect()
+                    } else {
+                        fresh
+                    };
                     errors
                         .current
                         .retain(|id, _| fresh.iter().any(|entry| entry.id == *id));
@@ -2227,13 +2342,18 @@ pub fn run(
                     }
                 }
             };
+            // A fingerprint or preceding run can take time. Verify again even if the edited
+            // file has the same stamp, before dispatching a recurring reviewed definition.
+            if let RunMode::ReviewedContinuous(receipt) = mode {
+                store.verify_readonly(receipt)?;
+            }
             eprintln!("dial schedule: running {} ({reason:?})", entry.id);
             // A child may edit any watched file. Later entries need a fresh shared snapshot,
             // not results computed before this run (including when no watcher is available).
             checked.clear();
             match run_entry(
                 &exe,
-                root,
+                layout,
                 entry,
                 &store.log_path(&entry.id),
                 timeout_secs,

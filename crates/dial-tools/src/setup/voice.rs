@@ -16,6 +16,7 @@ const PIPER_VOICE: &str = "en_US-lessac-medium";
 pub fn recipe_for(path: &str, value: &str) -> Option<&'static str> {
     match (path, value) {
         ("voice.tts.backend", "piper") => Some("piper"),
+        ("voice.tts.backend", "kokoro") => Some("kokoro"),
         ("voice.tts.backend", "espeak") => Some("espeak-ng"),
         ("voice.stt.backend", "whisper-cpp") => Some("whisper-cpp"),
         ("voice.stt.backend", "mlx-whisper") => Some("mlx-whisper"),
@@ -27,6 +28,7 @@ fn candidate(config: &Config, id: &str) -> VoiceEnv {
     let mut env = VoiceEnv::from_config(config);
     match id {
         "piper" => env.voice.tts.backend = TtsBackendChoice::Piper,
+        "kokoro" => env.voice.tts.backend = TtsBackendChoice::Kokoro,
         "espeak-ng" => env.voice.tts.backend = TtsBackendChoice::Espeak,
         "whisper-cpp" => env.voice.stt.backend = SttBackendChoice::WhisperCpp,
         "mlx-whisper" => env.voice.stt.backend = SttBackendChoice::MlxWhisper,
@@ -66,7 +68,7 @@ fn backend_ready(env: &VoiceEnv, id: &str) -> bool {
                     .as_deref()
                     .is_some_and(piper_model_ready)
         }
-        "espeak-ng" => tts::resolve_backend(env).is_ok(),
+        "espeak-ng" | "kokoro" => tts::resolve_backend(env).is_ok(),
         "whisper-cpp" => {
             stt::resolve_backend(env).is_ok()
                 && env
@@ -133,6 +135,10 @@ pub fn prepare(
     let mut env = candidate(config, id);
     if backend_ready(&env, id) {
         progress("voice backend is already ready");
+        return Ok(vec![]);
+    }
+    if id == "kokoro" {
+        run::install(id, &deps::Env::current(&layout.user_dir), cancel, progress)?;
         return Ok(vec![]);
     }
     let (program, default, setting) = match id {

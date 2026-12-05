@@ -93,7 +93,7 @@ fn parent_schedules_nohook_reads_concurrently() {
         }
     }
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"names":["harness_probe"]})),
+        Reply::Call("tools", json!({"action":"load","names":["harness_probe"]})),
         Reply::Calls(vec![
             ("harness_probe", json!({"index":0})),
             ("harness_probe", json!({"index":1})),
@@ -281,8 +281,8 @@ fn coherent_runtime_stop_hooks_keep_blockers_and_input_waits_truthful() {
     ));
 
     let server = serve(vec![Reply::Call(
-        "finish",
-        json!({"outcome":"needs_input","summary":"Choose a destination","reason":"Which directory?"}),
+        "plan",
+        json!({"action":"finish","outcome":"needs_input","summary":"Choose a destination","reason":"Which directory?"}),
     )]);
     let mut e = env(&server.url, "auto");
     e.config.hooks.push(always_block);
@@ -440,8 +440,8 @@ fn consistent_ux_unlimited_children_bound_empty_promised_and_malformed_replies()
         );
         let main = serve(vec![
             Reply::Call(
-                "task",
-                json!({"task":"Inspect parser","solution_space":"read-only source analysis","max_steps":0}),
+                "agent",
+                json!({"action":"run","task":"Inspect parser","solution_space":"read-only source analysis","max_steps":0}),
             ),
             Reply::Text("The child did not finish its investigation."),
         ]);
@@ -668,8 +668,8 @@ fn silent_request_retries_only_inference_and_preserves_completed_work() {
 fn repeated_silence_reports_incomplete_without_erasing_the_task_or_files() {
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"Preserve the unfinished objective"}]}),
+            "plan",
+            json!({"action":"create","tasks":[{"content":"Preserve the unfinished objective"}]}),
         ),
         Reply::Call(
             "write",
@@ -721,7 +721,7 @@ fn a_provider_failure_without_a_fallback_keeps_its_cause_in_the_turn_summary() {
         panic!("a rejected credential must fail the turn");
     };
     assert!(
-        format!("{error:#}").contains("no tools were dispatched from this failed response"),
+        format!("{error:#}").contains("failed before tool dispatch"),
         "{error:#}"
     );
     let summary = a.session().control_state()["turn_summary"].clone();
@@ -1044,8 +1044,14 @@ fn env(url: &str, approval: &str) -> Env {
 #[test]
 fn capability_search_enables_real_history_retrieval_in_the_next_round() {
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"query":"session_search"})),
-        Reply::Call("session_search", json!({"query":"DISCOVERY-KEY","limit":3})),
+        Reply::Call(
+            "tools",
+            json!({"action":"discover","query":"memory.session","load":true}),
+        ),
+        Reply::Call(
+            "memory",
+            json!({"action":"session","query":"DISCOVERY-KEY","limit":3}),
+        ),
         Reply::Text("Retrieved the current session."),
     ]);
     let mut e = env(&server.url, "auto");
@@ -1068,58 +1074,64 @@ fn capability_search_enables_real_history_retrieval_in_the_next_round() {
         text.contains("DISCOVERY-KEY"),
         "retrieval must return actual persisted history"
     );
-    assert!(
-        server.requests.lock()[1]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|schema| schema["function"]["name"] == "session_search")
-    );
+    let requests = server.requests.lock();
+    assert!(!offers_action(&requests[0], "memory", "session"));
+    assert!(offers_action(&requests[1], "memory", "session"));
 }
 
 #[test]
-fn discovery_and_a_valid_call_to_the_absent_tool_run_in_the_same_batch() {
+fn discovery_does_not_authorize_a_grouped_call_in_the_same_batch() {
+    let history = json!({"action":"session","query":"DISCOVERY-KEY","limit":3});
     let server = serve(vec![
         Reply::Calls(vec![
-            ("tool_search", json!({"query":"session_search"})),
-            ("session_search", json!({"query":"DISCOVERY-KEY","limit":3})),
+            ("tools", json!({"action":"load","names":["memory.session"]})),
+            ("memory", history.clone()),
         ]),
-        Reply::Text("Retrieved in the same round."),
+        Reply::Call("memory", history),
+        Reply::Text("Retrieved after the updated offer."),
     ]);
     let mut e = env(&server.url, "auto");
-    e.config.assistance.compact_tools = false;
     e.config.assistance.lean_local = dial::config::types::LeanLocal::On;
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
     let mut ui = Recorder::default();
     a.turn("Retrieve DISCOVERY-KEY from session history", &mut ui)
         .unwrap();
-    let results: Vec<_> = ui
+    let requests = server.requests.lock();
+    assert_eq!(requests.len(), 3);
+    assert!(!offers_action(&requests[0], "memory", "session"));
+    assert!(offers_action(&requests[1], "memory", "session"));
+    let refused = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("not offered in this request"))
+        });
+    assert!(refused, "the older request's offer remains authoritative");
+    let history: Vec<_> = ui
         .results
         .iter()
-        .filter(|(name, _, _)| name == "session_search")
+        .filter(|(name, _, failed)| name == "session_search" && !failed)
         .collect();
-    assert_eq!(results.len(), 1);
-    assert!(
-        !results[0].2,
-        "a valid call is checked against the newly loaded schema and executed: {}",
-        results[0].1
-    );
-    assert!(results[0].1.contains("DISCOVERY-KEY"));
-    assert_eq!(server.requests.lock().len(), 2);
+    assert_eq!(history.len(), 1, "only the retried call should execute");
+    assert!(history[0].1.contains("DISCOVERY-KEY"));
 }
 
 #[test]
-fn cloud_tool_economy_preserves_core_and_requires_loading_specialists() {
+fn compact_local_tool_economy_preserves_core_and_requires_loading_specialists() {
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"names":["web_search","grep"]})),
+        Reply::Call("tools", json!({"action":"load","names":["web_search"]})),
         Reply::Text("loaded"),
     ]);
     let mut e = env(&server.url, "auto");
     e.config.integrations = vec!["web_search".into()];
     e.config.sandbox.allow_network = false;
     e.config.assistance.compact_tools = true;
-    // The lean local profile (default On for a local endpoint) offers its own fixed set without `find`.
-    // This cloud-route fixture exercises the non-lean compact offer, so turn that profile off.
+    // The lean local profile (default On for a local endpoint) offers its own fixed set.
+    // This fixture exercises the non-lean compact offer, so turn that profile off.
     e.config.assistance.lean_local = dial::config::types::LeanLocal::Off;
     e.config.assistance.initial_tool_limit = 13;
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
@@ -1134,25 +1146,30 @@ fn cloud_tool_economy_preserves_core_and_requires_loading_specialists() {
             .collect::<Vec<_>>()
     };
     let initial = names(0);
-    // The compact offer keeps basic workspace operations; eligibility and the schema budget
-    // can defer additional discovery tools. Deferred schemas can still be requested explicitly.
+    // Even the larger hashline edit schema leaves room for routine workspace search.
     assert!(initial.len() <= 13, "{initial:?}");
-    for core in [
-        "read",
-        "edit",
-        "write",
-        "find",
-        "bash",
-        "finish",
-        "tool_search",
+    assert!(initial.contains(&"write"));
+    for (family, action) in [
+        ("read", "file"),
+        ("edit", "modify"),
+        ("search", "paths"),
+        ("search", "text"),
+        ("search", "ranked"),
+        ("shell", "run"),
+        ("plan", "finish"),
+        ("tools", "discover"),
     ] {
-        assert!(initial.contains(&core), "{core}");
+        assert!(
+            offers_action(&requests[0], family, action),
+            "{family}.{action}"
+        );
     }
-    for deferred in ["git", "lsp", "peers", "web_search"] {
+    assert!(!offers_action(&requests[0], "agent", "peer_list"));
+    for deferred in ["git", "code_intel", "web_search"] {
         assert!(!initial.contains(&deferred), "{deferred}");
     }
     assert!(names(1).contains(&"web_search"));
-    assert!(names(1).contains(&"grep"));
+    assert_eq!(requests.len(), 2);
     let report = a.efficiency_report();
     assert_eq!(
         report["usage"]["by_model"]["openai-compatible/scripted"]["main"]["requests"],
@@ -1335,8 +1352,8 @@ fn agent_with<'a>(e: &'a Env, store: Option<&'a Store>, interrupt: Arc<AtomicBoo
 
 fn open_todo() -> Reply {
     Reply::Call(
-        "todo",
-        json!({"op":"set","tasks":[{"content":"create and verify marker","status":"in_progress"}]}),
+        "plan",
+        json!({"action":"create","tasks":[{"content":"create and verify marker","status":"in_progress"}]}),
     )
 }
 
@@ -1564,20 +1581,20 @@ fn queued_work_skips_architecture_maintenance_without_consuming_model_calls() {
 }
 
 fn close_todo() -> Reply {
-    Reply::Call("todo", json!({"op":"done"}))
+    Reply::Call("plan", json!({"action":"update","op":"done"}))
 }
 
 #[test]
 fn report_and_todo_done_in_one_reply_closes_without_dummy_reads() {
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"Deliver recommendations"}]}),
+            "plan",
+            json!({"action":"create","tasks":[{"content":"Deliver recommendations"}]}),
         ),
         Reply::NarratedCall(
             "Here are the findings: runner mismatch explains the failed verification; preserve code and rerun with the project environment.",
-            "todo",
-            json!({"op":"done"}),
+            "plan",
+            json!({"action":"update","op":"done"}),
         ),
         Reply::Text("Report delivered."),
     ]);
@@ -1596,8 +1613,8 @@ fn synthesis_step_closes_after_text_without_a_dummy_tool_call() {
     let synthesis = "Architecture: preserve the control-plane boundary. Tests: cover failure recovery. Documentation: explain verification limits.";
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"Provide synthesis"}]}),
+            "plan",
+            json!({"action":"create","tasks":[{"content":"Provide synthesis"}]}),
         ),
         close_todo(),
         Reply::Text(synthesis),
@@ -1620,11 +1637,11 @@ fn synthesis_step_closes_after_text_without_a_dummy_tool_call() {
 #[test]
 fn repeated_todo_rejections_stop_despite_reworded_claims() {
     let mut replies = vec![Reply::Call(
-        "todo",
-        json!({"op":"set","tasks":[{"content":"Inspect the source","investigation":true}]}),
+        "plan",
+        json!({"action":"create","tasks":[{"content":"Inspect the source","investigation":true}]}),
     )];
     for i in 0..4 {
-        replies.push(Reply::Call("todo", json!({"op":"done", "finding":format!("It is complete, explanation {i}"),"evidence":[""]})));
+        replies.push(Reply::Call("plan", json!({"action":"update","op":"done", "finding":format!("It is complete, explanation {i}"),"evidence":[""]})));
     }
     let server = serve(replies);
     let mut e = env(&server.url, "auto");
@@ -1639,7 +1656,7 @@ fn repeated_todo_rejections_stop_despite_reworded_claims() {
     assert!(
         requests.last().unwrap()["messages"]
             .to_string()
-            .contains("Escalation: 4 todo updates have been rejected")
+            .contains("Escalation: 4 rejections without a plan change")
     );
 }
 
@@ -1647,14 +1664,14 @@ fn repeated_todo_rejections_stop_despite_reworded_claims() {
 fn todo_recovery_supplies_a_completion_template_and_clears_after_correction() {
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"Inspect source","investigation":true}]}),
+            "plan",
+            json!({"action":"create","tasks":[{"content":"Inspect source","investigation":true}]}),
         ),
         Reply::Call("read", json!({"path":"source.txt"})),
-        Reply::Call("todo", json!({"op":"done","finding":42})),
+        Reply::Call("plan", json!({"action":"update","op":"done","finding":42})),
         Reply::Call(
-            "todo",
-            json!({"op":"done","finding":"source.txt contains evidence","evidence":["source.txt:1"]}),
+            "plan",
+            json!({"action":"update","op":"done","finding":"source.txt contains evidence","evidence":["source.txt:1"]}),
         ),
         Reply::Text("Investigation complete."),
     ]);
@@ -1671,7 +1688,10 @@ fn todo_recovery_supplies_a_completion_template_and_clears_after_correction() {
         .as_str()
         .unwrap();
     assert!(reminder.contains("[Todo recovery from Dial]"), "{reminder}");
-    assert!(reminder.contains("{\"op\":\"done\"}"), "{reminder}");
+    assert!(
+        reminder.contains(r#"{"action":"update","op":"done"}"#),
+        "{reminder}"
+    );
     assert!(
         reminder.contains("no finding or evidence is required"),
         "{reminder}"
@@ -1689,19 +1709,19 @@ fn todo_recovery_supplies_a_completion_template_and_clears_after_correction() {
 #[test]
 fn todo_recovery_bounds_alternating_operations_despite_successful_reads_and_views() {
     let mut replies = vec![Reply::Call(
-        "todo",
-        json!({"op":"set","tasks":[{"content":"Inspect source","investigation":true}]}),
+        "plan",
+        json!({"action":"create","tasks":[{"content":"Inspect source","investigation":true}]}),
     )];
     for attempt in 0..4 {
         replies.push(Reply::Call(
             "read",
             json!({"path":"source.txt","offset":attempt + 1,"limit":1}),
         ));
-        replies.push(Reply::Call("todo", json!({"op":"view"})));
+        replies.push(Reply::Call("plan", json!({"action":"view",})));
         replies.push(if attempt % 2 == 0 {
-            Reply::Call("todo", json!({"op":"done","finding":format!("Found it {attempt}"),"evidence":[""]}))
+            Reply::Call("plan", json!({"action":"update","op":"done","finding":format!("Found it {attempt}"),"evidence":[""]}))
         } else {
-            Reply::Call("todo", json!({"op":"set","tasks":[{"content":format!("Found it {attempt}"),"investigation":true,"status":"invalid"}]}))
+            Reply::Call("plan", json!({"action":"create","tasks":[{"content":format!("Found it {attempt}"),"investigation":true,"status":"invalid"}]}))
         });
     }
     replies.push(Reply::Text("false success"));
@@ -1725,7 +1745,7 @@ fn todo_recovery_bounds_alternating_operations_despite_successful_reads_and_view
     assert!(
         requests.last().unwrap()["messages"]
             .to_string()
-            .contains("Escalation: 4 todo updates have been rejected")
+            .contains("Escalation: 4 rejections without a plan change")
     );
     assert_eq!(agent.todo().tasks().len(), 1);
     assert_eq!(agent.todo().tasks()[0].content, "Inspect source");
@@ -1735,14 +1755,14 @@ fn todo_recovery_bounds_alternating_operations_despite_successful_reads_and_view
 fn completion_nudge_is_sent_once_and_never_saved_to_history() {
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"Inspect source","investigation":true}]}),
+            "plan",
+            json!({"action":"create","tasks":[{"content":"Inspect source","investigation":true}]}),
         ),
         Reply::Text("Source inspection is still open."),
         Reply::Call("read", json!({"path":"source.txt"})),
         Reply::Call(
-            "todo",
-            json!({"op":"done","finding":"source.txt contains evidence","evidence":["source.txt:1"]}),
+            "plan",
+            json!({"action":"update","op":"done","finding":"source.txt contains evidence","evidence":["source.txt:1"]}),
         ),
         Reply::Text("Investigation complete."),
     ]);
@@ -1754,7 +1774,7 @@ fn completion_nudge_is_sent_once_and_never_saved_to_history() {
         .unwrap();
     assert_eq!(report.outcome, TurnOutcome::Completed);
     let requests = server.requests.lock();
-    let nudge = "The response announced further action but stopped";
+    let nudge = "[Dial completion]";
     let sent_with_nudge = requests
         .iter()
         .filter(|r| r["messages"].to_string().contains(nudge))
@@ -1765,19 +1785,27 @@ fn completion_nudge_is_sent_once_and_never_saved_to_history() {
         !last["messages"].to_string().contains(nudge),
         "the nudge must not be replayed from history"
     );
+    assert!(agent.session().messages().iter().all(|m| {
+        !m["content"]
+            .as_str()
+            .is_some_and(|text| text.contains(nudge))
+    }));
 }
 
 #[test]
 fn identical_rejected_todo_updates_stop_even_when_the_plan_changes_between_them() {
     let mut replies = vec![Reply::Call(
-        "todo",
-        json!({"op":"set","tasks":[{"content":"Inspect source","investigation":true}]}),
+        "plan",
+        json!({"action":"create","tasks":[{"content":"Inspect source","investigation":true}]}),
     )];
     for attempt in 0..4 {
-        replies.push(Reply::Call("todo", json!({"op":"done","index":0})));
         replies.push(Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":format!("Inspect source {attempt}"),"investigation":true}]}),
+            "plan",
+            json!({"action":"update","op":"done","index":0}),
+        ));
+        replies.push(Reply::Call(
+            "plan",
+            json!({"action":"create","tasks":[{"content":format!("Inspect source {attempt}"),"investigation":true}]}),
         ));
     }
     replies.push(Reply::Text("should not be reached"));
@@ -1804,17 +1832,17 @@ fn identical_rejected_todo_updates_stop_even_when_the_plan_changes_between_them(
 fn todo_recovery_schema_errors_guide_done_without_appending_more_tasks() {
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"Inspect source","investigation":true}]}),
+            "plan",
+            json!({"action":"create","tasks":[{"content":"Inspect source","investigation":true}]}),
         ),
         Reply::Call("read", json!({"path":"source.txt"})),
         Reply::Call(
-            "todo",
-            json!({"op":"done","finding":"Found evidence","evidence":"source.txt:1"}),
+            "plan",
+            json!({"action":"update","op":"done","finding":"Found evidence","evidence":[{"path":"source.txt"}]}),
         ),
         Reply::Call(
-            "todo",
-            json!({"op":"done","finding":"Found evidence","evidence":["source.txt:1"]}),
+            "plan",
+            json!({"action":"update","op":"done","finding":"Found evidence","evidence":["source.txt:1"]}),
         ),
         Reply::Text("Complete."),
     ]);
@@ -1841,7 +1869,7 @@ fn todo_recovery_schema_errors_guide_done_without_appending_more_tasks() {
         .unwrap();
     assert!(!feedback.contains("\"op\":\"append\""), "{feedback}");
     assert!(
-        feedback.contains("\"op\":\"done\"")
+        feedback.contains(r#"{"action":"update","op":"done"}"#)
             && feedback.contains("no finding or evidence is required"),
         "{feedback}"
     );
@@ -1855,9 +1883,8 @@ fn repeated_invalid_plans_stop_despite_reworded_tasks_and_interleaved_reads() {
             replies.push(Reply::Call("read", json!({"path":"src/lib.rs"})));
         }
         replies.push(Reply::Call(
-            "todo",
-            json!({
-                "op":"set", "tasks":[{
+            "plan",
+            json!({"action":"create","tasks":[{
                     "content":format!("Already inspected the source, attempt {i}"),
                     "investigation":true, "status":"invalid"
                 }]
@@ -1879,7 +1906,7 @@ fn repeated_invalid_plans_stop_despite_reworded_tasks_and_interleaved_reads() {
     assert!(
         requests.last().unwrap()["messages"]
             .to_string()
-            .contains("Escalation: 4 todo updates have been rejected"),
+            .contains("Escalation: 4 rejections without a plan change"),
     );
     assert!(!agent.todo().has_open());
 }
@@ -1888,8 +1915,8 @@ fn repeated_invalid_plans_stop_despite_reworded_tasks_and_interleaved_reads() {
 fn final_report_retains_optional_follow_ups_without_extra_requests() {
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"Architecture report","kind":"follow_up"},{"content":"Test report","kind":"follow_up"}]}),
+            "plan",
+            json!({"action":"create","tasks":[{"content":"Architecture report","kind":"follow_up"},{"content":"Test report","kind":"follow_up"}]}),
         ),
         Reply::Text(
             "Architecture: UI and inference boundaries stay separate. Tests: exercise failure recovery and completion review.",
@@ -1910,19 +1937,19 @@ fn final_report_retains_optional_follow_ups_without_extra_requests() {
 fn prose_does_not_replace_investigation_tool_evidence() {
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"Inspect source","investigation":true}]}),
+            "plan",
+            json!({"action":"create","tasks":[{"content":"Inspect source","investigation":true}]}),
         ),
         Reply::Text(
             "The architecture looks correct based on what I recall; I have not read the source.",
         ),
         Reply::Call(
-            "todo",
-            json!({"op":"done","finding":"Looks correct","evidence":["src/lib.rs:1"]}),
+            "plan",
+            json!({"action":"update","op":"done","finding":"Looks correct","evidence":["src/lib.rs:1"]}),
         ),
         Reply::Call(
-            "todo",
-            json!({"op":"block","index":1,"reason":"Current source has not been inspected"}),
+            "plan",
+            json!({"action":"update","op":"block","index":1,"reason":"Current source has not been inspected"}),
         ),
         Reply::Text("Blocked: source not inspected."),
     ]);
@@ -1943,24 +1970,23 @@ fn prose_does_not_replace_investigation_tool_evidence() {
 #[test]
 fn optional_findings_redirect_duplicate_reads_and_survive_resume() {
     // Exercises the task evidence packet, which is opt-in.
-    let conclusion =
-        json!({"op":"done", "finding":"The current value is five", "evidence":["marker.txt:1"]});
+    let conclusion = json!({"action":"update","op":"done", "finding":"The current value is five", "evidence":["marker.txt:1"]});
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[
+            "plan",
+            json!({"action":"create","tasks":[
                 {"content":"What is the current value?","investigation":true},
                 {"content":"Change to the requested value"}
             ]}),
         ),
-        Reply::Call("todo", json!({"op":"view"})),
+        Reply::Call("plan", json!({"action":"view",})),
         Reply::Call("read", json!({"path":"marker.txt"})),
-        Reply::Call("todo", conclusion.clone()),
+        Reply::Call("plan", conclusion.clone()),
         Reply::Call("read", json!({"path":"marker.txt"})),
-        Reply::Call("todo", json!({"op":"view"})),
+        Reply::Call("plan", json!({"action":"view",})),
         Reply::Call(
-            "finish",
-            json!({"outcome":"blocked","summary":"Found the value","reason":"What value should replace five?"}),
+            "plan",
+            json!({"action":"finish","outcome":"blocked","summary":"Found the value","reason":"What value should replace five?"}),
         ),
     ]);
     let mut e = env(&server.url, "auto");
@@ -2090,8 +2116,8 @@ fn repeated_reads_across_failed_checks_stop_and_keep_compact_evidence() {
     ];
     for attempt in 0..5 {
         script.push(Reply::IdentifiedCall(
-            "bash",
-            json!({"command":format!("false # check {attempt}")}),
+            "shell",
+            json!({"action":"run","command":format!("false # check {attempt}")}),
             format!("check-{attempt}"),
         ));
         script.push(Reply::IdentifiedCall(
@@ -2202,8 +2228,8 @@ fn repeated_successful_shell_inspections_withhold_bash_and_stop_without_step_lim
     let mut script = vec![open_todo()];
     script.extend((0..8).map(|n| {
         Reply::IdentifiedCall(
-            "bash",
-            json!({"command":command, "timeout":30+n}),
+            "shell",
+            json!({"action":"run","command":command, "timeout":30+n}),
             format!("version-{n}"),
         )
     }));
@@ -2232,11 +2258,11 @@ fn repeated_successful_shell_inspections_withhold_bash_and_stop_without_step_lim
         report.text
     );
     assert!(
-        report.text.contains("no completion was recorded"),
+        report.text.contains("the task is not complete"),
         "{}",
         report.text
     );
-    assert!(report.text.contains("Send a direction"), "{}", report.text);
+    assert!(report.text.contains("Send a correction"), "{}", report.text);
     assert_eq!(
         ui.results
             .iter()
@@ -2250,7 +2276,7 @@ fn repeated_successful_shell_inspections_withhold_bash_and_stop_without_step_lim
     let requests = server.requests.lock();
     assert_eq!(requests.len(), 9, "stop after the eight repeated calls");
     assert!(
-        tool_names(&requests[3]).iter().any(|name| name == "bash"),
+        offers_action(&requests[3], "shell", "run"),
         "different commands remain available"
     );
     let messages = a.session().messages();
@@ -2291,14 +2317,14 @@ fn loop_checkpoint_withholds_reads_rejects_ignored_feedback_and_restores_after_p
         read("duplicate"),
         read("ignored"),
         Reply::IdentifiedCall(
-            "grep",
-            json!({"path":"marker.txt","pattern":"original"}),
+            "search",
+            json!({"action":"text","path":"marker.txt","pattern":"original"}),
             "different-check".into(),
         ),
         Reply::Call("write", json!({"path":"marker.txt","content":"repaired\n"})),
         Reply::Call(
-            "finish",
-            json!({"outcome":"blocked","summary":"Inspected the value","reason":"Which value should replace original?"}),
+            "plan",
+            json!({"action":"finish","outcome":"blocked","summary":"Inspected the value","reason":"Which value should replace original?"}),
         ),
     ]);
     let e = env(&server.url, "auto");
@@ -2320,7 +2346,8 @@ fn loop_checkpoint_withholds_reads_rejects_ignored_feedback_and_restores_after_p
         offered(3, "read") && offered(4, "read"),
         "only repeated arguments are withheld"
     );
-    assert!(offered(4, "grep") && offered(4, "finish"));
+    assert!(offers_action(&requests[4], "search", "text"));
+    assert!(offers_action(&requests[4], "plan", "finish"));
     assert!(
         offered(5, "read"),
         "a narrower read must remain available even before a mutation"
@@ -2375,19 +2402,19 @@ fn user_steering_can_override_a_recovery_checkpoint() {
         // A duplicate read is a quiet pointer, not a recovery diagnostic. Use a repeated
         // search to establish the actual recovery checkpoint this test steers out of.
         Reply::IdentifiedCall(
-            "grep",
-            json!({"path":"marker.txt", "pattern":"original"}),
+            "search",
+            json!({"action":"text","path":"marker.txt", "pattern":"original"}),
             "original".into(),
         ),
         Reply::IdentifiedCall(
-            "grep",
-            json!({"path":"marker.txt", "pattern":"original"}),
+            "search",
+            json!({"action":"text","path":"marker.txt", "pattern":"original"}),
             "duplicate".into(),
         ),
         Reply::IdentifiedCall("read", json!({"path":"another.txt"}), "steered".into()),
         Reply::Call(
-            "finish",
-            json!({"outcome":"blocked","summary":"Read the requested file","reason":"Which value should change?"}),
+            "plan",
+            json!({"action":"finish","outcome":"blocked","summary":"Read the requested file","reason":"Which value should change?"}),
         ),
     ]);
     let e = env(&server.url, "auto");
@@ -2431,8 +2458,8 @@ fn recovery_consumes_prefetched_reads_without_relabeling_or_shifting_results() {
             ("read", json!({"path":"another.txt"})),
         ]),
         Reply::Call(
-            "finish",
-            json!({"outcome":"blocked","summary":"Inspected both files","reason":"Which value should change?"}),
+            "plan",
+            json!({"action":"finish","outcome":"blocked","summary":"Inspected both files","reason":"Which value should change?"}),
         ),
     ]);
     let e = env(&server.url, "auto");
@@ -2496,8 +2523,8 @@ fn repeated_edit_failures_allow_corrected_arguments_without_a_dummy_mutation() {
         Reply::Call("write", json!({"path":"marker.txt","content":"repaired\n"})),
         edit("corrected", "repaired\n"),
         Reply::Call(
-            "finish",
-            json!({"outcome":"blocked","summary":"Updated the value","reason":"Which build command should verify this change?"}),
+            "plan",
+            json!({"action":"finish","outcome":"blocked","summary":"Updated the value","reason":"Which build command should verify this change?"}),
         ),
     ]);
     let mut e = env(&server.url, "auto");
@@ -2615,8 +2642,8 @@ fn unfinished_todos_continue_into_real_edits_and_completion() {
         Reply::Call("write", json!({"path":"marker.txt","content":"done"})),
         close_todo(),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Created marker."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Created marker."}),
         ),
     ]);
     let e = env(&server.url, "auto");
@@ -2631,7 +2658,7 @@ fn unfinished_todos_continue_into_real_edits_and_completion() {
     assert!(
         server.requests.lock()[2]["messages"]
             .to_string()
-            .contains("The response announced further action but stopped")
+            .contains("[Dial completion]")
     );
     assert_eq!(
         server.requests.lock().len(),
@@ -2658,10 +2685,10 @@ fn code_history_finds_a_diff_an_earlier_turn_made() {
             json!({"path":"marker.txt","content":"retry_backoff = 3\n"}),
         ),
         Reply::Text("Created marker."),
-        Reply::Call("tool_search", json!({"names":["history"]})),
+        Reply::Call("tools", json!({"action":"load","names":["history"]})),
         Reply::Call(
-            "history",
-            json!({"source":"changes","action":"search","query":"retry_backoff"}),
+            "memory",
+            json!({"action":"changes","operation":"search","query":"retry_backoff"}),
         ),
         Reply::Text("Found it."),
     ]);
@@ -2672,12 +2699,16 @@ fn code_history_finds_a_diff_an_earlier_turn_made() {
     let mut ui = Recorder::default();
     a.turn("when did the backoff marker appear?", &mut ui)
         .unwrap();
-    let (_, text, error) = ui
+    let (_, text, _) = ui
         .results
         .iter()
         .find(|(name, _, _)| name == "history")
-        .expect("history ran");
-    assert!(!error, "{text}");
+        .unwrap_or_else(|| panic!("memory changes did not run: {:?}", ui.results));
+    assert!(
+        ui.results.iter().all(|(_, _, failed)| !failed),
+        "{:?}",
+        ui.results
+    );
     assert!(
         text.contains("marker.txt (created +1 -0)") && text.contains("add the backoff marker"),
         "{text}"
@@ -2690,8 +2721,8 @@ fn edits_complete_without_a_harness_review_round() {
         Reply::Call("write", json!({"path":"marker.txt","content":"first"})),
         Reply::Call("write", json!({"path":"marker.txt","content":"second"})),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Updated marker."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Updated marker."}),
         ),
     ]);
     let e = env(&server.url, "auto");
@@ -2759,8 +2790,8 @@ fn completed_plan_delivers_review_without_a_redundant_finish_round() {
         Reply::Call("write", json!({"path":"marker.txt","content":"done"})),
         close_todo(),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Created and reviewed marker."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Created and reviewed marker."}),
         ),
     ]);
     let e = env(&server.url, "auto");
@@ -2787,7 +2818,10 @@ fn text_only_completion_surfaces_uncheckpointed_shell_mutations() {
         return;
     }
     let server = serve(vec![
-        Reply::Call("bash", json!({"command":"printf shell > untracked.txt"})),
+        Reply::Call(
+            "shell",
+            json!({"action":"run","command":"printf shell > untracked.txt"}),
+        ),
         Reply::Text("done"),
     ]);
     let e = env(&server.url, "auto");
@@ -2821,8 +2855,8 @@ fn shell_undo_snapshot_makes_shell_changes_undoable_only_when_enabled() {
     for enabled in [false, true] {
         let server = serve(vec![
             Reply::Call(
-                "bash",
-                json!({"command":"printf changed > keep.txt; rm gone.txt; printf new > made.txt"}),
+                "shell",
+                json!({"action":"run","command":"printf changed > keep.txt; rm gone.txt; printf new > made.txt"}),
             ),
             Reply::Text("done"),
         ]);
@@ -2867,10 +2901,10 @@ fn safe_git_review_batch_completes_without_another_effects_review_round() {
         "{git} status --short --untracked-files=all; {git} diff --no-color --no-ext-diff --no-textconv; {git} diff --no-color --no-ext-diff --no-textconv --staged"
     );
     let server = serve(vec![
-        Reply::Call("bash", json!({"command":command})),
+        Reply::Call("shell", json!({"action":"run","command":command})),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Reviewed the working tree."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Reviewed the working tree."}),
         ),
     ]);
     let e = env(&server.url, "auto");
@@ -2900,8 +2934,8 @@ fn safe_git_review_batch_completes_without_another_effects_review_round() {
 #[test]
 fn explicit_completion_records_its_actual_request_for_training() {
     let server = serve(vec![Reply::Call(
-        "finish",
-        json!({"outcome":"completed","summary":"Evidence checked."}),
+        "plan",
+        json!({"action":"finish","outcome":"completed","summary":"Evidence checked."}),
     )]);
     let mut e = env(&server.url, "auto");
     e.config.training.retain_session_requests = true;
@@ -2919,10 +2953,10 @@ fn explicit_completion_records_its_actual_request_for_training() {
         json!(&messages[..messages.len() - 1]),
         server.requests.lock()[0]["messages"]
     );
-    assert_eq!(
-        messages.last().unwrap()["tool_calls"][0]["function"]["name"],
-        "finish"
-    );
+    let function = &messages.last().unwrap()["tool_calls"][0]["function"];
+    assert_eq!(function["name"], "plan");
+    let arguments: Value = serde_json::from_str(function["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(arguments["action"], "finish");
 }
 
 #[test]
@@ -2948,10 +2982,10 @@ fn steering_after_finish_preserves_newly_loaded_tools() {
     }
     let server = serve(vec![
         Reply::Calls(vec![
-            ("tool_search", json!({"names":["skill"]})),
+            ("tools", json!({"action":"load","names":["skill"]})),
             (
-                "finish",
-                json!({"outcome":"completed","summary":"First task done."}),
+                "plan",
+                json!({"action":"finish","outcome":"completed","summary":"First task done."}),
             ),
         ]),
         Reply::Call("skill", json!({"name":"evidence"})),
@@ -3057,8 +3091,8 @@ fn explicit_blockers_preserve_open_todos() {
     let server = serve(vec![
         open_todo(),
         Reply::Call(
-            "finish",
-            json!({
+            "plan",
+            json!({"action":"finish",
                 "outcome":"blocked",
                 "summary":"Need the destination.",
                 "reason":"Which directory should contain marker.txt?"
@@ -3097,8 +3131,8 @@ fn finish_needs_input_waits_and_continues_with_the_user_answer() {
 
     let server = serve(vec![
         Reply::Call(
-            "finish",
-            json!({
+            "plan",
+            json!({"action":"finish",
                 "outcome":"needs_input",
                 "summary":"Need the destination.",
                 "reason":"Where should marker.txt go?",
@@ -3162,8 +3196,8 @@ fn explicit_finish_requires_explicit_execution_step_settlement() {
         Reply::Call("write", json!({"path":"marker.txt","content":"done"})),
         close_todo(),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Marker created."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Marker created."}),
         ),
     ]);
     let e = env(&server.url, "auto");
@@ -3183,8 +3217,8 @@ fn stopping_with_only_blocked_todos_ends_the_turn_blocked_without_reminders() {
     let server = serve(vec![
         open_todo(),
         Reply::Call(
-            "todo",
-            json!({"op":"block","reason":"no write access to the target"}),
+            "plan",
+            json!({"action":"update","op":"block","reason":"no write access to the target"}),
         ),
         Reply::Text("Blocked on write access."),
     ]);
@@ -3206,14 +3240,14 @@ fn unfinished_todos_survive_session_resume_and_finish_with_verification() {
     let server = serve(vec![
         open_todo(),
         Reply::Call(
-            "finish",
-            json!({"outcome":"blocked","summary":"Need a destination","reason":"Which directory?"}),
+            "plan",
+            json!({"action":"finish","outcome":"blocked","summary":"Need a destination","reason":"Which directory?"}),
         ),
         Reply::Call("write", json!({"path":"marker.txt","content":"done"})),
         close_todo(),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Created marker."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Created marker."}),
         ),
     ]);
     let e = env(&server.url, "auto");
@@ -3253,7 +3287,10 @@ fn unfinished_todos_survive_session_resume_and_finish_with_verification() {
 fn failed_call_in_a_batch_prevents_finish_completed() {
     let server = serve(vec![Reply::Calls(vec![
         ("read", json!({"path":"missing.txt"})),
-        ("finish", json!({"outcome":"completed","summary":"Done"})),
+        (
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Done"}),
+        ),
     ])]);
     let e = env(&server.url, "auto");
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
@@ -3278,16 +3315,19 @@ fn failed_call_in_a_batch_prevents_finish_completed() {
 fn finish_requires_a_reason_and_must_be_last_in_its_batch() {
     let server = serve(vec![
         Reply::Call(
-            "finish",
-            json!({"outcome":"needs_input","summary":"Need details"}),
+            "plan",
+            json!({"action":"finish","outcome":"needs_input","summary":"Need details"}),
         ),
         Reply::Calls(vec![
-            ("finish", json!({"outcome":"completed","summary":"Done"})),
-            ("todo", json!({"op":"view"})),
+            (
+                "plan",
+                json!({"action":"finish","outcome":"completed","summary":"Done"}),
+            ),
+            ("plan", json!({"action":"view"})),
         ]),
         Reply::Call(
-            "finish",
-            json!({"outcome":"blocked","summary":"Need a destination","reason":"Which directory?"}),
+            "plan",
+            json!({"action":"finish","outcome":"blocked","summary":"Need a destination","reason":"Which directory?"}),
         ),
     ]);
     let e = env(&server.url, "ask");
@@ -3317,10 +3357,13 @@ fn finish_requires_a_reason_and_must_be_last_in_its_batch() {
 #[test]
 fn finish_completed_waits_for_live_task_results() {
     let main = serve(vec![
-        Reply::Call("finish", json!({"outcome":"completed","summary":"Done"})),
         Reply::Call(
-            "finish",
-            json!({"outcome":"blocked","summary":"Waiting on investigation","reason":"The live investigation is still running."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Done"}),
+        ),
+        Reply::Call(
+            "plan",
+            json!({"action":"finish","outcome":"blocked","summary":"Waiting on investigation","reason":"The live investigation is still running."}),
         ),
     ]);
     // The child must still be running when the main turn calls `finish`; under a loaded parallel
@@ -3364,7 +3407,7 @@ fn cancellation_during_a_completion_reminder_stops_continuation() {
     }
     impl Ui for Cancelling {
         fn notice(&mut self, text: &str) {
-            if text.contains("unfinished work") {
+            if text.starts_with("Completion deferred:") {
                 self.interrupt.store(true, Ordering::SeqCst);
             }
         }
@@ -3460,7 +3503,7 @@ fn repaired_tool_call_becomes_a_verified_training_recovery() {
     assert!(
         second["messages"]
             .to_string()
-            .contains("tool call written as plain text")
+            .contains("Plain-text calls do not run")
     );
 }
 
@@ -3621,7 +3664,8 @@ fn read_is_anchored_and_an_approved_write_is_undone_by_rollback() {
         Reply::Text("done"),
     ]);
     let e = env(&server.url, "ask");
-    std::fs::write(e.project.path().join("f.txt"), "one\ntwo\n").unwrap();
+    let original = b"one\r\ntwo\r\n";
+    std::fs::write(e.project.path().join("f.txt"), original).unwrap();
     let mut backend = make_backend(&e.config).unwrap();
     let mut a = agent(&e, &mut backend, None);
     let mut ui = Recorder::default();
@@ -3643,8 +3687,8 @@ fn read_is_anchored_and_an_approved_write_is_undone_by_rollback() {
     let report = a.checkpoints().unwrap().rollback(1).unwrap();
     assert_eq!(report.restored.len(), 1);
     assert_eq!(
-        std::fs::read_to_string(e.project.path().join("f.txt")).unwrap(),
-        "one\ntwo\n"
+        std::fs::read(e.project.path().join("f.txt")).unwrap(),
+        original
     );
 }
 
@@ -3698,10 +3742,7 @@ fn compaction_keeps_recent_turns_and_replaces_older_ones_with_a_summary() {
         usage.workers.requests
     );
     let messages = a.session().messages();
-    assert!(
-        messages[0]["content"].as_str().unwrap().contains("SUMMARY"),
-        "summary leads the history"
-    );
+    assert_portable_compaction_prefix(&messages, "SUMMARY");
     let rendered = messages
         .iter()
         .map(|m| m["content"].as_str().unwrap_or(""))
@@ -3848,17 +3889,14 @@ fn a_single_long_turn_can_be_compacted_instead_of_failing_with_nothing_to_compac
     a.compact(&mut ui)
         .expect("one long turn must be compactable");
     let after = a.session().messages();
-    assert!(
-        after[0]["content"].as_str().unwrap().contains("SUMMARY"),
-        "summary leads the history: {after:?}"
-    );
+    assert_portable_compaction_prefix(&after, "SUMMARY");
     assert!(
         after.len() < before,
         "history shrank: {before} -> {}",
         after.len()
     );
     assert!(
-        after.iter().skip(1).all(|m| m["role"] != "tool") || after[1]["role"] != "tool",
+        after.get(2).is_none_or(|m| m["role"] != "tool"),
         "no orphaned tool result at the cut"
     );
     assert_eq!(a.metrics().compactions, 1);
@@ -3902,7 +3940,10 @@ fn manual_compaction_with_nothing_to_cut_is_a_successful_no_op() {
 #[test]
 fn model_selected_successful_shell_command_is_not_a_training_label() {
     let server = serve(vec![
-        Reply::Call("bash", json!({"command":"echo cargo test; true"})),
+        Reply::Call(
+            "shell",
+            json!({"action":"run","command":"echo cargo test; true"}),
+        ),
         Reply::Text("Everything passed."),
     ]);
     let e = env(&server.url, "auto");
@@ -3973,8 +4014,8 @@ fn saved_provider_credentials_authorize_real_http_requests() {
 fn delegated_task_uses_its_role_and_returns_to_the_main_model() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"agent":"scout","task":"Inspect this project.","solution_space":"s"}),
+            "agent",
+            json!({"action":"run","role":"scout","task":"Inspect this project.","solution_space":"s"}),
         ),
         Reply::Text("main finished"),
     ]);
@@ -4016,17 +4057,17 @@ fn task_role_models_reach_sync_and_background_requests_without_changing_the_pare
     for action in ["run", "start"] {
         for scenario in ["task", "specialists", "helper-defaults"] {
             let mut replies = vec![Reply::Call(
-                "task",
+                "agent",
                 json!({"action":action,"tasks":[
-                    {"agent":"worker","task":"implement","solution_space":"s"},
-                    {"agent":"scout","task":"inspect","solution_space":"s"},
-                    {"agent":"reviewer","task":"review","solution_space":"s"},
-                    {"agent":"planner","task":"plan","solution_space":"s"},
-                    {"agent":"test-runner","task":"test","solution_space":"s"}
+                    {"role":"worker","task":"implement","solution_space":"s"},
+                    {"role":"scout","task":"inspect","solution_space":"s"},
+                    {"role":"reviewer","task":"review","solution_space":"s"},
+                    {"role":"planner","task":"plan","solution_space":"s"},
+                    {"role":"test-runner","task":"test","solution_space":"s"}
                 ]}),
             )];
             if action == "start" {
-                replies.push(Reply::Call("task", json!({"action":"wait"})));
+                replies.push(Reply::Call("agent", json!({"action":"wait"})));
             }
             replies.push(Reply::Text("parent finished"));
             let main = serve(replies);
@@ -4103,7 +4144,7 @@ fn ordinary_turns_offer_task_and_skill_and_state_the_delegation_rules() {
         .unwrap();
     let requests = server.requests.lock();
     let names = tool_names(&requests[0]);
-    assert!(names.iter().any(|n| n == "task"), "{names:?}");
+    assert!(offers_action(&requests[0], "agent", "run"), "{names:?}");
     assert!(names.iter().any(|n| n == "skill"), "{names:?}");
     assert!(
         requests[0]["messages"]
@@ -4119,10 +4160,10 @@ fn ordinary_turns_offer_task_and_skill_and_state_the_delegation_rules() {
 fn task_items_receive_shared_context_goal_and_their_skill_body() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({
+            "agent",
+            json!({"action":"run",
                 "context": "SHARED_CONTEXT_MARKER: the parser lives in src/parse.rs",
-                "tasks": [{"agent":"scout",
+                "tasks": [{"role":"scout",
                     "task": "Inspect the parser.",
                     "solution_space": "read-only survey",
                     "skills": ["evidence"]
@@ -4177,88 +4218,6 @@ fn task_items_receive_shared_context_goal_and_their_skill_body() {
 }
 
 #[test]
-fn prewalk_switches_to_small_after_the_first_write_and_keeps_it_for_later_turns() {
-    let main = serve(vec![
-        open_todo(),
-        Reply::Call("write", json!({"path":"marker.txt","content":"done\n"})),
-    ]);
-    let side = serve(vec![
-        Reply::Call("todo", json!({"op":"done"})),
-        Reply::Text("small finished"),
-        Reply::Text("small again"),
-    ]);
-    let mut e = env(&main.url, "auto");
-    e.config.model_roles.insert(
-        "small".into(),
-        dial::llm::model_config::ModelSelection {
-            provider: "reviewer".into(),
-            model: "side-model".into(),
-            base_url: Some(side.url.clone()),
-            ..Default::default()
-        },
-    );
-    let mut backend = make_backend(&e.config).unwrap();
-    let mut a = agent(&e, &mut backend, None);
-    let armed = a.prewalk_startup("@small").unwrap();
-    assert!(armed[0].starts_with("Prewalk: armed for reviewer/side-model"));
-
-    let mut ui = Recorder::default();
-    assert_eq!(
-        a.turn("Create the marker.", &mut ui).unwrap().text,
-        "small finished"
-    );
-    {
-        let main_requests = main.requests.lock();
-        assert_eq!(
-            main_requests.len(),
-            2,
-            "main plans and writes; the third request goes to small"
-        );
-        // The request's one-shot notes share a message; runtime limits may precede the nudge.
-        assert!(
-            main_requests[0]["messages"]
-                .to_string()
-                .contains("Before implementation,"),
-            "{}",
-            main_requests[0]["messages"]
-        );
-    }
-    {
-        let side_requests = side.requests.lock();
-        assert_eq!(
-            side_requests.len(),
-            2,
-            "small closes the todo, then answers"
-        );
-        assert_eq!(side_requests[0]["model"], "side-model");
-        assert!(
-            side_requests[0]["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|message| {
-                    message["role"] == "user"
-                        && message["content"].as_str().is_some_and(|content| {
-                            content.contains("Before claiming completion, check:")
-                        })
-                })
-        );
-    }
-    assert!(
-        ui.notices
-            .iter()
-            .any(|n| n == "Prewalk: switched to reviewer/side-model after first write call.")
-    );
-
-    assert_eq!(
-        a.turn("Continue.", &mut Recorder::default()).unwrap().text,
-        "small again"
-    );
-    assert_eq!(main.requests.lock().len(), 2);
-    assert_eq!(side.requests.lock().len(), 3);
-}
-
-#[test]
 fn automatic_compaction_uses_the_selected_role_during_a_live_turn() {
     let main = serve(vec![
         Reply::Text("first"),
@@ -4304,14 +4263,7 @@ fn automatic_compaction_uses_the_selected_role_during_a_live_turn() {
         usage.by_purpose[&dial::llm::usage::Purpose::Compaction].requests,
         side.requests.lock().len() as u64
     );
-    let first = a.session().messages()[0]["content"].clone();
-    assert!(
-        first
-            .as_str()
-            .is_some_and(|text| text.contains("summary of earlier")),
-        "first={first} notices={:?}",
-        ui.notices
-    );
+    assert_portable_compaction_prefix(&a.session().messages(), "summary of earlier");
     assert!(
         ui.notices
             .iter()
@@ -4369,14 +4321,8 @@ fn lm_studio_loaded_context_overrides_the_configured_window_and_drives_compactio
     let third = a.turn("three?", &mut ui).unwrap().text;
     // A compaction that reduced the request no longer pauses the turn.
     assert!(!third.contains("paused by compaction policy"), "{third}");
-    assert!(
-        a.session().messages()[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("SUMMARY"),
-        "history must have been compacted {:?}",
-        ui.notices
-    );
+    assert_eq!(third, "third");
+    assert_portable_compaction_prefix(&a.session().messages(), "SUMMARY");
 }
 
 #[test]
@@ -4399,16 +4345,30 @@ fn local_context_auto_follows_loaded_capacity_and_manual_caps_still_apply() {
     }
 }
 
+fn assert_portable_compaction_prefix(messages: &[Value], summary: &str) {
+    assert_eq!(
+        messages[0]["dial_compaction_critical"], true,
+        "exact carry leads portable compaction"
+    );
+    assert!(
+        Session::compaction_summary_text(&messages[1]).is_some_and(|text| text.contains(summary)),
+        "expected the summary immediately after exact carry: {:?}",
+        messages.get(1).map(|message| &message["content"]),
+    );
+}
+
+fn is_summary_request(request: &Value) -> bool {
+    request["messages"][0]["content"]
+        .as_str()
+        .is_some_and(|content| content.starts_with("Summarize coding-assistant history"))
+}
+
 fn summary_requests(server: &Scripted) -> usize {
     server
         .requests
         .lock()
         .iter()
-        .filter(|r| {
-            r["messages"][0]["content"]
-                .as_str()
-                .is_some_and(|c| c.starts_with("Summarize user-AI"))
-        })
+        .filter(|r| is_summary_request(r))
         .count()
 }
 
@@ -4649,7 +4609,7 @@ fn small_window_completes_first_turn_with_on_demand_tools() {
     assert_eq!(report.text, "done");
     // A fresh on-demand catalog leaves response headroom without removing required primitives.
     let names = tool_names(&server.requests.lock()[0]);
-    for tool in ["read", "edit", "finish", "tool_search"] {
+    for tool in ["read", "edit", "plan", "tools"] {
         assert!(names.iter().any(|n| n == tool), "{tool} missing: {names:?}");
     }
 }
@@ -4706,11 +4666,10 @@ fn window_too_small_for_the_full_set_offers_a_lean_tool_set() {
         );
         let requests = server.requests.lock();
         let request = &requests[0];
-        assert!(tool_names(request).iter().any(|name| name == "find"));
-        dial::llm::wire::estimate_parts(
-            request["messages"].as_array().unwrap(),
-            request["tools"].as_array().unwrap(),
-        )
+        assert!(offers_action(request, "search", "ranked"));
+        // Budgeting uses the controller's estimate, not the final provider JSON after
+        // grouping and protocol framing.
+        a.last_request_breakdown().unwrap().total_tokens()
     };
     // The usable prompt budget is the window minus the response reserve. Choose the smallest
     // window whose budget is 256 tokens short of the full request, so the full set overflows
@@ -4735,11 +4694,14 @@ fn window_too_small_for_the_full_set_offers_a_lean_tool_set() {
     );
     let requests = server.requests.lock();
     assert_eq!(requests.len(), 2);
+    assert!(!offers_action(&requests[1], "search", "ranked"));
+    assert!(offers_action(&requests[1], "search", "paths"));
+    assert!(offers_action(&requests[1], "search", "text"));
     let names = tool_names(&requests[1]);
-    for tool in ["read", "write", "edit", "bash", "finish", "tool_search"] {
+    for tool in ["read", "write", "edit", "shell", "plan", "tools"] {
         assert!(names.iter().any(|n| n == tool), "{tool} missing: {names:?}");
     }
-    for tool in ["task", "find", "skill"] {
+    for tool in ["agent", "skill"] {
         assert!(
             !names.iter().any(|n| n == tool),
             "{tool} offered: {names:?}"
@@ -4785,7 +4747,7 @@ fn roomy_window_keeps_the_full_tool_set_without_notice() {
         ui.notices
     );
     let names = tool_names(&server.requests.lock()[0]);
-    for tool in ["task", "read", "tool_search"] {
+    for tool in ["agent", "read", "tools"] {
         assert!(names.iter().any(|n| n == tool), "{tool} missing: {names:?}");
     }
 }
@@ -4808,6 +4770,18 @@ fn with_subagent_role(e: &mut Env, url: &str) {
             },
         );
     }
+}
+
+fn offers_action(request: &Value, family: &str, action: &str) -> bool {
+    request["tools"].as_array().is_some_and(|tools| {
+        tools.iter().any(|tool| {
+            tool["function"]["name"] == family
+                && tool
+                    .pointer("/function/parameters/properties/action/enum")
+                    .and_then(Value::as_array)
+                    .is_some_and(|actions| actions.iter().any(|value| value == action))
+        })
+    })
 }
 
 fn tool_names(request: &Value) -> Vec<String> {
@@ -4844,16 +4818,16 @@ fn child_repeated_successful_shell_inspections_stop_before_exhausting_steps() {
     }
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"task":"Verify the package version","solution_space":"s","agent":"worker","max_steps":12}),
+            "agent",
+            json!({"action":"run","task":"Verify the package version","solution_space":"s","role":"worker","max_steps":12}),
         ),
         Reply::Text("child stopped"),
     ]);
     let side = serve(
         (0..8)
             .map(|n| Reply::IdentifiedCall(
-                "bash",
-                json!({"command":"cd . && grep '^version' pyproject.toml && grep '__version__' version.py", "timeout":30+n}),
+                "shell",
+                json!({"action":"run","command":"cd . && grep '^version' pyproject.toml && grep '__version__' version.py", "timeout":30+n}),
                 format!("version-{n}"),
             ))
             .collect(),
@@ -4904,8 +4878,8 @@ fn parent_and_child_continue_after_reaped_timeouts() {
     let calls = || {
         Reply::Calls(vec![
             (
-                "bash",
-                json!({"command":"printf before > effect.txt; sleep 5", "timeout":1}),
+                "shell",
+                json!({"action":"run","command":"printf before > effect.txt; sleep 5", "timeout":1}),
             ),
             (
                 "write",
@@ -4941,8 +4915,8 @@ fn parent_and_child_continue_after_reaped_timeouts() {
 
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"task":"Perform the operations", "solution_space":"s", "agent":"worker", "max_steps":8}),
+            "agent",
+            json!({"action":"run","task":"Perform the operations", "solution_space":"s", "role":"worker", "max_steps":8}),
         ),
         Reply::Text("The worker recovered after timeout."),
     ]);
@@ -4967,8 +4941,8 @@ fn parent_and_child_continue_after_reaped_timeouts() {
 fn child_repeated_reads_reuse_evidence_and_stop_before_exhausting_steps() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"task":"Inspect marker.txt and report","solution_space":"s","agent":"scout","max_steps":12}),
+            "agent",
+            json!({"action":"run","task":"Inspect marker.txt and report","solution_space":"s","role":"scout","max_steps":12}),
         ),
         Reply::Text("child stopped"),
     ]);
@@ -5022,8 +4996,8 @@ fn child_repeated_reads_reuse_evidence_and_stop_before_exhausting_steps() {
 fn delegation_efficiency_observes_exact_inspection_overlap_after_report_delivery() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"task":"Inspect marker.txt and report", "solution_space":"s", "agent":"scout", "max_steps":4}),
+            "agent",
+            json!({"action":"run","task":"Inspect marker.txt and report", "solution_space":"s", "role":"scout", "max_steps":4}),
         ),
         Reply::Call("read", json!({"path":"marker.txt"})),
         Reply::Text("checked"),
@@ -5052,8 +5026,8 @@ fn delegation_efficiency_observes_exact_inspection_overlap_after_report_delivery
 fn child_rereads_after_an_edit_are_fresh_evidence() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"task":"Update marker.txt","solution_space":"s","agent":"worker"}),
+            "agent",
+            json!({"action":"run","task":"Update marker.txt","solution_space":"s","role":"worker"}),
         ),
         Reply::Text("done"),
     ]);
@@ -5130,21 +5104,21 @@ fn run_turn(e: &Env, ui: &mut Recorder) -> dial::agent::TurnReport {
 #[test]
 fn each_agent_type_gets_its_own_prompt_and_tool_allowlist() {
     let cases: [(&str, &[&str]); 5] = [
-        ("scout", &["read", "glob", "grep", "bash", "skill"]),
-        ("reviewer", &["read", "glob", "grep", "skill"]),
-        ("planner", &["read", "glob", "grep", "skill"]),
+        ("scout", &["read", "search", "shell", "skill"]),
+        ("reviewer", &["read", "search", "skill"]),
+        ("planner", &["read", "search", "skill"]),
         (
             "worker",
-            &["read", "glob", "grep", "bash", "edit", "write", "skill"],
+            &["read", "search", "shell", "edit", "write", "skill"],
         ),
         // A config preset is a custom scout.
-        ("security", &["read", "glob", "grep", "bash", "skill"]),
+        ("security", &["read", "search", "shell", "skill"]),
     ];
     for (agent_type, tools) in cases {
         let main = serve(vec![
             Reply::Call(
-                "task",
-                json!({"agent": agent_type, "task": "look", "solution_space": "s"}),
+                "agent",
+                json!({"action":"run","role": agent_type, "task": "look", "solution_space": "s"}),
             ),
             Reply::Text("ok"),
         ]);
@@ -5164,15 +5138,19 @@ fn each_agent_type_gets_its_own_prompt_and_tool_allowlist() {
                 "{agent_type} lacks {tool}: {names:?}"
             );
         }
+        assert!(offers_action(&request, "read", "file"), "{agent_type}");
+        assert!(offers_action(&request, "search", "paths"), "{agent_type}");
+        assert!(offers_action(&request, "search", "text"), "{agent_type}");
+        assert_eq!(
+            offers_action(&request, "shell", "run"),
+            tools.contains(&"shell")
+        );
         // Read-only agents may receive enabled read-only extensions (codebase/memory recall,
         // archive inspection), never writers.
         if agent_type != "worker" {
             for extra in names.iter().filter(|name| !tools.contains(&name.as_str())) {
                 assert!(
-                    matches!(
-                        extra.as_str(),
-                        "find" | "dep_source" | "memory" | "history" | "ask"
-                    ),
+                    matches!(extra.as_str(), "memory" | "ask"),
                     "{agent_type} got non-read-only tool {extra}"
                 );
             }
@@ -5191,7 +5169,7 @@ fn each_agent_type_gets_its_own_prompt_and_tool_allowlist() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["function"]["name"] == "task")
+            .find(|t| t["function"]["name"] == "agent")
             .unwrap()
             .clone();
         let description = offered["function"]["description"].as_str().unwrap();
@@ -5206,8 +5184,8 @@ fn each_agent_type_gets_its_own_prompt_and_tool_allowlist() {
 fn an_invalid_task_call_runs_nothing_and_tells_the_model_why() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"tasks": [{"task": "fine", "solution_space": "s"}, {"agent": "nope", "task": "x", "solution_space": "s"}]}),
+            "agent",
+            json!({"action":"run","tasks": [{"task": "fine", "solution_space": "s"}, {"role": "nope", "task": "x", "solution_space": "s"}]}),
         ),
         Reply::Text("ok"),
     ]);
@@ -5259,9 +5237,9 @@ fn a_batch_runs_read_only_agents_concurrently_and_reports_in_input_order() {
     };
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"tasks": [
-            {"task": "first", "name": "alpha", "solution_space": "s"}, {"agent": "reviewer", "task": "second", "solution_space": "s"}, {"agent": "planner", "task": "third", "solution_space": "s"}]}),
+            "agent",
+            json!({"action":"run","tasks": [
+            {"task": "first", "name": "alpha", "solution_space": "s"}, {"role": "reviewer", "task": "second", "solution_space": "s"}, {"role": "planner", "task": "third", "solution_space": "s"}]}),
         ),
         Reply::Text("main finished"),
     ]);
@@ -5352,8 +5330,8 @@ fn one_failing_task_does_not_sink_the_batch() {
     );
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"tasks": [{"task": "good", "solution_space": "s"}, {"task": "stuck", "solution_space": "s", "max_steps": 1}]}),
+            "agent",
+            json!({"action":"run","tasks": [{"task": "good", "solution_space": "s"}, {"task": "stuck", "solution_space": "s", "max_steps": 1}]}),
         ),
         Reply::Text("ok"),
     ]);
@@ -5390,9 +5368,9 @@ fn workers_in_a_batch_run_alone_after_the_read_only_tasks_and_need_approval() {
     };
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"tasks": [
-            {"agent": "worker", "task": "edit", "solution_space": "s"}, {"task": "scan-a", "solution_space": "s"}, {"task": "scan-b", "solution_space": "s"}]}),
+            "agent",
+            json!({"action":"run","tasks": [
+            {"role": "worker", "task": "edit", "solution_space": "s"}, {"task": "scan-a", "solution_space": "s"}, {"task": "scan-b", "solution_space": "s"}]}),
         ),
         Reply::Text("ok"),
     ]);
@@ -5434,7 +5412,7 @@ fn safe_inspection_from_concurrent_subagents_needs_no_prompt() {
             if has_tool_result(request) {
                 Reply::Text("ok")
             } else {
-                Reply::Call("bash", json!({"command": "echo hi"}))
+                Reply::Call("shell", json!({"action":"run","command": "echo hi"}))
             }
         }),
         None,
@@ -5442,8 +5420,8 @@ fn safe_inspection_from_concurrent_subagents_needs_no_prompt() {
     );
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"tasks": [{"task": "a", "solution_space": "s", "name": "one"}, {"task": "b", "solution_space": "s", "name": "two"}]}),
+            "agent",
+            json!({"action":"run","tasks": [{"task": "a", "solution_space": "s", "name": "one"}, {"task": "b", "solution_space": "s", "name": "two"}]}),
         ),
         Reply::Text("ok"),
     ]);
@@ -5484,8 +5462,8 @@ fn safe_inspection_from_concurrent_subagents_needs_no_prompt() {
 fn a_worker_edits_through_the_parents_approval_and_checkpoints() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"agent": "worker", "task": "rewrite f.txt", "solution_space": "s"}),
+            "agent",
+            json!({"action":"run","role": "worker", "task": "rewrite f.txt", "solution_space": "s"}),
         ),
         Reply::Text("main finished"),
     ]);
@@ -5509,9 +5487,14 @@ fn a_worker_edits_through_the_parents_approval_and_checkpoints() {
     // The prompt leads with the worker's action; the generic policy line is no longer repeated.
     assert!(ui.summaries[1].starts_with("[worker] f.txt\n"));
     assert!(!ui.summaries[1].contains(&policy.to_string()));
-    for choice in ["Once:", "Session:", "Project:"] {
-        assert!(ui.summaries[1].contains(choice));
+    for choice in ["Once:", "Session:"] {
+        assert!(ui.summaries[1].contains(choice), "{}", ui.summaries[1]);
     }
+    assert!(
+        !ui.summaries[1].contains("Project:"),
+        "A worker prompt must not offer a durable project grant: {}",
+        ui.summaries[1]
+    );
     assert_eq!(task_result(&main), "changed f.txt");
     assert_eq!(
         std::fs::read_to_string(e.project.path().join("f.txt")).unwrap(),
@@ -5530,8 +5513,8 @@ fn refusing_the_task_keeps_a_worker_from_starting() {
     for (mode, deny) in [("ask", true), ("readonly", false)] {
         let main = serve(vec![
             Reply::Call(
-                "task",
-                json!({"agent": "worker", "task": "write out.txt", "solution_space": "s"}),
+                "agent",
+                json!({"action":"run","role": "worker", "task": "write out.txt", "solution_space": "s"}),
             ),
             Reply::Text("ok"),
         ]);
@@ -5559,8 +5542,8 @@ fn refusing_the_task_keeps_a_worker_from_starting() {
 fn read_only_agents_need_no_approval_even_in_readonly_mode() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"agent": "reviewer", "task": "review", "solution_space": "s"}),
+            "agent",
+            json!({"action":"run","role": "reviewer", "task": "review", "solution_space": "s"}),
         ),
         Reply::Text("ok"),
     ]);
@@ -5576,11 +5559,17 @@ fn read_only_agents_need_no_approval_even_in_readonly_mode() {
 #[test]
 fn subagents_without_explicit_spawn_permissions_cannot_delegate() {
     let main = serve(vec![
-        Reply::Call("task", json!({"task": "outer", "solution_space": "s"})),
+        Reply::Call(
+            "agent",
+            json!({"action":"run","task": "outer", "solution_space": "s"}),
+        ),
         Reply::Text("ok"),
     ]);
     let side = serve(vec![
-        Reply::Call("task", json!({"task": "inner", "solution_space": "s"})),
+        Reply::Call(
+            "agent",
+            json!({"action":"run","task": "inner", "solution_space": "s"}),
+        ),
         Reply::Text("gave up"),
     ]);
     let mut e = env(&main.url, "auto");
@@ -5595,7 +5584,7 @@ fn subagents_without_explicit_spawn_permissions_cannot_delegate() {
     assert!(
         requests[1]["messages"]
             .to_string()
-            .contains("unknown or unavailable tool: task")
+            .contains("agent is not offered in this request")
     );
     drop(requests);
     assert_eq!(task_result(&main), "gave up");
@@ -5607,8 +5596,8 @@ fn structured_output_is_validated_and_retried_once_with_the_error() {
     // Recovers: prose first, then a fenced JSON value that satisfies the schema.
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"task": "count", "solution_space": "s", "output_schema": schema}),
+            "agent",
+            json!({"action":"run","task": "count", "solution_space": "s", "output_schema": schema}),
         ),
         Reply::Text("ok"),
     ]);
@@ -5635,8 +5624,8 @@ fn structured_output_is_validated_and_retried_once_with_the_error() {
     // Gives up: the second answer is still wrong, so there is exactly one retry and then a failure.
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"task": "count", "solution_space": "s", "output_schema": schema}),
+            "agent",
+            json!({"action":"run","task": "count", "solution_space": "s", "output_schema": schema}),
         ),
         Reply::Text("ok"),
     ]);
@@ -5673,8 +5662,8 @@ fn an_interrupt_stops_running_subagents_and_the_turn() {
     };
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"tasks": [{"task": "a", "solution_space": "s"}, {"task": "b", "solution_space": "s"}, {"task": "c", "solution_space": "s"}]}),
+            "agent",
+            json!({"action":"run","tasks": [{"task": "a", "solution_space": "s"}, {"task": "b", "solution_space": "s"}, {"task": "c", "solution_space": "s"}]}),
         ),
         Reply::Text("must not be asked"),
     ]);
@@ -5974,48 +5963,27 @@ fn repeated_stream_hits_stop_even_with_unlimited_steps() {
 }
 
 #[test]
-fn reasoning_gate_requires_a_todo_plan_when_opted_in() {
+fn reasoning_gate_recovers_directly_with_a_tool_when_planning_is_opted_in() {
     let server = serve(vec![
         Reply::Think {
             reasoning: "r".repeat(256),
             pause: Duration::ZERO,
         },
-        Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"Read f.txt","investigation":true}]}),
-        ),
         Reply::Call("read", json!({"path":"f.txt"})),
-        Reply::Call(
-            "todo",
-            json!({"op":"done","finding":"f.txt holds evidence","evidence":["f.txt:1"]}),
-        ),
         Reply::Text("Evidence received."),
     ]);
     let mut e = env(&server.url, "auto");
     e.config.reasoning_guard.max_reasoning_bytes = 256;
-    assert!(!e.config.reasoning_guard.require_plan);
     e.config.reasoning_guard.require_plan = true;
     std::fs::write(e.project.path().join("f.txt"), "evidence").unwrap();
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
     let mut ui = Recorder::default();
     let report = a.turn("inspect f.txt", &mut ui).unwrap();
+    assert_eq!(report.outcome, TurnOutcome::Completed);
     assert_eq!(report.text, "Evidence received.");
-    assert_eq!(ui.calls, ["todo", "read", "todo"]);
+    assert_eq!(ui.calls, ["read"]);
     let requests = server.requests.lock();
-    assert_eq!(requests.len(), 5);
-    let retry = requests[1]["messages"].to_string();
-    assert!(retry.contains("call todo with 1-3 concrete"));
-    let offered: Vec<&str> = requests[1]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t["function"]["name"].as_str())
-        .collect();
-    assert_eq!(
-        offered,
-        ["finish", "todo"],
-        "only todo and finish are offered until a plan exists"
-    );
+    assert_eq!(requests.len(), 3);
 }
 
 #[test]
@@ -6110,8 +6078,8 @@ fn user_cancellation_during_reasoning_does_not_trigger_a_gate_retry() {
 fn child_reasoning_uses_the_same_gate_and_bounded_recovery() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"agent":"worker","task":"inspect","solution_space":"s"}),
+            "agent",
+            json!({"action":"run","role":"worker","task":"inspect","solution_space":"s"}),
         ),
         Reply::Text("received"),
     ]);
@@ -6167,11 +6135,14 @@ fn reasoning_guard_settings_load_defaults_and_validate_limits() {
 fn codebase_understanding_is_saved_across_new_sessions_and_invalidated_by_edits() {
     let server = serve(vec![
         // Saved codebase understanding is reached through memory's codebase store.
-        Reply::Call("tool_search", json!({"names":["memory"]})),
+        Reply::Call(
+            "tools",
+            json!({"action":"load","names":["memory.codebase"]}),
+        ),
         Reply::Call("read", json!({"path":"src/router.rs"})),
         Reply::Call(
             "memory",
-            json!({"store":"codebase","action":"remember","topic":"request routing","summary":"Router forwards requests into storage.","sources":["src/router.rs"]}),
+            json!({"action":"codebase","operation":"remember","topic":"request routing","summary":"Router forwards requests into storage.","sources":["src/router.rs"]}),
         ),
         Reply::Text("understood"),
         Reply::Text("reused"),
@@ -6264,8 +6235,8 @@ fn independent_child_follows_the_ambient_codebase_context_setting() {
     for ambient in [true, false] {
         let main = serve(vec![
             Reply::Call(
-                "task",
-                json!({"task":"inspect request router","solution_space":"s"}),
+                "agent",
+                json!({"action":"run","task":"inspect request router","solution_space":"s"}),
             ),
             Reply::Text("received"),
         ]);
@@ -6358,8 +6329,8 @@ fn malformed_edit_feedback_reaches_the_next_parent_and_child_request() {
 
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"agent":"worker","task":"fix marker.txt","solution_space":"s"}),
+            "agent",
+            json!({"action":"run","role":"worker","task":"fix marker.txt","solution_space":"s"}),
         ),
         Reply::Text("Received the failure diagnosis."),
     ]);
@@ -6796,8 +6767,8 @@ fn steering_between_tools_skips_unstarted_calls_and_keeps_completed_results() {
             ),
         ]),
         Reply::Call(
-            "finish",
-            json!({"outcome":"blocked","summary":"Stopped after the first file","reason":"What should I do next?"}),
+            "plan",
+            json!({"action":"finish","outcome":"blocked","summary":"Stopped after the first file","reason":"What should I do next?"}),
         ),
     ]);
     let mut e = env(&server.url, "auto");
@@ -6832,13 +6803,25 @@ fn steering_between_tools_skips_unstarted_calls_and_keeps_completed_results() {
             .unwrap()
             .contains("not executed")
     );
-    // The steering correction reaches the next request as the latest admitted user request.
-    let tail = requests[1]["messages"].to_string();
+    // The admitted steering message is still present, so no duplicate intent note is needed.
+    let history = requests[1]["messages"].as_array().unwrap();
+    let correction = "Stop writing files and ask me what to do next.";
+    let matching: Vec<_> = history
+        .iter()
+        .filter(|m| {
+            m["role"] == "user"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(correction))
+        })
+        .collect();
+    assert_eq!(matching.len(), 1, "{history:?}");
     assert!(
-        tail.contains("latest_user_request")
-            && tail.contains("user_steering")
-            && tail.contains("Stop writing files and ask me what to do next."),
-        "{tail}"
+        history
+            .iter()
+            .skip_while(|m| *m != matching[0])
+            .skip(1)
+            .all(|m| m["role"] != "tool")
     );
 }
 
@@ -6847,8 +6830,8 @@ fn child_repeated_narration_gets_loop_feedback_with_different_calls() {
     const NARRATION: &str = "I can see the current version. Let me verify the current state and check the UI header integration.";
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"agent":"scout", "task":"Inspect three sources", "solution_space":"s"}),
+            "agent",
+            json!({"action":"run","role":"scout", "task":"Inspect three sources", "solution_space":"s"}),
         ),
         Reply::Text("done"),
     ]);
@@ -7090,8 +7073,8 @@ fn rejected_plan_stays_read_only_and_returns_reason() {
 #[test]
 fn shell_inspection_skips_prompt_but_destructive_command_asks() {
     let server = serve(vec![
-        Reply::Call("bash", json!({"command":"pwd"})),
-        Reply::Call("bash", json!({"command":"rm -rf x"})),
+        Reply::Call("shell", json!({"action":"run","command":"pwd"})),
+        Reply::Call("shell", json!({"action":"run","command":"rm -rf x"})),
         Reply::Text("done"),
     ]);
     let e = env(&server.url, "ask");
@@ -7129,9 +7112,9 @@ fn always_allow_shell_permission_is_not_a_blanket_bash_grant() {
         }
     }
     let server = serve(vec![
-        Reply::Call("bash", json!({"command":"touch one"})),
-        Reply::Call("bash", json!({"command":"touch one"})),
-        Reply::Call("bash", json!({"command":"rm -rf one"})),
+        Reply::Call("shell", json!({"action":"run","command":"touch one"})),
+        Reply::Call("shell", json!({"action":"run","command":"touch one"})),
+        Reply::Call("shell", json!({"action":"run","command":"rm -rf one"})),
         Reply::Text("done"),
     ]);
     let e = env(&server.url, "ask");
@@ -7226,19 +7209,19 @@ fn explicit_browser_and_process_tools_load_without_starting_a_service() {
         return;
     }
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"names":["browser","bg"]})),
-        Reply::Call("bg", json!({"action":"list"})),
+        Reply::Call("tools", json!({"action":"load","names":["browser","bg"]})),
+        Reply::Call("jobs", json!({"action":"list"})),
         Reply::Call(
-            "bg",
+            "jobs",
             json!({"action":"start","name":"preview","command":"echo READY; sleep 30"}),
         ),
         Reply::Call(
-            "bg",
+            "jobs",
             // The wait returns as soon as READY appears; the budget covers macOS's one-time
             // first-exec check of a freshly built embedded-shell host (seconds for a debug build).
             json!({"action":"wait","name":"preview","until":"^READY$","timeout":30}),
         ),
-        Reply::Call("bg", json!({"action":"kill","name":"preview"})),
+        Reply::Call("jobs", json!({"action":"kill","name":"preview"})),
         Reply::Text("Temporary preview process stopped."),
         Reply::Text("Temporary preview process stopped; opaque command effects reviewed."),
     ]);
@@ -7271,16 +7254,12 @@ fn explicit_browser_and_process_tools_load_without_starting_a_service() {
     );
     let requests = server.requests.lock();
     assert!(
-        !tool_names(&requests[0]).contains(&"bg".into()),
-        "process controls load only after explicit browser loading"
+        !tool_names(&requests[0]).contains(&"jobs".into()),
+        "process controls enter the offer only after an explicit owner load"
     );
-    assert!(
-        requests[1]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["function"]["name"] == "bg")
-    );
+    for action in ["start", "list", "wait", "kill"] {
+        assert!(offers_action(&requests[1], "jobs", action), "jobs.{action}");
+    }
     let results: Vec<_> = ui
         .results
         .iter()
@@ -7292,7 +7271,10 @@ fn explicit_browser_and_process_tools_load_without_starting_a_service() {
         results[0].1.contains("no background processes"),
         "loading browser starts no server"
     );
-    assert!(results[2].1.starts_with("ready:"));
+    assert!(
+        results[2].1.starts_with("ready: preview "),
+        "wait did not establish readiness: {results:?}"
+    );
     assert!(
         results[3].1.contains("preview:")
             && results[3]
@@ -7369,8 +7351,8 @@ fn visual_source_edits_disclose_missing_inspection_without_a_review_round() {
         let stop = || {
             if explicit_finish {
                 Reply::Call(
-                    "finish",
-                    json!({"outcome":"completed","summary":"style updated"}),
+                    "plan",
+                    json!({"action":"finish","outcome":"completed","summary":"style updated"}),
                 )
             } else {
                 Reply::Text("style updated")
@@ -7419,7 +7401,7 @@ fn visual_source_edits_disclose_missing_inspection_without_a_review_round() {
 #[test]
 fn git_with_configured_executables_requires_approval() {
     let server = serve(vec![
-        Reply::Call("bash", json!({"command":"git diff"})),
+        Reply::Call("shell", json!({"action":"run","command":"git diff"})),
         Reply::Text("denied"),
     ]);
     let e = env(&server.url, "ask");
@@ -7691,20 +7673,19 @@ fn stop_hook_edits_reenter_verification_and_keep_the_turn_repair_bound() {
 fn a_step_reuses_earlier_work_without_a_citation_ceremony() {
     // The pattern that looped in practice: all the work happens while step 1 is open, then the
     // later steps are marked done. Uncited, step 2 stays open and the error says how to cite.
-    let plan =
-        json!({"op":"set","tasks":[{"content":"read the marker"},{"content":"report its value"}]});
+    let plan = json!({"action":"create","tasks":[{"content":"read the marker"},{"content":"report its value"}]});
     let server = serve(vec![
-        Reply::Call("todo", plan),
+        Reply::Call("plan", plan),
         Reply::Call("read", json!({"path":"marker.txt"})),
         close_todo(),
         close_todo(),
         Reply::Call(
-            "todo",
-            json!({"op":"done","evidence":["read marker.txt earlier this turn: five"]}),
+            "plan",
+            json!({"action":"update","op":"done","evidence":["read marker.txt earlier this turn: five"]}),
         ),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"The marker says five."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"The marker says five."}),
         ),
     ]);
     let e = env(&server.url, "auto");
@@ -7732,13 +7713,13 @@ fn todo_updates_do_not_run_checks_but_completion_runs_and_repairs_them() {
         Reply::Call("write", json!({"path":"marker.txt","content":"bad"})),
         close_todo(),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Marker fixed."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Marker fixed."}),
         ),
         Reply::Call("write", json!({"path":"marker.txt","content":"fixed"})),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Marker fixed."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Marker fixed."}),
         ),
     ]);
     let mut e = env(&server.url, "auto");
@@ -7789,13 +7770,13 @@ fn todo_updates_cannot_bypass_failed_completion_verification() {
         Reply::Call("write", json!({"path":"marker.txt","content":"bad"})),
         close_todo(),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Marker written."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Marker written."}),
         ),
         close_todo(),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Marker written."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Marker written."}),
         ),
     ]);
     let mut e = env(&server.url, "auto");
@@ -7827,13 +7808,13 @@ fn finish_reruns_failed_checks_after_a_repair_edit() {
     let server = serve(vec![
         Reply::Call("write", json!({"path":"marker.txt","content":"bad"})),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Created marker."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Created marker."}),
         ),
         Reply::Call("write", json!({"path":"marker.txt","content":"fixed"})),
         Reply::Call(
-            "finish",
-            json!({"outcome":"completed","summary":"Repaired marker."}),
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Repaired marker."}),
         ),
     ]);
     let mut e = env(&server.url, "auto");
@@ -7875,13 +7856,13 @@ fn finish_reruns_failed_checks_after_a_repair_edit() {
 fn the_current_step_rides_at_the_end_of_requests_without_entering_history() {
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[{"content":"inspect notes"},{"content":"summarize notes"}]}),
+            "plan",
+            json!({"action":"create","tasks":[{"content":"inspect notes"},{"content":"summarize notes"}]}),
         ),
         Reply::Call("read", json!({"path":"notes.txt"})),
         Reply::Call(
-            "finish",
-            json!({"outcome":"blocked","summary":"Paused","reason":"Which format?"}),
+            "plan",
+            json!({"action":"finish","outcome":"blocked","summary":"Paused","reason":"Which format?"}),
         ),
     ]);
     let mut e = env(&server.url, "auto");
@@ -8011,8 +7992,8 @@ fn dynamic_extension_sdk_executes_with_approval_and_evidence() {
         }
     }
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"query":"sdk_inspect"})),
-        Reply::Call("tool_search", json!({"names":["sdk_inspect"]})),
+        Reply::Call("tools", json!({"action":"discover","query":"sdk_inspect"})),
+        Reply::Call("tools", json!({"action":"load","names":["sdk_inspect"]})),
         Reply::Call("sdk_inspect", json!({"path":"fixture.txt"})),
         Reply::Text("SDK result received"),
     ]);
@@ -8094,9 +8075,10 @@ fn compatible_read_aliases_execute_with_canonical_arguments() {
 }
 
 #[test]
-fn known_unoffered_tools_load_and_a_valid_call_runs_through_approval_in_the_same_request() {
+fn a_known_legacy_alias_loads_only_for_the_next_request_and_still_needs_approval() {
     let server = serve(vec![
         Reply::Call("search_web", json!({"search_query":"Rust release notes"})),
+        Reply::Call("web_search", json!({"query":"Rust release notes"})),
         Reply::Text("Network access is disabled."),
     ]);
     let mut e = env(&server.url, "ask");
@@ -8108,22 +8090,19 @@ fn known_unoffered_tools_load_and_a_valid_call_runs_through_approval_in_the_same
     let mut ui = Recorder::default();
     // A research prompt now routes web tools eagerly; keep this test on the deferred path.
     a.turn("Inspect a deferred integration", &mut ui).unwrap();
-    // Loading is not approval: the call still asks, and the sandbox still refuses the network.
+    // The first call was unoffered; retrying after the load still asks, and the sandbox refuses.
     assert_eq!(ui.approvals, ["web_search"]);
     let requests = server.requests.lock();
-    assert_eq!(requests.len(), 2);
-    assert!(
-        !requests[0]["tools"]
-            .to_string()
-            .contains("\"name\":\"web_search\"")
-    );
-    assert!(
-        requests[1]["tools"]
-            .to_string()
-            .contains("\"name\":\"web_search\"")
-    );
+    assert_eq!(requests.len(), 3);
+    assert!(!tool_names(&requests[0]).contains(&"web_search".to_owned()));
+    assert!(tool_names(&requests[1]).contains(&"web_search".to_owned()));
     assert!(
         requests[1]["messages"]
+            .to_string()
+            .contains("This call was not executed")
+    );
+    assert!(
+        requests[2]["messages"]
             .to_string()
             .contains("network access is disabled")
     );
@@ -8132,8 +8111,11 @@ fn known_unoffered_tools_load_and_a_valid_call_runs_through_approval_in_the_same
 #[test]
 fn web_search_is_discoverable_loadable_and_respects_network_restrictions() {
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"query":"web_search"})),
-        Reply::Call("tool_search", json!({"names":["web_search","read"]})),
+        Reply::Call("tools", json!({"action":"discover","query":"web_search"})),
+        Reply::Call(
+            "tools",
+            json!({"action":"load","names":["web_search","read"]}),
+        ),
         Reply::Call("web_search", json!({"query":"Rust release notes"})),
         Reply::Text("Network access is disabled; no search results were retrieved."),
     ]);
@@ -8179,36 +8161,68 @@ fn web_search_is_discoverable_loadable_and_respects_network_restrictions() {
 fn explicit_loading_affects_the_next_request_and_invalid_names_are_rejected_atomically() {
     let server = serve(vec![
         Reply::Calls(vec![
-            ("tool_search", json!({"names":["web_search"]})),
+            ("tools", json!({"action":"load","names":["web_search"]})),
             ("web_search", json!({"query":"fixture"})),
         ]),
-        Reply::Call("tool_search", json!({"names":["lsp","not_a_tool"]})),
+        Reply::Call(
+            "tools",
+            json!({"action":"load","names":["code_intel.language_server","not_a_tool"]}),
+        ),
+        Reply::Call(
+            "tools",
+            json!({"action":"load","names":["code_intel.language_server"]}),
+        ),
         Reply::Text("finished"),
     ]);
     let mut e = env(&server.url, "ask");
-    e.config.integrations = vec!["web_fetch".into(), "web_search".into()];
+    e.config.integrations = vec!["web_fetch".into(), "web_search".into(), "lsp".into()];
     e.config.sandbox.allow_network = false;
     e.config.assistance.compact_tools = true;
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
-    a.turn("discover specialist tools", &mut Recorder::default())
-        .unwrap();
+    let mut ui = Recorder::default();
+    a.turn("discover specialist tools", &mut ui).unwrap();
     // Loading takes effect on the next request; the unoffered same-batch call is refused.
     assert_eq!(a.metrics().tool_contract_errors, 1);
     assert!(a.tool_names().iter().any(|n| n == "web_search"));
-    assert!(!a.tool_names().iter().any(|n| n == "lsp"));
     assert!(
-        server.requests.lock()[1]["messages"]
-            .to_string()
-            .contains("`web_search` is a loadable tool not yet active in this turn")
+        ui.approvals.is_empty(),
+        "the unoffered web call must not reach approval"
     );
+    let requests = server.requests.lock();
+    assert!(!tool_names(&requests[0]).contains(&"web_search".to_owned()));
+    assert!(!offers_action(
+        &requests[1],
+        "code_intel",
+        "language_server"
+    ));
+    assert!(tool_names(&requests[1]).contains(&"web_search".to_owned()));
+    assert!(!offers_action(
+        &requests[2],
+        "code_intel",
+        "language_server"
+    ));
+    assert!(
+        requests[2]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message["role"] == "tool"
+                    && message["content"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("not_a_tool"))
+            })
+    );
+    // The otherwise valid operation is callable only after a separate successful load.
+    assert!(offers_action(&requests[3], "code_intel", "language_server"));
 }
 
 #[test]
 fn specialist_schema_can_be_released_and_loaded_again() {
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"names":["web_search"]})),
-        Reply::Call("tool_search", json!({"unload":["web_search"]})),
-        Reply::Call("tool_search", json!({"names":["web_search"]})),
+        Reply::Call("tools", json!({"action":"load","names":["web_search"]})),
+        Reply::Call("tools", json!({"action":"unload","names":["web_search"]})),
+        Reply::Call("tools", json!({"action":"load","names":["web_search"]})),
         Reply::Text("finished"),
     ]);
     let mut e = env(&server.url, "ask");
@@ -8250,8 +8264,8 @@ fn specialist_schema_can_be_released_and_loaded_again() {
 fn working_state_and_read_evidence_survive_compaction_without_mutation_loss() {
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"state_update","state":{"goal":"preserve exact goal","decisions":["keep public API"],"open_work":["finish regression tests"]}}),
+            "plan",
+            json!({"action":"update","op":"state_update","state":{"goal":"preserve exact goal","decisions":["keep public API"],"open_work":["finish regression tests"]}}),
         ),
         Reply::Call("read", json!({"path":"evidence.txt"})),
         Reply::Call(
@@ -8629,7 +8643,7 @@ fn extension_batch_registration_is_atomic_including_unloaded_and_core_collisions
         }
     }
     let server = serve(vec![
-        Reply::Call("tool_search", json!({"names":["atomic-good"]})),
+        Reply::Call("tools", json!({"action":"load","names":["atomic-good"]})),
         Reply::Call("atomic-good", json!({"path":"fixture.txt"})),
         Reply::Text("atomic SDK complete"),
     ]);
@@ -8881,8 +8895,8 @@ fn semantic_find_uses_current_model_and_preserves_native_tool_pairs() {
                 Reply::Text("cache implementation located")
             } else {
                 Reply::Call(
-                    "find",
-                    json!({"query":"reuse an existing value without doing the expensive work again","ranking":"semantic"}),
+                    "search",
+                    json!({"action":"ranked","query":"reuse an existing value without doing the expensive work again","ranking":"semantic"}),
                 )
             }
         }),
@@ -8942,8 +8956,8 @@ fn semantic_find_uses_current_model_and_preserves_native_tool_pairs() {
 fn semantic_find_rejects_fabricated_ranking_and_exact_mode_bypasses_inference() {
     let server = serve(vec![
         Reply::Call(
-            "find",
-            json!({"query":"reuse an existing value without doing the expensive work again","ranking":"semantic"}),
+            "search",
+            json!({"action":"ranked","query":"reuse an existing value without doing the expensive work again","ranking":"semantic"}),
         ),
         Reply::Text("{\"indices\":[999]}"),
         Reply::Text("ranking rejected"),
@@ -8974,7 +8988,10 @@ fn semantic_find_rejects_fabricated_ranking_and_exact_mode_bypasses_inference() 
         2
     );
     let exact = serve(vec![
-        Reply::Call("find", json!({"query":"memo.get","mode":"exact"})),
+        Reply::Call(
+            "search",
+            json!({"action":"ranked","query":"memo.get","mode":"exact"}),
+        ),
         Reply::Text("exact located"),
     ]);
     let mut e = env(&exact.url, "auto");
@@ -9001,8 +9018,8 @@ fn semantic_find_rejects_fabricated_ranking_and_exact_mode_bypasses_inference() 
 fn delegated_semantic_find_reuses_the_child_backend_and_request_budget() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"task":"locate reuse behavior","solution_space":"s","max_steps":3}),
+            "agent",
+            json!({"action":"run","task":"locate reuse behavior","solution_space":"s","max_steps":3}),
         ),
         Reply::Text("delegated evidence received"),
     ]);
@@ -9015,8 +9032,8 @@ fn delegated_semantic_find_reuses_the_child_backend_and_request_budget() {
                 Reply::Text("cache.rs contains cached_lookup")
             } else {
                 Reply::Call(
-                    "find",
-                    json!({"query":"reuse an existing value without doing the expensive work again","ranking":"semantic"}),
+                    "search",
+                    json!({"action":"ranked","query":"reuse an existing value without doing the expensive work again","ranking":"semantic"}),
                 )
             }
         }),
@@ -9065,8 +9082,8 @@ fn delegated_semantic_find_reuses_the_child_backend_and_request_budget() {
 fn live_training_targets_match_actual_requests_across_turns_and_harvest_final_solution() {
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"state_update","state":{"goal":"preserve SQLite constraints"}}),
+            "plan",
+            json!({"action":"update","op":"state_update","state":{"goal":"preserve SQLite constraints"}}),
         ),
         Reply::Call("read", json!({"path":"facts.txt"})),
         Reply::Text("first answer"),
@@ -9108,7 +9125,9 @@ fn live_training_targets_match_actual_requests_across_turns_and_harvest_final_so
         let messages = snapshot["messages"].as_array().unwrap();
         assert_eq!(json!(&messages[..messages.len() - 1]), request["messages"]);
         assert_eq!(snapshot["tools"], request["tools"]);
-        assert!(messages.iter().all(|m| m.get("dial_evidence").is_none()));
+        assert!(messages.iter().all(|m| {
+            m.get("dial_evidence").is_none() && m.get("dial_context_source_entry_id").is_none()
+        }));
     }
     let second_payload = store
         .trajectory_messages(second.trajectory.unwrap())
@@ -9144,7 +9163,11 @@ fn live_training_targets_match_actual_requests_across_turns_and_harvest_final_so
                 .to_string()
                 .contains("preserve SQLite constraints")
     }));
-    assert_eq!(messages.last().unwrap()["content"], "continued answer");
+    assert!(messages.contains(&json!({"role":"assistant","content":"first answer"})));
+    assert_eq!(
+        messages.last().unwrap(),
+        &json!({"role":"assistant","content":"continued answer"})
+    );
     drop(requests);
     // No self-label: only the externally accepted second turn is harvested.
     assert!(store.verified_successes(100.0, 10).unwrap().is_empty());
@@ -9379,19 +9402,13 @@ fn zero_step_limit_runs_past_64_and_overrides_a_finite_admitted_harness() {
                 json!({"path":format!("f{n}.txt")}),
                 format!("read-{n}"),
             ));
-            // Unlimited steps still honor the independent research-synthesis boundary.
-            if (n + 1) % 24 == 0 {
-                replies.push(Reply::Say(json!({
-                    "finding": format!("Read files through f{n}.txt; each contains its numbered value"),
-                    "evidence": [format!("read-{n}")],
-                    "next_action": "Read the remaining numbered files"
-                }).to_string()));
-            }
         }
         replies.push(Reply::Text("done"));
         let server = serve(replies);
         let mut e = env(&server.url, "auto");
         e.config.harness.tools = vec!["read".into()];
+        // Isolate the step limit from the independent lean-route exploration cap.
+        e.config.assistance.lean_local = dial::config::types::LeanLocal::Off;
         e.config.harness.max_steps = 2;
         let store = Store::open(&e.layout.state_dir, "scripted", "t", &e.config.harness).unwrap();
         if unlimited {
@@ -9418,7 +9435,7 @@ fn zero_step_limit_runs_past_64_and_overrides_a_finite_admitted_harness() {
                 (report.text.as_str(), report.outcome),
                 ("done", TurnOutcome::Completed)
             );
-            assert_eq!(server.requests.lock().len(), 68);
+            assert_eq!(server.requests.lock().len(), 66);
             assert_eq!(
                 a.session()
                     .messages()
@@ -9426,7 +9443,7 @@ fn zero_step_limit_runs_past_64_and_overrides_a_finite_admitted_harness() {
                     .filter(|m| m["role"] == "tool")
                     .count(),
                 65,
-                "synthesis must not replace any of the 65 requested reads"
+                "all 65 requested reads ran"
             );
         } else {
             assert_eq!(report.outcome, TurnOutcome::Incomplete);
@@ -9526,7 +9543,7 @@ fn a_tool_that_keeps_failing_with_a_new_guess_each_time_is_warned_then_the_turn_
     assert!(
         requests.last().unwrap()["messages"]
             .to_string()
-            .contains("times in a row without one success")
+            .contains("Escalation: `edit` failed 10 times in a row")
     );
     assert!(
         !requests[4]["messages"]
@@ -9537,7 +9554,7 @@ fn a_tool_that_keeps_failing_with_a_new_guess_each_time_is_warned_then_the_turn_
     assert!(
         requests[5]["messages"]
             .to_string()
-            .contains("5 times in a row, with different arguments"),
+            .contains("`edit` failed 5 times in a row"),
         "warned on the fifth"
     );
     assert_eq!(
@@ -9566,35 +9583,34 @@ fn rounds_in_which_nothing_worked_end_the_turn_even_when_no_single_tool_streak_d
     assert!(
         requests[8]["messages"]
             .to_string()
-            .contains("every tool call has failed for 8 rounds in a row")
+            .contains("all calls failed for 8 rounds")
     );
     let after_fourth = requests[4]["messages"].as_array().unwrap();
     assert!(
         after_fourth.iter().any(|m| m["role"] == "user"
             && m["content"]
                 .as_str()
-                .is_some_and(|c| c.contains("4 rounds of tool calls"))),
+                .is_some_and(|c| c.contains("4 rounds failed completely"))),
         "warned after the fourth round"
     );
     assert!(
         !requests[3]["messages"]
             .to_string()
-            .contains("rounds of tool calls in a row")
+            .contains("4 rounds failed completely")
     );
     assert!(
         !requests[5]["messages"]
             .to_string()
-            .contains("4 rounds of tool calls"),
+            .contains("4 rounds failed completely"),
         "the warning reaches one request without persisting in history"
     );
 }
 
 #[test]
 fn a_big_tool_result_triggers_compaction_before_the_request_it_would_overflow() {
-    // Fixed prompt and tool schemas cost about 6k tokens. The big reply (~10.5k) keeps `three?` under the
-    // 65% threshold of a 32k window; the probe (~5.5k) crosses it. Its compaction summarizes the big reply and
-    // lands inside the 80% continuation band (~17k), so the probe still answers in the same turn. The probe
-    // size sits mid-way in the passing range (about 18k-26k chars) so prompt growth or shrinkage is tolerated.
+    // Pin the offer so unrelated action families cannot change this fixture's budget.
+    // The large answer fits on its own; the next prompt crosses the threshold only
+    // because the answer is still in context. After compaction the prompt fits again.
     let chat = Mutex::new(std::collections::VecDeque::from([
         Reply::Text("one-answer"),
         Reply::Say(
@@ -9608,10 +9624,7 @@ fn a_big_tool_result_triggers_compaction_before_the_request_it_would_overflow() 
     // The summarizer folds a large transcript into several windows; every window gets the same summary.
     let server = serve_fn(
         Arc::new(move |request: &Value| {
-            let summarizing = request["messages"][0]["content"]
-                .as_str()
-                .is_some_and(|text| text.starts_with("Summarize user-AI"));
-            if summarizing {
+            if is_summary_request(request) {
                 return Reply::Text("SUMMARY");
             }
             chat.lock()
@@ -9622,7 +9635,8 @@ fn a_big_tool_result_triggers_compaction_before_the_request_it_would_overflow() 
         Some(32768),
     );
     let mut e = env(&server.url, "auto");
-    e.config.compaction.threshold_percent = Some(65.0);
+    e.config.harness.tools = vec!["read".into()];
+    e.config.compaction.threshold_percent = Some(55.0);
     e.config.compaction.keep_recent_tokens = 1000;
     e.config.compaction.reserve_tokens = Some(4096);
     let mut backend = make_backend(&e.config).unwrap();
@@ -9630,16 +9644,21 @@ fn a_big_tool_result_triggers_compaction_before_the_request_it_would_overflow() 
     let mut ui = Recorder::default();
     a.turn("one?", &mut ui).unwrap();
     a.turn("two?", &mut ui).unwrap();
-    a.turn("three?", &mut ui).unwrap();
+    assert_eq!(a.turn("three?", &mut ui).unwrap().text, "three-answer");
+    assert_eq!(
+        summary_requests(&server),
+        0,
+        "the large answer alone must fit"
+    );
     let report = a.turn(&"c".repeat(22_000), &mut ui).unwrap();
-    assert_eq!(report.text, "third");
+    assert_eq!(report.text, "third", "{:?}", ui.notices);
     assert!(
         summary_requests(&server) >= 1,
         "compacted first, from the estimate, not from a stale report"
     );
     assert_eq!(a.metrics().compactions, 1);
     let messages = a.session().messages();
-    assert!(messages[0]["content"].as_str().unwrap().contains("SUMMARY"));
+    assert_portable_compaction_prefix(&messages, "SUMMARY");
 }
 
 #[test]
@@ -9701,7 +9720,7 @@ fn extended_inspection_keeps_every_tool_without_a_plan() {
     let requests = server.requests.lock();
     assert_eq!(requests.len(), 7);
     let last = requests[6]["tools"].as_array().unwrap();
-    for name in ["read", "write", "bash"] {
+    for name in ["read", "write", "shell"] {
         assert!(
             last.iter().any(|s| s["function"]["name"] == name),
             "{name} must stay offered after many unplanned reads"
@@ -9766,9 +9785,7 @@ fn isolated_search_applies_smallest_verified_patch_without_touching_other_files(
     let main_step = AtomicUsize::new(0);
     let server = serve_fn(
         Arc::new(move |request| {
-            let main = request["tools"]
-                .as_array()
-                .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == "solve"))
+            let main = offers_action(request, "agent", "solve")
                 || request["messages"].as_array().is_some_and(|ms| {
                     ms.iter().any(|m| {
                         m["role"] == "user"
@@ -9778,12 +9795,13 @@ fn isolated_search_applies_smallest_verified_patch_without_touching_other_files(
                     })
                 });
             if main {
-                // The deferred tool is loaded and, its arguments being valid, run at once.
+                // Only call the sensitive operation after an explicit load has updated the offer.
                 return match main_step.fetch_add(1, Ordering::SeqCst) {
-                    0 => Reply::Call(
-                        "solve",
+                    0 => Reply::Call("tools", json!({"action":"load","names":["agent.solve"]})),
+                    1 => Reply::Call(
+                        "agent",
                         json!({
-                            "goal":"Make value.txt begin with fixed", "allowed_paths":["value.txt"],
+                            "action":"solve","goal":"Make value.txt begin with fixed", "allowed_paths":["value.txt"],
                             "candidates":["minimal fix", "include extra explanatory content"],
                             "checks":[{"command":"test \"$(head -n 1 value.txt)\" = fixed","timeout_secs":5}]
                         }),
@@ -9817,7 +9835,6 @@ fn isolated_search_applies_smallest_verified_patch_without_touching_other_files(
     );
     let mut e = env(&server.url, "auto");
     e.config.solve.enabled = true;
-    e.config.harness.tools.push("solve".into());
     std::fs::write(e.project.path().join("value.txt"), "broken\n").unwrap();
     std::fs::write(e.project.path().join("unrelated.txt"), "dirty user work\n").unwrap();
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
@@ -9837,6 +9854,7 @@ fn isolated_search_applies_smallest_verified_patch_without_touching_other_files(
         "dirty user work\n"
     );
     let requests = server.requests.lock();
+    assert!(offers_action(&requests[1], "agent", "solve"));
     let last = requests.last().unwrap()["messages"].to_string();
     assert!(last.contains("\\\"winner\\\":1"), "{last}");
 }
@@ -9845,20 +9863,19 @@ fn isolated_search_applies_smallest_verified_patch_without_touching_other_files(
 fn escalation_rejects_nonlocal_route_before_disclosing_evidence() {
     let call = || {
         Reply::Call(
-            "escalate",
-            json!({"goal":"Fix behavior","question":"Which invariant is missing?",
+            "agent",
+            json!({"action":"consult","goal":"Fix behavior","question":"Which invariant is missing?",
             "evidence":["PRIVATE_PROJECT_EVIDENCE"],"rejected_hypotheses":["syntax alone"]}),
         )
     };
-    // The first call only loads the deferred tool; the retry executes and is refused.
+    // Explicit loading can advertise the operation but cannot grant remote disclosure.
     let server = serve(vec![
-        call(),
+        Reply::Call("tools", json!({"action":"load","names":["agent.consult"]})),
         call(),
         Reply::Text("Remote escalation requires operator opt-in."),
     ]);
     let mut e = env(&server.url, "auto");
     e.config.escalation.enabled = true;
-    e.config.harness.tools.push("escalate".into());
     e.config.model_roles.insert(
         "coach".into(),
         dial::llm::model_config::ModelSelection {
@@ -9871,7 +9888,9 @@ fn escalation_rejects_nonlocal_route_before_disclosing_evidence() {
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
     a.turn("Ask a narrow question", &mut Recorder::default())
         .unwrap();
-    assert_eq!(server.requests.lock().len(), 3);
+    let requests = server.requests.lock();
+    assert_eq!(requests.len(), 3);
+    assert!(offers_action(&requests[1], "agent", "consult"));
     let tools: Vec<String> = a
         .session()
         .messages()
@@ -9892,10 +9911,10 @@ fn behavioral_repairs_retain_failure_and_pass_without_marking_task_success() {
     }
     let command = "test \"$(cat value.txt)\" = fixed || { echo 'assertion failed: value is not fixed'; exit 1; }";
     let server = serve(vec![
-        Reply::Call("bash", json!({"command":command})),
+        Reply::Call("shell", json!({"action":"run","command":command})),
         Reply::Call("read", json!({"path":"value.txt"})),
         Reply::Call("write", json!({"path":"value.txt","content":"fixed\n"})),
-        Reply::Call("bash", json!({"command":command})),
+        Reply::Call("shell", json!({"action":"run","command":command})),
         Reply::Text("The declared behavioral check passes."),
     ]);
     let mut e = env(&server.url, "auto");
@@ -10009,15 +10028,15 @@ fn silent_serial_and_parallel_subagents_keep_ui_alive_and_cancel_before_late_too
         }
     }
     for task in [
-        json!({"agent":"worker","task":"Implement a fix","solution_space":"s"}),
-        json!({"agent":"scout","task":"Inspect the code","solution_space":"s"}),
-        json!({"tasks":[{"agent":"scout","task":"Inspect A","solution_space":"s"},{"agent":"scout","task":"Inspect B","solution_space":"s"}]}),
+        json!({"action":"run","role":"worker","task":"Implement a fix","solution_space":"s"}),
+        json!({"action":"run","role":"scout","task":"Inspect the code","solution_space":"s"}),
+        json!({"action":"run","tasks":[{"role":"scout","task":"Inspect A","solution_space":"s"},{"role":"scout","task":"Inspect B","solution_space":"s"}]}),
     ] {
         let request_number = AtomicUsize::new(0);
         let server = serve_fn(
             Arc::new(move |_| {
                 if request_number.fetch_add(1, Ordering::SeqCst) == 0 {
-                    Reply::Call("task", task.clone())
+                    Reply::Call("agent", task.clone())
                 } else {
                     Reply::Think {
                         reasoning: "Considering the request".into(),
@@ -10076,8 +10095,8 @@ fn experience_capture_replay_and_stale_refusal_use_real_tools() {
         Reply::Call("read", json!({"path":"value.txt"})),
         Reply::Call("write", json!({"path":"value.txt","content":"fixed"})),
         Reply::Call(
-            "bash",
-            json!({"command":"test \"$(cat value.txt)\" = fixed"}),
+            "shell",
+            json!({"action":"run","command":"test \"$(cat value.txt)\" = fixed"}),
         ),
         Reply::Text("Repaired."),
     ]);
@@ -10096,8 +10115,14 @@ fn experience_capture_replay_and_stale_refusal_use_real_tools() {
         .expect("observed edit with passing behavioral check should save a recipe");
     let id = recipe["id"].as_str().unwrap().to_owned();
     let replay = serve(vec![
-        Reply::Call("experience", json!({"action":"run","id":id})),
-        Reply::Call("experience", json!({"action":"run","id":id})),
+        Reply::Call(
+            "tools",
+            json!({"action":"load","names":["memory.experience"]}),
+        ),
+        Reply::Call(
+            "memory",
+            json!({"action":"experience","operation":"run","id":id}),
+        ),
         Reply::Text("Done."),
     ]);
     let mut resumed = env(&replay.url, "auto");
@@ -10112,10 +10137,21 @@ fn experience_capture_replay_and_stale_refusal_use_real_tools() {
         std::fs::read_to_string(e.project.path().join("value.txt")).unwrap(),
         "fixed"
     );
+    assert!(offers_action(
+        &replay.requests.lock()[1],
+        "memory",
+        "experience"
+    ));
     drop(a);
     let stale = serve(vec![
-        Reply::Call("experience", json!({"action":"run","id":id})),
-        Reply::Call("experience", json!({"action":"run","id":id})),
+        Reply::Call(
+            "tools",
+            json!({"action":"load","names":["memory.experience"]}),
+        ),
+        Reply::Call(
+            "memory",
+            json!({"action":"experience","operation":"run","id":id}),
+        ),
         Reply::Text("Stale; investigate."),
     ]);
     resumed.config.endpoint.as_mut().unwrap().base_url = stale.url.clone();
@@ -10126,8 +10162,10 @@ fn experience_capture_replay_and_stale_refusal_use_real_tools() {
         std::fs::read_to_string(e.project.path().join("value.txt")).unwrap(),
         "concurrent edit"
     );
+    let requests = stale.requests.lock();
+    assert!(offers_action(&requests[1], "memory", "experience"));
     assert!(
-        stale.requests.lock()[2]["messages"]
+        requests[2]["messages"]
             .to_string()
             .contains("preconditions changed")
     );
@@ -10137,8 +10175,8 @@ fn experience_requires_current_behavioral_check_after_last_write() {
     let server = serve(vec![
         Reply::Call("write", json!({"path":"value.txt","content":"fixed"})),
         Reply::Call(
-            "bash",
-            json!({"command":"test \"$(cat value.txt)\" = fixed"}),
+            "shell",
+            json!({"action":"run","command":"test \"$(cat value.txt)\" = fixed"}),
         ),
         Reply::Call("write", json!({"path":"value.txt","content":"unchecked"})),
         Reply::Text("Unverified."),
@@ -10183,7 +10221,10 @@ fn experience_ledger_survives_session_resume_and_unrelated_source_changes() {
     let path = a.session().path().unwrap().to_owned();
     drop(a);
     let resumed = serve(vec![
-        Reply::Call("experience", json!({"action":"ledger"})),
+        Reply::Call(
+            "memory",
+            json!({"action":"experience","operation":"ledger"}),
+        ),
         Reply::Text("Reused."),
     ]);
     let mut e = e;
@@ -10217,8 +10258,8 @@ fn experience_teacher_is_opt_in_and_cannot_replace_recipe_evidence() {
         Reply::Call("read", json!({"path":"value.txt"})),
         Reply::Call("write", json!({"path":"value.txt","content":"fixed"})),
         Reply::Call(
-            "bash",
-            json!({"command":"test \"$(cat value.txt)\" = fixed"}),
+            "shell",
+            json!({"action":"run","command":"test \"$(cat value.txt)\" = fixed"}),
         ),
         Reply::Text("Fixed."),
     ]);
@@ -10272,10 +10313,14 @@ fn experience_teacher_is_opt_in_and_cannot_replace_recipe_evidence() {
 
 #[test]
 fn experience_replay_still_requires_each_write_approval() {
-    struct DenyWrites;
+    #[derive(Default)]
+    struct DenyWrites {
+        writes: usize,
+    }
     impl Ui for DenyWrites {
         fn approve(&mut self, name: &str, _: &str) -> Decision {
             if name == "write" {
+                self.writes += 1;
                 Decision::Deny
             } else {
                 Decision::Allow
@@ -10307,22 +10352,28 @@ fn experience_replay_still_requires_each_write_approval() {
         })
         .unwrap();
     let replay = serve(vec![
-        Reply::Call("experience", json!({"action":"run","id":id})),
-        Reply::Call("experience", json!({"action":"run","id":id})),
+        Reply::Call(
+            "tools",
+            json!({"action":"load","names":["memory.experience"]}),
+        ),
+        Reply::Call(
+            "memory",
+            json!({"action":"experience","operation":"run","id":id}),
+        ),
         Reply::Text("Write denied."),
     ]);
     e.config.endpoint.as_mut().unwrap().base_url = replay.url.clone();
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
-    a.turn("reuse recipe", &mut DenyWrites).unwrap();
+    let mut ui = DenyWrites::default();
+    a.turn("reuse recipe", &mut ui).unwrap();
+    assert_eq!(ui.writes, 1, "the replay must ask before writing");
     assert_eq!(
         std::fs::read_to_string(e.project.path().join("value.txt")).unwrap(),
         "old"
     );
-    assert!(
-        replay.requests.lock()[2]["messages"]
-            .to_string()
-            .contains("denied")
-    );
+    let requests = replay.requests.lock();
+    assert!(offers_action(&requests[1], "memory", "experience"));
+    assert!(requests[2]["messages"].to_string().contains("denied"));
 }
 
 #[test]
@@ -10332,10 +10383,13 @@ fn experience_does_not_capture_untracked_shell_mutations() {
     }
     let server = serve(vec![
         Reply::Call("write", json!({"path":"value.txt","content":"fixed"})),
-        Reply::Call("bash", json!({"command":"printf other > untracked.txt"})),
         Reply::Call(
-            "bash",
-            json!({"command":"test \"$(cat value.txt)\" = fixed"}),
+            "shell",
+            json!({"action":"run","command":"printf other > untracked.txt"}),
+        ),
+        Reply::Call(
+            "shell",
+            json!({"action":"run","command":"test \"$(cat value.txt)\" = fixed"}),
         ),
         Reply::Text("Finished."),
     ]);
@@ -10367,8 +10421,8 @@ fn adaptive_settings_follow_real_reads_edits_checks_and_review_handoff() {
         Reply::Call("read", json!({"path":"marker.txt"})),
         Reply::Call("write", json!({"path":"marker.txt","content":"after\n"})),
         Reply::Call(
-            "bash",
-            json!({"command":"python3 -m unittest discover -s tests"}),
+            "shell",
+            json!({"action":"run","command":"python3 -m unittest discover -s tests"}),
         ),
         Reply::Call("read", json!({"path":"missing.txt"})),
         Reply::Text("Updated and checked the marker."),
@@ -10480,30 +10534,51 @@ fn reliability_capability_check_executes_only_disposable_expected_calls() {
 #[test]
 fn reliability_stops_different_contract_failures_without_executing_them() {
     let server = serve(vec![
-        Reply::Call("read", json!({"path":5})),
-        // `write` accepts a batch form, so its schema no longer requires `content`; a
-        // wrongly typed `content` is still a schema (contract) failure.
-        Reply::Call("write", json!({"path":"must-not-exist.txt","content":5})),
+        Reply::Call("read", json!({"action":"file","path":5})),
+        // Compatibility accepts numeric and Boolean string fields as their JSON text.
+        // An object is unambiguously invalid for write content and must not create the file.
+        Reply::Call(
+            "write",
+            json!({"path":"must-not-exist.txt","content":{"body":5}}),
+        ),
         Reply::Calls(vec![
             (
                 "write",
                 json!({"path":"must-not-exist.txt","content":"bad batch"}),
             ),
-            ("read", json!({"path":"existing.txt"})),
+            ("read", json!({"action":"file","path":"existing.txt"})),
         ]),
-        Reply::Text("must never be requested"),
+        Reply::Text("No tool operation ran."),
     ]);
     let mut e = env(&server.url, "auto");
     e.config.reliability.auto_continue_rounds = 0; // this test exercises the stop itself
     e.config.reliability.measured_interfaces = true;
     std::fs::write(e.project.path().join("existing.txt"), "evidence").unwrap();
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
-    let report = a.turn("Fix a fixture", &mut Recorder::default()).unwrap();
+    let mut ui = Recorder::default();
+    let report = a.turn("Fix a fixture", &mut ui).unwrap();
     // Contract failures escalate; the turn is no longer ended for them. With no successful
     // observation the reply gets the one investigation nudge, which only advises: the next
     // tool-free answer is accepted rather than ending the turn Incomplete.
     assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
-    assert!(!e.project.path().join("must-not-exist.txt").exists());
+    let sentinel = e.project.path().join("must-not-exist.txt");
+    assert!(
+        !sentinel.exists(),
+        "sentinel: {:?}; tool results: {:?}; reliability: {}",
+        std::fs::read_to_string(&sentinel),
+        ui.results,
+        a.session().control_state()["reliability"]
+    );
+    assert_eq!(ui.results.len(), 4, "{:?}", ui.results);
+    for ((name, text, failed), (expected, diagnostic)) in ui.results.iter().zip([
+        ("read", "$.path"),
+        ("write", "$.content"),
+        ("write", "entire batch is rejected"),
+        ("read", "entire batch is rejected"),
+    ]) {
+        assert_eq!(name, expected);
+        assert!(*failed && text.contains(diagnostic), "{text}");
+    }
     assert_eq!(server.requests.lock().len(), 5);
     let control = a.session().control_state();
     assert_eq!(control["reliability"]["interface"], "compact single call");
@@ -10562,8 +10637,14 @@ fn strict_tool_wire_schema_and_optional_nulls_preserve_execution_contract() {
 fn finish_cannot_accept_or_reuse_failed_behavioral_verification() {
     let server = serve(vec![
         Reply::Call("write", json!({"path":"value.txt","content":"broken"})),
-        Reply::Call("finish", json!({"outcome":"completed","summary":"Fixed"})),
-        Reply::Call("finish", json!({"outcome":"completed","summary":"Fixed"})),
+        Reply::Call(
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Fixed"}),
+        ),
+        Reply::Call(
+            "plan",
+            json!({"action":"finish","outcome":"completed","summary":"Fixed"}),
+        ),
     ]);
     let mut e = env(&server.url, "auto");
     e.config.verification.automatic_checks = true;
@@ -10649,11 +10730,11 @@ fn turn_with_failing_behavioral_check_records_no_verified_outcome() {
 fn subagent_roles_reach_distinct_backends_and_custom_base_roles_keep_their_thinking() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"tasks":[
-                {"agent":"custom-review","task":"review-only","solution_space":"s"},
-                {"agent":"custom-plan","task":"plan-only","solution_space":"s"},
-                {"agent":"test-runner","task":"test-only","solution_space":"s"}
+            "agent",
+            json!({"action":"run","tasks":[
+                {"role":"custom-review","task":"review-only","solution_space":"s"},
+                {"role":"custom-plan","task":"plan-only","solution_space":"s"},
+                {"role":"test-runner","task":"test-only","solution_space":"s"}
             ]}),
         ),
         Reply::Text("Role routing verified."),
@@ -10739,14 +10820,14 @@ fn subagent_roles_reach_distinct_backends_and_custom_base_roles_keep_their_think
 fn custom_subagents_in_one_role_keep_distinct_model_overrides_in_sync_and_background_runs() {
     for action in ["run", "start"] {
         let mut replies = vec![Reply::Call(
-            "task",
+            "agent",
             json!({"action":action,"tasks":[
-                {"agent":"alpha","task":"alpha slice","solution_space":"s"},
-                {"agent":"beta","task":"beta slice","solution_space":"s"}
+                {"role":"alpha","task":"alpha slice","solution_space":"s"},
+                {"role":"beta","task":"beta slice","solution_space":"s"}
             ]}),
         )];
         if action == "start" {
-            replies.push(Reply::Call("task", json!({"action":"wait"})));
+            replies.push(Reply::Call("agent", json!({"action":"wait"})));
         }
         replies.push(Reply::Text("Both slices complete."));
         let main = serve(replies);
@@ -10800,14 +10881,16 @@ fn custom_subagents_in_one_role_keep_distinct_model_overrides_in_sync_and_backgr
 #[test]
 fn markdown_subagents_use_role_and_thinking_selectors_in_both_launch_paths() {
     for action in ["run", "start"] {
-        let mut replies = vec![Reply::Call(
-            "task",
-            json!({
-                "action":action,"agent":"file-review","task":"Review the slice","solution_space":"s"
-            }),
-        )];
+        let arguments = if action == "start" {
+            json!({"action":"start","role":"file-review","task":"Review the slice",
+                "scope":"The assigned slice only","deliverable":"Review findings"})
+        } else {
+            json!({"action":"run","role":"file-review","task":"Review the slice",
+                "solution_space":"The assigned slice only"})
+        };
+        let mut replies = vec![Reply::Call("agent", arguments)];
         if action == "start" {
-            replies.push(Reply::Call("task", json!({"action":"wait"})));
+            replies.push(Reply::Call("agent", json!({"action":"wait"})));
         }
         replies.push(Reply::Text("File reviewer complete."));
         let main = serve(replies);
@@ -10865,8 +10948,8 @@ fn markdown_subagents_use_role_and_thinking_selectors_in_both_launch_paths() {
 fn assigned_local_subagent_model_never_reuses_the_parent_endpoint() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"agent":"reviewer","task":"Review code","solution_space":"s"}),
+            "agent",
+            json!({"action":"run","role":"reviewer","task":"Review code","solution_space":"s"}),
         ),
         Reply::Text("The requested local model is unavailable."),
     ]);
@@ -10902,8 +10985,8 @@ fn configured_subagent_fallback_is_used_before_work_but_never_replays_completed_
     for progressed in [false, true] {
         let main = serve(vec![
             Reply::Call(
-                "task",
-                json!({"agent":"routed","task":"Find the marker","solution_space":"s"}),
+                "agent",
+                json!({"action":"run","role":"routed","task":"Find the marker","solution_space":"s"}),
             ),
             Reply::Text("Worker result received."),
         ]);
@@ -10956,15 +11039,15 @@ fn configured_subagent_fallback_is_used_before_work_but_never_replays_completed_
 fn permitted_descendants_share_one_slot_and_stop_at_the_depth_boundary() {
     let main = serve(vec![
         Reply::Call(
-            "task",
-            json!({"agent":"lead","task":"outer","solution_space":"s"}),
+            "agent",
+            json!({"action":"run","role":"lead","task":"outer","solution_space":"s"}),
         ),
         Reply::Text("Delegation complete."),
     ]);
     let side = serve(vec![
         Reply::Call(
-            "task",
-            json!({"agent":"scout","task":"inner","solution_space":"s"}),
+            "agent",
+            json!({"action":"run","role":"scout","task":"inner","solution_space":"s"}),
         ),
         Reply::Text("Nested evidence collected."),
         Reply::Text("Evidence reviewed."),
@@ -10977,8 +11060,8 @@ fn permitted_descendants_share_one_slot_and_stop_at_the_depth_boundary() {
     run_turn(&e, &mut Recorder::default());
     let requests = side.requests.lock();
     assert_eq!(requests.len(), 3);
-    assert!(tool_names(&requests[0]).contains(&"task".into()));
-    assert!(!tool_names(&requests[1]).contains(&"task".into()));
+    assert!(offers_action(&requests[0], "agent", "run"));
+    assert!(!offers_action(&requests[1], "agent", "run"));
     assert!(
         requests[2]["messages"]
             .to_string()
@@ -11159,8 +11242,8 @@ fn semantic_memory_retains_a_turn_and_recalls_it_in_a_later_request() {
 fn completion_evidence_keeps_pending_obligations_without_claiming_test_coverage() {
     let server = serve(vec![
         Reply::Call(
-            "todo",
-            json!({"op":"set","tasks":[
+            "plan",
+            json!({"action":"create","tasks":[
                 {"content":"Summarize the investigation"},
                 {"content":"Implement separately requested change"}
             ]}),
@@ -11193,7 +11276,10 @@ fn completion_evidence_repaired_shell_effects_replace_failing_baseline() {
     }
     let command = "test \"$(cat value.txt)\" = fixed || { echo 'assertion failed: value is not fixed'; exit 1; }";
     let server = serve(vec![
-        Reply::Call("bash", json!({"command":"printf 'fixed\\n' > value.txt"})),
+        Reply::Call(
+            "shell",
+            json!({"action":"run","command":"printf 'fixed\\n' > value.txt"}),
+        ),
         Reply::Text("Repaired the value."),
     ]);
     let mut e = env(&server.url, "auto");
@@ -11262,6 +11348,7 @@ fn completion_evidence_surfaces_session_recovery_once_without_injecting_damaged_
     let mut ui = Recorder::default();
     a.turn("Answer the first question", &mut ui).unwrap();
     a.turn("Answer the second question", &mut ui).unwrap();
+    assert!(a.session().control_state()["turn_summary"]["run_id"].is_null());
     assert_eq!(
         ui.notices
             .iter()

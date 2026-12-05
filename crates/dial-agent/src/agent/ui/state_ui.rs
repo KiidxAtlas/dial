@@ -269,6 +269,15 @@ impl Ui for StateUi<'_> {
     fn result_node(&mut self, body: &Body) {
         self.publish(|ui| ui.result_node(body))
     }
+    fn before_tool_batch(&mut self) {
+        self.publish(|ui| ui.before_tool_batch());
+    }
+    fn queue_speech(&mut self, text: &str) -> Option<ToolOutput> {
+        if let Err(error) = self.tree.check_persistence() {
+            return Some(ToolOutput::err(error));
+        }
+        self.inner.queue_speech(text)
+    }
     fn text_delta(&mut self, text: &str) {
         self.note_delta();
         if self.reasoning.is_some() {
@@ -545,24 +554,24 @@ impl Ui for StateUi<'_> {
     fn provider_retry_control(&mut self, control: Option<crate::llm::provider::RetryControl>) {
         self.inner.provider_retry_control(control);
     }
+    fn request_started(&mut self) {
+        self.request_finished(false);
+        self.request_clock = Some(super::request_timing::RequestClock::new(Instant::now()));
+        // Each model request answers on its own: the previous reply is a finished message,
+        // so the next one must not continue it mid-sentence.
+        self.close_prose();
+        self.attempt_bodies.clear();
+        self.attempt_arguments = false;
+        self.settle_inference(Phase::Completed);
+        self.inference = Some(
+            self.tree
+                .start("inference", "Model request", self.parent.clone()),
+        );
+        self.timing_body = self.inference.clone();
+        self.request_phase(crate::agent::RequestPhase::Waiting);
+    }
     fn request_phase(&mut self, phase: crate::agent::RequestPhase) {
         use crate::agent::RequestPhase;
-        if phase == RequestPhase::Waiting {
-            self.request_finished(false);
-            self.request_clock = Some(super::request_timing::RequestClock::new(Instant::now()));
-            // Each model request answers on its own: the previous reply is a finished message,
-            // so the next one must not continue it mid-sentence.
-            self.close_prose();
-            self.attempt_bodies.clear();
-            self.attempt_arguments = false;
-            self.settle_inference(Phase::Completed);
-            self.inference = Some(self.tree.start(
-                "inference",
-                "Model request",
-                self.parent.clone(),
-            ));
-            self.timing_body = self.inference.clone();
-        }
         // Backoff follows a failed attempt: its whole reply is discarded, and a foreground surface
         // gets one typed attempt boundary, emitted only when some of that reply streamed.
         if phase == RequestPhase::Backoff {

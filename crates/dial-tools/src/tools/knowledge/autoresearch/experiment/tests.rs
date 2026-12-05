@@ -60,6 +60,50 @@ fn runs_refuse_a_dirty_tree_and_exit_returns_to_the_origin_branch() {
 }
 
 #[test]
+fn shared_experiment_inspects_only_matching_saved_branch_without_initializing_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let state = dir.path().join("state");
+    fs::create_dir(&root).unwrap();
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Status).unwrap(),
+        "No stored autoresearch experiments."
+    );
+    assert!(!state.exists());
+    git(&root, &["init", "-q", "-b", "main"]);
+    crate::tools::testkit::disable_inherited_git_filters(&root);
+    git(&root, &["commit", "--allow-empty", "-q", "-m", "base"]);
+    let conn = db(&state).unwrap();
+    conn.execute_batch(
+        "INSERT INTO experiment(name,benchmark,metric,maximize,branch,notes) VALUES
+        ('local','not executed','speed',1,'main','local note'),
+        ('foreign','not executed','speed',1,'other','other note');
+        INSERT INTO runs(experiment,metric,output,commit_id,kept,at) VALUES
+        ('local',1,'private output','local-commit',1,0),
+        ('foreign',9,'private output','other-commit',1,0);",
+    )
+    .unwrap();
+    drop(conn);
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Status).unwrap(),
+        "local · speed (max) · main"
+    );
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "local note"
+    );
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Log).unwrap(),
+        "#1 1 · local-commit · best"
+    );
+    git(&root, &["switch", "-q", "-c", "unrelated"]);
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "No stored experiment for branch unrelated."
+    );
+}
+
+#[test]
 fn clean_check_preserves_the_git_inspection_error() {
     let dir = tempfile::tempdir().unwrap();
     git(dir.path(), &["init", "-q", "-b", "main"]);
@@ -170,4 +214,109 @@ fn evaluate_keeps_improvements_and_reverts_everything_else() {
     let prompt = iteration_prompt(&state, 6, 10).unwrap();
     assert!(prompt.contains("iteration 6 of 10") && prompt.contains("maximize `score`"));
     assert!(prompt.contains("Best so far: 7"), "{prompt}");
+}
+
+#[test]
+fn shared_experiment_notes_pin_the_branch_and_refuse_stale_or_cancelled_replacement() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let state = dir.path().join("state");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    crate::tools::testkit::disable_inherited_git_filters(&root);
+    git(&root, &["commit", "--allow-empty", "-q", "-m", "base"]);
+    let cancel = AtomicBool::new(false);
+    let replace = |notes: &str| {
+        ReviewedPlan::preview(
+            &root,
+            &state,
+            ReviewedChange::ReplaceNotes {
+                notes: notes.into(),
+            },
+            &cancel,
+        )
+    };
+    assert!(replace("missing").is_err());
+    assert!(!state.exists());
+    init(&root, &state, "first", "not executed", "speed", true).unwrap();
+    update_notes(&state, "old").unwrap();
+    init(&root, &state, "second", "not executed", "speed", true).unwrap();
+    update_notes(&state, "unrelated").unwrap();
+    git(&root, &["switch", "-q", "autoresearch/first"]);
+    assert!(replace(&"é".repeat(2049)).is_err());
+
+    let plan = replace("reviewed").unwrap();
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "old"
+    );
+    cancel.store(true, Ordering::SeqCst);
+    assert!(plan.apply(&root, &state, &cancel).is_err());
+    cancel.store(false, Ordering::SeqCst);
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "old"
+    );
+
+    let plan = replace("stale").unwrap();
+    replace("intervening")
+        .unwrap()
+        .apply(&root, &state, &cancel)
+        .unwrap();
+    assert!(plan.apply(&root, &state, &cancel).is_err());
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "intervening"
+    );
+
+    let plan = replace("wrong branch").unwrap();
+    git(&root, &["switch", "-q", "autoresearch/second"]);
+    assert!(plan.apply(&root, &state, &cancel).is_err());
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "unrelated"
+    );
+}
+
+#[test]
+fn shared_experiment_exit_rechecks_cleanliness_and_leaves_experiment_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let state = dir.path().join("state");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    crate::tools::testkit::disable_inherited_git_filters(&root);
+    git(&root, &["commit", "--allow-empty", "-q", "-m", "base"]);
+    init(&root, &state, "speed", "not executed", "speed", true).unwrap();
+    update_notes(&state, "kept").unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let preview = || ReviewedPlan::preview(&root, &state, ReviewedChange::Exit, &cancel);
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    assert!(ReviewedPlan::preview(&nested, &state, ReviewedChange::Exit, &cancel).is_err());
+    let plan = preview().unwrap();
+    fs::write(root.join("dirty"), "keep me").unwrap();
+    assert!(plan.apply(&root, &state, &cancel).is_err());
+    assert_eq!(fs::read_to_string(root.join("dirty")).unwrap(), "keep me");
+    assert_eq!(current_branch(&root).unwrap(), "autoresearch/speed");
+    fs::remove_file(root.join("dirty")).unwrap();
+
+    let plan = preview().unwrap();
+    git(&root, &["switch", "-q", "main"]);
+    git(
+        &root,
+        &["commit", "--allow-empty", "-q", "-m", "origin advanced"],
+    );
+    git(&root, &["switch", "-q", "autoresearch/speed"]);
+    assert!(plan.apply(&root, &state, &cancel).is_err());
+    assert_eq!(current_branch(&root).unwrap(), "autoresearch/speed");
+
+    preview().unwrap().apply(&root, &state, &cancel).unwrap();
+    assert_eq!(current_branch(&root).unwrap(), "main");
+    git(&root, &["switch", "-q", "autoresearch/speed"]);
+    assert_eq!(
+        inspect_branch(&root, &state, Inspection::Notes).unwrap(),
+        "kept"
+    );
 }

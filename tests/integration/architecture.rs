@@ -28,10 +28,31 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-/// Source roots that hold the crate's modules: the root package's `src/` and every workspace
-/// crate's `crates/<name>/src/`. Each module lives under exactly one of them.
+/// Workspace root directory (`dial-engine/`), resolved from the `apps/cli` package manifest.
+fn workspace_root() -> PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if manifest.join("crates").is_dir() {
+        return manifest.to_path_buf();
+    }
+    manifest
+        .ancestors()
+        .find(|dir| dir.join("crates").is_dir() && dir.join("Cargo.toml").is_file())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| manifest.to_path_buf())
+}
+
+/// Source roots that hold the crate's modules: the CLI package's `apps/cli/src/` (or `src/` in
+/// synthetic fixtures) and every workspace crate's `crates/<name>/src/`. Each module lives under
+/// exactly one of them.
 fn source_roots(manifest: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut roots = vec![manifest.join("src")];
+    let mut roots = Vec::new();
+    let cli_src = manifest.join("apps/cli/src");
+    let root_src = manifest.join("src");
+    if cli_src.is_dir() {
+        roots.push(cli_src);
+    } else if root_src.is_dir() {
+        roots.push(root_src);
+    }
     let crates = manifest.join("crates");
     let entries = fs::read_dir(&crates)
         .map_err(|e| format!("unreadable crates directory {}: {e}", crates.display()))?;
@@ -117,6 +138,43 @@ fn layout_violations(manifest: &Path) -> Result<Vec<String>, String> {
     for src in source_roots(manifest)? {
         ambiguous_modules(&src, &src, &mut out)?;
     }
+    Ok(out)
+}
+
+/// Empty directories left behind after module moves under `dir`.
+fn empty_dirs_in(dir: &Path, base: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    let entries =
+        fs::read_dir(dir).map_err(|e| format!("unreadable directory {}: {e}", dir.display()))?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("unreadable entry in {}: {e}", dir.display()))?;
+        paths.push(entry.path());
+    }
+    if paths.is_empty() && dir != base {
+        out.push(dir.strip_prefix(base).unwrap_or(dir).display().to_string());
+        return Ok(());
+    }
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            empty_dirs_in(&path, base, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Empty directories across `src/`, `crates/*/src/`, and `tests/`.
+fn empty_source_dirs(manifest: &Path) -> Result<Vec<String>, String> {
+    let mut roots = source_roots(manifest)?;
+    let tests = manifest.join("tests");
+    if tests.is_dir() {
+        roots.push(tests);
+    }
+    let mut out = Vec::new();
+    for root in roots {
+        empty_dirs_in(&root, manifest, &mut out)?;
+    }
+    out.sort();
     Ok(out)
 }
 
@@ -636,8 +694,8 @@ fn modules_respect_their_dependency_boundaries() {
             &[],
         ),
     ];
-    let roots = source_roots(Path::new(env!("CARGO_MANIFEST_DIR")))
-        .unwrap_or_else(|error| panic!("architecture guard: {error}"));
+    let root = workspace_root();
+    let roots = source_roots(&root).unwrap_or_else(|error| panic!("architecture guard: {error}"));
     let exempt = exempt_paths(&roots).unwrap_or_else(|error| panic!("architecture guard: {error}"));
     let mut violations = Vec::new();
     for (module, forbidden, allowed) in rules {
@@ -889,8 +947,8 @@ fn test_attributes(code: &str) -> Vec<usize> {
 /// functions only appear in files reached through a test-gated `mod x;` declaration.
 #[test]
 fn tests_live_in_their_own_files() {
-    let roots = source_roots(Path::new(env!("CARGO_MANIFEST_DIR")))
-        .unwrap_or_else(|error| panic!("architecture guard: {error}"));
+    let root = workspace_root();
+    let roots = source_roots(&root).unwrap_or_else(|error| panic!("architecture guard: {error}"));
     let exempt = exempt_paths(&roots).unwrap_or_else(|error| panic!("architecture guard: {error}"));
     let mut files = Vec::new();
     for src in &roots {
@@ -978,17 +1036,31 @@ fn test_files_declared_inside_inline_modules_resolve_below_that_module() {
 const CRATE_LAYERS: &[&str] = &[
     // Plain-data wire vocabulary shared by the engine and clients; depends on nothing.
     "dial-protocol",
+    // Headless command registry and discovery metadata; zero TUI or engine dependencies.
+    "dial-commands",
+    // Native local authority primitives; no engine dependencies.
+    "dial-local-ipc",
     "dial-build-info",
     "dial-core",
+    // Core configuration paths, daemon settings, and plugin discovery (zero HTTP/AWS/LLM deps).
+    "dial-config",
+    // Headless local daemon (`diald`) SessionHub, writer-lease arbiter, warm pools, lockfile.
+    "dial-daemon",
+    // Shared tool contract primitives for native tools, Desktop Host Tools, and dial-learn.
+    "dial-tool-api",
     "dial-llm",
     "dial-storage",
     "dial-tools",
     "dial-computer",
     "dial-agent",
+    // Headless Git diff/staging/commit service shared by TUI, RPC, and Desktop (zero TUI deps).
+    "dial-git-panel",
     "dial-ui",
     "dial-app",
-    // Frontend client: speaks the wire protocol; depends only on dial-protocol.
+    // Frontend client: speaks the wire protocol using engine-free local IPC primitives.
     "dial-client",
+    // Desktop floating Companion mind & screen capture (renamed from dial-collab; zero TUI deps).
+    "dial-desktop-companion",
 ];
 
 /// Workspace-crate dependencies of one crate's manifest that are not in the layers below it.
@@ -1112,9 +1184,9 @@ fn registry_violations(
 
 #[test]
 fn crates_depend_only_on_lower_layers() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let crates = manifest_dir.join("crates");
-    let names = workspace_crate_names(manifest_dir).unwrap_or_else(|e| panic!("{e}"));
+    let root = workspace_root();
+    let crates = root.join("crates");
+    let names = workspace_crate_names(&root).unwrap_or_else(|e| panic!("{e}"));
     let mut violations = Vec::new();
     for name in &names {
         let text = fs::read_to_string(crates.join(name).join("Cargo.toml"))
@@ -1127,9 +1199,9 @@ fn crates_depend_only_on_lower_layers() {
 /// Every crate is discovered and registered exactly once, and every registered layer exists.
 #[test]
 fn workspace_crates_and_layer_registry_agree() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let names = workspace_crate_names(manifest_dir).unwrap_or_else(|e| panic!("{e}"));
-    let members = workspace_members(manifest_dir).unwrap_or_else(|e| panic!("{e}"));
+    let root = workspace_root();
+    let names = workspace_crate_names(&root).unwrap_or_else(|e| panic!("{e}"));
+    let members = workspace_members(&root).unwrap_or_else(|e| panic!("{e}"));
     let violations = registry_violations(CRATE_LAYERS, &names, &members);
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
@@ -1137,9 +1209,42 @@ fn workspace_crates_and_layer_registry_agree() {
 /// Modules have one conventional definition in every source root (`src/` and `crates/*/src/`).
 #[test]
 fn modules_have_one_conventional_definition() {
-    let violations = layout_violations(Path::new(env!("CARGO_MANIFEST_DIR")))
+    let violations = layout_violations(&workspace_root())
         .unwrap_or_else(|error| panic!("architecture guard: {error}"));
     assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+/// Source and test trees hold no empty leftover directories from removed or relocated modules.
+#[test]
+fn no_empty_source_dirs() {
+    let empty = empty_source_dirs(&workspace_root())
+        .unwrap_or_else(|error| panic!("architecture guard: {error}"));
+    assert!(
+        empty.is_empty(),
+        "empty source directories left behind:\n{}",
+        empty.join("\n")
+    );
+}
+
+#[test]
+fn empty_source_dirs_detects_empty_leaf_and_nested_directories() {
+    let base = std::env::temp_dir().join(format!("dial-arch-empty-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("src/live")).unwrap();
+    fs::write(base.join("src/live/mod.rs"), "").unwrap();
+    fs::create_dir_all(base.join("src/ghost")).unwrap();
+    fs::create_dir_all(base.join("crates/app/src/dead/leaf")).unwrap();
+    fs::create_dir_all(base.join("tests/stale")).unwrap();
+    let found = empty_source_dirs(&base).unwrap();
+    let _ = fs::remove_dir_all(&base);
+    assert_eq!(
+        found,
+        vec![
+            "crates/app/src/dead/leaf".to_owned(),
+            "src/ghost".to_owned(),
+            "tests/stale".to_owned(),
+        ]
+    );
 }
 
 #[test]
@@ -1253,4 +1358,144 @@ fn crate_manifests_are_checked_against_the_layer_order() {
         crate_layer_violations("dial-new", ok),
         vec!["crates/dial-new: not listed in CRATE_LAYERS".to_owned()]
     );
+}
+
+/// Strictly shrinking allowlist of legacy flat source directories exceeding 15 direct `.rs` files.
+/// No new directory may exceed 15 files, and existing entries may only shrink over time.
+const FLAT_DIR_MAX_FILES: usize = 15;
+const FLAT_DIR_ALLOWLIST: &[(&str, usize)] = &[
+    ("crates/dial-agent/src/agent/run", 30),
+    ("crates/dial-agent/src/agent/run/turn", 17),
+    ("crates/dial-agent/src/agent/verify", 32),
+    ("crates/dial-agent/src/agent/workers", 16),
+    ("crates/dial-agent/src/agent/workflow", 16),
+    ("crates/dial-agent/src/commit", 23),
+    ("crates/dial-app/src/app", 27),
+    ("crates/dial-app/src/app/commands", 18),
+    ("crates/dial-app/src/app/shell", 40),
+    ("crates/dial-app/src/cli", 29),
+    ("crates/dial-app/src/rpc", 41),
+    ("crates/dial-core/src/platform", 20),
+    ("crates/dial-core/src/runtime", 17),
+    ("crates/dial-llm/src/config", 52),
+    ("crates/dial-llm/src/config/schema", 16),
+    ("crates/dial-llm/src/llm", 76),
+    ("crates/dial-llm/src/llm/oauth", 20),
+    ("crates/dial-storage/src/storage", 29),
+    ("crates/dial-storage/src/storage/session", 21),
+    ("crates/dial-tools/src/tools/fs", 23),
+    ("crates/dial-tools/src/tools/fs/documents", 24),
+    ("crates/dial-tools/src/tools/integrations/mcp", 21),
+    ("crates/dial-tools/src/tools/knowledge", 18),
+    ("crates/dial-tools/src/tools/net/browser", 22),
+    ("crates/dial-tools/src/tools/net/web/search_providers", 20),
+    ("crates/dial-tools/src/tools/vcs", 16),
+    ("crates/dial-ui/src/ui", 36),
+    ("crates/dial-ui/src/ui/overlay", 22),
+];
+
+fn check_flat_dirs_in(dir: &Path, base: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    let entries =
+        fs::read_dir(dir).map_err(|e| format!("unreadable directory {}: {e}", dir.display()))?;
+    let mut rs_count = 0usize;
+    let mut subdirs = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("unreadable entry in {}: {e}", dir.display()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            subdirs.push(path);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            rs_count += 1;
+        }
+    }
+    let rel = dir
+        .strip_prefix(base)
+        .unwrap_or(dir)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let ceiling = FLAT_DIR_ALLOWLIST
+        .iter()
+        .find(|(allowed, _)| *allowed == rel)
+        .map_or(FLAT_DIR_MAX_FILES, |(_, max)| *max);
+    if rs_count > ceiling {
+        out.push(format!(
+            "{rel}: {rs_count} direct .rs files exceeds ceiling {ceiling}; group into submodules"
+        ));
+    }
+    subdirs.sort();
+    for sub in subdirs {
+        check_flat_dirs_in(&sub, base, out)?;
+    }
+    Ok(())
+}
+
+/// Prevents new flat source dumps (>15 direct `.rs` files) and freezes legacy flat dirs from growing.
+#[test]
+fn no_new_flat_source_dirs() {
+    let root = workspace_root();
+    let roots = source_roots(&root).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let mut violations = Vec::new();
+    for src in roots {
+        check_flat_dirs_in(&src, &root, &mut violations)
+            .unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+/// Headless lower-layer crates must never pull in terminal UI crates, and `dial-config` must stay
+/// free of HTTP/AWS/LLM runtime dependencies.
+#[test]
+fn headless_crates_stay_decoupled_from_tui_and_http() {
+    let root = workspace_root();
+    let rules: &[(&str, &[&str])] = &[
+        ("dial-protocol", &["ratatui", "crossterm", "dial-ui"]),
+        ("dial-commands", &["ratatui", "crossterm", "dial-ui"]),
+        (
+            "dial-config",
+            &[
+                "ratatui",
+                "crossterm",
+                "dial-ui",
+                "dial-llm",
+                "ureq",
+                "aws-config",
+                "tiktoken-rs",
+                "tungstenite",
+            ],
+        ),
+        (
+            "dial-tool-api",
+            &["ratatui", "crossterm", "dial-ui", "dial-llm"],
+        ),
+        (
+            "dial-daemon",
+            &["ratatui", "crossterm", "dial-ui", "dial-llm", "ureq"],
+        ),
+        ("dial-git-panel", &["ratatui", "crossterm", "dial-ui"]),
+        ("dial-client", &["ratatui", "crossterm", "dial-ui"]),
+        (
+            "dial-desktop-companion",
+            &["ratatui", "crossterm", "dial-ui", "dial-app"],
+        ),
+    ];
+    let mut violations = Vec::new();
+    for (crate_name, forbidden) in rules {
+        let path = root.join("crates").join(crate_name).join("Cargo.toml");
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", path.display()));
+        let parsed: toml::Table =
+            toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            if let Some(table) = parsed.get(section).and_then(|v| v.as_table()) {
+                for dep in table.keys() {
+                    if forbidden.contains(&dep.as_str()) {
+                        violations.push(format!(
+                            "crates/{crate_name} [{section}] must not depend on `{dep}`"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
 }

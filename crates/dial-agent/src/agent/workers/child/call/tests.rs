@@ -107,14 +107,12 @@ fn run_cell(batches: Value) -> (ToolOutput, Reviewer) {
     std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
     std::fs::write(dir.path().join("b.txt"), "beta\n").unwrap();
     let workspace = Workspace::new(dir.path()).unwrap();
-    let (config, mut harness, interrupt) = (
-        Config::default(),
-        Harness::default(),
-        Arc::new(AtomicBool::new(false)),
-    );
-    harness
-        .tools
-        .extend(["cell".into(), "deploy".into(), "read".into()]);
+    let config = Config::default();
+    let harness = Harness {
+        tools: ["cell", "deploy", "read"].map(str::to_owned).into(),
+        ..Default::default()
+    };
+    let interrupt = Arc::new(AtomicBool::new(false));
     let mut ext = Registry::new();
     ext.register(Arc::new(Cell));
     ext.register(Arc::new(Deploy));
@@ -178,7 +176,7 @@ fn worker_cells_run_read_only_batches_together_in_entry_order() {
     let (output, reviewer) = run_cell(json!([[
         {"name":"functions.read_file","arguments":{"filePath":"b.txt"}},
         {"name":"read","arguments":{"path":"missing.txt"}},
-        {"name":"read","arguments":{"path":"a.txt"}},
+        {"name":"read","arguments":{"action":"file","path":"a.txt"}},
     ]]));
     let receipts = receipts(&output);
     assert_eq!(receipts[0]["is_error"], false, "the batch is supported");
@@ -200,6 +198,33 @@ fn worker_cells_run_read_only_batches_together_in_entry_order() {
         3,
         "the parallel group reports each started read: {:?}",
         reviewer.started
+    );
+}
+
+#[test]
+fn worker_callbacks_refuse_unavailable_grouped_operations_without_effects() {
+    let (output, reviewer) = run_cell(json!([[
+        {"name":"agent","arguments":{"action":"run","role":"worker","task":"edit a.txt","solution_space":"a.txt only"}},
+        {"name":"shell","arguments":{"action":"run","command":"echo unoffered"}},
+        {"name":"read","arguments":{"action":"file","path":"a.txt"}},
+    ]]));
+    let results = receipts(&output);
+    let batch = results[0]["data"].as_array().unwrap();
+    assert!(
+        batch[..2].iter().all(|entry| entry["is_error"] == true),
+        "{batch:?}"
+    );
+    assert!(batch[2]["text"].as_str().unwrap().contains("alpha"));
+    assert!(reviewer.asked.is_empty());
+    assert_eq!(
+        reviewer
+            .started
+            .iter()
+            .filter(|name| *name != "cell")
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["read"],
+        "only the allowed read ran as a callback"
     );
 }
 
@@ -279,4 +304,146 @@ fn worker_batch_entries_count_against_the_cell_callback_limit() {
         "{}",
         receipts[1]["text"]
     );
+}
+
+#[test]
+fn worker_ranked_memory_uses_the_delegated_offer_and_owner_policy() {
+    use crate::tools::knowledge::provenance::{self, ProvenanceMemory, Scope};
+    struct ReviewerWithRules(Vec<approval::PermissionRule>);
+    impl Approver for ReviewerWithRules {
+        fn authorize(&mut self, _: &ToolCall, _: &str, _: bool) -> Result<(), approval::Denial> {
+            panic!("worker calls should preserve owner and provenance")
+        }
+        fn authorize_from(
+            &mut self,
+            call: &ToolCall,
+            summary: &str,
+            needs: bool,
+            provenance: approval::CallProvenance,
+            cancel: &Arc<AtomicBool>,
+        ) -> Result<(), approval::Denial> {
+            struct NoPrompt;
+            impl crate::agent::Ui for NoPrompt {
+                fn approve(&mut self, _: &str, _: &str) -> crate::agent::Decision {
+                    panic!("a ranked search must not open a new approval")
+                }
+            }
+            approval::authorize_worker_call(
+                approval::WorkerPolicy {
+                    approval: crate::config::types::Approval::Ask,
+                    rules: &mut self.0,
+                    root: std::path::Path::new("."),
+                    read_only: false,
+                    cancel: Some(cancel),
+                    interrupt: None,
+                },
+                call,
+                summary,
+                needs,
+                provenance,
+                &mut NoPrompt,
+            )
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let layout =
+        crate::config::paths::Layout::with_user_dir(&project, dir.path().join("home")).unwrap();
+    std::fs::write(project.join("probe.rs"), "pub fn froxtle_probe() {}\n").unwrap();
+    let workspace = Workspace::new(&project).unwrap();
+    let mut config = Config::default();
+    config.memory.backend = crate::config::memory_backend::MemoryBackendId::Provenance;
+    let memory = Arc::new(ProvenanceMemory::open(&layout).unwrap());
+    memory
+        .retain(
+            Scope::Project,
+            "froxtle project finding",
+            "fixture",
+            "fixture",
+            None,
+        )
+        .unwrap();
+    let mut ext = Registry::new();
+    for tool in crate::tools::code::navigation::tools(&config) {
+        ext.register_native(tool);
+    }
+    ext.register_native(provenance::tool(memory, "fixture"));
+    let interrupt = Arc::new(AtomicBool::new(false));
+    let harness = Harness::default();
+    let env = Env {
+        config: &config,
+        workspace: &workspace,
+        ext: &ext,
+        layout: Some(&layout),
+        harness: &harness,
+        interrupt: &interrupt,
+        usage: None,
+        context_cap: None,
+        memory: None,
+        agents_messages: &[],
+        plan_mode: false,
+    };
+    let request = subagents::parse(
+        &json!({"agent":"worker","task":"p","solution_space":"s"}),
+        &config,
+    )
+    .unwrap();
+    use crate::agent::run::public_tools;
+    for (delegated, offered, effect, expected) in [
+        (false, true, None, "unavailable"),
+        (true, false, None, "unavailable"),
+        (true, true, None, "ok"),
+        (true, true, Some(approval::Effect::Ask), "refused"),
+    ] {
+        let mut names = vec!["find".to_string()];
+        if delegated {
+            names.push("memory".into());
+        }
+        let offered_schemas = schemas(env, &names).unwrap();
+        let mut sent = offered_schemas.clone();
+        // Leave sibling operations from the memory owner callable, as a provider hook may.
+        public_tools::project_with(
+            &mut sent,
+            |route| offered || route.action != "recall",
+            Some(&ext),
+        );
+        let rules = effect
+            .into_iter()
+            .map(|effect| approval::PermissionRule {
+                effect,
+                tool: "memory".into(),
+                command_prefix: vec![],
+                paths: vec![],
+            })
+            .collect();
+        let output = public_tools::with_callback_offer(&sent, || {
+            run(
+                env,
+                &request.jobs[0],
+                ToolSurface {
+                    schemas: &offered_schemas,
+                    names: &names,
+                    provenance: approval::CallProvenance::Structured,
+                },
+                &ToolCall {
+                    id: "find-1".into(),
+                    name: "find".into(),
+                    arguments: json!({"query":"froxtle","sources":["workspace","project_memory"]}),
+                    malformed_arguments: false,
+                },
+                &mut ReviewerWithRules(rules),
+                None,
+                None,
+            )
+        });
+        assert!(!output.is_error, "{}", output.text);
+        assert!(output.text.contains("probe.rs"));
+        assert_eq!(output.text.contains("project finding"), expected == "ok");
+        assert_eq!(
+            output.data.unwrap()["search"]["sources"]["project_memory"]["status"],
+            expected
+        );
+    }
 }

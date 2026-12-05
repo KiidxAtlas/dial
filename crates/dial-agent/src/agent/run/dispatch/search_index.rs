@@ -17,6 +17,33 @@ pub(in crate::agent::run) fn text(schema: &Value) -> String {
     index.text
 }
 
+/// A clear request for archived conversation text, not a general history or docs query.
+/// Used only by explicit discovery; additional terms leave the query to lexical ranking.
+pub(super) fn is_conversation_lookup(query: &str) -> bool {
+    let lower = query.to_ascii_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let subject = match words.as_slice() {
+        ["look", "up", rest @ ..] | ["find" | "search", rest @ ..] => rest,
+        _ => &words,
+    };
+    let subject = match subject {
+        ["a" | "an" | "the", rest @ ..] => rest,
+        _ => subject,
+    };
+    matches!(
+        subject
+            .strip_suffix(&["in", "this", "project"])
+            .unwrap_or(subject),
+        [
+            "archived" | "previous" | "earlier" | "past" | "prior",
+            "conversation" | "conversations" | "transcript" | "transcripts"
+        ]
+    )
+}
+
 struct Index {
     text: String,
     chars: usize,

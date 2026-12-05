@@ -101,12 +101,36 @@ dial benchmark examples/benchmarks/lifecycle-efficiency.toml --report benchmarks
 
 Compare provider-reported input/cache tokens, requests and per-turn efficiency counters:
 `questions_before_investigation`, `completion_nudges`, `incomplete_stops`, `full_builds` and
-`delivered_answer_bytes`. Missing counters in older reports remain unknown rather than becoming
+`delivered_answer_bytes`. `tool_rounds`, `tool_round_calls` and `single_call_rounds` (by tool) give
+calls per tool-calling reply; a single-call reply is an observation, not proof that the call could
+have shared a reply, because its arguments may have depended on the previous result. Missing
+counters in older reports remain unknown rather than becoming
 zero. A completion nudge or incomplete stop is a controller observation, not an English-promise
 classifier or proof of task quality. Independent outcome checks remain necessary. Deterministic
 `llm::fake` lifecycle tests cover both completion surfaces, premature questions, unchanged schema
 and system bytes, settled check reuse and zero default self-review. They establish controller
 behavior, not live-model improvement. No live baseline result is implied by the suite's presence.
+
+### First-turn cache reuse across repositories
+
+`examples/benchmarks/first_turn_cache.py` probes one Anthropic API model on POSIX with Python 3.11+.
+Without `--live` it prints the sequence and never starts Dial. With `--live` and an
+`ANTHROPIC_API_KEY`, it makes up to five paid invocations of the selected binary:
+
+```sh
+python3 examples/benchmarks/first_turn_cache.py --model claude-sonnet-4-6
+python3 examples/benchmarks/first_turn_cache.py --model claude-sonnet-4-6 --dial target/debug/dial --live
+```
+
+It seeds one synthetic Git workspace, repeats it in a fresh session as a same-repo control, then
+starts fresh sessions in three other workspaces. Each workspace has a distinct code word in its
+instructions. Only the correct word, one model request without tool calls, and reported token and
+cache usage qualify as an observation. The report includes the binary fingerprint and per-session
+cache-read, cache-write and uncached input tokens. It does not include credentials or transcripts.
+A zero cross-repo read with a warm same-repo control is useful baseline evidence; if the control
+does not read cached tokens, the probe does not establish whether switching repos caused a miss.
+The seed is not guaranteed cold: the provider may already have cached a shared prefix.
+Use matching models and compare binaries before changing the engine's cache policy.
 
 ### Replay: workspace lookup versus execution
 
@@ -978,6 +1002,94 @@ its `/v1/models` list; both use `json_schema`. Detection comes from their docume
 been run against live servers, so check that yours enforces the schema. Another OpenAI-compatible
 server gets no retry, because a profile can declare `json_schema` only for `lm-studio`.
 
+## Role Lab: testing local helpers with a hosted main model
+
+Role Lab is an opt-in experiment for two bounded helper jobs: scouting for evidence (`small`)
+and reviewing a change against a stated contract (`tester`). It keeps the hosted provider and
+model fixed so you can ask two separate questions: how often does each local helper give a
+correct candidate, and does sharing that candidate improve the hosted answer? The lab does not
+read or change your [role assignments](model-routing.md) or use live workers or saved sessions.
+
+From the checkout root, inspect the synthetic trial plan without starting a model:
+
+```sh
+python3 examples/benchmarks/role_lab.py plan
+```
+
+To measure live models, use a Dial binary and an already-running local API with the requested
+models available. The local endpoint must use a literal loopback IP, such as `127.0.0.1` or
+`[::1]`, not a hostname. Supply the exact model IDs and an unused report path in an existing
+directory. To score only the local helpers, run:
+
+```sh
+python3 examples/benchmarks/role_lab.py run --mode local \
+  --dial /path/to/dial --local-endpoint http://127.0.0.1:1234/v1 \
+  --scout-model MODEL --tester-model MODEL --trials 2 --out benchmarks/role-lab-local.json
+```
+
+For a hosted comparison, explicitly opt in with `--allow-hosted`. Both shadow and assisted
+modes can consume hosted quota:
+
+```sh
+python3 examples/benchmarks/role_lab.py run \
+  --dial /path/to/dial \
+  --hosted-provider anthropic --hosted-model MODEL \
+  --local-endpoint http://127.0.0.1:1234/v1 \
+  --scout-model MODEL --tester-model MODEL \
+  --trials 2 --allow-hosted --out benchmarks/role-lab.json
+```
+
+The calls start fresh Dial CLI processes in isolated homes with no workspace tools (Dial may
+still offer its `finish` control). Use a trusted loopback server that does not proxy upstream.
+Built-in hosted providers (`anthropic`, `openai`, `gemini`, `openrouter`) use their respective API
+key environment variables, not saved Dial state. For a custom route, add
+`--hosted-endpoint https://example.com/v1`;
+it defaults to the generic provider if `--hosted-provider` is omitted. If that endpoint needs a
+key, also add `--hosted-key-env ENV` (the variable name, not its value). `--hosted-key-env` is
+only valid with `--hosted-endpoint`.
+
+- **Local (`--mode local`):** score local candidates only. No hosted flags or quota opt-in needed.
+- **Shadow (default):** score local candidates separately. The hosted baseline never receives
+  the local result.
+- **Assisted (`--mode assisted`):** add a hosted arm that can see a well-formed, non-abstaining
+  candidate, including a wrong one. Neither arm receives grader answers. Compare the assisted
+  and unassisted answers within the same trial.
+
+The report retains grades and metrics, not raw model output. It includes per-call wall time and
+token usage (unknown token counts remain `null`) and per-role grades, false leads and abstentions.
+A correct reply must match both the answer and required evidence references. A wrong answer or an
+unexpected reference is a false lead; a malformed reply is not an abstention. Assisted runs also
+report paired hosted wins and losses.
+Check correctness first: a fast false lead is not a useful speedup. Local accuracy in shadow
+mode does not establish that sharing candidates helps the hosted model. The trials use synthetic
+prompts, not real repositories, and do not measure memory usage or model-server residency. The
+lab never applies a model recommendation or changes routing. Offline tests spend no hosted
+quota; they do not establish live-model quality or performance.
+
+### Independent tester shadow
+
+This separate, local-only lane gives the tester the original request, explicit requirements and a
+unified diff of a checked-in minimized change. It sends no implementer explanation, fixture check
+results or grading references. It does not read your working tree, send anything to hosted main,
+or modify Dial's live reviewer. The fixtures are reconstructed examples, not production patches.
+
+```sh
+python3 examples/benchmarks/role_lab.py plan --review
+python3 examples/benchmarks/role_lab.py review --dial /path/to/dial \
+  --local-endpoint http://127.0.0.1:1234/v1 --tester-model MODEL \
+  --trials 2 --out benchmarks/role-lab-tester-shadow.json
+```
+
+For each requirement, the tester can suspect a violation, report no issue found, or leave it
+unchecked. A suspicion needs after-side diff references and a proposed discriminating check.
+Role Lab never runs the proposed check. It runs only the pre-authored fixture checks and counts
+a finding as confirmed when the fixture reproduces a defect and the finding cites a relevant
+line. `false_alarms` counts findings on passing fixture checks; those checks cover specific inputs,
+not every possible regression. Invalid citations, unlinked findings, unchecked requirements, and
+errors are tracked separately. `missed_defects` includes defects on calls that failed or abstained.
+The report records review wall time and usage, but not raw replies, diffs, or proposed checks.
+It measures a local tester in isolation, not the effect on hosted task completion.
+
 ## Comparing with other agent CLIs
 
 `examples/benchmarks/cross_agent.py` runs the same suite cases through different coding-agent
@@ -990,6 +1102,18 @@ python3 examples/benchmarks/cross_agent.py examples/benchmarks/quality.toml exam
   --agents examples/benchmarks/cross-agent.toml --model claude-sonnet-4-6 --repetitions 3 \
   --jobs 1 --seed 0 --report benchmarks/cross-agent/report.json
 ```
+
+To opt in to **CodeGraff** (`graff`), add
+`--agents examples/benchmarks/cross-agent-codegraff.toml --only dial --only codegraff`
+to the command above. The adapter targets CodeGraff revision
+`409da3fda76e512ac99a5c79724f23680478fcda`. It uses an installed `graff` binary, its installed
+credentials and settings, and an explicit Anthropic model. The first turn starts fresh;
+follow-ups continue the latest save in that trial's workspace. The adapter does not set Graff's
+thinking level or establish credential, permission, or cache parity; report this as an installed
+comparison, not a controlled result. Use trusted disposable fixtures. The parser reads terminal
+JSONL usage, including delegated workers; tool counts remain unknown and incomplete token usage
+is not scored as zero. This adapter has offline fixture coverage, not a live comparison result.
+
 
 Each trial runs in a fresh fixture copy with the same prompt and model. The script copies the fixture,
 runs the agent and then runs the outcome checks against that copy. Seeded `context_messages` have no

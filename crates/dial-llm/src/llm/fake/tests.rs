@@ -66,3 +66,45 @@ fn requests_give_up_when_scripted_connections_stop_arriving() {
         "{message}"
     );
 }
+
+#[test]
+fn optional_capability_probes_do_not_consume_chat_replies() {
+    for probes in [false, true] {
+        let server = serve_chat_with_optional_probes(vec![
+            super::json(200, &json!({"turn": 1})),
+            super::json(200, &json!({"turn": 2})),
+        ]);
+        let client: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .into();
+        for (turn, paths) in [
+            (1, ["/props", "/api/v0/models/test"]),
+            (2, ["/api/v1/models", "/api/ps"]),
+        ] {
+            for probe in paths.into_iter().filter(|_| probes) {
+                let response = client
+                    .get(&format!("{}{probe}", server.url))
+                    .call()
+                    .unwrap();
+                assert_eq!(response.status(), 404);
+            }
+            if probes && turn == 1 {
+                let response = client
+                    .post(&format!("{}/api/show", server.url))
+                    .send("{}")
+                    .unwrap();
+                assert_eq!(response.status(), 404);
+            }
+            let mut response = client
+                .post(&format!("{}/v1/chat/completions", server.url))
+                .send("{}")
+                .unwrap();
+            let reply: serde_json::Value = response.body_mut().read_json().unwrap();
+            assert_eq!(reply, json!({"turn":turn}));
+        }
+        assert_eq!(server.requests().len(), if probes { 7 } else { 2 });
+    }
+}

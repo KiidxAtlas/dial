@@ -207,6 +207,13 @@ static FIELDS: &[Field] = &[
         "Limit which tools this model sees, e.g. [\"read\", \"grep\", \"edit\"]. Blank offers the normal set.",
     ),
     field(
+        "tool_dialect",
+        "Tool call format",
+        "Local tools",
+        choice(crate::llm::tool_dialect::ToolDialect::NAMES, true),
+        "Unset uses the server's native tool calls. When the server returns tool calls as plain text, choose the format whose call syntax the model emits; the list shows every format Dial reads. Text calls follow recovered-call approval rules.",
+    ),
+    field(
         "local_sampling.top_k",
         "Top-k",
         "Local sampling",
@@ -352,6 +359,7 @@ static FIELDS: &[Field] = &[
 fn shown(field: &Field, profile: &ModelProfile) -> bool {
     let mlx = profile.provider == "mlx";
     match field.section {
+        "Local tools" => profile.supports_tool_dialect(),
         "Local sampling" | "Repetition" => {
             let field = field.path.strip_prefix("local_sampling.");
             mlx || match profile.provider.as_str() {

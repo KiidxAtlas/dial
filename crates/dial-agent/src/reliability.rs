@@ -36,11 +36,11 @@ impl Contract {
     }
     pub fn instruction(&self, single: bool, examples: bool) -> String {
         let mut out = format!(
-            "Call only: {}. Follow supplied JSON schemas. Loads apply next request, not this batch.",
+            "Offered only: {}. Follow schemas; loads apply next request.",
             self.names.join(", ")
         );
         if single {
-            out.push_str(" Emit at most one tool call; wait for its result.");
+            out.push_str(" One call at most; wait for its result.");
         }
         if examples {
             for name in ["read", "grep", "todo"] {
@@ -66,7 +66,7 @@ impl Contract {
                     .is_ok()
                     {
                         out.push_str(&format!(
-                            "\n{name} argument shape (replace example values): {example}"
+                            "\n{name} argument shape: {example} (replace values)"
                         ));
                     }
                 }
@@ -625,8 +625,9 @@ pub fn check(config: &AppConfig) -> Result<Value> {
         }
         // Transport failures invalidate the run, not the model's tool capability.
         let mut reply = result?;
-        // Reply-level marker: tool calls Dial lifted out of text are not native server parsing.
-        let lifted = reply.text_calls_lifted;
+        // Reply-level marker: calls lifted out of text count as a server-parser fault only on plain
+        // layouts. A successful explicitly selected dialect is the expected protocol, not a failure.
+        let lifted = reply.text_calls_lifted && reply.wire_form.signals_parser_fault();
         if config
             .active_model_profile()
             .is_some_and(|p| p.capabilities.strict_tools)

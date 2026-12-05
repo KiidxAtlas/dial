@@ -61,5 +61,47 @@ fn exact_command_help_includes_shared_cli_hints_and_resolves_aliases() {
         assert!(help.contains(&format!("also: dial {cli}")), "{help}");
     }
     assert_eq!(super::command_help("models"), super::command_help("model"));
+    for removed in ["review-file", "rollback"] {
+        assert!(super::command_help(removed).is_none(), "/{removed}");
+    }
     assert!(super::command_help("unknown-topic").is_none());
+}
+
+#[test]
+fn workflow_help_shows_goal_first_and_keeps_expert_help_explicit() {
+    let (_home, _project, _app, shell) = crate::app::shell::testkit::shell();
+    let primary = shell.help_response("text");
+    let all = shell.help_response("all");
+    let has_row = |text: &str, name: &str| {
+        text.lines().any(|line| {
+            line.split_whitespace()
+                .next()
+                .and_then(|word| word.strip_prefix('/'))
+                == Some(name)
+        })
+    };
+    assert!(has_row(&primary, "goal"));
+    let goal = shell.help_response("goal");
+    assert!(goal.contains("/goal guided <idea>"));
+    assert!(goal.contains("/goal contract <task>"));
+    let (_, expert) = all.split_once("\nExpert workflows\n").unwrap();
+    for name in ["loop", "cleanse", "advisor", "external-thinking"] {
+        assert!(!has_row(&primary, name), "/{name}");
+        assert!(has_row(expert, name), "/{name}");
+        assert!(shell.help_response(name).starts_with(&format!("/{name} ")));
+    }
+    for name in [
+        "guided-goal",
+        "contract",
+        "vibe",
+        "skillful",
+        "prewalk",
+        "ratchet",
+        "tan",
+        "outcome",
+        "plan-yolo",
+    ] {
+        assert!(!has_row(&all, name), "/{name}");
+        assert!(super::command_help(name).is_none(), "/{name}");
+    }
 }

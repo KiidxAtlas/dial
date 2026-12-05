@@ -1,0 +1,70 @@
+(async () => {
+  const visible = el => el?.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+  const find = (selector, text) => [...document.querySelectorAll(selector)]
+    .find(el => visible(el) && !el.disabled && (text === undefined || el.textContent.trim().startsWith(text)));
+  async function wait(label, predicate) {
+    const deadline = performance.now() + 14000;
+    do {
+      const value = predicate();
+      if (value) return value;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } while (performance.now() < deadline);
+    const alert = document.querySelector('.recorded [role="alert"]');
+    throw new Error(`waiting for ${label}${alert ? `: ${alert.textContent}` : ''}`);
+  }
+  const click = async (selector, text) => (await wait(text ?? selector, () => find(selector, text))).click();
+  const phase = name => new Promise(resolve => {
+    window.reviewSmokeContinue = resolve;
+    document.title = `review-smoke:${name}`;
+  });
+  async function send(text) {
+    const input = await wait('prompt', () => find('textarea[aria-label="Prompt"]'));
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await click('button[aria-label="Send"]');
+  }
+  const contains = text => document.body.innerText.includes(text);
+  // WebKit may suspend animation frames when the test window is occluded. A leaving
+  // Vue card can remain mounted after the engine has settled its approval.
+  const approvalSettled = card => !card.isConnected || card.classList.contains('pop-leave-active');
+  const file = 'notes 日本語.txt';
+  try {
+    const toggle = await wait('Companion switch', () => find('[role="switch"]', 'Companion'));
+    await phase('before-companion');
+    toggle.click();
+    await wait('Companion enabled', () => toggle.getAttribute('aria-checked') === 'true');
+    await phase('companion-open');
+    toggle.click();
+    await wait('Companion disabled', () => toggle.getAttribute('aria-checked') === 'false');
+    await send('Deny the fixture edit');
+    const denied = await wait('approval for the denied edit', () => find('.approval button.deny', 'Deny'));
+    const deniedCard = denied.closest('.approval');
+    await phase('before-deny');
+    denied.click();
+    await wait('denied turn settled', () => contains('Denied turn finished.') && approvalSettled(deniedCard));
+    await phase('after-deny');
+    await send('Approve the fixture edit');
+    const allowed = await wait('approval for the allowed edit', () => find('.approval:not(.pop-leave-active) button', 'Allow once'));
+    const allowedCard = allowed.closest('.approval');
+    await phase('before-allow');
+    allowed.click();
+    await wait('approved turn settled', () => contains('Approved turn finished.') && approvalSettled(allowedCard));
+    await phase('after-allow');
+    await click('.recorded summary', 'Turn results');
+    await click('.recorded button', file);
+    await wait('checkpoint patch', () => {
+      const patch = document.querySelector('.recorded .hunk-body');
+      return visible(patch) && patch.textContent.includes('-one') && patch.textContent.includes('+updated');
+    });
+    await click('.recorded button', 'Restore this file to before the turn');
+    await wait('restore receipt with chat retained', () => contains(`Restored ${file}`) && contains('Approved turn finished.'));
+    document.title = 'review-smoke:after-restore';
+  } catch (error) {
+    const approval = document.querySelector('.approval')?.innerText.trim() ?? '(none)';
+    const chat = document.body.innerText.trim().slice(-1000);
+    const nativeApprovals = await window.__TAURI_INTERNALS__.invoke('snapshot')
+      .then(({ snapshot }) => snapshot.approvals.length, () => 'unavailable');
+    const card = document.querySelector('.approval')?.className;
+    document.title = `review-smoke:error:${error.message}; native approvals: ${nativeApprovals}; card: ${card}; approval: ${approval}; chat: ${chat}`;
+  }
+})();

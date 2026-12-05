@@ -9,7 +9,7 @@ pub struct ReasoningGuardConfig {
     pub max_pre_action_secs: u64,
     /// Bytes of streamed reasoning, not an estimate of hidden reasoning tokens.
     pub max_reasoning_bytes: usize,
-    /// After a gate hit with no open todo, only `todo` is offered until a plan exists.
+    /// Suggest a short todo plan after a reasoning stall with no open todo; tools stay available.
     pub require_plan: bool,
 }
 

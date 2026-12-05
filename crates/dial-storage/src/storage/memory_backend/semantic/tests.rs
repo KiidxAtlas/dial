@@ -78,7 +78,7 @@ fn semantic_with(embedder: Option<Box<dyn Embedder>>) -> Semantic {
     Semantic {
         store: store(),
         user: store(),
-        embedder,
+        embedder: embedder.map(IndexedEmbedder::new),
         embedding_mode: EmbeddingMode::Auto,
         embedding_note: None,
         token_budget: 1500,
@@ -128,7 +128,9 @@ fn late_query_embedding_returns_keyword_results_within_the_recall_deadline() {
     let found = quick
         .search(&op, "deploy", 8, &mut FakeRunner::new("{}"))
         .unwrap();
-    assert_eq!(found["mode"], "hybrid");
+    assert_eq!(found["mode"], "lexical");
+    assert_eq!(found["items"].as_array().unwrap().len(), 1);
+    assert!(found["embedding_error"].is_null());
 }
 
 #[test]
@@ -277,7 +279,7 @@ fn hybrid_recall_surfaces_vector_neighbour_and_fuses_in_rank_order() {
         Saved::Created(fact) => fact.id,
         Saved::Existing(_) => unreachable!(),
     };
-    let mut embedder = fake(
+    let embedder = fake(
         &[
             ("alpha note about billing", [1.0, 0.0]),
             ("unrelated wording entirely", [0.0, 1.0]),
@@ -285,6 +287,7 @@ fn hybrid_recall_surfaces_vector_neighbour_and_fuses_in_rank_order() {
         ],
         false,
     );
+    let mut embedder = IndexedEmbedder::new(Box::new(embedder));
     embed_pending(&mut store, Some(&mut embedder), 16, &no_check).unwrap();
     // Lexical hits only A; the vector ranking puts B first. Fusion keeps A ahead because it is
     // ranked by both lists, and B is recalled through the vector index alone.
@@ -298,7 +301,7 @@ fn hybrid_recall_surfaces_vector_neighbour_and_fuses_in_rank_order() {
 fn embedding_outage_degrades_to_lexical_and_reports_error() {
     let mut store = store();
     store.retain("deploy vault token", "test", 1).unwrap();
-    let mut embedder = fake(&[], true);
+    let mut embedder = IndexedEmbedder::new(Box::new(fake(&[], true)));
     let found = recall(&store, Some(&mut embedder), "deploy", 8, 1500).unwrap();
     assert_eq!(found.mode, "lexical");
     assert_eq!(found.facts.len(), 1);
@@ -481,6 +484,7 @@ fn http_embedder(
         token: token.map(str::to_owned),
         headers,
         timeout_secs: 5,
+        revision_scope: None,
         autostart: None,
     }
 }
@@ -634,6 +638,7 @@ fn explicit_override_needs_both_halves_and_unusable_role_degrades_only_under_aut
 fn role_headers_are_validated_before_any_request() {
     let dir = tempfile::tempdir().unwrap();
     let route = EmbeddingRoute {
+        catalog_selection: None,
         base_url: "https://api.example.com/v1".into(),
         model: "m".into(),
         api_key_env: None,
@@ -645,7 +650,14 @@ fn role_headers_are_validated_before_any_request() {
             value: HeaderValue::Literal("Bearer x".into()),
         }],
     };
-    assert!(build_embedder(&SemanticConfig::default(), Ok(Some(route)), dir.path()).is_err());
+    assert!(
+        build_embedder(
+            &SemanticConfig::default(),
+            Ok(Some(EmbeddingSource::Http(route))),
+            dir.path()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -657,17 +669,19 @@ fn role_wire_follows_the_endpoint_protocol() {
     config
         .model_roles
         .insert("embedding".into(), selection.clone());
-    let route = role_from_config(&config).unwrap().unwrap();
+    let Some(EmbeddingSource::Http(route)) = role_from_config(&config).unwrap() else {
+        panic!("expected HTTP embedding route");
+    };
     assert_eq!(route.wire, EmbeddingWire::OpenAi);
     assert_eq!(route.model, "embed-model");
     selection.protocol = Some(ApiProtocol::Ollama);
     config
         .model_roles
         .insert("embedding".into(), selection.clone());
-    assert_eq!(
-        role_from_config(&config).unwrap().unwrap().wire,
-        EmbeddingWire::Ollama
-    );
+    let Some(EmbeddingSource::Http(route)) = role_from_config(&config).unwrap() else {
+        panic!("expected HTTP embedding route");
+    };
+    assert_eq!(route.wire, EmbeddingWire::Ollama);
     selection.protocol = Some(ApiProtocol::Anthropic);
     config.model_roles.insert("embedding".into(), selection);
     let reason = role_from_config(&config).unwrap_err();
@@ -819,6 +833,7 @@ fn request(query: &str) -> Request<'_> {
     Request {
         query,
         vector: None,
+        generation: 0,
         embedding_error: None,
         limit: 8,
         token_budget: 1500,
@@ -1001,6 +1016,7 @@ fn status_reports_cache_use_and_the_last_recall() {
 
 fn ollama_role(base_url: &str) -> EmbeddingRoute {
     EmbeddingRoute {
+        catalog_selection: None,
         base_url: base_url.into(),
         model: "embeddinggemma".into(),
         api_key_env: None,
@@ -1197,6 +1213,18 @@ fn repeated_queries_reuse_their_vector_until_the_route_changes() {
         .store
         .retain("the deploy vault token rotates monthly", "test", 1)
         .unwrap();
+    semantic
+        .store
+        .retain("unrelated cached fact", "test", 2)
+        .unwrap();
+    embed_pending(
+        &mut semantic.store,
+        semantic.embedder.as_mut(),
+        16,
+        &no_check,
+    )
+    .unwrap();
+    calls.store(0, Ordering::SeqCst);
     let op = Operation::for_test(authority("s"), scope(), None);
     let search = |semantic: &mut Semantic, query: &str| {
         semantic
@@ -1227,10 +1255,10 @@ fn repeated_queries_reuse_their_vector_until_the_route_changes() {
     assert_eq!(calls.load(Ordering::SeqCst), 5);
 
     // Another model or endpoint is another route: nothing cached for route-a is reused.
-    semantic.embedder = Some(counting("route-b"));
-    assert_eq!(search(&mut semantic, "deploy vault")["mode"], "hybrid");
+    semantic.embedder = Some(IndexedEmbedder::new(counting("route-b")));
+    assert_eq!(search(&mut semantic, "deploy vault")["mode"], "lexical");
     assert_eq!(calls.load(Ordering::SeqCst), 6);
-    assert_eq!(search(&mut semantic, "deploy vault")["mode"], "hybrid");
+    assert_eq!(search(&mut semantic, "deploy vault")["mode"], "lexical");
     assert_eq!(calls.load(Ordering::SeqCst), 6);
 }
 
@@ -1238,10 +1266,11 @@ fn repeated_queries_reuse_their_vector_until_the_route_changes() {
 fn query_vector_cache_is_bounded_and_expires() {
     let mut cache = QueryVectorCache::default();
     let start = Instant::now();
-    let vector = QueryVector {
-        model: "m".into(),
-        vector: vec![1.0],
-    };
+    let mut embedder = IndexedEmbedder::new(Box::new(fake(&[("q", [1.0, 0.0])], false)));
+    let basis = embedder.basis();
+    let vector = embed_query(Some(&mut embedder), &basis, "q", None)
+        .0
+        .unwrap();
     for index in 0..=query_vectors::MAX_QUERY_VECTORS {
         cache.put("route", &format!("q{index}"), vector.clone(), start);
     }
@@ -1260,4 +1289,288 @@ fn query_vector_cache_is_bounded_and_expires() {
         cache.get("route", "q1", later).is_none(),
         "expired entries are not served"
     );
+}
+
+#[test]
+fn reopening_legacy_embeddings_keeps_facts_and_backfills_a_distinct_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("semantic.sqlite3");
+    let mut original = Store::new(Connection::open(&db).unwrap()).unwrap();
+    original.retain("lexical billing fact", "test", 1).unwrap();
+    original.retain("semantic neighbour", "test", 2).unwrap();
+    original
+        .store_vectors(
+            "test-embed",
+            &[("semantic neighbour".into(), vec![1.0, 0.0])],
+        )
+        .unwrap();
+    drop(original);
+
+    let mut reopened = Store::new(Connection::open(&db).unwrap()).unwrap();
+    let mut embedder = IndexedEmbedder::new(Box::new(fake(
+        &[
+            ("billing", [1.0, 0.0]),
+            ("lexical billing fact", [0.0, 1.0]),
+            ("semantic neighbour", [1.0, 0.0]),
+        ],
+        false,
+    )));
+    let found = recall(&reopened, Some(&mut embedder), "billing", 8, 1500).unwrap();
+    assert_eq!(found.mode, "lexical");
+    assert_eq!(found.facts[0].content, "lexical billing fact");
+    assert_eq!(found.facts.len(), 1);
+    assert_eq!(reopened.counts(None).unwrap().0, 2);
+    assert_eq!(
+        embed_pending(&mut reopened, Some(&mut embedder), 16, &no_check)
+            .unwrap()
+            .embedded,
+        2
+    );
+    let found = recall(&reopened, Some(&mut embedder), "billing", 8, 1500).unwrap();
+    assert_eq!(found.mode, "hybrid");
+    assert_eq!(found.facts.len(), 2);
+}
+
+struct SpaceFixture {
+    route: &'static str,
+    revision: Option<&'static str>,
+    settings: &'static str,
+    dimension: Arc<AtomicUsize>,
+    next_dimension: Option<usize>,
+    value: f32,
+}
+
+impl Embedder for SpaceFixture {
+    fn model(&self) -> &str {
+        "same-model"
+    }
+    fn route(&self) -> String {
+        self.route.into()
+    }
+    fn revision(&self) -> Option<String> {
+        self.revision.map(str::to_owned)
+    }
+    fn embedding_settings(&self) -> &'static str {
+        self.settings
+    }
+    fn embed(&mut self, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
+        let current = self.dimension.load(Ordering::Relaxed);
+        if let Some(next) = self.next_dimension.take() {
+            self.dimension.store(next, Ordering::Relaxed);
+        }
+        Ok(inputs.iter().map(|_| vec![self.value; current]).collect())
+    }
+}
+
+fn space_fixture() -> SpaceFixture {
+    SpaceFixture {
+        route: "route-a",
+        revision: Some("rev-a"),
+        settings: "mean;normalize=false",
+        dimension: Arc::new(AtomicUsize::new(2)),
+        next_dimension: None,
+        value: 1.0,
+    }
+}
+
+#[test]
+fn equal_dimensions_do_not_reuse_another_route_revision_setting_or_generation() {
+    let mut store = store();
+    store.retain("vector-only neighbour", "test", 1).unwrap();
+    let mut original = IndexedEmbedder::new(Box::new(space_fixture()));
+    embed_pending(&mut store, Some(&mut original), 16, &no_check).unwrap();
+    assert_eq!(
+        recall(&store, Some(&mut original), "separate", 8, 1500)
+            .unwrap()
+            .facts
+            .len(),
+        1
+    );
+
+    for other in [
+        SpaceFixture {
+            route: "route-b",
+            ..space_fixture()
+        },
+        SpaceFixture {
+            revision: Some("rev-b"),
+            ..space_fixture()
+        },
+        SpaceFixture {
+            settings: "cls;normalize=true",
+            ..space_fixture()
+        },
+    ] {
+        let mut other = IndexedEmbedder::new(Box::new(other));
+        assert!(
+            recall(&store, Some(&mut other), "separate", 8, 1500)
+                .unwrap()
+                .facts
+                .is_empty()
+        );
+        assert_eq!(
+            embed_pending(&mut store, Some(&mut other), 16, &no_check)
+                .unwrap()
+                .embedded,
+            1
+        );
+        assert_eq!(
+            recall(&store, Some(&mut other), "separate", 8, 1500)
+                .unwrap()
+                .facts
+                .len(),
+            1
+        );
+    }
+    rotate_generation(&mut store, &original.basis()).unwrap();
+    assert!(
+        recall(&store, Some(&mut original), "separate", 8, 1500)
+            .unwrap()
+            .facts
+            .is_empty()
+    );
+    assert_eq!(
+        embed_pending(&mut store, Some(&mut original), 16, &no_check)
+            .unwrap()
+            .embedded,
+        1
+    );
+}
+
+#[test]
+fn probe_validates_finite_nonempty_vectors_and_dimensions_across_calls() {
+    for (initial, subsequent, value, expected) in [
+        (2, None, 1.0, Some(2)),
+        (2, Some(3), 1.0, None),
+        (0, None, 1.0, None),
+        (2, None, f32::NAN, None),
+    ] {
+        let mut fixture = SpaceFixture {
+            dimension: Arc::new(AtomicUsize::new(initial)),
+            next_dimension: subsequent,
+            value,
+            ..space_fixture()
+        };
+        let result = verify::probe_dimension(
+            &mut fixture,
+            Instant::now() + Duration::from_secs(1),
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(result.ok(), expected);
+    }
+}
+
+#[test]
+fn observed_dimension_drift_bypasses_old_query_cache_and_index() {
+    let fixture = space_fixture();
+    let dimension = fixture.dimension.clone();
+    let mut semantic = semantic_with(Some(Box::new(fixture)));
+    semantic.store.retain("billing project", "test", 1).unwrap();
+    embed_pending(
+        &mut semantic.store,
+        semantic.embedder.as_mut(),
+        16,
+        &no_check,
+    )
+    .unwrap();
+    let op = Operation::for_test(authority("s"), scope(), None);
+    let search = |semantic: &mut Semantic, query: &str| {
+        semantic
+            .search(&op, query, 8, &mut FakeRunner::new("{}"))
+            .unwrap()
+    };
+    assert_eq!(search(&mut semantic, "billing")["mode"], "hybrid");
+    dimension.store(3, Ordering::Relaxed);
+    assert!(
+        search(&mut semantic, "project")["embedding_error"]
+            .as_str()
+            .unwrap()
+            .contains("changed dimension")
+    );
+    assert_eq!(search(&mut semantic, "billing")["mode"], "lexical");
+    assert_eq!(
+        embed_pending(
+            &mut semantic.store,
+            semantic.embedder.as_mut(),
+            16,
+            &no_check
+        )
+        .unwrap()
+        .embedded,
+        1
+    );
+    assert_eq!(search(&mut semantic, "billing")["mode"], "hybrid");
+}
+
+#[test]
+fn registered_verifier_checks_the_selected_embedding_operation() {
+    use crate::llm::catalog::{
+        ModelEntry,
+        readiness::{Evidence, ReadinessState, Role, RoleVerifiers, VerifyContext},
+    };
+    use crate::llm::fake;
+    use crate::llm::model_config::ModelSelection;
+
+    let dir = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(dir.path(), dir.path().join("user")).unwrap();
+    let mut registry = RoleVerifiers::default();
+    register_embedding_verifier(&mut registry);
+    let verify = registry.get(Role::Embedding).unwrap();
+    let mut config = crate::config::types::Config::default();
+    config
+        .model_roles
+        .insert("embedding".into(), ModelSelection::new("wrong", "wrong"));
+    let response = json!({"data": [{"embedding": [1, 0]}, {"embedding": [0, 1]}]});
+    for (scripts, state, dimension) in [
+        (
+            vec![fake::json(200, &response), fake::json(200, &response)],
+            ReadinessState::Ready,
+            Some(2),
+        ),
+        (
+            vec![fake::json(
+                404,
+                &json!({"error": "untrusted provider text"}),
+            )],
+            ReadinessState::NeedsSetup,
+            None,
+        ),
+    ] {
+        let server = fake::serve(scripts);
+        let mut selection = ModelSelection::new("test-openai-compatible", "selected-embedding");
+        selection.base_url = Some(server.url.clone());
+        let entry = ModelEntry {
+            selection,
+            label: "Test".into(),
+            source: "Fixture".into(),
+            available: true,
+            metadata: Default::default(),
+        };
+        let readiness = verify(&VerifyContext {
+            role: Role::Embedding,
+            entry: &entry,
+            config: &config,
+            layout: &layout,
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+        assert_eq!(readiness.state, state, "{readiness:?}");
+        assert_eq!(readiness.evidence, Some(Evidence::Probe));
+        assert_eq!(
+            readiness
+                .capabilities
+                .and_then(|capabilities| capabilities.dimension),
+            dimension
+        );
+        assert!(
+            !readiness
+                .detail
+                .unwrap_or_default()
+                .contains("untrusted provider text")
+        );
+        for request in server.requests() {
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("POST /v1/embeddings "));
+            assert!(request.contains(r#""model":"selected-embedding""#));
+        }
+    }
 }

@@ -147,13 +147,6 @@ pub fn import(source: Source, cwd: &Path, path: Option<&Path>) -> Result<Session
     let Some(path) = path else {
         bail!("{}", candidates_message(source, cwd));
     };
-    if !path.is_file() {
-        bail!(
-            "{} transcript not found: {}",
-            source.label(),
-            path.display()
-        );
-    }
     let layout = Layout::discover(cwd)?;
     let imported = session_import::import_file(&layout, source, path)?;
     let dial_id = imported.session.id().to_string();

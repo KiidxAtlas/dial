@@ -28,7 +28,7 @@ impl Capture {
         !self.cancel.load(Ordering::SeqCst)
             && !agent.interrupt.load(Ordering::SeqCst)
             && !agent.plan_mode
-            && agent.approval != Approval::Readonly
+            && agent.approval() != Approval::Readonly
             && crate::agent::memory_authority_matches(&agent.session, &self.authority, 0)
             && agent.auth_config.same_model_identity(&self.config)
             && agent.auth_config.model_roles == self.config.model_roles
@@ -70,7 +70,7 @@ impl Agent<'_> {
             || self.memory_runtime.is_none()
             || self.hermetic
             || self.plan_mode
-            || self.approval == Approval::Readonly
+            || self.approval() == Approval::Readonly
             || report.interrupted
             || report.outcome != TurnOutcome::Completed
             || report.text.trim().is_empty()
@@ -222,11 +222,15 @@ impl Agent<'_> {
                             .body
                             .progress("private native capture", accepted as u32);
                         let rewritten = self.provider_request_with(&request, ui)?;
+                        let provider_request = rewritten.as_ref().unwrap_or(&request);
+                        let capture_offered =
+                            crate::llm::tool_offer::callable(&provider_request.tools)
+                                .contains(&request.tools[0]);
                         let started = std::time::Instant::now();
                         let reply = crate::agent::chat_with_ui(
                             &mut backend,
                             adapter.as_deref(),
-                            rewritten.as_ref().unwrap_or(&request),
+                            provider_request,
                             crate::agent::ChatOptions {
                                 timeout: config.worker_timeout_secs,
                                 render_text: false,
@@ -257,6 +261,10 @@ impl Agent<'_> {
                                 "native capture reply was truncated"
                             );
                             for call in &reply.tool_calls {
+                                ensure!(
+                                    capture_offered,
+                                    "native capture tool is not offered after the provider request hook"
+                                );
                                 ensure!(
                                     crate::storage::memory_backend::call_action(
                                         &call.name,

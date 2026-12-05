@@ -40,6 +40,15 @@ pub(in crate::agent) fn schema(mut base: Value) -> Value {
     base
 }
 
+/// A layer-only offer does not carry either project conversation search or raw journal access.
+pub(in crate::agent) fn layer_only_schema() -> Value {
+    let mut base = crate::storage::session::session_search_tool::schema();
+    base["function"]["description"] =
+        json!("Recover this conversation's colored Snapcompact layers only.");
+    base["function"]["parameters"]["required"] = json!(["query", "view"]);
+    schema(base)
+}
+
 pub(in crate::agent) struct ViewContext<'a> {
     pub policy: &'a CompactionConfig,
     pub identity: CompactionIdentity<'a>,
@@ -157,6 +166,20 @@ pub(in crate::agent) fn mark(message: &mut Value, call: &ToolCall, output: &Tool
 pub(in crate::agent) fn project(messages: &mut [Value]) {
     let mut kept = 0;
     for message in messages.iter_mut().rev() {
+        // Older overlays contain generated recovery guidance in their first text part. Change
+        // only that known header on the request copy; the saved layer sources stay byte-exact.
+        if is_layer(message) {
+            if let Some(text) = message["content"][0]["text"].as_str()
+                && text.starts_with("Colored Snapcompact archive: ")
+            {
+                let old = "Use session_search view:\"layers\", query:\"\"";
+                if text.contains(old) {
+                    message["content"][0]["text"] =
+                        json!(text.replacen(old, super::overlay::LAYER_LIST_INSTRUCTION, 1));
+                }
+            }
+            continue;
+        }
         if message["role"] != "tool"
             || !message["dial_snapcompact_view"].is_object()
             || message["is_error"] == true
@@ -167,10 +190,11 @@ pub(in crate::agent) fn project(messages: &mut [Value]) {
         if kept <= ACTIVE_VIEWS {
             continue;
         }
-        let args = &message["dial_snapcompact_view"];
+        // The tag stores owner arguments, including tags recorded before tool consolidation.
+        let mut args = message["dial_snapcompact_view"].clone();
+        args["action"] = json!("session");
         message["content"] = json!(format!(
-            "[Earlier Snapcompact view retired from active context. Exact source layers and the original tool result remain archived. Reopen with session_search {}]",
-            args
+            "[Earlier Snapcompact view retired from active context. Exact source layers and the original tool result remain archived. Reopen with memory {args}]"
         ));
         if let Some(object) = message.as_object_mut() {
             object.remove("dial_images");

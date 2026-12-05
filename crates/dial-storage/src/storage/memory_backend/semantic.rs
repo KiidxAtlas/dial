@@ -27,11 +27,16 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod index;
+mod local_embedding;
 mod query_vectors;
 mod recall_cache;
+mod verify;
 
+use self::index::{IndexedEmbedder, Space, generation, rotate_generation};
 use self::query_vectors::QueryVectorCache;
 use self::recall_cache::{CacheStats, Key as RecallKey, RecallCache};
+pub use self::verify::register_embedding_verifier;
 
 const EMBED_CHUNK: usize = 16;
 const SAVE_EMBED_MAX: usize = 16;
@@ -72,11 +77,29 @@ pub trait Embedder: Send {
     fn route(&self) -> String {
         self.model().to_owned()
     }
+    /// Immutable revision if the route publishes one; absent means replacements at a stable ID
+    /// require explicitly starting a fresh index generation.
+    fn revision(&self) -> Option<String> {
+        None
+    }
+    /// Operation/adapter and its embedding transformations; bump the version when they change.
+    fn embedding_settings(&self) -> &'static str {
+        "native:v1;pooling=default;normalization=unchanged"
+    }
     fn embed(&mut self, inputs: &[String]) -> Result<Vec<Vec<f32>>>;
     /// Embeds within `budget`, failing once it passes. An embedder that cannot bound a call
     /// uses its own timeout.
     fn embed_within(&mut self, inputs: &[String], _budget: Duration) -> Result<Vec<Vec<f32>>> {
         self.embed(inputs)
+    }
+    fn embed_until(
+        &mut self,
+        inputs: &[String],
+        deadline: Instant,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Vec<Vec<f32>>> {
+        ensure!(!cancel.load(Ordering::Relaxed), "embedding probe cancelled");
+        self.embed_within(inputs, deadline.saturating_duration_since(Instant::now()))
     }
 }
 
@@ -99,6 +122,8 @@ struct HttpEmbedder {
     token: Option<String>,
     headers: Vec<RequestHeader>,
     timeout_secs: u64,
+    /// Exact native-Ollama route for a cache-only lookup of the latest inventoried digest.
+    revision_scope: Option<(std::path::PathBuf, crate::llm::model_config::ModelSelection)>,
     /// Starts the local Ollama server the embedding role points at when nothing answers there.
     autostart: Option<Autostart>,
 }
@@ -124,6 +149,17 @@ impl std::fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+#[derive(Debug)]
+struct EmbeddingStatus(u16, String);
+
+impl std::fmt::Display for EmbeddingStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "embedding endpoint returned HTTP {}{}", self.0, self.1)
+    }
+}
+
+impl std::error::Error for EmbeddingStatus {}
 
 impl HttpEmbedder {
     /// Sends the request; when nothing listens at a local Ollama address this embedder may start,
@@ -243,7 +279,7 @@ impl HttpEmbedder {
             let detail = provider_detail(&bytes, &secrets)
                 .map(|text| format!(": {text}"))
                 .unwrap_or_default();
-            anyhow::bail!("embedding endpoint returned HTTP {status}{detail}");
+            return Err(EmbeddingStatus(status, detail).into());
         }
         ensure!(
             bytes.len() as u64 <= MAX_EMBED_RESPONSE,
@@ -277,6 +313,42 @@ impl Embedder for HttpEmbedder {
         )
     }
 
+    fn revision(&self) -> Option<String> {
+        let (user_dir, selection) = self.revision_scope.as_ref()?;
+        let digest = crate::llm::catalog::cached_ollama_digest(user_dir, selection)?;
+        Some(format!("ollama:{digest:02x?}"))
+    }
+
+    fn embedding_settings(&self) -> &'static str {
+        match self.wire {
+            EmbeddingWire::OpenAi => "openai:v1;pooling=provider-default;normalization=unchanged",
+            EmbeddingWire::Ollama => {
+                "ollama:v1;truncate=false;pooling=provider-default;normalization=unchanged"
+            }
+            EmbeddingWire::Gemini => {
+                "gemini:v1;task=provider-default;pooling=provider-default;normalization=unchanged"
+            }
+        }
+    }
+
+    fn embed_until(
+        &mut self,
+        inputs: &[String],
+        deadline: Instant,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Vec<Vec<f32>>> {
+        ensure!(
+            !cancel.load(Ordering::Relaxed) && Instant::now() < deadline,
+            "embedding probe cancelled or timed out"
+        );
+        let deadline = deadline.min(Instant::now() + Duration::from_secs(self.timeout_secs.max(1)));
+        self.send(
+            inputs,
+            whole_seconds_left(deadline),
+            Some(cancel),
+            Some(deadline),
+        )
+    }
     fn embed(&mut self, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
         self.send(inputs, self.timeout_secs, None, None)
     }
@@ -505,7 +577,10 @@ pub fn embedding_url(
             endpoint_url(base, allow_insecure)?;
             let root = base.trim_end_matches('/');
             let root = root.strip_suffix("/api/embed").unwrap_or(root);
-            let root = root.strip_suffix("/v1").unwrap_or(root);
+            let root = root
+                .strip_suffix("/v1")
+                .or_else(|| root.strip_suffix("/api"))
+                .unwrap_or(root);
             Ok(format!("{root}/api/embed"))
         }
         EmbeddingWire::Gemini => {
@@ -544,6 +619,7 @@ fn api_key(env_name: &str) -> Result<Option<String>> {
 /// `memory.semantic.embedding_*` overrides, which win when both base URL and model are set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmbeddingRoute {
+    catalog_selection: Option<Box<crate::llm::model_config::ModelSelection>>,
     pub base_url: String,
     pub model: String,
     pub api_key_env: Option<String>,
@@ -557,13 +633,24 @@ pub struct EmbeddingRoute {
     pub headers: Vec<RequestHeader>,
 }
 
+/// Local models and URL routes share the same embedding consumers; only HTTP routes carry credentials.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EmbeddingSource {
+    Http(EmbeddingRoute),
+    Mlx {
+        model: String,
+        python: std::path::PathBuf,
+    },
+}
+
 /// Overrides are checked before the role, so an unusable role never blocks them, and an
 /// unusable role is reported only when no complete override is set.
-fn resolve_route(config: &SemanticConfig, role: EmbeddingRole) -> Result<Option<EmbeddingRoute>> {
+fn resolve_route(config: &SemanticConfig, role: EmbeddingRole) -> Result<Option<EmbeddingSource>> {
     let base = config.embedding_base_url.trim();
     let model = config.embedding_model.trim();
     match (base.is_empty(), model.is_empty()) {
-        (false, false) => Ok(Some(EmbeddingRoute {
+        (false, false) => Ok(Some(EmbeddingSource::Http(EmbeddingRoute {
+            catalog_selection: None,
             base_url: base.to_owned(),
             model: model.to_owned(),
             api_key_env: Some(config.embedding_api_key_env.trim().to_owned())
@@ -572,7 +659,7 @@ fn resolve_route(config: &SemanticConfig, role: EmbeddingRole) -> Result<Option<
             wire: EmbeddingWire::OpenAi,
             allow_insecure: false,
             headers: Vec::new(),
-        })),
+        }))),
         (true, true) => role.map_err(anyhow::Error::msg),
         _ => anyhow::bail!(
             "set both memory.semantic.embedding_base_url and memory.semantic.embedding_model, or neither"
@@ -615,6 +702,16 @@ fn build_embedder(
             "memory.semantic.embedding = \"on\" needs an assigned embedding model role (Alt+M) or embedding_base_url and embedding_model"
         );
     };
+    let route = match route {
+        EmbeddingSource::Http(route) => route,
+        EmbeddingSource::Mlx { model, python } => {
+            return Ok(Some(Box::new(local_embedding::LocalEmbedder::new(
+                model,
+                python,
+                config.embedding_timeout_secs,
+            ))));
+        }
+    };
     validate_headers(&route.headers)?;
     let model = match route.wire {
         EmbeddingWire::Gemini => gemini_model_id(&route.model)?.to_owned(),
@@ -630,6 +727,9 @@ fn build_embedder(
         )?
     };
     let autostart = autostart_for(config, &route, user_dir);
+    let revision_scope = route
+        .catalog_selection
+        .map(|selection| (user_dir.to_path_buf(), *selection));
     Ok(Some(Box::new(HttpEmbedder {
         url: embedding_url(route.wire, &route.base_url, route.allow_insecure, &model)?,
         wire: route.wire,
@@ -637,6 +737,7 @@ fn build_embedder(
         token,
         headers: route.headers,
         timeout_secs: config.embedding_timeout_secs,
+        revision_scope,
         autostart,
     })))
 }
@@ -662,17 +763,22 @@ pub fn shared_embedder(config: &crate::config::types::Config) -> Result<Option<S
     let Some(embedder) = build_embedder(&semantic, role, &config.user_dir)? else {
         return Ok(None);
     };
-    let url = embedding_url(
-        route.wire,
-        &route.base_url,
-        route.allow_insecure,
-        &route.model,
-    )
-    .unwrap_or_default();
+    let (local, base_url) = match route {
+        EmbeddingSource::Mlx { .. } => (true, "Dial-managed MLX".into()),
+        EmbeddingSource::Http(route) => {
+            let url = embedding_url(
+                route.wire,
+                &route.base_url,
+                route.allow_insecure,
+                &route.model,
+            )?;
+            (is_local_url(&url), route.base_url)
+        }
+    };
     Ok(Some(SharedEmbedder {
         embedder,
-        local: is_local_url(&url),
-        base_url: route.base_url,
+        local,
+        base_url,
     }))
 }
 
@@ -681,7 +787,7 @@ struct Semantic {
     store: Store,
     /// Facts shared by every project (`scope: "global"`).
     user: Store,
-    embedder: Option<Box<dyn Embedder>>,
+    embedder: Option<IndexedEmbedder>,
     embedding_mode: EmbeddingMode,
     /// Why embeddings are off when the mode is `auto` and setup failed; surfaced in status.
     embedding_note: Option<String>,
@@ -715,7 +821,7 @@ struct Semantic {
 
 /// The assigned `embedding` role as an embedding route. `Err` carries why the role cannot be
 /// used (for example its provider has no endpoint); under `auto` that degrades to lexical recall.
-pub type EmbeddingRole = std::result::Result<Option<EmbeddingRoute>, String>;
+pub type EmbeddingRole = std::result::Result<Option<EmbeddingSource>, String>;
 
 /// Resolves the `embedding` role from the full config. Unassigned means `Ok(None)`. The wire
 /// format follows the endpoint protocol; protocols without an embeddings route are reported.
@@ -724,6 +830,22 @@ pub fn role_from_config(config: &crate::config::types::Config) -> EmbeddingRole 
         return Ok(None);
     }
     let resolved = config.for_role("embedding");
+    if resolved.provider.as_deref() == Some("mlx") && resolved.endpoint.is_none() {
+        let path = crate::llm::catalog::resolve_local_model(&resolved.model)
+            .map_err(|e| format!("MLX embedding model: {e:#}"))?;
+        if !crate::llm::catalog::can_run_mlx_embedding(std::path::Path::new(&path)) {
+            return Err("This checkpoint cannot run in Dial's MLX embedding runtime. Choose a supported embedding checkpoint on Apple Silicon, or serve it from an embedding endpoint.".into());
+        }
+        return Ok(Some(EmbeddingSource::Mlx {
+            model: path,
+            python: resolved.python,
+        }));
+    }
+    let catalog_selection = resolved
+        .endpoint
+        .as_ref()
+        .is_some_and(|endpoint| endpoint.protocol == Some(ApiProtocol::Ollama))
+        .then(|| resolved.selection());
     let Some(endpoint) = resolved.endpoint else {
         return Err(
             "the embedding model role's provider has no endpoint; assign a model served over an OpenAI-compatible, Ollama or Gemini API in Alt+M"
@@ -744,7 +866,8 @@ pub fn role_from_config(config: &crate::config::types::Config) -> EmbeddingRole 
     if resolved.model.trim().is_empty() {
         return Err("the embedding model role has no model; assign one in Alt+M".to_owned());
     }
-    Ok(Some(EmbeddingRoute {
+    Ok(Some(EmbeddingSource::Http(EmbeddingRoute {
+        catalog_selection: catalog_selection.map(Box::new),
         base_url: endpoint.base_url,
         model: resolved.model,
         api_key_env: endpoint.api_key_env,
@@ -752,7 +875,7 @@ pub fn role_from_config(config: &crate::config::types::Config) -> EmbeddingRole 
         wire,
         allow_insecure: endpoint.allow_insecure,
         headers: endpoint.headers.unwrap_or_default(),
-    }))
+    })))
 }
 
 /// Opens the project's fact store. `role` is the resolved `embedding` model role and
@@ -780,7 +903,7 @@ pub fn open(
     Ok(Box::new(Semantic {
         store,
         user,
-        embedder,
+        embedder: embedder.map(IndexedEmbedder::new),
         embedding_mode: config.embedding,
         embedding_note,
         token_budget: config.token_budget,
@@ -826,17 +949,18 @@ struct LastRecall {
 /// Recency window of the `recency` voice: seven days.
 const RECENCY_WINDOW_SECS: i64 = 7 * 24 * 60 * 60;
 
-/// A query vector and the embedding model that produced it.
+/// A query vector and the embedding space that produced it.
 #[derive(Clone)]
 struct QueryVector {
-    model: String,
+    space: Space,
     vector: Vec<f32>,
 }
 
 /// Embeds the query, within `budget` when a recall deadline applies. A failure or a late answer is
 /// reported, never raised, so recall falls back to keyword ranking.
 fn embed_query(
-    embedder: Option<&mut (dyn Embedder + 'static)>,
+    embedder: Option<&mut IndexedEmbedder>,
+    basis: &str,
     query: &str,
     budget: Option<Duration>,
 ) -> (Option<QueryVector>, Option<String>) {
@@ -846,23 +970,21 @@ fn embed_query(
     if query.trim().is_empty() {
         return (None, None);
     }
-    let model = embedder.model().to_owned();
     let inputs = [query.to_owned()];
     let result = match budget {
         Some(budget) if budget < MIN_QUERY_EMBED => Err(anyhow::anyhow!(
             "no time was left before the recall deadline to embed the query"
         )),
-        Some(budget) => embedder.embed_within(&inputs, budget),
-        None => embedder.embed(&inputs),
+        budget => embedder.embed(basis, &inputs, budget),
     };
     match result {
-        Ok(mut vectors) => match vectors.pop() {
-            Some(vector) => (Some(QueryVector { model, vector }), None),
-            None => (
-                None,
-                Some("embedding endpoint returned no vector for the query".to_owned()),
-            ),
-        },
+        Ok((space, mut vectors)) => (
+            Some(QueryVector {
+                space,
+                vector: vectors.remove(0),
+            }),
+            None,
+        ),
         Err(error) => (None, Some(format!("{error:#}"))),
     }
 }
@@ -871,7 +993,9 @@ fn embed_query(
 /// embedded (and cached on success). A cache hit makes no request, so it needs no budget.
 fn cached_query_vector(
     cache: &mut QueryVectorCache,
-    embedder: Option<&mut (dyn Embedder + 'static)>,
+    embedder: Option<&mut IndexedEmbedder>,
+    basis: &str,
+    generations: (u64, u64),
     query: &str,
     budget: Option<Duration>,
 ) -> (Option<QueryVector>, Option<String>) {
@@ -881,14 +1005,18 @@ fn cached_query_vector(
     if query.trim().is_empty() {
         return (None, None);
     }
-    let route = embedder.route();
+    let cache_key = |space: &Space| format!("{}:{}", space.key(generations.0), generations.1);
     let now = Instant::now();
-    if let Some(vector) = cache.get(&route, query, now) {
+    if let Some(space) = embedder.space(basis)
+        && let Some(vector) = cache.get(&cache_key(space), query, now)
+    {
         return (Some(vector), None);
     }
-    let (vector, error) = embed_query(Some(embedder), query, budget);
+    let (vector, error) = embed_query(Some(embedder), basis, query, budget);
     if let Some(vector) = &vector {
-        cache.put(&route, query, vector.clone(), now);
+        cache.put(&cache_key(&vector.space), query, vector.clone(), now);
+    } else if embedder.space(basis).is_none() {
+        *cache = QueryVectorCache::default();
     }
     (vector, error)
 }
@@ -911,8 +1039,15 @@ fn ranked(store: &Store, request: Request<'_>, at: i64) -> Result<Recall> {
         voices.push("lexical");
     }
     let mut mode = "lexical";
-    if let Some(vector) = request.vector {
-        lists.push(store.nearest(&vector.model, &vector.vector, candidates)?);
+    if let Some(vector) = request.vector
+        && let ids = store.nearest(
+            &vector.space.key(request.generation),
+            &vector.vector,
+            candidates,
+        )?
+        && !ids.is_empty()
+    {
+        lists.push(ids);
         voices.push("vector");
         mode = "hybrid";
     }
@@ -945,6 +1080,7 @@ fn ranked(store: &Store, request: Request<'_>, at: i64) -> Result<Recall> {
 struct Request<'a> {
     query: &'a str,
     vector: Option<&'a QueryVector>,
+    generation: u64,
     embedding_error: Option<String>,
     limit: usize,
     token_budget: usize,
@@ -1019,7 +1155,7 @@ fn cached_ranked(
         token_budget: request.token_budget,
         vector: request.vector.map(|vector| {
             (
-                vector.model.clone(),
+                vector.space.key(request.generation),
                 vector.vector.iter().map(|value| value.to_bits()).collect(),
             )
         }),
@@ -1036,19 +1172,22 @@ fn cached_ranked(
 #[cfg(test)]
 /// Lexical ranking, plus a vector ranking when an embedder is available and the query embeds.
 /// An embedding failure degrades to lexical results and is reported, never raised.
-pub fn recall(
+fn recall(
     store: &Store,
-    embedder: Option<&mut (dyn Embedder + 'static)>,
+    embedder: Option<&mut IndexedEmbedder>,
     query: &str,
     limit: usize,
     token_budget: usize,
 ) -> Result<Recall> {
-    let (vector, embedding_error) = embed_query(embedder, query, None);
+    let basis = embedder.as_ref().map_or_else(String::new, |e| e.basis());
+    let generation = generation(store, &basis)?;
+    let (vector, embedding_error) = embed_query(embedder, &basis, query, None);
     ranked(
         store,
         Request {
             query,
             vector: vector.as_ref(),
+            generation,
             embedding_error,
             limit,
             token_budget,
@@ -1063,11 +1202,11 @@ pub struct EmbedReport {
     pub error: Option<String>,
 }
 
-/// Embeds up to `max` live facts that have no vector for the embedder's model, in bounded chunks.
+/// Embeds up to `max` live facts missing a vector for the active space, in bounded chunks.
 /// `check` runs between chunks so a cancelled operation stops promptly.
-pub fn embed_pending(
+fn embed_pending(
     store: &mut Store,
-    embedder: Option<&mut (dyn Embedder + 'static)>,
+    embedder: Option<&mut IndexedEmbedder>,
     max: usize,
     check: &impl Fn() -> Result<()>,
 ) -> Result<EmbedReport> {
@@ -1075,22 +1214,23 @@ pub fn embed_pending(
     let Some(embedder) = embedder else {
         return Ok(report);
     };
-    let model = embedder.model().to_owned();
+    let basis = embedder.basis();
+    let generation = generation(store, &basis)?;
     while report.embedded < max {
         check()?;
-        let batch = store.missing_vectors(&model, EMBED_CHUNK.min(max - report.embedded))?;
+        // Without an observed dimension, do not guess which stored rows are compatible. Use
+        // the first batch of live facts to establish the space without a separate probe.
+        let key = embedder.space(&basis).map(|space| space.key(generation));
+        let batch =
+            store.missing_vectors(key.as_deref(), EMBED_CHUNK.min(max - report.embedded))?;
         if batch.is_empty() {
             break;
         }
         let texts: Vec<String> = batch.into_iter().map(|(_, content)| content).collect();
-        match embedder.embed(&texts) {
-            Ok(vectors) => {
-                ensure!(
-                    vectors.len() == texts.len(),
-                    "embedding endpoint returned a different number of vectors"
-                );
+        match embedder.embed(&basis, &texts, None) {
+            Ok((space, vectors)) => {
                 let items: Vec<(String, Vec<f32>)> = texts.into_iter().zip(vectors).collect();
-                store.store_vectors(&model, &items)?;
+                store.store_vectors(&space.key(generation), &items)?;
                 report.embedded += items.len();
             }
             Err(error) => {
@@ -1300,10 +1440,11 @@ impl Driver for Semantic {
         {
             return Ok(true);
         }
-        let model = self.embedder.as_ref().map(|embedder| embedder.model());
-        let (facts, _, embedded) = self.store.counts(model)?;
-        let (user, _, user_embedded) = self.user.counts(model)?;
-        if model.is_some() && (facts > embedded || user > user_embedded) {
+        let project_key = self.index_key(&self.store)?;
+        let user_key = self.index_key(&self.user)?;
+        let (facts, _, embedded) = self.store.counts(project_key.as_deref())?;
+        let (user, _, user_embedded) = self.user.counts(user_key.as_deref())?;
+        if self.embedder.is_some() && (facts > embedded || user > user_embedded) {
             return Ok(true);
         }
         let last = self
@@ -1322,13 +1463,13 @@ impl Driver for Semantic {
     }
 
     fn status(&mut self, _: &Operation) -> Result<Value> {
-        let model = self
-            .embedder
-            .as_ref()
-            .map(|embedder| embedder.model().to_owned());
-        let (facts, forgotten, embedded) = self.store.counts(model.as_deref())?;
-        let embedding = match (&model, &self.embedding_note) {
-            (Some(model), _) => json!({"state": "on", "model": model, "embedded": embedded}),
+        let space_key = self.index_key(&self.store)?;
+        let (facts, forgotten, embedded) = self.store.counts(space_key.as_deref())?;
+        let embedding = match (&self.embedder, &self.embedding_note) {
+            (Some(embedder), _) => json!({
+                "state": "on", "model": embedder.client.model(), "embedded": embedded,
+                "revisionKnown": embedder.client.revision().is_some(),
+            }),
             (None, Some(note)) => json!({"state": "off", "reason": note}),
             (None, None) => {
                 json!({"state": "off", "reason": "no embedding endpoint configured; recall is lexical only"})
@@ -1370,9 +1511,22 @@ impl Driver for Semantic {
         let budget = op
             .deadline
             .map(|_| op.remaining(Duration::MAX).saturating_sub(KEYWORD_RESERVE));
+        let (basis, generations) = match self.embedder.as_ref() {
+            Some(embedder) if !query.trim().is_empty() => {
+                let basis = embedder.basis();
+                let generations = (
+                    generation(&self.store, &basis)?,
+                    generation(&self.user, &basis)?,
+                );
+                (basis, generations)
+            }
+            _ => Default::default(),
+        };
         let (vector, embedding_error) = cached_query_vector(
             &mut self.query_vectors,
-            self.embedder.as_deref_mut(),
+            self.embedder.as_mut(),
+            &basis,
+            generations,
             query,
             budget,
         );
@@ -1387,6 +1541,7 @@ impl Driver for Semantic {
             Request {
                 query,
                 vector: vector.as_ref(),
+                generation: generations.0,
                 embedding_error,
                 limit,
                 token_budget: self.token_budget,
@@ -1416,6 +1571,7 @@ impl Driver for Semantic {
                     Request {
                         query,
                         vector: vector.as_ref(),
+                        generation: generations.1,
                         embedding_error: None,
                         limit: remaining_limit,
                         token_budget: remaining_budget,
@@ -1447,6 +1603,42 @@ impl Driver for Semantic {
         }))
     }
 
+    fn search_project(
+        &mut self,
+        op: &Operation,
+        query: &str,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<Value> {
+        op.check()?;
+        let (project, _) = cached_ranked(
+            &mut self.project_cache,
+            &self.store,
+            Request {
+                query,
+                vector: None,
+                generation: 0,
+                embedding_error: None,
+                limit,
+                token_budget: self.token_budget,
+            },
+            now(),
+        )?;
+        let mut bytes = 64;
+        let mut truncated = project.truncated;
+        let mut items = Vec::new();
+        for fact in &project.facts {
+            let item = fact_json(fact, "project");
+            bytes += serde_json::to_vec(&item)?.len() + 1;
+            if bytes > max_bytes {
+                truncated = true;
+                break;
+            }
+            items.push(item);
+        }
+        Ok(json!({"backend":"semantic", "mode":project.mode, "items":items, "truncated":truncated}))
+    }
+
     fn save(
         &mut self,
         op: &Operation,
@@ -1467,7 +1659,7 @@ impl Driver for Semantic {
             Saved::Created(fact) => (fact, "stored"),
             Saved::Existing(fact) => (fact, "duplicate"),
         };
-        let report = embed_pending(store, self.embedder.as_deref_mut(), SAVE_EMBED_MAX, &|| {
+        let report = embed_pending(store, self.embedder.as_mut(), SAVE_EMBED_MAX, &|| {
             op.check()
         })?;
         let fact_ref = FactRef {
@@ -1523,7 +1715,7 @@ impl Driver for Semantic {
             &mut self.store
         };
         let updated = store.update(fact.id, revision, &content, DEFAULT_SOURCE, reason, now())?;
-        let report = embed_pending(store, self.embedder.as_deref_mut(), SAVE_EMBED_MAX, &|| {
+        let report = embed_pending(store, self.embedder.as_mut(), SAVE_EMBED_MAX, &|| {
             op.check()
         })?;
         Ok(json!({
@@ -1545,7 +1737,11 @@ impl Driver for Semantic {
     ) -> Option<Result<Value>> {
         let (command, rest) = split_word(input);
         Some(match command {
-            "rebuild" => self.rebuild(op),
+            "rebuild" => match rest.trim() {
+                "" => self.rebuild(op, false),
+                "vectors" => self.rebuild(op, true),
+                _ => Err(anyhow::anyhow!("Usage: /memory rebuild [vectors]")),
+            },
             "forget" => self.forget_command(op, rest),
             "update" => self.update_command(op, rest),
             "history" => self.history_command(rest),
@@ -1561,9 +1757,24 @@ impl Driver for Semantic {
 }
 
 impl Semantic {
+    fn index_key(&self, store: &Store) -> Result<Option<String>> {
+        self.embedder
+            .as_ref()
+            .and_then(|embedder| embedder.space(&embedder.basis()))
+            .map(|space| space.key_for(store))
+            .transpose()
+    }
+
     /// Actionable sentences for `/memory` status and the memory notice.
     fn notes(&self, facts: usize, embedded: usize) -> Vec<String> {
         let mut notes = Vec::new();
+        if self
+            .embedder
+            .as_ref()
+            .is_some_and(|embedder| embedder.client.revision().is_none())
+        {
+            notes.push("The embedding route does not pin a model revision. If its model changes without a new ID, use /memory rebuild vectors to start a fresh index generation.".into());
+        }
         match (&self.embedder, &self.embedding_note) {
             (Some(_), _) if embedded < facts => notes.push(format!(
                 "{} project fact(s) have no embedding yet, so vector search misses them; run /memory rebuild to embed them.",
@@ -1704,12 +1915,8 @@ impl Semantic {
 
     /// Embeds facts still missing vectors in both banks and records any failure for status.
     fn embed_background(&mut self, op: &Operation, max: usize) -> Result<()> {
-        let project = embed_pending(&mut self.store, self.embedder.as_deref_mut(), max, &|| {
-            op.check()
-        })?;
-        let user = embed_pending(&mut self.user, self.embedder.as_deref_mut(), max, &|| {
-            op.check()
-        })?;
+        let project = embed_pending(&mut self.store, self.embedder.as_mut(), max, &|| op.check())?;
+        let user = embed_pending(&mut self.user, self.embedder.as_mut(), max, &|| op.check())?;
         if self.embedder.is_some() {
             self.embed_error = project.error.or(user.error);
         }
@@ -1755,19 +1962,28 @@ impl Semantic {
     }
 
     /// Rebuilds the keyword index of both banks and embeds facts missing vectors in each.
-    fn rebuild(&mut self, op: &Operation) -> Result<Value> {
+    fn rebuild(&mut self, op: &Operation, replace_vectors: bool) -> Result<Value> {
         op.check()?;
+        if replace_vectors {
+            let embedder = self
+                .embedder
+                .as_ref()
+                .context("no embedding route configured")?;
+            let basis = embedder.basis();
+            rotate_generation(&mut self.store, &basis)?;
+            rotate_generation(&mut self.user, &basis)?;
+        }
         let indexed = self.store.rebuild_index()?;
         let user_indexed = self.user.rebuild_index()?;
         let project = embed_pending(
             &mut self.store,
-            self.embedder.as_deref_mut(),
+            self.embedder.as_mut(),
             REBUILD_EMBED_MAX,
             &|| op.check(),
         )?;
         let user = embed_pending(
             &mut self.user,
-            self.embedder.as_deref_mut(),
+            self.embedder.as_mut(),
             REBUILD_EMBED_MAX,
             &|| op.check(),
         )?;

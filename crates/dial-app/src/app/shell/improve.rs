@@ -293,8 +293,11 @@ impl Shell {
                         .is_ok(),
                     "an improvement job is running; stop it with /improve stop first"
                 );
-                crate::learn::improve::verify_adapter(&store, &store.version(parent)?)?;
-                let restored = store.rollback()?;
+                ensure!(
+                    store.active()?.id == active.id,
+                    "the live version changed; review the rollback again"
+                );
+                let restored = crate::learn::improve::rollback_to_parent(&store, &active)?;
                 Ok(format!(
                     "Rolled back: v{} is live again; v{} stays recorded. The change applies from the next turn.",
                     restored.id, active.id

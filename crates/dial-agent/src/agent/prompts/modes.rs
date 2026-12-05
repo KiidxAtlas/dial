@@ -8,5 +8,3 @@
 pub(crate) mod advisor;
 pub(crate) mod external_thinking;
 pub(crate) mod goal;
-pub(crate) mod prewalk;
-pub(crate) mod tan;

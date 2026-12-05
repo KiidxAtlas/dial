@@ -138,6 +138,39 @@ fn spool_budget_exhaustion_is_a_failure_not_a_hang() {
 }
 
 #[test]
+fn memory_only_keeps_reserved_order_and_refuses_backlog_without_spooling() {
+    let (writer, reader) = StdoutWriter::memory_only(8);
+    let first = writer.reserve();
+    let second = writer.reserve();
+    writer.json_batch(second, [serde_json::json!(2)]).unwrap();
+    assert_eq!(
+        reader.recv_timeout(Duration::ZERO).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    writer.json_batch(first, [serde_json::json!(1)]).unwrap();
+    assert_eq!(reader.recv_timeout(Duration::ZERO).unwrap(), b"1\n");
+    assert_eq!(reader.recv_timeout(Duration::ZERO).unwrap(), b"2\n");
+    let _unpublished = writer.reserve();
+    let queued = writer.reserve();
+    writer
+        .json_batch(queued, [serde_json::json!(12345)])
+        .unwrap();
+    let excess = writer.reserve();
+    assert_eq!(
+        writer
+            .json_batch(excess, [serde_json::json!(123)])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::StorageFull
+    );
+    assert!(!writer.spooling());
+    assert_eq!(
+        reader.recv_timeout(Duration::ZERO).unwrap_err().kind(),
+        io::ErrorKind::StorageFull
+    );
+}
+
+#[test]
 fn disconnect_is_per_connection_and_not_a_pipe_failure() {
     let (_reader, writer_fd) = pipe_pair();
     let pipe = Pipe::spawn(writer_fd, 1024, 1024 * 1024).unwrap();

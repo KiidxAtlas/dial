@@ -505,7 +505,7 @@ fn main() -> anyhow::Result<()> {
                 "Checks: failed · freshness stale · parser-check failed".into(),
                 "Blocked: inspect failing parser fixture".into(),
                 "Outside /undo: 1 shell command may have changed files".into(),
-                "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn · /review-file · /undo (checkpointed edits only)"
+                "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn · /review files · /undo (checkpointed edits only)"
                     .into(),
             ],
         });

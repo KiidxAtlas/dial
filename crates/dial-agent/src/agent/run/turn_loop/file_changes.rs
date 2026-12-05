@@ -12,11 +12,16 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
 };
 
 const MAX_ENTRIES: usize = 100_000;
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_REPORTED_PATHS: usize = 2_000;
+/// How long before a scan a file must last have been modified for its fingerprint to be kept
+/// for later scans. A write after the contents were read then always moves the modification
+/// time, even on a filesystem that records it in two-second steps.
+const SETTLED: Duration = Duration::from_secs(2);
 
 #[derive(Serialize)]
 pub(super) struct FileChanges {
@@ -26,9 +31,61 @@ pub(super) struct FileChanges {
 }
 
 type Fingerprint = ([u8; 32], u32);
-type Files = BTreeMap<PathBuf, Fingerprint>;
+type Files = BTreeMap<PathBuf, Tracked>;
 
-pub(super) struct Snapshot {
+/// File metadata that differs after any write to the file or replacement of it.
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+    /// The device and inode: a file renamed over this one is a different file.
+    #[cfg(unix)]
+    inode: (u64, u64),
+    /// The status change time, which a program cannot set back as it can `modified`.
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(meta: &fs::Metadata) -> io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            len: meta.len(),
+            modified: meta.modified()?,
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            inode: (meta.dev(), meta.ino()),
+            #[cfg(unix)]
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+
+    /// Whether the file was last modified at least [`SETTLED`] before `scan_started`.
+    fn settled(&self, scan_started: SystemTime) -> bool {
+        self.modified
+            .checked_add(SETTLED)
+            .is_some_and(|earliest| earliest <= scan_started)
+    }
+}
+
+struct Tracked {
+    fingerprint: Fingerprint,
+    /// Set when the contents were read from a settled file. While the file's metadata still
+    /// equals it, a later scan takes `fingerprint` instead of reading the file again.
+    stamp: Option<Stamp>,
+}
+
+/// The tracked files of a workspace with a fingerprint of each one's contents and mode.
+///
+/// A turn takes one before and one after, and reading every file both times costs more than
+/// the rest of a short turn in a large project. A scan given an earlier snapshot therefore
+/// reads only the files whose metadata changed since, or that were modified too recently for
+/// metadata to be trusted. Where a program can set a modification time back and no status
+/// change time exists to betray it (Windows), such a rewrite of a file to the same length is
+/// not seen.
+pub(in crate::agent) struct Snapshot {
     roots: BTreeSet<PathBuf>,
     files: Files,
     complete: bool,
@@ -75,7 +132,9 @@ impl IgnoredDirs {
 }
 
 impl Snapshot {
-    pub(super) fn capture(workspace: &Workspace) -> Self {
+    /// Scan the workspace, taking from `known` the fingerprints of files unchanged since.
+    pub(super) fn capture(workspace: &Workspace, known: Option<&Self>) -> Self {
+        let scan_started = SystemTime::now();
         let roots: BTreeSet<_> = workspace.roots().map(Path::to_owned).collect();
         let exclusions: Vec<_> = workspace
             .file_tracking_exclusions()
@@ -147,7 +206,8 @@ impl Snapshot {
                 if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                     continue;
                 }
-                match fingerprint(entry.path(), &mut bytes) {
+                let earlier = known.and_then(|known| known.files.get(entry.path()));
+                match track(entry.path(), earlier, scan_started, &mut bytes) {
                     Ok(value) => {
                         snapshot.files.insert(entry.into_path(), value);
                     }
@@ -159,8 +219,8 @@ impl Snapshot {
     }
 
     pub(super) fn changes(
-        self,
-        next: Self,
+        &self,
+        next: &Self,
         root: &Path,
         checkpoint_paths: &[String],
     ) -> FileChanges {
@@ -169,7 +229,7 @@ impl Snapshot {
         let mut incomplete = (!complete).then_some("Workspace roots changed, or a filesystem scan could not cover every tracked file within its limits.");
         for (path, before) in &self.files {
             let changed = match next.files.get(path) {
-                Some(after) => before != after,
+                Some(after) => before.fingerprint != after.fingerprint,
                 None => complete,
             };
             if changed {
@@ -207,7 +267,38 @@ fn add_path(
     }
 }
 
-fn fingerprint(path: &Path, remaining: &mut u64) -> io::Result<Fingerprint> {
+fn over_budget() -> io::Error {
+    io::Error::other("not a regular file or scan byte budget exceeded")
+}
+
+/// The fingerprint of `path`, from `earlier` when the file is unchanged since that scan.
+/// Either way the file's length is charged to `remaining`, so a scan covers the same files
+/// whether or not it had an earlier one to draw on.
+fn track(
+    path: &Path,
+    earlier: Option<&Tracked>,
+    scan_started: SystemTime,
+    remaining: &mut u64,
+) -> io::Result<Tracked> {
+    if let Some(Tracked {
+        fingerprint: (hash, _),
+        stamp: Some(stamp),
+    }) = earlier
+        // Asked of the file itself: a directory listing can lag behind a file still open.
+        && let Ok(meta) = fs::symlink_metadata(path)
+        && meta.is_file()
+        && Stamp::of(&meta).is_ok_and(|current| current == *stamp)
+    {
+        if meta.len() > *remaining {
+            return Err(over_budget());
+        }
+        *remaining -= meta.len();
+        let mode = crate::platform::fs::mode(&meta) & 0o7777;
+        return Ok(Tracked {
+            fingerprint: (*hash, mode),
+            stamp: Some(stamp.clone()),
+        });
+    }
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -218,9 +309,7 @@ fn fingerprint(path: &Path, remaining: &mut u64) -> io::Result<Fingerprint> {
     let file = options.open(path)?;
     let before = file.metadata()?;
     if !before.is_file() || before.len() > *remaining {
-        return Err(io::Error::other(
-            "not a regular file or scan byte budget exceeded",
-        ));
+        return Err(over_budget());
     }
     let mut hash = Sha256::new();
     let read = io::copy(&mut (&file).take(before.len().saturating_add(1)), &mut hash);
@@ -234,7 +323,12 @@ fn fingerprint(path: &Path, remaining: &mut u64) -> io::Result<Fingerprint> {
         return Err(io::Error::other("file changed during scan"));
     }
     let mode = crate::platform::fs::mode(&after) & 0o7777;
-    Ok((hash.finalize().into(), mode))
+    Ok(Tracked {
+        fingerprint: (hash.finalize().into(), mode),
+        stamp: Stamp::of(&after)
+            .ok()
+            .filter(|stamp| stamp.settled(scan_started)),
+    })
 }
 
 #[cfg(test)]

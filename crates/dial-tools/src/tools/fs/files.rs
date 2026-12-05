@@ -1,7 +1,7 @@
 //! File reads and guarded transactional whole-file writes.
 
 use super::select::{
-    self, DEFAULT_READ_LINES, MAX_READ_LINE, MAX_READ_LINES, MAX_READ_OUTPUT, READ_FOOTER_RESERVE,
+    self, DEFAULT_READ_LINES, LineCoverage, MAX_READ_LINE, MAX_READ_LINES, READ_FOOTER_RESERVE,
     Selector, empty_read, plan_spans,
 };
 use crate::tools::{EditMode, Workspace, edit::hashline, io_message, opt_u64, present, req_str};
@@ -13,6 +13,7 @@ use std::path::Path;
 
 const MAX_WRITE: usize = 1024 * 1024;
 const MAX_EDIT_FILE: u64 = 4 * 1024 * 1024;
+const RAW_RETRY_BUDGET: usize = 8192;
 
 /// A bounded native text read's current source identity and requested inclusive line ranges.
 /// This describes coverage only; callers must still perform ordinary tool admission.
@@ -112,14 +113,14 @@ impl Workspace {
 }
 
 /// Read one line, keeping at most `cap` bytes of it. `None` at EOF; otherwise
-/// whether the line was truncated. Memory stays bounded for any input.
+/// whether the line was truncated and how many source bytes it consumed, including its newline.
 fn read_line_capped(
     reader: &mut impl BufRead,
     buf: &mut Vec<u8>,
     cap: usize,
-) -> io::Result<Option<bool>> {
+) -> io::Result<Option<(bool, usize)>> {
     buf.clear();
-    let mut seen = false;
+    let mut bytes_read = 0;
     let mut truncated = false;
     // A chunk-final `\r` is held back until the next chunk shows whether it ends a CRLF, so a
     // line of exactly `cap` bytes is not reported as truncated (and keeps its edit witness).
@@ -141,7 +142,6 @@ fn read_line_capped(
             }
             break;
         }
-        seen = true;
         let newline = chunk.iter().position(|&b| b == b'\n');
         let consumed = newline.map_or(chunk.len(), |i| i + 1);
         let content = &chunk[..newline.unwrap_or(chunk.len())];
@@ -158,6 +158,7 @@ fn read_line_capped(
             None => content,
         };
         push(buf, content);
+        bytes_read += consumed;
         reader.consume(consumed);
         if newline.is_some() {
             break;
@@ -166,7 +167,7 @@ fn read_line_capped(
     if truncated {
         trim_partial_utf8(buf);
     }
-    Ok(seen.then_some(truncated))
+    Ok((bytes_read != 0).then_some((truncated, bytes_read)))
 }
 
 /// Drop an incomplete UTF-8 sequence left at the end of a byte-capped line, so the cut does not
@@ -392,9 +393,94 @@ pub(in crate::tools) fn list_dir_paged(
     Ok(text)
 }
 
-pub(in crate::tools) fn read_tool(ws: &Workspace, args: &Value) -> Result<String, String> {
-    let budget = read_budget(args, MAX_READ_OUTPUT)?;
-    read_tool_streaming(ws, args, &std::sync::atomic::AtomicBool::new(false), budget)
+#[derive(Default)]
+enum ReadCoverage {
+    Lines(LineCoverage),
+    RawPartial(RawCoverage),
+    Partial(&'static str),
+    #[default]
+    Unknown,
+}
+
+#[derive(serde::Serialize)]
+struct RawCoverage {
+    status: &'static str,
+    total_lines: usize,
+    missing_ranges: Vec<(usize, usize)>,
+    ranges_truncated: bool,
+    recovery: select::ReadRecovery,
+}
+
+impl ReadCoverage {
+    fn receipt(&self) -> Value {
+        match self {
+            Self::Lines(lines) => serde_json::json!(lines),
+            Self::RawPartial(raw) => serde_json::json!(raw),
+            Self::Partial(reason) => serde_json::json!({"status":"partial", "reason":reason}),
+            Self::Unknown => serde_json::json!({"status":"unknown"}),
+        }
+    }
+}
+
+/// Recover one clipped physical source row without the anchored renderer's per-line cap. The
+/// lossless reader preserves raw line endings; a row larger than its cap needs a hex window.
+pub(in crate::tools) fn exact_line_recovery(
+    ws: &Workspace,
+    path: &str,
+    raw: &str,
+    line: usize,
+) -> select::RecoveryStep {
+    use select::{ExactLineArgs, RecoveryStep, RecoveryUnknown};
+    let mut rows = raw.split_inclusive('\n');
+    let start: usize = rows.by_ref().take(line - 1).map(str::len).sum();
+    let Some(row) = rows.next() else {
+        return RecoveryStep::Unknown {
+            range: (line, line),
+            reason: RecoveryUnknown::Projection,
+        };
+    };
+    if row.len() <= super::data_io::MAX_BYTES {
+        return RecoveryStep::ReadExactLine {
+            line,
+            args: ExactLineArgs {
+                path: path.to_owned(),
+                format: "text",
+                offset: line,
+                limit: 1,
+            },
+        };
+    }
+    exact_byte_recovery(ws, path, line, start, row.len())
+}
+
+fn exact_byte_recovery(
+    ws: &Workspace,
+    path: &str,
+    line: usize,
+    start: usize,
+    count: usize,
+) -> select::RecoveryStep {
+    use select::{RecoveryPath, RecoveryStep, RecoveryUnknown};
+    // Hex selection uses the expanded path, unlike format=text, which opens a literal path.
+    let suffix = format!("{start}+{count}");
+    let target = format!("{path}:bytes={suffix}");
+    if ws.expand_file_handle(path).is_ok_and(|base| {
+        let expanded_target = format!("{base}:bytes={suffix}");
+        super::binary::split_bytes_selector(ws, &expanded_target)
+            == Some((base.as_str(), suffix.as_str()))
+    }) && super::outline::target(ws, &target).is_none()
+    {
+        RecoveryStep::ReadExactBytes {
+            line,
+            byte_range: (start, start + count),
+            args: RecoveryPath { path: target },
+        }
+    } else {
+        RecoveryStep::Unknown {
+            range: (line, line),
+            reason: RecoveryUnknown::AmbiguousTarget,
+        }
+    }
 }
 
 /// The byte budget of one read: the caller's model-facing limit, lowered by an explicit `budget`.
@@ -411,17 +497,40 @@ pub(in crate::tools) fn read_tool_streaming(
     cancel: &std::sync::atomic::AtomicBool,
     budget: usize,
 ) -> Result<String, String> {
+    read_output(ws, args, cancel, budget).map(|output| output.text)
+}
+
+pub(in crate::tools) fn read_output(
+    ws: &Workspace,
+    args: &Value,
+    cancel: &std::sync::atomic::AtomicBool,
+    budget: usize,
+) -> Result<crate::tools::ToolOutput, String> {
     if present(args, "paths") {
-        return read_paths(ws, args, &args["paths"], cancel, budget);
+        return read_paths_output(ws, args, cancel, budget);
     }
-    read_target(ws, args, cancel, budget).map_err(|error| {
+    let (text, coverage) = read_one(ws, args, cancel, budget)?;
+    let mut output = crate::tools::ToolOutput::ok(text);
+    output.data = Some(serde_json::json!({"read_coverage":coverage.receipt()}));
+    Ok(output)
+}
+
+fn read_one(
+    ws: &Workspace,
+    args: &Value,
+    cancel: &std::sync::atomic::AtomicBool,
+    budget: usize,
+) -> Result<(String, ReadCoverage), String> {
+    let mut coverage = ReadCoverage::default();
+    let text = read_target(ws, args, cancel, budget, &mut coverage).map_err(|error| {
         let Ok(input) = req_str(args, "path") else {
             return error;
         };
         let input = super::outline::plain_path(input);
         let plain = select::split_selector(input).map_or(input, |(plain, _)| plain);
         super::suggest::annotate(ws, error, &[plain])
-    })
+    })?;
+    Ok((text, coverage))
 }
 
 fn read_target(
@@ -429,6 +538,7 @@ fn read_target(
     args: &Value,
     cancel: &std::sync::atomic::AtomicBool,
     budget: usize,
+    coverage: &mut ReadCoverage,
 ) -> Result<String, String> {
     let input = req_str(args, "path")?;
     if crate::tools::net::web::read::is_url(input) {
@@ -461,7 +571,7 @@ fn read_target(
             path.to_str()
                 .ok_or("read file URI must decode to a UTF-8 path")?
         );
-        return read_tool_streaming(ws, &args, cancel, budget);
+        return read_target(ws, &args, cancel, budget, coverage);
     }
     if scheme == crate::tools::integrations::resources::Scheme::Artifact {
         use crate::tools::integrations::resources::{ArtifactView, artifact_target};
@@ -472,7 +582,7 @@ fn read_target(
         let (offset, limit) = (opt_u64(args, "offset")?, opt_u64(args, "limit")?);
         if (offset.is_some() || limit.is_some()) && input != uri {
             return Err(
-                "use either offset/limit or an artifact selector (`:50+20`, `:info`, `:bytes=0+4096`), not both"
+                "use either offset/limit or an artifact selector (`:50+20`, `:-20`, `:info`, `:bytes=0+4096`), not both"
                     .into(),
             );
         }
@@ -484,6 +594,11 @@ fn read_target(
                     return Err("artifact line offset/limit must be positive".into());
                 }
                 serde_json::json!({"uri":uri, "start":start, "count":count.min(500)})
+            }
+            ArtifactView::Tail { count } => {
+                return store
+                    .retrieve_tail(&uri, count.min(500) as usize)
+                    .map_err(|error| format!("{error:#}"));
             }
             ArtifactView::Info => serde_json::json!({"uri":uri, "info":true}),
             ArtifactView::Annotations => serde_json::json!({"uri":uri, "annotations":true}),
@@ -566,7 +681,8 @@ fn read_target(
     if offset == Some(0) {
         return Err("offset is 1-based and must be at least 1".to_string());
     }
-    let limit = opt_u64(args, "limit")?.map_or(DEFAULT_READ_LINES, |l| l as usize);
+    let requested_limit = opt_u64(args, "limit")?.map(|l| usize::try_from(l).unwrap_or(usize::MAX));
+    let limit = requested_limit.unwrap_or(DEFAULT_READ_LINES);
     if limit == 0 {
         return Err("limit must be at least 1".to_string());
     }
@@ -591,15 +707,11 @@ fn read_target(
         };
         return list_dir_paged(ws, &resolved, explicit_offset, explicit_limit);
     }
-    if crate::tools::edit::edit_source::notebook_path(Path::new(path_text)) {
-        let offset = offset.map_or(1, |value| value.min(usize::MAX as u64) as usize);
+    if crate::tools::edit::edit_source::notebook_path(Path::new(path_text)) && !sel.raw {
         // The edit schema omits notebook rules; the cell projection carries them.
-        return if sel.raw {
-            read_plain(ws, path_text, &sel, offset, limit, budget)
-        } else {
-            hashline::read(ws, path_text, &sel, offset, limit, budget)
-                .map(|text| format!("{text}\n{}", crate::tools::NOTEBOOK_EDIT_NOTE))
-        };
+        let offset = offset.map_or(1, |value| value.min(usize::MAX as u64) as usize);
+        return hashline::read(ws, path_text, &sel, offset, limit, budget)
+            .map(|text| format!("{text}\n{}", crate::tools::NOTEBOOK_EDIT_NOTE));
     }
     if crate::llm::images::is_image(Path::new(path_text)) {
         if offset.is_some() || sel.selects_lines() || sel.raw {
@@ -636,17 +748,26 @@ fn read_target(
         }
         return binary.render(ws, path_text, budget);
     }
-    // Only an unqualified whole-file read may be summarized; any selector, offset or limit is a
-    // request for those exact lines.
     let whole = offset.is_none() && !present(args, "limit") && !sel.selects_lines() && !sel.raw;
-    let offset = offset.map_or(1, |o| o.min(usize::MAX as u64) as usize);
+    let offset = offset.map_or(1, |value| value.min(usize::MAX as u64) as usize);
+    if sel.raw {
+        let (text, raw) =
+            read_plain_impl(ws, path_text, &sel, offset, limit, requested_limit, budget)?;
+        if let Some(raw) = raw {
+            *coverage = ReadCoverage::RawPartial(raw);
+        }
+        return Ok(text);
+    }
+    // Only an unqualified whole-file read may be summarized; selections request exact lines.
     if whole && ws.edit_mode == EditMode::Hashline {
         if let Some(summary) = super::summary::try_read(ws, path_text, limit, budget) {
+            *coverage = ReadCoverage::Partial("summarized");
             return Ok(summary);
         }
         if let Some(folded) = super::fold::plan(ws, path_text) {
             sel.ranges = folded.shown;
             let body = hashline::read(ws, path_text, &sel, offset, limit, budget)?;
+            *coverage = ReadCoverage::Partial("folded");
             return Ok(format!("{body}\n{}", folded.note));
         }
     }
@@ -658,21 +779,38 @@ fn read_target(
             return read_plain(ws, path_text, &sel, offset, limit, budget);
         }
     }
-    hashline::read(ws, path_text, &sel, offset, limit, budget)
+    let (text, lines) = hashline::read_selection(
+        ws,
+        path_text,
+        &sel,
+        offset,
+        limit,
+        budget,
+        hashline::ReadInspection {
+            requested_limit,
+            structural_context: args["structural_context"].as_bool() == Some(true),
+        },
+    )?;
+    if let Some(lines) = lines {
+        *coverage = ReadCoverage::Lines(lines);
+    }
+    Ok(text)
 }
 
-/// Several targets in one call. Each keeps its own selector; a failing target is reported inline.
-/// The shared byte budget is split max-min fairly up front (see `fair_shares`): each target reads
-/// what the budget holds beyond the planned shares of the targets after it, so no target starves
-/// the others and any surplus flows forward.
-fn read_paths(
-    ws: &Workspace,
-    args: &Value,
-    paths: &Value,
-    cancel: &std::sync::atomic::AtomicBool,
-    budget: usize,
-) -> Result<String, String> {
-    read_paths_outcomes(ws, args, paths, cancel, budget).map(|(text, _)| text)
+struct TargetOutcome {
+    path: String,
+    status: TargetStatus,
+    coverage: ReadCoverage,
+}
+
+impl TargetOutcome {
+    fn new(path: &str, status: TargetStatus, coverage: ReadCoverage) -> Self {
+        Self {
+            path: path.to_owned(),
+            status,
+            coverage,
+        }
+    }
 }
 
 /// What happened to one `paths` target.
@@ -694,13 +832,15 @@ impl TargetStatus {
     }
 }
 
+/// Several targets share the byte budget fairly. Each keeps its own selector, and one failed
+/// target does not hide the evidence from the others.
 fn read_paths_outcomes(
     ws: &Workspace,
     args: &Value,
     paths: &Value,
     cancel: &std::sync::atomic::AtomicBool,
     budget: usize,
-) -> Result<(String, Vec<(String, TargetStatus)>), String> {
+) -> Result<(String, Vec<TargetOutcome>), String> {
     if present(args, "path") {
         return Err("pass either path or paths, not both".into());
     }
@@ -759,10 +899,9 @@ fn read_paths_outcomes(
                 compact_notice(index, targets.len())
             };
             out.push_str(&notice);
-            outcomes.extend(
-                rest.iter()
-                    .map(|path| (path.to_string(), TargetStatus::Omitted)),
-            );
+            outcomes.extend(rest.iter().map(|path| {
+                TargetOutcome::new(path, TargetStatus::Omitted, ReadCoverage::Unknown)
+            }));
             break;
         }
         // What the budget holds beyond the later plans, never below the floor, and always leaving
@@ -773,17 +912,21 @@ fn read_paths_outcomes(
             .max(PATH_ROOM_FLOOR.min(max_room))
             .min(max_room);
         single["path"] = Value::String(path.to_string());
-        let status = match read_tool_streaming(ws, &single, cancel, room) {
-            Ok(text) => {
-                out.push_str(&bounded_section(ws, path, &text, room));
-                TargetStatus::Read
+        let (status, coverage) = match read_one(ws, &single, cancel, room) {
+            Ok((text, mut coverage)) => {
+                let (section, cut) = bounded_section(ws, path, &text, room);
+                out.push_str(&section);
+                if cut {
+                    coverage = ReadCoverage::Partial("shared_budget");
+                }
+                (TargetStatus::Read, coverage)
             }
             Err(error) => {
                 out.push_str(&error_line(path, &error));
-                TargetStatus::Failed
+                (TargetStatus::Failed, ReadCoverage::Unknown)
             }
         };
-        outcomes.push((path.to_string(), status));
+        outcomes.push(TargetOutcome::new(path, status, coverage));
         out.push_str(SECTION_GAP);
     }
     Ok((out.trim_end().to_string(), outcomes))
@@ -847,15 +990,15 @@ fn can_witness(ws: &Workspace, input: &str) -> bool {
 /// One target's text within its room. Text that overran its room is cut at a line boundary only
 /// when its rows cannot witness an edit; witnessing text is kept whole, since cutting it would
 /// leave witnesses for rows the output no longer shows.
-fn bounded_section(ws: &Workspace, input: &str, text: &str, room: usize) -> String {
+fn bounded_section(ws: &Workspace, input: &str, text: &str, room: usize) -> (String, bool) {
     const CUT: &str = "\n[output for this target was cut to its share of the budget; read it again with a narrower selector]";
     if text.len() <= room || can_witness(ws, input) {
-        return text.to_owned();
+        return (text.to_owned(), false);
     }
     let end = text.floor_char_boundary(room.saturating_sub(CUT.len()));
     let kept = &text[..end];
     let kept = kept.rfind('\n').map_or("", |newline| &kept[..newline]);
-    format!("{kept}{CUT}")
+    (format!("{kept}{CUT}"), true)
 }
 
 /// Max-min fair split of `total` bytes over `demands`: a target asking for less than an even
@@ -921,7 +1064,12 @@ pub(in crate::tools) fn read_paths_output(
     budget: usize,
 ) -> Result<crate::tools::ToolOutput, String> {
     let (mut text, outcomes) = read_paths_outcomes(ws, args, &args["paths"], cancel, budget)?;
-    let count = |status| outcomes.iter().filter(|(_, s)| *s == status).count();
+    let count = |status| {
+        outcomes
+            .iter()
+            .filter(|target| target.status == status)
+            .count()
+    };
     let (read, failed, omitted) = (
         count(TargetStatus::Read),
         count(TargetStatus::Failed),
@@ -934,7 +1082,13 @@ pub(in crate::tools) fn read_paths_output(
     }
     let targets: Vec<Value> = outcomes
         .iter()
-        .map(|(path, status)| serde_json::json!({"path": path, "status": status.as_str()}))
+        .map(|target| {
+            serde_json::json!({
+                "path": target.path,
+                "status": target.status.as_str(),
+                "coverage": target.coverage.receipt(),
+            })
+        })
         .collect();
     Ok(crate::tools::ToolOutput {
         execution: Default::default(),
@@ -985,10 +1139,22 @@ pub(in crate::tools) fn read_plain(
     limit: usize,
     budget: usize,
 ) -> Result<String, String> {
+    read_plain_impl(ws, input, sel, offset, limit, None, budget).map(|(text, _)| text)
+}
+
+fn read_plain_impl(
+    ws: &Workspace,
+    input: &str,
+    sel: &Selector,
+    offset: usize,
+    limit: usize,
+    requested_limit: Option<usize>,
+    budget: usize,
+) -> Result<(String, Option<RawCoverage>), String> {
     let path = ws.resolve_read(input)?;
     let meta = fs::metadata(&path).map_err(|e| io_message("reading", input, &e))?;
     if meta.is_dir() {
-        return list_dir(ws, &path);
+        return list_dir(ws, &path).map(|text| (text, None));
     }
     let fail = |e: io::Error| io_message("reading", input, &e);
     let open = || crate::tools::edit::edit_transaction::open_text(ws, &path);
@@ -1003,11 +1169,10 @@ pub(in crate::tools) fn read_plain(
     let mut reader = open()?;
     let mut buf = Vec::new();
     let mut consumed = 0usize; // lines pulled from the reader
-    let row_limit = if budget <= READ_FOOTER_RESERVE {
-        budget.saturating_sub(128).max(64)
-    } else {
-        budget.saturating_sub(READ_FOOTER_RESERVE)
-    };
+    let mut byte_offset = 0;
+    let mut first_inexact = None;
+    let mut blocked_row = None;
+    let row_limit = select::row_budget(budget);
     let mut out = String::new();
     let mut shown: Vec<(usize, usize)> = Vec::new();
     let mut witnessed: Vec<(usize, String)> = Vec::new();
@@ -1015,30 +1180,35 @@ pub(in crate::tools) fn read_plain(
     let mut at_eof = false;
     'spans: for span in &spans {
         while consumed + 1 < span.start {
-            if read_line_capped(&mut reader, &mut buf, 1)
-                .map_err(fail)?
-                .is_none()
-            {
+            // Unshown rows only need a delimiter search, not capped CRLF/UTF-8 rendering.
+            // A final unterminated row still consumes bytes and counts as a line.
+            let skipped = reader.skip_until(b'\n').map_err(fail)?;
+            if skipped == 0 {
                 at_eof = true;
                 break 'spans;
             }
+            byte_offset += skipped;
             consumed += 1;
         }
         let mut emitted = 0usize;
         let mut last = 0usize; // last line of this span actually returned
         while consumed < span.end {
-            let Some(cut) = read_line_capped(&mut reader, &mut buf, MAX_READ_LINE).map_err(fail)?
+            let Some((cut, bytes_read)) =
+                read_line_capped(&mut reader, &mut buf, MAX_READ_LINE).map_err(fail)?
             else {
                 at_eof = true;
                 break;
             };
             consumed += 1;
+            let raw_row = (consumed, byte_offset, bytes_read);
+            byte_offset += bytes_read;
             if buf.contains(&0) && !sel.raw {
                 return Err(format!(
                     "{input:?} is binary (NUL byte at line {consumed}); use `:raw` to inspect lossy text"
                 ));
             }
             let text = String::from_utf8_lossy(&buf);
+            let inexact = cut || matches!(text, std::borrow::Cow::Owned(_));
             let mut row = if sel.raw {
                 text.into_owned()
             } else {
@@ -1050,12 +1220,16 @@ pub(in crate::tools) fn read_plain(
             row.push('\n');
             if out.len() + row.len() > row_limit {
                 stopped_at = Some(consumed);
+                blocked_row = Some(raw_row);
                 break;
             }
             if emitted == 0 && !shown.is_empty() && !sel.raw {
                 out.push_str("…\n");
             }
             out.push_str(&row);
+            if inexact {
+                first_inexact.get_or_insert(raw_row);
+            }
             if !cut
                 && (!sel.raw || crate::tools::edit::edit_source::notebook_path(&path))
                 && let Ok(exact) = std::str::from_utf8(&buf)
@@ -1082,8 +1256,25 @@ pub(in crate::tools) fn read_plain(
         None if at_eof => consumed,
         None => consumed + count_remaining_lines(&mut reader).map_err(fail)?,
     };
+    let coverage = if sel.raw {
+        let requested = select::requested_spans(sel, offset, requested_limit, len);
+        let missing = select::missing_ranges(&requested, &shown);
+        let blocked_first = blocked_row.filter(|_| shown.is_empty());
+        raw_coverage(
+            ws,
+            input,
+            &path,
+            budget,
+            len,
+            missing,
+            blocked_first,
+            first_inexact,
+        )
+    } else {
+        None
+    };
     if shown.is_empty() && stopped_at.is_none() {
-        return Ok(empty_read(len));
+        return Ok((empty_read(len), coverage));
     }
     let capped = stopped_at.is_some();
     let next = stopped_at
@@ -1094,14 +1285,50 @@ pub(in crate::tools) fn read_plain(
                 .filter(|s| s.bounded && s.end < len)
                 .map(|s| format!("{}-", s.end + 1))
         });
-    out.push_str(&select::footer(
-        &crate::tools::edit::edit_source::display_path(ws.rel(&path)),
-        sel,
-        &shown,
-        len,
-        next.as_deref(),
-        capped,
-    ));
+    let relative = ws.rel(&path);
+    let rel = crate::tools::edit::edit_source::display_path(relative.clone());
+    let next = next.filter(|suffix| {
+        !sel.raw
+            || (rel == relative
+                && ws
+                    .resolve_read(&relative)
+                    .is_ok_and(|resolved| resolved == path)
+                && select::checked_line_target(ws, &relative, suffix, true).is_some())
+    });
+    if sel.raw && capped && shown.is_empty() {
+        // Even lossy UTF-8 rendering of the capped source row fits in this larger budget.
+        // If the tool's output cap was already reached, a hex read still makes progress.
+        let recovery = if let Some(next) = next.as_deref().filter(|_| budget < RAW_RETRY_BUDGET) {
+            format!("retry `{rel}:raw:{next}` with budget={RAW_RETRY_BUDGET}")
+        } else {
+            "no raw continuation available at this budget".to_owned()
+        };
+        out.push_str(&format!(
+            "[output truncated at the byte budget before the first selected line; {recovery}]\n"
+        ));
+    } else {
+        out.push_str(&select::footer(
+            &rel,
+            sel,
+            &shown,
+            len,
+            next.as_deref(),
+            capped,
+        ));
+    }
+    if let Some(raw) = &coverage
+        && let Some(args) = raw.recovery.steps.iter().find_map(|step| match step {
+            select::RecoveryStep::ReadExactBytes { args, .. } => Some(args),
+            _ => None,
+        })
+    {
+        // The model-facing tool message also needs the concrete byte selector, not just RPC data.
+        let args = serde_json::to_string(args).expect("byte recovery arguments are serializable");
+        let note = format!("[Exact byte recovery: read {args}]\n");
+        if note.len() <= budget.saturating_sub(out.len()) {
+            out.push_str(&note);
+        }
+    }
     if meta.len() <= MAX_EDIT_FILE
         && !witnessed.is_empty()
         && let Ok(text) = hashline::load_text(ws, &path, &ws.rel(&path))
@@ -1115,7 +1342,72 @@ pub(in crate::tools) fn read_plain(
             .collect();
         ws.store().record(&path, &lf, &ranges);
     }
-    Ok(out)
+    Ok((out, coverage))
+}
+
+type SourceRow = (usize, usize, usize); // line, byte offset, byte count including newline
+
+#[allow(clippy::too_many_arguments)]
+fn raw_coverage(
+    ws: &Workspace,
+    input: &str,
+    path: &Path,
+    budget: usize,
+    len: usize,
+    missing: Vec<(usize, usize)>,
+    blocked_first: Option<SourceRow>,
+    first_inexact: Option<SourceRow>,
+) -> Option<RawCoverage> {
+    use select::{BudgetReadArgs, RecoveryPath, RecoveryStep, RecoveryUnknown};
+    let mut steps = Vec::new();
+    if let Some(&(a, b)) = missing.first() {
+        let range = (a, b);
+        let target = select::checked_line_target(ws, input, &format!("{a}-{b}"), true);
+        steps.push(match target {
+            Some(path) if blocked_first.is_some() && budget < RAW_RETRY_BUDGET => {
+                RecoveryStep::RetryWithBudget {
+                    range,
+                    args: BudgetReadArgs {
+                        path,
+                        budget: RAW_RETRY_BUDGET,
+                    },
+                }
+            }
+            Some(path) => RecoveryStep::ContinueUnseen {
+                range,
+                args: RecoveryPath { path },
+            },
+            None => RecoveryStep::Unknown {
+                range,
+                reason: RecoveryUnknown::AmbiguousTarget,
+            },
+        });
+    }
+    // The byte window is also an alternative when the first row does not fit and a larger
+    // budget might be clamped by the caller. Never use disk byte offsets for an editor buffer.
+    if let Some((line, start, count)) = first_inexact.or(blocked_first) {
+        steps.push(
+            if crate::tools::edit::edit_transaction::read_bridge(ws, path).is_some() {
+                RecoveryStep::Unknown {
+                    range: (line, line),
+                    reason: RecoveryUnknown::EditorBuffer,
+                }
+            } else {
+                exact_byte_recovery(ws, input, line, start, count)
+            },
+        );
+    }
+    const MAX_RECEIPT_RANGES: usize = 32;
+    (!steps.is_empty()).then(|| RawCoverage {
+        status: "partial",
+        total_lines: len,
+        ranges_truncated: missing.len() > MAX_RECEIPT_RANGES,
+        missing_ranges: missing.into_iter().take(MAX_RECEIPT_RANGES).collect(),
+        recovery: select::ReadRecovery {
+            retry_unchanged: false,
+            steps,
+        },
+    })
 }
 
 pub(crate) fn write_plan(

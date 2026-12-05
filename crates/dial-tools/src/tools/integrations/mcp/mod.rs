@@ -43,6 +43,7 @@ pub use oauth::{login, logout};
 mod live;
 mod signals;
 mod startup;
+mod startup_cache;
 mod tool;
 use crate::config::types::{Config, McpServerConfig};
 use crate::runtime::integration::{
@@ -61,6 +62,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
+use tool::RemoteTool;
 pub use tool::render_result;
 
 #[derive(Clone, Debug)]
@@ -128,7 +130,8 @@ pub struct Session {
     user_dir: PathBuf,
     sandbox_spec: Option<crate::tools::SandboxSpec>,
     connect_timeout: Duration,
-    client: Mutex<Arc<Client>>,
+    client: Mutex<Option<Arc<Client>>>,
+    startup_cache: Option<PathBuf>,
     /// Held while a connect runs, so calls made meanwhile wait for it instead of racing it.
     turn: Mutex<()>,
     /// Start times of automatic reconnect attempts inside the burst window.
@@ -180,7 +183,7 @@ impl Session {
 
     /// Independent runtime states. Reading this snapshot never connects to a server.
     pub fn health(&self) -> IntegrationHealth {
-        if self.current().is_closed() {
+        if self.current().is_some_and(|client| client.is_closed()) {
             self.update_health(|health| {
                 health.connection = ConnectionHealth::Disconnected;
                 health.catalog = CatalogFreshness::Stale;
@@ -204,8 +207,9 @@ impl Session {
 
     pub(super) fn catalog_current(&self) -> bool {
         self.health().catalog == CatalogFreshness::Fresh
-            && self.catalog_signal_revision.load(Ordering::Acquire)
-                == self.current().signal_revision()
+            && self
+                .current()
+                .is_some_and(|client| self.catalog_current_for(&client))
     }
 
     /// Claim each transition once even when several calls settle concurrently.
@@ -219,7 +223,8 @@ impl Session {
     /// The server's `initialize` capabilities as last negotiated, without reconnecting.
     /// `Null` when the current connection never completed initialization.
     pub fn capabilities(&self) -> Value {
-        self.current().capabilities()
+        self.current()
+            .map_or(Value::Null, |client| client.capabilities())
     }
 
     fn timeout(&self) -> Duration {
@@ -237,7 +242,7 @@ impl Session {
     }
 
     /// The client as it is now, without reconnecting.
-    pub(super) fn current(&self) -> Arc<Client> {
+    pub(super) fn current(&self) -> Option<Arc<Client>> {
         self.client.lock().clone()
     }
 
@@ -245,8 +250,8 @@ impl Session {
     /// connection setup. A server that never answers must not hold a cancelled tool call.
     pub(super) fn client_until(self: &Arc<Self>, cancel: &dyn Fn() -> bool) -> Result<Arc<Client>> {
         let _turn = lock_turn(&self.turn, cancel)?;
-        let current = self.current();
-        if !current.is_closed() {
+        ensure!(!cancel(), "MCP connection cancelled");
+        if let Some(current) = self.current().filter(|client| !client.is_closed()) {
             let snapshot = self.health();
             if snapshot.catalog != CatalogFreshness::Fresh || !self.catalog_current() {
                 ensure!(!cancel(), "MCP catalog refresh cancelled");
@@ -272,7 +277,9 @@ impl Session {
         for delay in RECONNECT_LADDER_MS {
             thread::sleep(Duration::from_millis(delay));
             let _turn = self.turn.lock();
-            if !self.current().is_closed() || self.open_locked(&|| false).is_ok() {
+            if self.current().is_some_and(|client| !client.is_closed())
+                || self.open_locked(&|| false).is_ok()
+            {
                 return;
             }
         }
@@ -318,7 +325,7 @@ impl Session {
             }
         };
         let client = Arc::new(client);
-        let old = std::mem::replace(&mut *self.client.lock(), client.clone());
+        let old = self.client.lock().replace(client.clone());
         self.listing.lock().reset();
         self.update_health(|health| {
             health.connection = ConnectionHealth::Connected;
@@ -632,7 +639,7 @@ pub enum Startup {
 pub fn start(config: &Config) -> Startup {
     match take_prefetch(config) {
         Some(connecting) => connecting.startup(),
-        None => Startup::Ready(load_with(config, CONNECT_TIMEOUT)),
+        None => Startup::Ready(load_with_mode(config, CONNECT_TIMEOUT, true)),
     }
 }
 
@@ -744,7 +751,7 @@ impl Connecting {
         let worker = progress.clone();
         let handle = thread::Builder::new()
             .name("mcp-prefetch".into())
-            .spawn(move || worker.run(&owned, CONNECT_TIMEOUT, &flag))
+            .spawn(move || worker.run(&owned, CONNECT_TIMEOUT, &flag, true))
             .ok()?;
         Some(Arc::new(Self {
             config: config.clone(),
@@ -846,7 +853,7 @@ impl Connecting {
             }
             match loaded.sessions.iter().find(|s| s.name == *name) {
                 None => out.push((name.clone(), "failed")),
-                Some(session) if session.current().is_closed() => {
+                Some(session) if session.current().is_some_and(|client| client.is_closed()) => {
                     out.push((name.clone(), "disconnected"));
                 }
                 Some(_) => {}
@@ -891,8 +898,12 @@ fn stop_together(loaded: McpLoad) {
 }
 
 fn load_with(config: &Config, connect_timeout: Duration) -> McpLoad {
+    load_with_mode(config, connect_timeout, false)
+}
+
+fn load_with_mode(config: &Config, connect_timeout: Duration, lazy: bool) -> McpLoad {
     let pass = startup::Attempts::new(config);
-    pass.run(config, connect_timeout, &AtomicBool::new(false));
+    pass.run(config, connect_timeout, &AtomicBool::new(false), lazy);
     pass.finish()
 }
 
@@ -934,27 +945,46 @@ fn add_tools(loaded: &mut McpLoad, server: &str, connected: Connected) {
 fn connect(
     name: &str,
     server: &McpServerConfig,
-    root: &std::path::Path,
-    user_dir: &Path,
+    config: &Config,
     sandbox_spec: Option<crate::tools::SandboxSpec>,
     connect_timeout: Duration,
     cancel: &dyn Fn() -> bool,
+    lazy: bool,
 ) -> Result<Connected> {
-    let deadline = crate::tools::exec::kernel::execution_deadline(connect_timeout);
-    let (client, signals) = open(
-        name,
-        server,
-        root,
-        user_dir,
-        sandbox_spec.as_ref(),
-        deadline,
-        cancel,
-    )?;
-    let (resources, prompts) = (
-        client.has_capability("resources"),
-        client.has_capability("prompts"),
-    );
-    let instructions = client.instructions();
+    let root = config.project_root.as_path();
+    let user_dir = config.user_dir.as_path();
+    let startup_cache = startup_cache::path(name, server, root, user_dir);
+    let cached = startup_cache
+        .as_deref()
+        .filter(|_| lazy)
+        .and_then(startup_cache::read);
+    let opened = if cached.is_none() {
+        let deadline = crate::tools::exec::kernel::execution_deadline(connect_timeout);
+        let (client, signals) = open(
+            name,
+            server,
+            root,
+            user_dir,
+            sandbox_spec.as_ref(),
+            deadline,
+            cancel,
+        )?;
+        Some((client, signals, deadline))
+    } else {
+        None
+    };
+    let (client, signals) = match opened {
+        Some((client, signals, deadline)) => (Some(Arc::new(client)), Some((signals, deadline))),
+        None => (None, None),
+    };
+    let (resources, prompts, instructions) =
+        client.as_ref().map_or((false, false, None), |client| {
+            (
+                client.has_capability("resources"),
+                client.has_capability("prompts"),
+                client.instructions(),
+            )
+        });
     let session = Arc::new(Session {
         name: name.to_owned(),
         server: server.clone(),
@@ -962,38 +992,54 @@ fn connect(
         user_dir: user_dir.to_path_buf(),
         sandbox_spec,
         connect_timeout,
-        client: Mutex::new(Arc::new(client)),
+        client: Mutex::new(client.clone()),
+        startup_cache,
         turn: Mutex::new(()),
         attempts: Mutex::new(Vec::new()),
         listing: Mutex::new(Listing::default()),
         reported_transitions: AtomicU64::new(0),
         catalog_signal_revision: AtomicU64::new(0),
         catalog_retry: Mutex::new(None),
-        health: Mutex::new(IntegrationHealth {
-            connection: ConnectionHealth::Connected,
-            notifications: if server.url.is_none() {
-                NotificationHealth::Healthy
-            } else {
-                NotificationHealth::Unknown
-            },
-            catalog: CatalogFreshness::Fresh,
-            generation: 1,
-            transitions: 1,
+        health: Mutex::new(if client.is_some() {
+            IntegrationHealth {
+                connection: ConnectionHealth::Connected,
+                notifications: if server.url.is_none() {
+                    NotificationHealth::Healthy
+                } else {
+                    NotificationHealth::Unknown
+                },
+                catalog: CatalogFreshness::Fresh,
+                generation: 1,
+                transitions: 1,
+            }
+        } else {
+            IntegrationHealth {
+                catalog: CatalogFreshness::Stale,
+                ..Default::default()
+            }
         }),
         catalog: Mutex::new(Catalog::default()),
         notices: Mutex::new(Vec::new()),
     });
 
-    let client = session.current();
-    let revision = client.signal_revision();
-    let tools = session.fetch_tools(&client, deadline, cancel)?;
+    let (tools, complete) =
+        if let Some((client, (_, deadline))) = client.as_ref().zip(signals.as_ref()) {
+            let revision = client.signal_revision();
+            let tools = session.fetch_tools(client, *deadline, cancel)?;
+            session
+                .catalog_signal_revision
+                .store(revision, Ordering::Release);
+            tools
+        } else {
+            (cached.expect("deferred session has a cached catalog"), true)
+        };
     let offers_tools = !tools.is_empty();
     session.apply_catalog(tools);
-    session
-        .catalog_signal_revision
-        .store(revision, Ordering::Release);
     let notice = session.notices.lock().pop();
-    listen(&session, signals)?;
+    if let Some((client, (signals, _))) = client.zip(signals) {
+        session.update_startup_cache(&client, complete && session.catalog_current());
+        listen(&session, signals)?;
+    }
     Ok(Connected {
         session,
         offers_tools,
@@ -1002,6 +1048,21 @@ fn connect(
         resources,
         prompts,
     })
+}
+
+impl Session {
+    fn update_startup_cache(&self, client: &Client, fresh: bool) {
+        if let Some(path) = &self.startup_cache {
+            startup_cache::update(
+                path,
+                &self.catalog_snapshot().1,
+                fresh
+                    && !client.has_capability("resources")
+                    && !client.has_capability("prompts")
+                    && client.instructions().is_none(),
+            );
+        }
+    }
 }
 
 /// How often a request waiting on another connect checks for cancellation.

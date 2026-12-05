@@ -587,6 +587,102 @@ fn rejects_corrupt_images_without_leaving_files() {
 }
 
 #[test]
+fn verifies_image_role_through_generation_with_expected_dimensions() {
+    use crate::config::paths::Layout;
+    use crate::llm::catalog::{
+        ModelEntry,
+        readiness::{ReadinessState, Role, VerifyContext},
+    };
+    use crate::llm::model_config::ModelSelection;
+    use crate::llm::profiles::ImageGenerationApi;
+
+    let png = |pixels| {
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(pixels, pixels)
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        encoded.into_inner()
+    };
+    for (bytes, expect_ready) in [
+        (png(1024), true),
+        (png(2), false),
+        (b"\x89PNG\r\n\x1a\n\x01\x02\x03\x04".to_vec(), false),
+    ] {
+        let (base, server) = serve_once(200, ok_body(&bytes));
+        let user_dir = user_dir_with_key(&base);
+        let mut config = config_for(&base, user_dir.path());
+        config.image.model = "dall-e-3".into();
+        config.image.api = Some(ImageGenerationApi::Images);
+        config.image.timeout_secs = 3;
+        let layout = Layout {
+            user_dir: user_dir.path().to_path_buf(),
+            project_root: user_dir.path().to_path_buf(),
+            project_dir: user_dir.path().to_path_buf(),
+            state_dir: user_dir.path().to_path_buf(),
+        };
+        let entry = ModelEntry {
+            selection: ModelSelection {
+                base_url: Some(base),
+                ..ModelSelection::new("fixture", "dall-e-3")
+            },
+            label: "fixture".into(),
+            source: "fixture".into(),
+            available: true,
+            metadata: Default::default(),
+        };
+        let preflight = super::image_role_readiness(&config, &entry);
+        assert_eq!(preflight.state, ReadinessState::Unverified);
+        let readiness = super::verify_image_role(&VerifyContext {
+            role: Role::Image,
+            entry: &entry,
+            config: &config,
+            layout: &layout,
+            cancel: Default::default(),
+        });
+        assert_eq!(
+            readiness.state == ReadinessState::Ready,
+            expect_ready,
+            "{readiness:?}"
+        );
+        let capabilities = readiness.capabilities.unwrap();
+        assert_eq!(capabilities.text_to_image, expect_ready.then_some(true));
+        assert_eq!(capabilities.image_edit, Some(false));
+        if !expect_ready {
+            assert_eq!(
+                readiness.reason_code.as_deref(),
+                Some("image_response_invalid")
+            );
+        }
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /v1/images/generations "));
+        assert!(!user_dir.path().join("verification.png").exists());
+    }
+}
+
+#[test]
+fn vision_input_does_not_authorize_an_image_probe() {
+    use crate::llm::catalog::{ModelEntry, readiness::ReadinessState};
+    use crate::llm::model_config::ModelSelection;
+    let config = Config::default();
+    let entry = ModelEntry {
+        selection: ModelSelection::new("fixture", "vision-only"),
+        label: "vision-only".into(),
+        source: "fixture".into(),
+        available: true,
+        metadata: crate::llm::catalog::ModelMetadata {
+            vision: Some(true),
+            ..Default::default()
+        },
+    };
+    let readiness = super::image_role_readiness(&config, &entry);
+    assert_eq!(readiness.state, ReadinessState::Unverified);
+    assert_eq!(
+        readiness.reason_code.as_deref(),
+        Some("image_output_route_missing")
+    );
+}
+
+#[test]
 fn registry_explains_why_auto_registration_failed() {
     let (_dir, ws) = testkit::workspace();
     let user_dir = tempfile::tempdir().unwrap();

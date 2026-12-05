@@ -78,9 +78,12 @@ fn manifest_only_journal_packs_and_resumes_transitive_evidence() {
     session
         .append(json!({"role":"user", "content":citation}))
         .unwrap();
-    let archive = src.project.path().join("evidence.zip");
+    let archive = src
+        .layout
+        .project_root
+        .join(project_pack_name(session.id()).unwrap());
     assert_eq!(
-        pack_session(&src.layout, &path, &archive)
+        pack_project_session(&src.layout, &session)
             .unwrap()
             .artifacts,
         4
@@ -168,8 +171,11 @@ fn round_trip_is_byte_identical_for_journal_blobs_and_transcripts() {
     )
     .unwrap();
 
-    let archive = src.project.path().join("out.zip");
-    let packed = pack_session(&src.layout, &path, &archive).unwrap();
+    let archive = src
+        .layout
+        .project_root
+        .join(project_pack_name(&id).unwrap());
+    let packed = pack_project_session(&src.layout, &session).unwrap();
     assert_eq!(packed.artifacts, 1);
     assert_eq!(packed.subagents, 1);
 
@@ -192,6 +198,14 @@ fn round_trip_is_byte_identical_for_journal_blobs_and_transcripts() {
         fs::read(transcript_dst).unwrap(),
         b"{\"type\":\"header\"}\n"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(archive).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }
 
 #[test]

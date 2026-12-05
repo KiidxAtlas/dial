@@ -473,6 +473,10 @@ fn scan(session: &Path) -> anyhow::Result<(Vec<Node>, bool)> {
         }
         Err(error) => return Err(error.into()),
     };
+    scan_file(file)
+}
+
+fn scan_file(file: File) -> anyhow::Result<(Vec<Node>, bool)> {
     anyhow::ensure!(
         file.metadata()?.is_file()
             && crate::platform::fs::owned_by_current_user(&file)?
@@ -572,6 +576,11 @@ fn skip_row(reader: &mut impl BufRead) -> std::io::Result<bool> {
 
 pub fn recover(session: &Path) -> anyhow::Result<Vec<Node>> {
     scan(session).map(|(nodes, _)| nodes)
+}
+
+/// Recover an already-open stream journal without reopening its path.
+pub fn recover_file(file: File) -> anyhow::Result<Vec<Node>> {
+    scan_file(file).map(|(nodes, _)| nodes)
 }
 
 /// Like `recover`, but refuses damaged rows instead of dropping them silently.

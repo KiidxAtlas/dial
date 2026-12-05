@@ -198,6 +198,10 @@ impl Conversation {
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             return;
         };
+        self.record_value(&value);
+    }
+
+    fn record_value(&mut self, value: &Value) {
         match value["type"].as_str() {
             Some("worker_settings") => {
                 self.recorded_thinking = value["thinking"].as_str().map(str::to_owned);
@@ -355,10 +359,13 @@ pub fn route(agent: Option<&AgentEntry>) -> Route {
     }
     match agent.status {
         AgentStatus::Cancelled => Route::Unavailable("Stopped workers cannot continue"),
+        status if status.is_finished() && agent.resume_requires_new_task => {
+            Route::Unavailable("Start a new task; collaboration drafts cannot be resumed")
+        }
         AgentStatus::Interrupted => {
             Route::Unavailable("No saved continuation is available for this interrupted worker")
         }
-        AgentStatus::Running | AgentStatus::Waiting => {
+        AgentStatus::Running | AgentStatus::Queued | AgentStatus::Waiting => {
             Route::Unavailable("This worker cannot take a message right now")
         }
         AgentStatus::NeedsInput | AgentStatus::Blocked => {
@@ -415,6 +422,7 @@ pub struct SubagentViewer {
     panel_keys: super::panel_keys::PanelKeys,
     id: String,
     session_id: String,
+    shared: bool,
     from_hub: bool,
     ui: UiConfig,
     agent: Option<AgentEntry>,
@@ -461,6 +469,7 @@ impl SubagentViewer {
             editors: None,
             pending_submit: false,
             id,
+            shared: false,
             session_id,
             from_hub,
             ui,
@@ -522,6 +531,37 @@ impl SubagentViewer {
     /// Shows a line in the footer, e.g. the outcome of an action the app just ran.
     pub fn set_notice(&mut self, text: impl Into<String>) {
         self.notice = Some(text.into());
+    }
+
+    /// The attached service owns this projection; never refresh it from local state.
+    pub fn set_shared_status(&mut self, agent: Option<AgentEntry>) {
+        self.shared = true;
+        self.agent = agent;
+    }
+
+    pub fn reset_shared_conversation(&mut self, entry: Option<usize>) {
+        self.pending_entry = entry;
+        self.scroll = Scroll::default();
+        self.conversation = Conversation::default();
+        self.cache = None;
+    }
+
+    pub fn set_shared_page(
+        &mut self,
+        messages: &[Value],
+        pending: &str,
+        live: Vec<crate::agent::workers::child_transcript::LiveTool>,
+    ) {
+        self.conversation.live = live;
+        for message in messages {
+            self.conversation
+                .record_value(&serde_json::json!({"type":"message","message":message}));
+        }
+        self.conversation.streaming = Transcript::new();
+        if !pending.is_empty() {
+            self.conversation.streaming.assistant_delta(pending);
+        }
+        self.conversation.revision += 1;
     }
 
     /// Refreshes the worker's status (about once a second) and its transcript (about four times a
@@ -655,6 +695,11 @@ impl SubagentViewer {
             if text == "/back" {
                 self.draft.set("");
                 return OverlayEvent::Close;
+            }
+            if self.shared && !self.agent.as_ref().is_some_and(|agent| agent.cancellable) {
+                self.notice =
+                    Some("This worker is not running; its transcript is read-only".into());
+                return OverlayEvent::None;
             }
             for (command, axis) in [
                 ("/model", "model"),
@@ -1043,6 +1088,10 @@ impl SubagentViewer {
     fn empty_body_text(&self) -> String {
         match &self.agent {
             None => "Loading worker…".to_owned(),
+            Some(agent) if self.shared => agent
+                .result
+                .clone()
+                .unwrap_or_else(|| "Worker transcript is not available on this connection".into()),
             Some(agent) if agent.transcript.is_none() => {
                 "This worker keeps no transcript file".to_owned()
             }
@@ -1236,7 +1285,9 @@ impl SubagentViewer {
         if self.agent.as_ref().is_some_and(|agent| agent.cancellable) {
             segments.push("Ctrl+C stop worker".to_owned());
         }
-        segments.push(hint(ctx.keys, Action::SubagentsHub, "all workers"));
+        if !self.shared {
+            segments.push(hint(ctx.keys, Action::SubagentsHub, "all workers"));
+        }
         segments.push("F1 keys".to_owned());
         // The way out stays last, so a narrow footer drops the other hints before it.
         segments.push(hint(ctx.keys, Action::SelectCancel, esc));

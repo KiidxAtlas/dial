@@ -69,10 +69,11 @@ struct Started {
 pub(in crate::agent) struct StreamingDispatch {
     runner: Arc<Runner>,
     admission: Admission,
+    wire_tools: Option<Vec<Value>>,
     limit: usize,
     partial: BTreeMap<u64, Partial>,
     closed: BTreeSet<u64>,
-    started: HashMap<String, Started>,
+    started: HashMap<ReadKey, Started>,
     clean: bool,
     sealed: bool,
     started_count: u64,
@@ -81,11 +82,13 @@ pub(in crate::agent) struct StreamingDispatch {
     watching: Option<Arc<AtomicBool>>,
 }
 
-fn key(call: &ToolCall) -> String {
-    format!(
-        "{}\u{0}{}",
-        call.name,
-        crate::agent::safety::guard::normalized_arguments(call)
+type ReadKey = (String, String, String);
+
+fn key(call: &ToolCall) -> ReadKey {
+    (
+        call.id.clone(),
+        call.name.clone(),
+        crate::agent::safety::guard::normalized_arguments(call).to_string(),
     )
 }
 
@@ -126,6 +129,7 @@ impl StreamingDispatch {
                 reuse: Default::default(),
             }),
             admission,
+            wire_tools: None,
             limit,
             partial: BTreeMap::new(),
             closed: BTreeSet::new(),
@@ -147,6 +151,11 @@ impl StreamingDispatch {
         if let Some(runner) = Arc::get_mut(&mut self.runner) {
             runner.reuse = reuse;
         }
+        self
+    }
+
+    pub(in crate::agent) fn with_wire_tools(mut self, tools: Vec<Value>) -> Self {
+        self.wire_tools = Some(tools);
         self
     }
 
@@ -207,7 +216,11 @@ impl StreamingDispatch {
     }
 
     fn complete_if(&mut self, partial: Partial, authorize: &mut dyn FnMut(&ToolCall) -> bool) {
-        if self.sealed || self.started.len() >= self.limit || partial.name.is_empty() {
+        if self.sealed
+            || self.started.len() >= self.limit
+            || partial.id.is_empty()
+            || partial.name.is_empty()
+        {
             return;
         }
         let arguments = if partial.arguments.trim().is_empty() {
@@ -218,12 +231,22 @@ impl StreamingDispatch {
                 _ => return,
             }
         };
-        let call = ToolCall {
+        let mut call = ToolCall {
             id: partial.id,
             name: partial.name,
             arguments,
             malformed_arguments: false,
         };
+        if self.wire_tools.as_ref().is_some_and(|tools| {
+            super::public_tools::decode(&mut call, tools).is_err()
+                || super::public_tools::verify_native_offer(&call, tools).is_err()
+        }) {
+            self.sealed = true;
+            return;
+        }
+        if crate::agent::window::file_handles::expand(&self.runner.workspace, &mut call).is_err() {
+            return;
+        }
         if !crate::agent::safety::approval::parallel_read(
             &self.runner.ext,
             &call.name,
@@ -319,13 +342,13 @@ impl StreamingDispatch {
         &mut self,
         barriers: &[Footprint],
         later: &[ToolCall],
-        authorize: &mut dyn FnMut(&ToolCall) -> bool,
+        authorize: &mut dyn FnMut(usize, &ToolCall) -> bool,
     ) -> usize {
         if !self.clean {
             return 0;
         }
         let mut started = 0;
-        for call in later {
+        for (offset, call) in later.iter().enumerate() {
             if self.started.len() >= self.limit {
                 break;
             }
@@ -350,7 +373,9 @@ impl StreamingDispatch {
             ) else {
                 continue;
             };
-            if barriers.iter().any(|barrier| barrier.conflicts(&footprint)) || !authorize(call) {
+            if barriers.iter().any(|barrier| barrier.conflicts(&footprint))
+                || !authorize(offset, call)
+            {
                 continue;
             }
             if self.spawn(call.clone(), Some(footprint)) {
@@ -429,9 +454,7 @@ impl StreamingDispatch {
         if !self.clean {
             return;
         }
-        let verifies = call.arguments["verify"]
-            .as_array()
-            .is_some_and(|entries| !entries.is_empty());
+        let verifies = crate::agent::verify::verify_tool::check_option(call).is_some();
         if bookkeeping(call)
             || (!hooked
                 && crate::agent::safety::approval::parallel_read(
@@ -546,7 +569,8 @@ impl StreamingDispatch {
     }
 
     pub(in crate::agent) fn restart_reads(&mut self) {
-        // Started reads stay valid: they are keyed by the exact call and no tool ran meanwhile.
+        // A discarded provider attempt cannot donate results to the next reply.
+        self.started.clear();
         self.partial.clear();
         self.closed.clear();
         self.sealed = false;

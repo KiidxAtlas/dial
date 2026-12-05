@@ -64,6 +64,36 @@ STUB = textwrap.dedent("""\
 
 
 class ParserTests(unittest.TestCase):
+    def test_codegraff_uses_terminal_tally_and_preserves_unknowns(self):
+        result = {"type": "result", "status": "completed", "result": "4", "usage": {
+            "input_tokens": 1000, "cached_input_tokens": 600, "cache_write_tokens": 300,
+            "output_tokens": 50, "api_calls": 3, "missing_usage_calls": 0,
+            "failed_attempts_without_usage": 0}}
+        stdout = lambda: '[]\n{"type":"turn","usage":{"input_tokens":999}}\n' + json.dumps(result)
+        text, usage = cross_agent.parse_codegraff_json(stdout())
+        self.assertEqual(text, "4")
+        self.assertTrue(usage["usage_complete"])
+        self.assertEqual((usage["input_total"], usage["uncached_input"], usage["requests"]), (1000, 100, 3))
+        self.assertIsNone(usage["tool_calls"])
+        self.assertNotIn("tool_calls", usage["known_fields"])
+        result["usage"]["failed_attempts_without_usage"] = 1
+        _, partial = cross_agent.parse_codegraff_json(stdout())
+        self.assertFalse(partial["usage_complete"])
+        self.assertEqual(partial["known_fields"], ["requests"])
+        self.assertFalse(cross_agent.parse_codegraff_json('{"type":"run_started"}')[1]["usage_complete"])
+
+    def test_codegraff_is_opt_in_and_continues_only_on_follow_up(self):
+        defaults = cross_agent.load_agents(ROOT / "cross-agent.toml")
+        self.assertNotIn("codegraff", {agent["name"] for agent in defaults})
+        agent, = cross_agent.load_agents(ROOT / "cross-agent-codegraff.toml")
+        values = {"model": "claude-sonnet-4-6", "prompt": "literal {prompt}"}
+        first, follow = [cross_agent.render(agent[key], values) for key in ("first", "follow_up")]
+        self.assertIn("--no-resume", first)
+        self.assertNotIn("--continue", first)
+        self.assertIn("--continue", follow)
+        self.assertEqual(follow[-2:], ["--print", values["prompt"]])
+        self.assertIn("anthropic/claude-sonnet-4-6", follow)
+
     def test_both_agents_normalize_to_the_same_usage_fields(self):
         text, dial = cross_agent.parse_dial_json("notice\n" + json.dumps(DIAL_RESULT))
         self.assertEqual(text, "4")
@@ -215,6 +245,21 @@ class ParserTests(unittest.TestCase):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_codegraff_unknown_tool_counts_survive_aggregation_and_reporting(self):
+        _, part = cross_agent.parse_codegraff_json('{"type":"result","result":"4"}')
+        agent = {"name": "codegraff", "delegation_tools": [], "delegated_usage": "unknown"}
+        total = cross_agent.empty_usage()
+        cross_agent.add_usage(total, part, agent)
+        trial = {"agent": "codegraff", "case": "answer", "passed": True, "scored": True,
+                 "agent_error": None, "elapsed_ms": 10, "usage": total}
+        summary, by_case = cross_agent.summarize([trial], [agent])
+        self.assertIsNone(summary["codegraff"]["total_tool_calls"])
+        self.assertIsNone(summary["codegraff"]["total_tool_errors"])
+        self.assertEqual(summary["codegraff"]["measurements"]["tool_calls"]["known_trials"], 0)
+        row = next(line for line in cross_agent.table(summary, by_case, [agent]).splitlines()
+                   if line.startswith("tool calls (total)"))
+        self.assertTrue(row.endswith("n/a"), row)
+
     def test_success_efficiency_includes_failed_attempts_and_requires_complete_usage(self):
         def trial(passed, elapsed, complete=True):
             return {"agent": "stub", "scored": True, "passed": passed, "agent_error": None,

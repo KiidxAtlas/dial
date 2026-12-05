@@ -4,9 +4,11 @@ use super::input_recovery::InputReviewChoice;
 use crate::app::core::App;
 
 impl Shell {
-    pub(super) fn draft_command(&mut self, app: &App, args: &str) {
+    pub(in crate::app) fn draft_command(&mut self, app: &App, args: &str) {
         self.poll_input_recovery(app);
         if matches!(args, "" | "preview" | "restore" | "replace") {
+            // Asking for the review is explicit: do not wait for the backed-off automatic retry.
+            self.reopen_input_recovery();
             // The modal stops the regular checkpoint timer. Flush the composer after the
             // slash command was consumed so dismissing the preview cannot publish stale input.
             self.checkpoint_input(true);

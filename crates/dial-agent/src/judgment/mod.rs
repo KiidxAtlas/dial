@@ -4,8 +4,10 @@
 //! (`provider = "laya"`) asks the local Laya service's typed `choice` API instead of a chat model.
 
 pub mod cache;
+mod readiness;
 pub mod resources;
 pub mod typesafe;
+pub use readiness::{decision_role_readiness, verify_decision_role};
 
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -228,9 +230,45 @@ const RULE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 /// Most judgments kept on disk; least recently used rows go first.
 const CACHE_MAX_ROWS: u64 = 5000;
 
-/// Judge one user turn's reasoning effort for `thinking = "auto"`: the decision role, the persistent cache
-/// under `user_dir` when it can be opened, and one judge call on a cache miss. `cancel` interrupts
-/// either provider, including waiting for the Laya service to start.
+/// Read an exact, fresh auto-effort choice without starting a backend or making a model request.
+/// Cache failures are misses: this is optional advice on the foreground request path.
+pub(crate) fn cached_turn_thinking(
+    main: &Config,
+    user_dir: &std::path::Path,
+    prompt: &str,
+) -> Option<String> {
+    // At the old truncation boundary a key may belong to a longer prompt with the same prefix.
+    if prompt.chars().nth(MAX_CONTEXT_CHARS - 1).is_some() {
+        return None;
+    }
+    let question = thinking_question(prompt);
+    let model = if judge_uses_laya(main) {
+        laya_identity(&main.laya_service())?
+    } else if judge_uses_typesafe(main) {
+        let selection = main.role_selection("decision")?;
+        format!(
+            "{}:{}",
+            typesafe::PROVIDER,
+            typesafe::model_id(&selection.model)
+        )
+    } else {
+        judge_config(main).selection().display_name()
+    };
+    let key = key_for(&model, &question);
+    let path = cache::default_path(user_dir)?;
+    cache::Cache::peek(&path, THINKING_TTL_SECS, &key, now_secs())
+        .ok()
+        .flatten()
+        .filter(|choice| question.choices.contains(&choice.as_str()))
+}
+
+fn laya_identity(config: &crate::config::laya::Config) -> Option<String> {
+    let checkpoint = crate::config::laya::expected_checkpoint(config)?;
+    Some(format!("{}:{checkpoint}", crate::config::laya::PROVIDER))
+}
+
+/// Explicitly obtain an effort judgment, using the persistent cache or making a model request on
+/// a miss. The foreground automatic-effort path only reads cached choices.
 pub fn judge_turn_thinking(
     main: &Config,
     user_dir: &std::path::Path,
@@ -306,16 +344,30 @@ fn with_judge(
         Some(path) => Some(cache::Cache::open(&path, ttl_secs, CACHE_MAX_ROWS)?),
         None => None,
     };
+    with_backend(main, usage, cancel, |backend, model| {
+        ask(cache.as_ref(), backend, model)
+    })
+}
+
+/// Select the same production adapter with or without a persistent judgment cache.
+fn with_backend<T>(
+    main: &Config,
+    usage: Option<&crate::llm::usage::Scope>,
+    cancel: Arc<AtomicBool>,
+    ask: impl FnOnce(&mut dyn Backend, &str) -> Result<T>,
+) -> Result<T> {
+    ensure!(
+        !cancel.load(std::sync::atomic::Ordering::SeqCst),
+        "judgment cancelled"
+    );
     if judge_uses_laya(main) {
         let config = main.laya_service();
-        let checkpoint = crate::config::laya::expected_checkpoint(&config).ok_or_else(|| {
+        let model = laya_identity(&config).ok_or_else(|| {
             anyhow!(
                 "the decision role uses Laya, but no Laya checkpoint is configured or installed"
             )
         })?;
-        // The checkpoint is the model identity: a new checkpoint is asked again instead of hitting the cache.
-        let model = format!("{}:{checkpoint}", crate::config::laya::PROVIDER);
-        return ask(cache.as_ref(), &mut LayaBackend { config, cancel }, &model);
+        return ask(&mut LayaBackend { config, cancel }, &model);
     }
     if judge_uses_typesafe(main) {
         let selection = main
@@ -327,12 +379,11 @@ fn with_judge(
             cancel,
         )?;
         let model = format!("{}:{}", typesafe::PROVIDER, backend.model());
-        return ask(cache.as_ref(), &mut backend, &model);
+        return ask(&mut backend, &model);
     }
     let judge = judge_config(main);
     let model = judge.selection().display_name();
     ask(
-        cache.as_ref(),
         &mut ProviderBackend {
             config: &judge,
             usage,
@@ -448,18 +499,16 @@ pub fn judge_thinking(
     prompt: &str,
     now: i64,
 ) -> Result<Judgment> {
-    judge(
-        cache,
-        backend,
-        model,
-        &Question {
-            question: THINKING_QUESTION,
-            choices: &THINKING_CHOICES,
-            criteria: &THINKING_CRITERIA,
-            context: bounded(prompt),
-        },
-        now,
-    )
+    judge(cache, backend, model, &thinking_question(prompt), now)
+}
+
+fn thinking_question(prompt: &str) -> Question<'_> {
+    Question {
+        question: THINKING_QUESTION,
+        choices: &THINKING_CHOICES,
+        criteria: &THINKING_CRITERIA,
+        context: bounded(prompt),
+    }
 }
 
 /// The reasoning effort a thinking choice selects. `off` maps to Dial's `none` effort.

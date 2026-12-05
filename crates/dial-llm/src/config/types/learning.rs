@@ -140,7 +140,7 @@ pub struct ImproveConfig {
     pub max_candidates: u32,
     /// Percentage points a version may lose against the very first version on the frozen anchor suite.
     pub drift_tolerance: f64,
-    /// Learn from live turns whose outcome was verified (your /outcome, passing checks, no /undo).
+    /// Learn from verified live turns, such as those with a positive rating or passing behavioral checks.
     pub learn_from_sessions: bool,
     /// Minimum verified training examples before a LoRA candidate is attempted.
     pub lora_min_examples: u32,

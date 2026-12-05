@@ -31,10 +31,14 @@ pub fn validate(parameters: &Value, args: &Value) -> Result<(), String> {
         if guide.is_empty() {
             error
         } else {
-            format!("{error}. {guide}")
+            format!("{error}{GUIDE_SEPARATOR}{guide}")
         }
     })
 }
+
+/// Joins the problem to its short argument guide in a [`validate`] error. A caller that shows the
+/// full parameter list instead splits here, so the model reads one field list, not two.
+pub const GUIDE_SEPARATOR: &str = ". Argument guide: ";
 
 fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
@@ -132,7 +136,7 @@ fn argument_guide(parameters: &Value) -> String {
         fields.push("… more fields in the offered schema".into());
     }
     format!(
-        "Argument guide: {}. Use the offered field names and JSON types; do not guess missing values",
+        "{}. Use the offered field names and JSON types; do not guess missing values",
         fields.join(", ")
     )
 }

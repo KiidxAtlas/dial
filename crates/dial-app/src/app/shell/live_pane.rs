@@ -310,30 +310,8 @@ impl Shell {
         }
     }
 
-    fn live_snapshot(&self, busy: bool) -> Snapshot {
-        let mut jobs = Vec::new();
-        if let Some(view) = self
-            .background_control
-            .as_ref()
-            .and_then(|background| background.jobs_view(None))
-        {
-            for job in view.jobs {
-                let output = self
-                    .background_control
-                    .as_ref()
-                    .and_then(|background| background.jobs_view(Some(&job.name)))
-                    .map(|view| tail(&view.screen))
-                    .unwrap_or_default();
-                jobs.push(Job {
-                    kind: JobKind::Process,
-                    detail: job.command,
-                    status: job.status,
-                    running: job.running,
-                    name: job.name,
-                    output,
-                });
-            }
-        }
+    /// Slash-command jobs (`/update`, `/images`, …), running first, newest first.
+    fn command_jobs(&self) -> Vec<Job> {
         let running_label = self.auth_job.as_ref().map(|job| job.label);
         let mut commands: Vec<Job> = self
             .live_pane
@@ -364,9 +342,35 @@ impl Shell {
                 ..Job::default()
             });
         }
-        // Running first, newest command jobs before older ones.
         commands.reverse();
-        jobs.extend(commands);
+        commands
+    }
+
+    fn live_snapshot(&self, busy: bool) -> Snapshot {
+        let mut jobs = Vec::new();
+        if let Some(view) = self
+            .background_control
+            .as_ref()
+            .and_then(|background| background.jobs_view(None))
+        {
+            for job in view.jobs {
+                let output = self
+                    .background_control
+                    .as_ref()
+                    .and_then(|background| background.jobs_view(Some(&job.name)))
+                    .map(|view| tail(&view.screen))
+                    .unwrap_or_default();
+                jobs.push(Job {
+                    kind: JobKind::Process,
+                    detail: job.command,
+                    status: job.status,
+                    running: job.running,
+                    name: job.name,
+                    output,
+                });
+            }
+        }
+        jobs.extend(self.command_jobs());
         jobs.sort_by_key(|job| !job.running);
 
         let activity = self.workers.activity();

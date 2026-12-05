@@ -161,6 +161,14 @@ and context-window lookups share an immutable parsed catalog snapshot instead of
 rows; file-version invalidation is unchanged. These bounds and allocation changes are not measured
 latency or live-provider compatibility results.
 
+Dial can list complete embedding models in the local Ollama store (`OLLAMA_MODELS` or
+`~/.ollama/models`) before the server is running. It reads manifest and model metadata only; it
+doesn't start the server, pull weights, or use local files to populate a remote Ollama route.
+Live model metadata takes precedence when present. An installed entry is selectable for the
+embedding role but doesn't verify inference: using it still requires a reachable Ollama server
+(or automatic Ollama startup). Standalone Hugging Face, MLX and GGUF downloads are not models
+installed in Ollama.
+
 **LM Studio**
 
 Select the LM Studio provider/model as before. Native metadata now prefers
@@ -237,9 +245,11 @@ When a provider lists several key variables, Dial reads the first one that is se
 
 **OpenCode Zen and Go.** `opencode-zen` and `opencode-go` serve each model over the wire its upstream speaks. Claude models use Anthropic Messages, GPT models use Responses, Gemini models on Zen use the Gemini API, and the rest use chat completions. The bundled model cards record this per model, and Dial selects it automatically on the bundled endpoint. An explicit `protocol` or a custom base URL overrides it. Every request to `opencode.ai` carries a stable `x-opencode-session` header (the Dial session id) and a `dial/<version>` User-Agent, which OpenCode Go requires.
 
-TypeSafe System One is a judgment-only backend, not a chat provider. Assign it to the `decision` role (`provider = "typesafe"`, `model = "jev-latest"` by default) and set `TYPESAFE_API_KEY`; `TYPESAFE_BASE_URL` overrides `https://api.typesafe.ai`. Thinking judgments then POST `{base}/v1/systemone` with a typed `choice` question. A missing key is reported when a judgment runs; it is never silently replaced by another model.
+TypeSafe System One is a judgment-only backend, not a chat provider. Assign it to the `decision` role (`provider = "typesafe"`, `model = "jev-latest"` by default) and set `TYPESAFE_API_KEY`; `TYPESAFE_BASE_URL` overrides `https://api.typesafe.ai`. Live judgments POST `{base}/v1/systemone` with a typed `choice` question. A missing key is reported when a live judgment runs; it is never silently replaced by another model. Automatic reasoning effort only reads matching cached answers and does not call TypeSafe.
 
 **GitLab Duo Agent** (`gitlab-duo-agent`, protocol `gitlab-duo-agent`, `https://gitlab.com`) runs GitLab's Duo Agent Platform workflows over a WebSocket. Authenticate with `GITLAB_TOKEN` (personal access token with `api` scope) or the `gitlab-duo-agent` OAuth sign-in. Set `GITLAB_DUO_PROJECT` to a full project path (`group/subgroup/project`) to choose the project; when unset, Dial uses the first project where the user has Developer or higher access. Nested projects resolve their root group from the namespace's full path. Dial creates a workflow for the conversation and streams the agent's checkpoint text as it arrives. Server-side `runMCPTool` actions become ordinary Dial tool calls, so approvals, sandbox confinement and tool output apply unchanged; results return to the same workflow. Workflow approval statuses that carry a tool action surface as that tool call through the normal approval gate, and a denial is sent back as the tool result. An approval status with no tool action still fails the turn. Workflows are reused across turns of one session. Resetting, cancelling or forgetting a session sends a best-effort REST stop (5-second cap) before closing the socket. Step-limit and transient "Duo Agent Platform" errors restart the workflow with the transcript (at most four step-limit restarts and one transient retry); text already streamed in the turn is not repeated after a restart.
+
+**Additional local servers.** Start KoboldCpp (default `http://127.0.0.1:5001/v1`) or Xinference (`http://127.0.0.1:9997/v1`) and load a chat model, then refresh Dial’s model list. Dial discovers their OpenAI-compatible model lists and routes selections as `koboldcpp/<model>` or `xinference/<model>`. Override the base URLs with `KOBOLDCPP_BASE_URL` or `XINFERENCE_BASE_URL`. Dial does not install or update these servers; manage them with their original installer.
 
 **Local model formats.** Dial detects the format from the files in the model directory. Both formats share the local route
 (`provider = "mlx"` in configuration), but `/models` names GGUF entries `gguf/…` and its detail line names the serving
@@ -391,28 +401,15 @@ Remote routes use the declared protocol: OpenAI-compatible chat completions, Res
 Messages, Gemini or Ollama native streaming. Both **ChatGPT subscription** and **Claude subscription**
 have dedicated OAuth sign-in flows and use their respective official inference APIs.
 
-**Gemini on a Google AI subscription.** In `/providers`, sign in to **Google Antigravity** with
-the account that holds your subscription, then refresh `/models` (F5). When Google lists effort as
-part of a model ID, Dial shows one row for the family. For example, pick `gemini-4-neon`, then
-choose **high** to send `gemini-4-neon-high`. The picker offers only the variants in your project's
-listing. You can change the level later with `/effort` without picking the model again. Distinct
-models such as Flash and Flash Lite stay separate. The group uses the smallest known input window
-across its efforts. If Google does not report one, Neon uses Dial's catalog value of **524,288
-tokens**. An explicit smaller cap still applies.
-The refreshed listing is tied to the active sign-in and Google project, even if the token has no
-account ID. After changing accounts or signing in again, refresh the picker before switching models.
-
-If listing fails, Dial reports the provider as unavailable instead of offering bundled models as
-account models. Highlight **Google Antigravity** in `/providers` for the request error.
-Model lists use the catalog response limit (2 MiB), not the smaller OAuth token limit (256 KiB).
-A previously selected ID can still appear as **Configured (unverified)**. Seeing Neon in the Gemini web app, or quota in `/usage`,
-doesn't guarantee that Antigravity will accept `gemini-4-neon` for generation.
-The separate **Google Gemini CLI** sign-in no longer serves consumer Google AI subscriptions.
-The **Google Gemini** API-key route does not use Antigravity subscription quota.
-
-If the project lists only the plain `gemini-3.1-pro` ID, its low and high levels still use Gemini's
-`thinkingLevel` instead of changing the ID. A successful `/usage` quota lookup does not confirm
-access to a particular model.
+**Antigravity CLI (`agy`).** This separate provider runs `agy` locally over ACP. In **Full auto**
+or **YOLO**, Dial selects `agy`'s native **Auto** mode if the CLI advertises it and the chat is
+not in Plan mode, sandboxed, or subject to Dial deny rules or tool hooks. Auto approves routine
+edits and safe commands; `agy` can still ask before irreversible actions. Dial does not use
+`agy`'s permission-skip flag. Other approval modes keep the CLI's starting mode, and permission
+requests that `agy` emits still come to Dial for a decision. The transcript shows tools run by
+`agy`, including edit previews when the CLI supplies a diff. These entries report what `agy` did;
+they do not run a Dial tool or create a Dial checkpoint. Plans and permission denials remain
+status notices. Only ACP thought chunks count as model reasoning.
 
 **Use your ChatGPT/Codex subscription.** Restart Dial, open `/providers`, select **ChatGPT
 subscription**, and choose **Continue with ChatGPT (add account)**. In the browser, authorize Dial

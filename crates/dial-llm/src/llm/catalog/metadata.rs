@@ -124,6 +124,70 @@ pub struct ModelMetadata {
     /// Thinking mode and effort levels the live listing declares for this exact model.
     #[serde(default)]
     pub declared_reasoning: Option<DeclaredReasoning>,
+    /// Immutable digest advertised by an Ollama `/api/tags` row for this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ollama_digest: Option<[u8; 32]>,
+    /// Operations explicitly advertised by this served model's endpoint, not inferred tags.
+    #[serde(default, skip_serializing_if = "DeclaredOperations::is_empty")]
+    pub declared_operations: DeclaredOperations,
+    /// Trained context reported by `/api/show`; not the active Ollama runner's context limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclaredOperations {
+    pub chat: bool,
+    pub image: bool,
+    pub embedding: bool,
+    pub decision: bool,
+}
+
+impl DeclaredOperations {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn supports(self, role: super::readiness::Role) -> bool {
+        use super::readiness::Role::*;
+        match role {
+            Chat => self.chat,
+            Image => self.image,
+            Embedding => self.embedding,
+            Decision => self.decision,
+        }
+    }
+
+    pub fn excludes_chat(self) -> bool {
+        !self.chat && !self.is_empty()
+    }
+    pub fn excludes_embedding(self) -> bool {
+        !self.embedding && !self.is_empty()
+    }
+}
+
+pub(super) fn declared_output_operations(row: &Value) -> DeclaredOperations {
+    if row
+        .pointer("/architecture/tokenizer")
+        .and_then(Value::as_str)
+        == Some("Router")
+    {
+        return DeclaredOperations::default();
+    }
+    let output = row
+        .pointer("/architecture/output_modalities")
+        .or_else(|| row.get("output_modalities"))
+        .and_then(Value::as_array);
+    let has =
+        |modality: &str| output.is_some_and(|values| values.iter().any(|value| value == modality));
+    DeclaredOperations {
+        chat: has("text"),
+        image: has("image"),
+        embedding: has("embedding") || has("embeddings"),
+        decision: false,
+    }
 }
 /// Reasoning controls a live model listing declares for one exact model (Anthropic Models API
 /// `capabilities.thinking.types` and `capabilities.effort`). A model released after this build
@@ -166,22 +230,6 @@ impl DeclaredReasoning {
         super::bundled::effort_names(self.efforts(), role != "main")
     }
 
-    /// A `ModelVariant` declaration: each listed effort selects its own wire ID, so the levels
-    /// are the exact set the account's listing routes. Levels outside [`DECLARABLE_EFFORTS`] are
-    /// not representable and are dropped.
-    pub(super) fn model_variant(
-        efforts: impl IntoIterator<Item = crate::llm::profiles::ReasoningEffort>,
-    ) -> Self {
-        let bits = efforts
-            .into_iter()
-            .filter_map(|effort| DECLARABLE_EFFORTS.iter().position(|e| *e == effort))
-            .fold(0u8, |bits, bit| bits | (1 << bit));
-        Self {
-            mode: ThinkingMode::ModelVariant,
-            efforts: bits,
-        }
-    }
-
     /// Anthropic `/v1/models` row: only capabilities reported as `{"supported": true}` count.
     fn from_anthropic_row(row: &Value) -> Option<Self> {
         let supported = |path: &str| {
@@ -216,26 +264,10 @@ impl DeclaredReasoning {
     }
 }
 impl ModelEntry {
-    /// Whether this row answers `selection`: the same model on the same route, or, for a grouped
-    /// `ModelVariant` row, a wire ID one of its listed levels selects on that route. Catalog
-    /// dedupe, the UI and RPC all use this one membership rule.
+    /// Whether this row answers `selection`: the same model on the same route. Catalog dedupe, the
+    /// UI and RPC all use this one membership rule.
     pub fn represents_selection(&self, selection: &ModelSelection) -> bool {
-        if same_model(&self.selection, selection) {
-            return true;
-        }
-        let Some(declared) = self
-            .metadata
-            .declared_reasoning
-            .filter(|declared| declared.mode == ThinkingMode::ModelVariant)
-        else {
-            return false;
-        };
-        super::cache::same_route(&self.selection, selection)
-            && declared.efforts().into_iter().any(|effort| {
-                super::subscription::antigravity_effort_model(&self.selection.model, effort)
-                    .as_deref()
-                    == Some(selection.model.as_str())
-            })
+        same_model(&self.selection, selection)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -549,6 +581,37 @@ pub fn model_metadata(layout: &Layout, selection: &ModelSelection) -> ModelMetad
         .unwrap_or_default();
     bundled::complete_metadata(selection, metadata)
 }
+
+/// Last listed digest for the exact Ollama route, never a fresh resolution of the mutable tag.
+pub fn cached_ollama_digest(user_dir: &Path, selection: &ModelSelection) -> Option<[u8; 32]> {
+    if selection
+        .protocol
+        .unwrap_or_else(|| ApiProtocol::builtin(&selection.provider))
+        != ApiProtocol::Ollama
+    {
+        return None;
+    }
+    let cache = cached(user_dir);
+    let entries = cache.get(&selection_cache_key(selection))?;
+    let find = |selection: &ModelSelection| {
+        entries.iter().find(|entry| {
+            same_model(&entry.selection, selection)
+                && entry.selection.allow_insecure == selection.allow_insecure
+        })
+    };
+    if let Some(exact) = find(selection) {
+        return exact.metadata.ollama_digest;
+    }
+    let mut alias = selection.clone();
+    if let Some(model) = alias.model.strip_suffix(":latest") {
+        alias.model = model.to_owned();
+    } else if !alias.model.rsplit('/').next()?.contains(':') && !alias.model.contains('@') {
+        alias.model.push_str(":latest");
+    } else {
+        return None;
+    }
+    find(&alias)?.metadata.ollama_digest
+}
 /// The published list price of `selection`'s exact bundled card, matched by endpoint origin so a
 /// custom proxy never inherits a first-party card. An estimate, not a provider-reported price:
 /// callers label it as such. Local endpoints and models without a card have none.
@@ -561,24 +624,14 @@ pub fn declared_reasoning(
     user_dir: &Path,
     selection: &ModelSelection,
 ) -> Option<DeclaredReasoning> {
-    let cache = cached(user_dir);
-    let exact = cache
+    cached(user_dir)
         .get(&selection_cache_key(selection))
         .and_then(|entries| {
             entries
                 .iter()
                 .find(|entry| same_model(&entry.selection, selection))
                 .and_then(|entry| entry.metadata.declared_reasoning)
-        });
-    if exact.is_some() || selection.provider != "google-antigravity" {
-        return exact;
-    }
-    // Antigravity variants: a level is a member of a saved grouped row on the same route. The
-    // saved listing is read only for this provider, and only while its account is the active one.
-    super::subscription::saved_antigravity_models(user_dir)
-        .iter()
-        .find(|entry| entry.represents_selection(selection))
-        .and_then(|entry| entry.metadata.declared_reasoning)
+        })
 }
 pub(super) fn documented_context_window(selection: &ModelSelection) -> Option<u32> {
     if selection.provider == "anthropic"
@@ -588,10 +641,6 @@ pub(super) fn documented_context_window(selection: &ModelSelection) -> Option<u3
             .is_none_or(|url| url.trim_end_matches('/') == crate::llm::anthropic::BASE_URL)
     {
         crate::llm::anthropic::documented_context_window(&selection.model)
-    } else if selection.provider == "google-antigravity"
-        && bundled::selection_catalog_provider(selection) == Some("google-antigravity")
-    {
-        bundled::antigravity_context_window(&selection.model)
     } else if selection.provider != crate::llm::chatgpt::PROVIDER {
         bundled::selection_model(selection).and_then(|model| model.context_window)
     } else {
@@ -629,11 +678,6 @@ pub(crate) fn model_context_window(user_dir: &Path, selection: &ModelSelection) 
                     selection.account_id.as_deref(),
                     &selection.model,
                 )
-            } else if selection.provider == "google-antigravity" {
-                super::subscription::saved_antigravity_models(user_dir)
-                    .iter()
-                    .find(|entry| entry.represents_selection(selection))
-                    .and_then(|entry| entry.selection.context_window)
             } else if selection.provider == crate::llm::apple::PROVIDER {
                 crate::llm::apple::supported_build()
                     .then(|| crate::llm::apple::availability().context_size)

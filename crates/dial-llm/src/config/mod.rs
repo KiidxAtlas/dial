@@ -257,8 +257,9 @@ pub fn migrate_edit_configuration(table: &mut toml::Table) -> bool {
 /// role fields that named the embedding role (an embedding model cannot extract or consolidate),
 /// skill install scripts, the browser relay, the automatic reliability check and the runtime
 /// extension plugins (`[extensions]`). The retired `mnemopi` backend is translated to `semantic`,
-/// its successor, rather than dropped. Unrelated values are preserved.
-/// Returns whether anything changed.
+/// its successor, rather than dropped. Settings for the removed Google Antigravity and Google
+/// Gemini CLI providers are dropped too (see [`drop_removed_providers`]). Unrelated values are
+/// preserved. Returns whether anything changed.
 pub fn migrate_removed_settings(table: &mut toml::Table) -> bool {
     fn table_mut<'a>(table: &'a mut toml::Table, key: &str) -> Option<&'a mut toml::Table> {
         table.get_mut(key).and_then(toml::Value::as_table_mut)
@@ -280,6 +281,7 @@ pub fn migrate_removed_settings(table: &mut toml::Table) -> bool {
         changed
     }
     let mut changed = drop_removed_items(table);
+    changed |= drop_removed_providers(table);
     changed |= table.remove("extensions").is_some();
     if let Some(memory) = table_mut(table, "memory") {
         changed |= memory.remove("mnemopi").is_some();
@@ -326,6 +328,81 @@ pub fn migrate_removed_settings(table: &mut toml::Table) -> bool {
         changed = true;
     }
     changed
+}
+
+/// Provider ids removed from Dial: Google Antigravity (direct) and Google Gemini CLI. The separate
+/// Antigravity CLI provider (`antigravity-cli`) is unaffected.
+const REMOVED_PROVIDERS: &[&str] = &["google-antigravity", "google-gemini-cli"];
+/// Wire protocols those providers used, which no longer deserialize.
+const REMOVED_PROTOCOLS: &[&str] = &["antigravity", "cloud-code-assist"];
+/// The reasoning API only Antigravity account listings produced.
+const REMOVED_REASONING: &str = "antigravity-model-variant";
+
+/// Drops every saved table that names a removed provider, uses a removed protocol or the removed
+/// reasoning API: `[providers.<id>]`, model profiles, model roles, favorites, preset entries and
+/// the endpoint. A `model_profile` that named a dropped profile is cleared so validation still
+/// passes. A top-level `provider`/`model` selection is left as written; using it reports the
+/// provider as unknown.
+fn drop_removed_providers(table: &mut toml::Table) -> bool {
+    fn names_removed(table: &toml::Table) -> bool {
+        let text = |key: &str| table.get(key).and_then(toml::Value::as_str);
+        text("provider").is_some_and(|id| REMOVED_PROVIDERS.contains(&id))
+            || text("protocol").is_some_and(|p| REMOVED_PROTOCOLS.contains(&p))
+            || table
+                .get("capabilities")
+                .and_then(|c| c.get("reasoning"))
+                .and_then(toml::Value::as_str)
+                == Some(REMOVED_REASONING)
+    }
+    fn prune(table: &mut toml::Table, profiles: &[String]) -> bool {
+        let before = table.len();
+        table.retain(|key, value| match value {
+            toml::Value::Table(child) => !names_removed(child),
+            toml::Value::String(name) => {
+                !(key == "model_profile" && profiles.iter().any(|p| p == name))
+            }
+            _ => true,
+        });
+        let mut changed = table.len() != before;
+        for (_, value) in table.iter_mut() {
+            match value {
+                toml::Value::Table(child) => changed |= prune(child, profiles),
+                toml::Value::Array(items) => {
+                    let before = items.len();
+                    items.retain(|item| item.as_table().is_none_or(|t| !names_removed(t)));
+                    changed |= items.len() != before;
+                    for item in items.iter_mut() {
+                        if let toml::Value::Table(child) = item {
+                            changed |= prune(child, profiles);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+    let mut changed = false;
+    if let Some(providers) = table
+        .get_mut("providers")
+        .and_then(toml::Value::as_table_mut)
+    {
+        for id in REMOVED_PROVIDERS {
+            changed |= providers.remove(*id).is_some();
+        }
+    }
+    let profiles: Vec<String> = table
+        .get("model_profiles")
+        .and_then(toml::Value::as_table)
+        .map(|profiles| {
+            profiles
+                .iter()
+                .filter(|(_, p)| p.as_table().is_some_and(names_removed))
+                .map(|(name, _)| name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    changed | prune(table, &profiles)
 }
 
 /// A semantic embedding override set on one side only, across the global and project layers:
@@ -882,10 +959,23 @@ impl Config {
             .take()
             .filter(|name| !name.trim().is_empty());
         types::migrate_memory_tools(&mut config.harness);
+        tools::selectors::resolve_operator_allowlist(&mut config.harness.tools);
         for profile in config.model_profiles.values_mut() {
             if let Some(tools) = &mut profile.tools {
                 types::migrate_memory_tool_names(tools);
+                tools::selectors::resolve_operator_allowlist(tools);
             }
+        }
+        let ollama_default_url = || {
+            crate::llm::catalog::local_server_endpoint("ollama")
+                .unwrap_or_else(|| crate::llm::ollama::BASE_URL.into())
+        };
+        // Resolve provider defaults before copying endpoints into main and role selections.
+        // Validating or copying the empty record first bypasses the Ollama fallback.
+        if let Some(provider) = config.providers.get_mut("ollama")
+            && provider.uses_default_ollama_url("ollama")
+        {
+            provider.base_url = ollama_default_url();
         }
         if matches!(
             config.provider.as_deref(),
@@ -940,7 +1030,7 @@ impl Config {
         if config.endpoint.is_none() && config.provider.as_deref() == Some("ollama") {
             config.endpoint = Some(types::EndpointConfig {
                 headers: None,
-                base_url: "http://127.0.0.1:11434".into(),
+                base_url: ollama_default_url(),
                 api_key_env: None,
                 allow_insecure: false,
                 protocol: Some(crate::llm::model_config::ApiProtocol::Ollama),
@@ -955,21 +1045,6 @@ impl Config {
                 .as_ref()
                 .and_then(|id| config.providers.get(id))
                 .and_then(|p| p.protocol);
-        }
-        // 0.3.12 saved /effort for this exact Antigravity model with the OpenAI API.
-        // Repair only Dial's generated profile key, in memory; preserve operator profiles.
-        if config.provider.as_deref() == Some("google-antigravity")
-            && config
-                .endpoint
-                .as_ref()
-                .and_then(|e| e.protocol)
-                .is_none_or(|p| p == crate::llm::model_config::ApiProtocol::Antigravity)
-            && let Some(profile) = config.model_profiles.get_mut("reasoning_3d11abc2a71adcb1")
-            && profile.provider == "google-antigravity"
-            && profile.model == "gemini-3.1-pro"
-            && profile.capabilities.reasoning == crate::llm::profiles::ReasoningApi::OpenaiEffort
-        {
-            profile.capabilities.reasoning = crate::llm::profiles::ReasoningApi::GeminiLevel;
         }
         if let Some(endpoint) = &mut config.endpoint {
             endpoint.api_key_env = endpoint
@@ -1037,7 +1112,7 @@ impl Config {
                         .or_else(|| env.map(str::to_owned));
                     selection.protocol = selection.protocol.or(Some(protocol));
                 } else if selection.provider == "ollama" {
-                    selection.base_url = Some("http://127.0.0.1:11434".into());
+                    selection.base_url = Some(ollama_default_url());
                     selection.protocol = selection
                         .protocol
                         .or(Some(crate::llm::model_config::ApiProtocol::Ollama));
@@ -1254,6 +1329,7 @@ impl Config {
         use std::borrow::Cow;
         self.providers
             .get(provider)
+            .filter(|p| !p.uses_default_ollama_url(provider))
             .map(|p| Cow::Borrowed(p.base_url.as_str()))
             .or_else(|| match provider {
                 "chatgpt" => Some(Cow::Borrowed(crate::llm::chatgpt::BASE_URL)),

@@ -1,0 +1,27 @@
+{
+  "name": "@kiidxatlas/dial-viewers",
+  "version": "0.1.0",
+  "description": "Shared Dial share-viewer, collab-web viewer, and viewer chrome stylesheet",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KiidxAtlas/dial.git",
+    "directory": "packages/viewers"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "sync": "node src/sync-viewer-chrome.cjs"
+  },
+  "exports": {
+    "./chrome.css": "./src/viewer-chrome.css",
+    "./share": "./src/share-viewer/index.html",
+    "./collab": "./src/collab-web/index.html"
+  },
+  "files": [
+    "src"
+  ]
+}

@@ -1117,7 +1117,7 @@ fn stats_rows(s: &TurnStats, recap: &recap::Recap, w: u16, ctx: &TranscriptCtx) 
     }
     let right: Vec<Span<'static>> = if changed > 0 {
         vec![
-            Span::styled("/review-file", theme.fg(Tok::Accent)),
+            Span::styled("/review files", theme.fg(Tok::Accent)),
             Span::styled(dot.clone(), theme.fg(Tok::Dim)),
             Span::styled("/undo", theme.fg(Tok::Accent)),
         ]

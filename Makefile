@@ -37,45 +37,34 @@ HOST_RUN = $(PYTHON) scripts/embedded-host.py --cargo "$(CARGO)"
 
 
 .DEFAULT_GOAL := help
-.PHONY: help update install build check test test-lib test-integration test-module test-nextest lint test-rust test-drivers test-python test-bench-offline bench-headline test-smoke test-mlx preflight preflight-quick hooks
-.PHONY: test-install test-build test-windows-contract test-embedded-host test-packaging test-release-policy preflight-worktree
-.PHONY: release-check lint-deps clean test-clean
+.PHONY: help update install build check test test-logic test-behavior test-builds test-lib test-integration test-module test-nextest lint test-drivers test-python test-bench-offline bench-headline test-smoke preflight preflight-quick hooks
+.PHONY: test-install test-packaging test-release-policy
+.PHONY: release-check lint-deps clean
 .PHONY: test-tool-audit audit-tools
 
 help:
 	@printf '%s\n' \
-		'make update   Rebuild and replace the installed dial from this checkout (keeps KEEP_BACKUPS=3 backups)' \
-		'make install  Same as update' \
-		'make build    Build locally (SLIM=1 omits optional integrations; PROFILE=release for shipping; TIMINGS=1 writes a Cargo timing report)' \
-		'make clean    Remove build output (target/, idle session build dirs); skips dirs in use (DRY_RUN=1 lists only)' \
-		'make check    Check Rust compilation' \
-		'make test     Run the Rust tests' \
-		'make test-lib Run every workspace crate'"'"'s library unit tests (no CLI/integration targets)' \
-		'make test-integration  Run the single integration test binary (tests/integration)' \
+		'make update        Rebuild and replace the installed dial from this checkout (keeps KEEP_BACKUPS=3 backups)' \
+		'make install       Same as update' \
+		'make build         Build locally (SLIM=1 omits optional integrations; PROFILE=release for shipping; TIMINGS=1 writes a Cargo timing report)' \
+		'make clean         Remove build output (target/, idle session build dirs); skips dirs in use (DRY_RUN=1 lists only)' \
+		'make check         Check Rust compilation' \
+		'make test-logic    Pillar 1: unified logic, contracts, frontend, SDK and Python tests' \
+		'make test-behavior Pillar 2: native cross-platform CLI and Desktop behavior verification' \
+		'make test-builds   Pillar 3: Linux, Windows and macOS build/cross-compile verification' \
+		'make preflight     Run all 3 pre-release test pillars locally' \
+		'make preflight-quick  Fast contracts, architecture and workspace compile gate' \
+		'make test          Run the Rust workspace tests' \
+		'make test-lib      Run every workspace crate'"'"'s library unit tests' \
+		'make test-integration  Run the integration test binary (tests/integration)' \
 		'make test-module MOD=llm::provider  Run lib tests under one module path (CRATE=dial-llm builds only that crate)' \
-		'make lint     Run clippy with the CI lint gate' \
-		'make lint-deps  Detect unused workspace dependencies (requires cargo-machete; never fixes manifests)' \
-		'make test-rust TEST_PROFILE=dev  Run portable Rust tests (CI uses ci)' \
-		'make test-nextest  Run the Rust tests under cargo-nextest (no retries, hung-test timeouts; .config/nextest.toml)' \
-		'make test-drivers  Run browser, JavaScript eval and Python kernel transport contracts (Node 22+, Python 3)' \
-		'make test-python  Run Python contracts; report unavailable optional MLX checks' \
-		'make test-bench-offline  Run benchmark grader/reporting tests, no model or binary needed' \
-		'make test-tool-audit  Validate all tool-family ownership and test audit evidence/closure gates (offline)' \
-		'make audit-tools AUDIT_TIER=rust AUDIT_OUT=benchmarks/audit-run  Execute reviewed tool checks and retain evidence' \
-		'make bench-headline DIAL=target/local/dial [BASELINE=old.json]  Run the headline local-tasks score (needs a loaded model in HEADLINE_PROFILES)' \
+		'make lint          Run clippy with the CI lint gate' \
+		'make lint-deps     Detect unused workspace dependencies (requires cargo-machete)' \
+		'make test-install  Test the Unix release installer (Python cryptography required)' \
 		'make test-packaging  Check distribution metadata and packaging contracts' \
 		'make test-release-policy  Check publication authorization and version ordering' \
-		'make release-check  No-build source, packaging, shell and tooling checks (RELEASE_TAG=v0.3.0 optional)' \
-		'make test-build  Test local build/install commands without replacing your installed binary' \
-		'make test-install  Test the Unix release installer (Python cryptography required)' \
-		'make test-windows-contract  Test the focused Windows contract runner' \
-		'make test-embedded-host  Test embedded shell host preparation (mocked Cargo; no build)' \
-		'make test-smoke DIAL=target/local/dial  Check an already-built binary and scripted recovery' \
-		'make test-mlx  Run optional local MLX checks; explicitly skip unsupported hosts, never download' \
-		'make preflight  Run every CI check locally on a clean snapshot of HEAD (REV=<commit> for another)' \
-		'make preflight-quick  Cheap readiness and fmt, then clippy (host + Linux), musl, Windows, slim compilation' \
-		'make preflight-worktree  Run preflight on current staged/unstaged files without committing' \
-		'make hooks    Run make preflight automatically before every git push (pre-push hook)'
+		'make release-check No-build source, packaging and release-policy checks (RELEASE_TAG=v0.3.0 optional)' \
+		'make hooks         Run cargo xtask preflight automatically before every git push'
 
 update:
 	$(PYTHON) scripts/install-dev.py check --keep "$(KEEP_BACKUPS)"
@@ -102,16 +91,19 @@ build:
 clean:
 	$(PYTHON) scripts/clean.py --target-dir "$(CARGO_TARGET_DIR)" $(if $(filter 1,$(DRY_RUN)),--dry-run)
 
-test-clean:
-	$(PYTHON) scripts/test-clean.py
-
 check:
 	$(CARGO) check --locked --workspace $(CARGO_FEATURE_FLAGS)
 
-test: test-rust
+test-logic:
+	$(CARGO) xtask test-logic
 
-test-rust:
-	$(PYTHON) scripts/test-prerequisites.py
+test-behavior:
+	$(CARGO) xtask test-behavior
+
+test-builds:
+	$(CARGO) xtask test-builds
+
+test:
 	$(HOST_RUN) --profile $(TEST_PROFILE) $(CARGO_FEATURE_FLAGS) -- $(CARGO) test --locked --workspace --no-fail-fast --profile $(TEST_PROFILE) $(CARGO_FEATURE_FLAGS)
 
 test-lib:
@@ -127,8 +119,7 @@ test-module:
 	$(HOST_RUN) $(CARGO_FEATURE_FLAGS) -- $(CARGO) test --locked $(if $(strip $(CRATE)),-p $(CRATE),--workspace) --lib $(CARGO_FEATURE_FLAGS) $(MOD)
 
 test-nextest:
-	$(PYTHON) scripts/test-prerequisites.py
-	@command -v cargo-nextest >/dev/null 2>&1 || { printf '%s\n' 'cargo-nextest is not installed: https://nexte.st (or use make test-rust)' >&2; exit 2; }
+	@command -v cargo-nextest >/dev/null 2>&1 || { printf '%s\n' 'cargo-nextest is not installed: https://nexte.st (or use make test)' >&2; exit 2; }
 	$(HOST_RUN) --profile $(TEST_PROFILE) $(CARGO_FEATURE_FLAGS) -- $(CARGO) nextest run --locked --workspace --no-fail-fast --cargo-profile $(TEST_PROFILE) --profile $(NEXTEST_PROFILE) $(if $(NEXTEST_PARTITION),--partition $(NEXTEST_PARTITION)) $(CARGO_FEATURE_FLAGS)
 	$(if $(filter 1,$(NEXTEST_DOCTESTS)),$(HOST_RUN) --profile $(TEST_PROFILE) $(CARGO_FEATURE_FLAGS) -- $(CARGO) test --locked --workspace --doc --profile $(TEST_PROFILE) $(CARGO_FEATURE_FLAGS),@echo 'doctests: run by another partition (NEXTEST_DOCTESTS=0)')
 
@@ -141,13 +132,11 @@ lint-deps:
 	$(CARGO) machete --skip-target-dir "$(CURDIR)/Cargo.toml" "$(CURDIR)/crates"
 
 test-drivers:
-	DIAL_TEST_PYTHON="$(PYTHON)" $(NODE) --test crates/dial-tools/src/tools/net/browser/driver.test.cjs crates/dial-tools/src/tools/exec/eval/driver.test.cjs assets/collab-web/viewer.test.cjs
+	DIAL_TEST_PYTHON="$(PYTHON)" $(NODE) --test crates/dial-tools/src/tools/net/browser/driver.test.cjs crates/dial-tools/src/tools/exec/eval/driver.test.cjs packages/viewers/src/collab-web/viewer.test.cjs
 
 test-python:
-	$(PYTHON) scripts/test-prerequisites.py python
-	$(PYTHON) scripts/test-prerequisites-unit.py
-	HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 $(PYTHON) -m pytest -rs python/test_*.py
-	$(PYTHON) -m unittest discover -s sdk/python/tests
+	HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 $(PYTHON) -m pytest -rs runtimes/python/test_*.py
+	$(PYTHON) -m unittest discover -s packages/sdk-python/tests
 
 test-bench-offline:
 	$(PYTHON) -m unittest discover -s examples/benchmarks -p 'test_*.py'
@@ -179,15 +168,6 @@ bench-headline:
 test-install:
 	bash scripts/test-install.sh
 
-test-build:
-	$(PYTHON) scripts/test-build.py
-
-test-windows-contract:
-	$(PYTHON) scripts/test-windows-contract.py
-
-test-embedded-host:
-	$(PYTHON) scripts/test-embedded-host.py
-
 test-packaging:
 	$(PYTHON) scripts/test-packaging.py
 	$(PYTHON) scripts/test-prepare-node.py
@@ -195,9 +175,7 @@ test-packaging:
 	$(PYTHON) scripts/check-packaging.py
 
 test-release-policy:
-	$(PYTHON) scripts/test-prerequisites.py release-policy
 	$(PYTHON) scripts/test-release-policy.py
-	$(PYTHON) scripts/test-benchmark-release.py
 
 # No compilation, dependency installation, network, staging or publication. Aggregate cheap
 # failures so callers see all prerequisites before deciding to run an expensive tier.
@@ -207,29 +185,21 @@ release-check:
 	$(PYTHON) scripts/release-policy.py check $(if $(RELEASE_TAG),"$(RELEASE_TAG)") || status=1; \
 	$(PYTHON) scripts/check-packaging.py || status=1; \
 	$(PYTHON) scripts/release-policy.py tools || status=1; \
-	for script in scripts/release.sh scripts/release-candidate-run.sh scripts/preflight.sh; do bash -n "$$script" || status=1; done; \
+	for script in scripts/release.sh scripts/release-candidate-run.sh; do bash -n "$$script" || status=1; done; \
 	exit $$status
 
 # Deliberately no build prerequisite: test exactly the artifact selected by DIAL.
 test-smoke:
 	$(PYTHON) scripts/check-artifact.py --dial "$(DIAL)"
+	$(PYTHON) examples/benchmarks/profile_offer_smoke.py --dial "$(DIAL)"
 	$(PYTHON) examples/benchmarks/smoke.py --dial "$(DIAL)" --suite recovery --machine-repetitions 2
 
-test-mlx:
-	HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 $(PYTHON) scripts/test-mlx.py
-
-# CI's checks on a clean snapshot of a commit (default HEAD), cross-compiling the Linux, musl and
-# Windows targets with zig; see scripts/preflight.sh. Results are cached per tree.
-REV ?= HEAD
 preflight:
-	scripts/preflight.sh "$(REV)"
+	$(CARGO) xtask preflight
 
 preflight-quick:
-	scripts/preflight.sh --quick "$(REV)"
-
-preflight-worktree:
-	scripts/preflight.sh --in-place
+	$(CARGO) xtask preflight --quick
 
 hooks:
 	git config core.hooksPath .githooks
-	@printf '%s\n' 'pre-push now runs scripts/preflight.sh; use DIAL_PREFLIGHT=quick git push for compile/lint gates or DIAL_PREFLIGHT=skip git push to bypass once.'
+	@printf '%s\n' 'pre-push now runs cargo xtask preflight; use DIAL_PREFLIGHT=quick git push for contracts+check or DIAL_PREFLIGHT=skip git push to bypass once.'

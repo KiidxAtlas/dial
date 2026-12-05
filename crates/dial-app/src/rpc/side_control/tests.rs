@@ -122,6 +122,33 @@ fn suspension_withdraws_context_without_losing_session_identity() {
 }
 
 #[test]
+fn reviewed_cancel_refuses_a_different_session_or_stream() {
+    with_agent(|agent, _| {
+        let sides = SideControl::default();
+        sides.bind(agent, None).unwrap();
+        let (pending, _sender) = crate::side::tests::pending_request(agent.session());
+        sides.0.lock().unwrap().side = pending;
+        let id = agent.session().id();
+        let list = sides.handle(&json!({"action":"list"})).unwrap();
+        let pin = list["streaming"]["instance"].as_str().unwrap();
+        for (session, instance) in [(id, "other-instance"), ("other-session", pin)] {
+            let result =
+                sides.handle(&json!({"action":"cancel","session_id":session,"instance":instance}));
+            assert!(
+                result.is_err(),
+                "cancel should refuse {session:?}/{instance:?}"
+            );
+        }
+        assert_eq!(
+            sides
+                .handle(&json!({"action":"cancel","session_id":id,"instance":pin}))
+                .unwrap()["cancelled"],
+            true
+        );
+    });
+}
+
+#[test]
 fn move_admission_refuses_pending_side_writes_and_fences_new_requests_after_settlement() {
     with_agent(|agent, _| {
         let sides = SideControl::default();

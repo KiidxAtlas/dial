@@ -368,6 +368,8 @@ voice.stt.backend
 voice.stt.input_mode
 voice.stt.input_device
 voice.stt.submit_trigger
+voice.live.barge_in
+voice.live.instructions
 ida.python
 ida.idadir
 ida.timeout_secs
@@ -384,6 +386,7 @@ verification.behavioral_checks
 verification.requirements
 verification.strict_requirements
 verification.target_evidence
+verification.completion_evidence
 verification.runners
 verification.inputs
 verification.review
@@ -432,6 +435,7 @@ request_recovery
 efficiency
 compaction
 gate
+contract
 training
 improve
 laya

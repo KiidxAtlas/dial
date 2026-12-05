@@ -181,7 +181,7 @@ fn catalog_refresh_does_not_erase_an_invalidation_during_listing() {
     };
     session
         .sync_catalog(
-            &session.current(),
+            &session.current().unwrap(),
             Some(Instant::now() + Duration::from_secs(5)),
             &cancel,
         )
@@ -194,7 +194,7 @@ fn catalog_refresh_does_not_erase_an_invalidation_during_listing() {
 fn catalog_admission_wait_is_cancellable_without_holding_request_locks() {
     let loaded = load_fake();
     let session = &loaded.sessions[0];
-    let client = session.current();
+    let client = session.current().unwrap();
     let remote = session.catalog_snapshot().1.pop().unwrap();
     let _catalog = session.catalog.lock();
     let cancelled = std::cell::Cell::new(false);
@@ -233,14 +233,11 @@ fn background_surface_refresh_bounds_zero_timeout_without_changing_foreground_po
     let transport = Arc::new(ListingTimeouts(Mutex::default()));
     // Keep the original transport alive: dropping it would legitimately signal Closed to
     // the session supervisor, unrelated to this isolated listing transport fixture.
-    let _previous = std::mem::replace(
-        &mut *session.client.lock(),
-        Arc::new(Client::remote(
-            "fake",
-            transport.clone(),
-            Arc::new(Shared::new(vec![], None)),
-        )),
-    );
+    let _previous = session.client.lock().replace(Arc::new(Client::remote(
+        "fake",
+        transport.clone(),
+        Arc::new(Shared::new(vec![], None)),
+    )));
     session.relist(&Signal::ResourcesChanged);
     session.relist(&Signal::PromptsChanged);
     assert!(

@@ -339,6 +339,19 @@ fn request_and_recovery_attribution_is_aggregate_and_stops_counting_at_first_cha
             .unwrap()
             .len() as u64
     );
+    // One call alone is a single-call round under its tool; a text-only reply is not a round.
+    let name = reply.tool_calls[0].name.clone();
+    assert_eq!((metrics.tool_rounds, metrics.tool_round_calls), (1, 1));
+    assert_eq!(metrics.single_call_rounds[&name], 1);
+    let mut pair = reply.tool_calls.clone();
+    pair.extend(reply.tool_calls.clone());
+    metrics.generation(&crate::llm::Reply {
+        tool_calls: pair,
+        ..Default::default()
+    });
+    metrics.generation(&crate::llm::Reply::default());
+    assert_eq!((metrics.tool_rounds, metrics.tool_round_calls), (2, 3));
+    assert_eq!(metrics.single_call_rounds.values().sum::<u64>(), 1);
     let report = serde_json::to_string(&metrics).unwrap();
     assert!(!report.contains("private"));
 }

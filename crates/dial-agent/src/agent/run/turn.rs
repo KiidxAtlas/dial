@@ -2,7 +2,6 @@
 //! Model transport, result recovery and native execution are shared with worker controllers.
 //!
 //! [`Agent::run_round`] drives one [`Agent::turn_step`] per engine tick over a [`TurnState`].
-use crate::agent::modes::lifecycle::Lifecycle;
 use crate::agent::*;
 
 mod begin;
@@ -32,14 +31,14 @@ struct Round {
     temperature: f64,
     max_tokens: u32,
     seed: Option<u64>,
-    /// Tools loaded for compatibility this round; calls to them are retried next request.
-    compatibility_loaded: HashSet<String>,
-    /// Offered calls refused for arguments another catalog tool declares, by call id: the
+    /// Native schemas for individual calls resolved without changing the wire offer.
+    deferred_calls: std::collections::HashMap<usize, Value>,
+    /// Offered calls refused for arguments another catalog tool declares, by reply position: the
     /// rejected keys and the tools loaded for the next round that accept them.
-    argument_routes: std::collections::HashMap<String, (Vec<String>, Vec<String>)>,
-    /// File-handle expansion failures recorded at admission, by call id, so dispatch reports
-    /// the real handle error instead of masking it as malformed JSON arguments.
-    file_handle_errors: std::collections::HashMap<String, String>,
+    argument_routes: std::collections::HashMap<usize, (Vec<String>, Vec<String>)>,
+    /// Public route refusals and file-handle expansion failures, keyed by reply position.
+    argument_errors:
+        std::collections::HashMap<usize, crate::agent::run::public_tools::DecodeRefusal>,
     repeat_streak: Option<crate::agent::safety::guard::RepeatedToolCall>,
     streamed: Option<crate::agent::run::streaming_dispatch::StreamingDispatch>,
     outcome: ToolOutcome,
@@ -91,6 +90,8 @@ pub(in crate::agent) struct TurnState<'a> {
     pending: Option<Pending>,
     /// Context overflows since the last reply; bounds overflow recovery per request, not per turn.
     overflow_retries: u32,
+    /// At most one archive restoration per turn, even if compaction runs again.
+    restored_rejected_responses_state: bool,
     compaction_failed: bool,
     /// A compaction ran since the last reply. If the next request is still over the compaction
     /// threshold, compacting again cannot help, so it is treated as a failed compaction.
@@ -125,13 +126,15 @@ pub(in crate::agent) struct TurnState<'a> {
     solo_todo_noted: bool,
     /// The most recent `edit`/`write` this turn failed, so nothing from it landed.
     last_edit_refused: bool,
+    /// Calls whose name or arguments `tool_compat` repaired this step, by reply position, so stats can
+    /// count repaired calls. Taken when the call's result is recorded.
+    repaired_calls: HashSet<String>,
     notices: crate::agent::run::notice_bus::NoticeBus,
     /// "Call rewind" reminders sent this turn while an investigation checkpoint stayed open.
     exploration_reminders: u32,
     coach_turn: modes::advisor::CoachTurn,
     automatic_coach_pending: bool,
     auto_continues: u32,
-    planning_notice: bool,
     plan_after_gate: bool,
     wrap_up_next_step: bool,
     // Tool-contract reliability and stall/pace guards.
@@ -405,6 +408,7 @@ impl Agent<'_> {
         let max_tokens = backend.output_budget(harness.max_tokens);
         self.report_retained_fallback(ui);
         let cancel = self.cancellation.turn(self.interrupt.clone());
+        self.last_auto_thinking = None;
         let pending_thinking = (self.config.thinking_auto
             && !self.hermetic
             && self.external_thinking_instruction().is_none())
@@ -439,6 +443,7 @@ impl Agent<'_> {
             revalidated_paths,
             pending: None,
             overflow_retries: 0,
+            restored_rejected_responses_state: false,
             compacted_without_reply: false,
             compaction_failed: false,
             compaction_retry_floor: self.compaction_retry_carry,
@@ -459,12 +464,12 @@ impl Agent<'_> {
             todo_recovery: Default::default(),
             solo_todo_noted: false,
             last_edit_refused: false,
+            repaired_calls: HashSet::new(),
             notices: Default::default(),
             exploration_reminders: 0,
             coach_turn: Default::default(),
             automatic_coach_pending: false,
             auto_continues: 0,
-            planning_notice: false,
             plan_after_gate: false,
             wrap_up_next_step: false,
             measured,
@@ -483,13 +488,12 @@ impl Agent<'_> {
         })
     }
 
-    /// Called with the effective request profile, not the initially configured backend: fallbacks
-    /// can change capabilities. Consuming the prompt also bounds failed judgments to one attempt.
-    fn judge_turn_effort(
+    /// Look up auto effort once, at the first effective request that can use it. On a miss
+    /// the request keeps its normal effort; resolving auto effort never invokes a backend.
+    fn resolve_turn_effort(
         &mut self,
         turn: &mut TurnState<'_>,
         profile: Option<&crate::llm::profiles::ModelProfile>,
-        ui: &mut dyn Ui,
     ) {
         if self.hermetic
             || self.external_thinking_instruction().is_some()
@@ -500,21 +504,18 @@ impl Agent<'_> {
         let Some(instruction) = turn.pending_thinking.take() else {
             return;
         };
-        match crate::judgment::judge_turn_thinking(
+        if self.interrupt.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        self.last_auto_thinking = crate::judgment::cached_turn_thinking(
             &self.auth_config,
             &self.config.user_dir,
             &instruction,
-            Some(&self.usage_scope),
-            self.interrupt.clone(),
-        ) {
-            Ok(judged) => {
-                turn.turn_effort = crate::judgment::effort_for_choice(&judged.choice);
-                self.last_auto_thinking = Some(judged.choice);
-            }
-            Err(error) => ui.diagnostic(&format!(
-                "Auto thinking unavailable ({error:#}); using the model's default effort."
-            )),
-        }
+        );
+        turn.turn_effort = self
+            .last_auto_thinking
+            .as_deref()
+            .and_then(crate::judgment::effort_for_choice);
     }
 }
 
@@ -582,6 +583,9 @@ mod completion_tests;
 
 #[cfg(test)]
 mod reliability_tests;
+
+#[cfg(test)]
+mod roster_tests;
 
 #[cfg(test)]
 mod thinking_tests;

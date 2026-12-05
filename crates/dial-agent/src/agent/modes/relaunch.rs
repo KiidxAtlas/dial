@@ -7,10 +7,8 @@ use std::ffi::OsString;
 /// selector (`-c` / `--continue` conflict with `--resume`).
 const SESSION_FLAGS: &[&str] = &["-c", "--continue", "-r", "--resume", "-s", "--session"];
 
-/// One-shot launch flags. Replaying them into a resumed session would arm them again (a second goal,
-/// a second plan-yolo approval), so the relaunch drops them.
-const ONE_SHOT_VALUE_FLAGS: &[&str] = &["--goal", "--plan-yolo-into"];
-const ONE_SHOT_FLAGS: &[&str] = &["--plan-yolo"];
+/// One-shot launch flag. The relaunch drops it so it cannot restart the original goal.
+const ONE_SHOT_VALUE_FLAG: &str = "--goal";
 
 /// Argv (excluding the program name) for the relaunched process.
 ///
@@ -49,16 +47,11 @@ pub fn relaunch_args(launch: &[OsString], resume_id: Option<&str>) -> Vec<OsStri
             skip_value = !matches!(text.as_ref(), "-c" | "--continue");
             continue;
         }
-        if let Some((flag, _)) = text.split_once('=')
-            && ONE_SHOT_VALUE_FLAGS.contains(&flag)
-        {
+        if let Some((ONE_SHOT_VALUE_FLAG, _)) = text.split_once('=') {
             continue;
         }
-        if ONE_SHOT_VALUE_FLAGS.contains(&text.as_ref()) {
+        if text == ONE_SHOT_VALUE_FLAG {
             skip_one_shot_value = true;
-            continue;
-        }
-        if ONE_SHOT_FLAGS.contains(&text.as_ref()) {
             continue;
         }
         out.push(arg.clone());

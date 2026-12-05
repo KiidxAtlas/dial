@@ -38,3 +38,26 @@ fn config_parses_from_toml_with_defaults() {
     assert_eq!(config.stt.language, "en");
     assert!(toml::from_str::<VoiceConfig>("[tts]\nbogus=1\n").is_err());
 }
+
+#[test]
+fn speech_program_readiness_is_independent_of_recognizer_setup() {
+    let mut config = crate::config::types::Config::default();
+    config.voice.tts.backend = TtsBackendChoice::Say;
+    config.voice.tts.say_program = std::env::current_exe().unwrap();
+    config.voice.stt.backend = SttBackendChoice::WhisperCpp;
+    config.voice.openai.base_url = "invalid endpoint".into();
+    let hints = settings_hints(&config);
+    assert!(hints.iter().any(|(key, status)| *key == "voice.tts.backend"
+        && status.starts_with("Ready for read-aloud: macOS say (no API key needed)")));
+    assert!(hints.iter().any(|(key, status)| *key == "voice.stt.backend"
+        && status.starts_with("Microphone recognition unavailable:")));
+
+    // Another program may be present, but a deliberately selected cloud backend isn't ready.
+    config.voice.tts.backend = TtsBackendChoice::Openai;
+    let hints = settings_hints(&config);
+    assert!(hints.iter().any(|(key, status)| {
+        *key == "voice.tts.backend"
+            && status
+                .starts_with("Read-aloud unavailable: OpenAI read-aloud needs audio credentials")
+    }));
+}

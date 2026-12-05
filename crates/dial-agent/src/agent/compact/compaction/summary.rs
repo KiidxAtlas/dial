@@ -731,8 +731,8 @@ pub(super) struct SummaryRoute<'r, 'o, 'w> {
 }
 
 /// Summarize `messages[..keep]` for a portable replacement prefix. A leading committed summary is
-/// updated (never re-summarized from its own JSON), and a cut inside a turn gets a separate
-/// turn-prefix summary so the turn's original request survives verbatim intent.
+/// updated (never re-summarized from its own JSON). A split turn gets a separate fold for earlier
+/// actions and evidence; the runtime, not the summarizer, preserves exact control state.
 pub(super) fn summarize_prefix(
     backend: &mut Backend,
     messages: &[Value],
@@ -770,6 +770,9 @@ pub(super) fn finish_handoff(messages: &[Value], summary: &str) -> String {
     let mut ops = FileOps::default();
     let mut seen_history = false;
     for message in messages {
+        if message["dial_compaction_critical"] == true {
+            continue;
+        }
         let history = is_history(message);
         if history
             && !seen_history
@@ -812,6 +815,9 @@ pub(super) fn summarize_prefix_with_worker(
     let mut seen_history = false;
     let mut source = Vec::new();
     for (index, message) in messages[..keep].iter().enumerate() {
+        if message["dial_compaction_critical"] == true {
+            continue;
+        }
         let history = is_history(message);
         if !history
             && !(method == CompactionMethod::Handoff

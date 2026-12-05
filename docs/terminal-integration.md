@@ -44,6 +44,9 @@ discarded.
 
 `/watch` enables a private live feed for the current session and runs immediately, even during a
 turn. It then tries to open the follower in a split to the right of Dial, keeping focus on Dial.
+Run `/watch` explicitly for each saved session; journal-free sessions cannot open a private feed.
+`dial watch SESSION_ID --feed-only` follows only the saved feed.
+
 The innermost layer wins, because a multiplexer inherits the outer terminal's variables:
 
 | Detected by | Split command |
@@ -71,7 +74,7 @@ On Windows the printed command is quoted for PowerShell, the default Windows Ter
 `& 'C:\path\to\dial.exe' -C 'C:\path\to\project' watch SESSION_ID`. Windows Terminal moves focus
 to the new pane; click Dial's pane or press `Alt+←` to return to the composer.
 
-In a terminal the pane is a tabbed dashboard of everything running for the session. Switch tabs with
+In the dashboard, switch tabs with
 `←`/`→`, `Tab`/`Shift-Tab` or `1`–`6`; `↑`/`↓` select, `PgUp`/`PgDn` scroll the details, `Home`/`End`
 jump, and `q` or `Ctrl-C` closes the pane. The header shows counts and whether a turn is running;
 it warns when the session has not published for five seconds (closed, or busy in a step that does

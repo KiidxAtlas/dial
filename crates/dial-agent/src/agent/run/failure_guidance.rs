@@ -1,6 +1,6 @@
 //! Safe next actions from observed failures. No retries, installation or permission grants.
 use crate::agent::prompts::recovery as policy;
-pub(in crate::agent) use crate::agent::prompts::recovery::{FIRST_FAILURE, PROVIDER_RECOVERY};
+pub(in crate::agent) use crate::agent::prompts::recovery::PROVIDER_RECOVERY;
 use crate::{
     llm::ToolCall,
     runtime::{
@@ -43,8 +43,8 @@ impl Candidate {
         }
     }
 
-    /// Exact native arguments only; an oversized or invalid proposal is omitted, never repaired
-    /// by guessing. Shell tool mistakes deliberately carry no reconstructed call arguments.
+    /// Validate exact owner arguments first, then suggest the public call. An oversized or
+    /// invalid proposal is omitted, never repaired by guessing.
     fn native(tool: &str, availability: Capability, arguments: Value) -> Self {
         let schema = match tool {
             "bash" => crate::tools::schemas(&["bash"], crate::config::types::EditMode::default())
@@ -61,22 +61,29 @@ impl Candidate {
             && schema.as_ref().is_some_and(|schema| {
                 crate::tools::surface::catalog::validate_arguments(schema, &arguments).is_ok()
             });
-        Self {
-            tool: tool.into(),
-            availability,
-            arguments: valid.then_some(arguments),
+        if valid {
+            let mut call = ToolCall {
+                id: String::new(),
+                name: tool.to_owned(),
+                arguments,
+                malformed_arguments: false,
+            };
+            crate::agent::run::public_tools::encode(&mut call);
+            Self {
+                tool: call.name,
+                availability,
+                arguments: Some(call.arguments),
+            }
+        } else {
+            Self::new(tool, availability)
         }
     }
 
-    fn load_guidance(&self) -> String {
+    fn load_guidance(&self) -> &'static str {
         if self.availability == Capability::Loadable {
-            format!(
-                "{} is eligible but not offered: use tool_search with {}, then wait for its schema before any permitted action. ",
-                self.tool,
-                json!({"names":[self.tool]})
-            )
+            "Use tools action=discover to find the eligible operation, then tools action=load with its exact name before calling it. "
         } else {
-            String::new()
+            ""
         }
     }
 }
@@ -136,18 +143,12 @@ impl<'a> Advisory<'a> {
 /// the general re-read guidance lives in the editing tool's own description.
 const SOURCE_KIND: &str = "source_or_call_contract";
 
-/// The advice sentence(s) for one failure. `consecutive` counts failures of this tool and kind in
-/// a row, including this one.
-fn advice_body(kind: &str, advice: &str, consecutive: u32) -> String {
-    let mut parts = Vec::with_capacity(3);
-    if kind != SOURCE_KIND {
-        parts.push(FIRST_FAILURE.to_owned());
-    }
+fn streak_prefix(consecutive: u32) -> String {
     if consecutive > 1 {
-        parts.push(format!("Failed {consecutive} times in a row."));
+        format!("Failed {consecutive} times in a row. ")
+    } else {
+        String::new()
     }
-    parts.push(advice.to_owned());
-    parts.join(" ")
 }
 
 /// One recovery notice appended to a failed result, in the shared harness envelope. Single-line
@@ -160,12 +161,6 @@ fn recovery_notice(kind: &str, body: &str) -> String {
     }
 }
 
-/// Recovery feedback appended to a failed result. The text depends only on its inputs, so stored
-/// history stays byte-stable.
-pub(in crate::agent) fn feedback(kind: &str, advice: &str, consecutive: u32) -> String {
-    recovery_notice(kind, &advice_body(kind, advice, consecutive))
-}
-
 /// Render one recovery decision from controller-owned facts, without interpreting diagnostic
 /// prose as proof of rollback or success. The original result remains immediately above it.
 pub(in crate::agent) fn report(
@@ -175,118 +170,69 @@ pub(in crate::agent) fn report(
     advice: &str,
     consecutive: u32,
 ) -> String {
-    // A native write can commit before a later recording step fails. In that case the
-    // source-contract fallback must not tell the model to treat committed work as unapplied.
-    let advice = if kind == SOURCE_KIND && !output.execution.changed_paths.is_empty() {
-        "Inspect the committed paths and original diagnostic; preserve applied work and correct only the remaining failure."
+    // A failure after a commit is not an unapplied edit or a reason to replay the same call.
+    let committed_failure =
+        matches!(kind, SOURCE_KIND | "tool_failure") && !output.execution.changed_paths.is_empty();
+    let advice = if committed_failure {
+        "Inspect the commit; correct only the remaining failure."
     } else {
         advice
     };
     Advisory::new(call, kind, "execution.recovery", advice).attach(output);
-    let effects = match output.execution.effects {
-        Effects::None => "No effects recorded for this operation.",
-        Effects::Known => "Recorded effects are known; failure does not undo completed work.",
-        Effects::Unknown => {
-            "Effects are uncertain; partial work may exist. Automatic continuation is stopped."
-        }
-    };
+    let streak = streak_prefix(consecutive);
     let Some(recovery) = output.recovery() else {
-        return feedback(kind, advice, consecutive);
+        return recovery_notice(kind, &format!("{streak}{advice}"));
     };
-    // A streak counts a tool and failure kind, not identical diagnostics. Let the model
-    // compare the actual results; this advice never grants or withholds a retry.
-    let probe = (consecutive > 1 && recovery.retry == Retry::AfterCorrection)
-        .then_some(policy::REPEATED_DIAGNOSTIC);
-    // An ordinary nonzero shell exit (missing program, failed build step) whose process ran to
-    // completion is routine: the exit code and output above already say what happened. The full
-    // recovery block cost about 900 bytes of history on every such failure in benchmark runs, so
-    // each one gets a compact line, with the streak count on repeats. Uncertain effects, commits,
-    // partial capture and other kinds keep the full report.
-    let routine_exit = kind == "tool_failure"
-        && call.name == "bash"
-        && output.execution.effects != Effects::Unknown
-        && recovery.committed_paths == 0
-        && recovery.retry == Retry::AfterCorrection
-        && output.process_outcome().is_some_and(|p| {
-            p.started && !p.timed_out && !p.cancelled && p.signal.is_none() && p.output_complete
-        });
-    if routine_exit {
-        // The exit status and output above already say what failed; repeats add only the streak.
-        let body = match probe {
-            Some(probe) => format!(
-                "Failed {consecutive} times in a row. {probe} Correct only this operation, not the turn."
-            ),
-            None => "Command failed; no committed paths recorded (not proof that nothing changed). Correct the cause, then retry only this operation, not the turn.".to_owned(),
-        };
-        return recovery_notice(kind, &body);
-    }
-    // Any other failure with known effects, no committed work, complete capture and a plain
-    // correct-then-retry decision gets one line: the diagnostic above plus the cause-specific
-    // advice, with the streak count on repeats. The multi-line state block is kept for cases where
-    // it adds facts (uncertain effects, committed work, partial capture, withheld retries).
-    let clean = output.execution.effects != Effects::Unknown
-        && recovery.committed_paths == 0
-        && recovery.retry == Retry::AfterCorrection
-        && output.process_outcome().is_none_or(|p| {
-            p.started && !p.timed_out && !p.cancelled && p.signal.is_none() && p.output_complete
-        });
-    if clean {
-        let mut body = advice_body(kind, advice, consecutive);
-        if let Some(probe) = probe {
-            body.push(' ');
-            body.push_str(probe);
-        }
-        body.push_str(" No committed file paths recorded (not proof that nothing changed).");
-        return recovery_notice(kind, &body);
-    }
-    let changed = match recovery.committed_paths {
-        0 => "No committed file paths recorded (not proof that nothing changed).".to_owned(),
-        n => format!(
-            "Committed file paths recorded: {n}; preserve these changes while resolving the failure."
-        ),
+    let process = output.execution.process.as_ref();
+    let capture = if process.is_some_and(|p| !p.output_complete) {
+        "Output incomplete. "
+    } else {
+        ""
     };
-    let retry = match recovery.retry {
-        Retry::AfterCorrection if recovery.committed_paths > 0 => {
-            "Committed work is preserved: inspect it and correct the named cause; do not repeat the whole operation."
-        }
-        Retry::AfterCorrection => {
-            "Retry only this failed operation after correcting the named cause, not the whole turn."
-        }
-        Retry::AfterInspection => {
-            "Do not retry until the recorded state or process is inspected; then continue only the unfinished operation, not the whole turn."
-        }
-        Retry::OnlyByDirection => {
-            "Do not replay automatically; resume only on the user's direction."
-        }
-        Retry::Withheld if kind == CALL_CONTRACT.0 => {
-            "Fix the arguments and retry; no permission boundary withholds this call."
-        }
-        Retry::Withheld if kind == RETRY_BARRIER.0 => {
-            "Change the arguments, or first change what the call depends on; the identical call stays withheld."
-        }
-        Retry::Withheld => "A boundary withholds this operation; do not retry or bypass it.",
+    const NO_COMMITS: &str = "No file commits logged; effects possible. ";
+
+    let effects = if recovery.effects == Effects::Unknown {
+        format!(
+            "{}; effects uncertain, automatic continuation stopped. ",
+            recovery.status.as_str()
+        )
+    } else {
+        String::new()
     };
-    let retained = match output.process_outcome() {
-        Some(process) if !process.output_complete => {
-            "Captured output is incomplete; use it as partial evidence, not a complete execution record."
+    let commits = match recovery.committed_paths {
+        n if n > 0 => format!("{n} committed path(s); preserve them. "),
+        _ if recovery.retry == Retry::AfterCorrection && recovery.status != ToolStatus::Skipped => {
+            NO_COMMITS.into()
         }
-        _ => {
-            "The original diagnostic and any captured output remain available above; earlier completed work is retained."
-        }
+        _ => String::new(),
     };
-    let mut next = advice_body(kind, advice, consecutive);
-    if let Some(probe) = probe {
-        next.push(' ');
-        next.push_str(probe);
-    }
-    recovery_notice(
-        kind,
-        &format!(
-            "Recovery state: tool `{}`; status {}. {effects} {changed}\nRetry: {retry}\nRetained: {retained}\nNext action: {next}",
-            call.name,
-            recovery.status.as_str(),
-        ),
-    )
+    let next = match recovery.retry {
+        Retry::AfterCorrection if recovery.committed_paths > 0 && !committed_failure => {
+            format!("Do not replay committed work. {advice}")
+        }
+        Retry::AfterCorrection if consecutive > 1 => {
+            format!("{advice} {}", policy::REPEATED_DIAGNOSTIC)
+        }
+        Retry::AfterInspection if recovery.effects == Effects::Unknown => {
+            format!("{} Continue only unfinished work.", policy::EFFECTS_UNKNOWN)
+        }
+        Retry::OnlyByDirection if recovery.effects == Effects::Unknown => {
+            format!("Partial effects possible. {}", policy::INTERRUPTED)
+        }
+        Retry::Withheld if recovery.effects == Effects::Unknown => {
+            format!(
+                "Partial effects possible; inspect permitted state. {}",
+                policy::PERMISSION_OR_POLICY
+            )
+        }
+        Retry::OnlyByDirection if recovery.committed_paths == 0 => {
+            format!("Preserve prior effects. {advice}")
+        }
+        Retry::Withheld if kind == CALL_CONTRACT.0 || kind == RETRY_BARRIER.0 => advice.into(),
+        Retry::Withheld => policy::PERMISSION_OR_POLICY.into(),
+        Retry::AfterCorrection | Retry::AfterInspection | Retry::OnlyByDirection => advice.into(),
+    };
+    recovery_notice(kind, &format!("{streak}{effects}{commits}{capture}{next}"))
 }
 
 /// A failed turn's error as shown to a person: the diagnostic chain without the recovery
@@ -446,10 +392,17 @@ pub(in crate::agent) fn shell_tool_recovery(
     let name = shell_tool_mistake(call, output, |name| state(name).is_some())?;
     let candidate = Candidate::new(&name, state(&name)?);
     let next = match candidate.availability {
-        Capability::Offered => "Call it directly with its supplied schema; do not translate shell words into guessed tool arguments.".to_owned(),
-        Capability::Loadable => candidate.load_guidance(),
-        Capability::Prohibited => "This tool is prohibited by the current surface. Report that limit; do not load it or switch tools to bypass the boundary.".to_owned(),
-        Capability::Unavailable => "This tool is unavailable or has an unmet prerequisite. Inspect the named prerequisite or report the gap; this surface offers no usable loader for it.".to_owned(),
+        Capability::Offered => {
+            "Call it directly using its schema; don't guess arguments from shell words.".to_owned()
+        }
+        Capability::Loadable => candidate.load_guidance().to_owned(),
+        Capability::Prohibited => {
+            "This tool is prohibited; report the limit, don't load or bypass it.".to_owned()
+        }
+        Capability::Unavailable => {
+            "This tool is unavailable; resolve or report the prerequisite. No usable loader."
+                .to_owned()
+        }
     };
     let mut advisory = Advisory::new(
         call,

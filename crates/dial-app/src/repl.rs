@@ -1,13 +1,7 @@
-//! Headless text output and the process signal bridge. Interactive input belongs to `app`/`tui`.
-use crate::agent::Ui;
-use crate::runtime::tool_output::ToolOutput;
-use std::{
-    io::{self, IsTerminal, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+//! Headless output rendering for a client-driven turn. Interactive input belongs to `app`/`tui`.
+use std::io::{self, IsTerminal, Write};
+
+mod rpc;
 
 pub struct TerminalUi {
     color: bool,
@@ -15,7 +9,6 @@ pub struct TerminalUi {
     turn_streamed: bool,
     writer: Result<crate::output::StdoutWriter, io::Error>,
     write_error: Option<io::Error>,
-    interrupt: Option<Arc<AtomicBool>>,
 }
 impl Default for TerminalUi {
     fn default() -> Self {
@@ -30,21 +23,6 @@ impl TerminalUi {
             turn_streamed: false,
             writer: crate::output::StdoutWriter::new(),
             write_error: None,
-            interrupt: None,
-        }
-    }
-    pub fn set_interrupt(&mut self, interrupt: Arc<AtomicBool>) {
-        if let Ok(writer) = &mut self.writer {
-            writer.set_interrupt(interrupt.clone());
-        }
-        self.interrupt = Some(interrupt);
-        if self.check_output().is_err() {
-            self.cancel_output();
-        }
-    }
-    fn cancel_output(&self) {
-        if let Some(interrupt) = &self.interrupt {
-            interrupt.store(true, Ordering::SeqCst);
         }
     }
     pub fn check_output(&self) -> anyhow::Result<()> {
@@ -68,25 +46,19 @@ impl TerminalUi {
     }
     fn write_text(&mut self, bytes: &[u8]) {
         if self.check_output().is_err() {
-            self.cancel_output();
             return;
         }
         if let Ok(writer) = &self.writer
             && let Err(error) = writer.text(bytes)
         {
             self.write_error = Some(error);
-            self.cancel_output();
         }
     }
     fn write_json(&mut self, value: &serde_json::Value) -> io::Result<()> {
-        let result = match &self.writer {
+        match &self.writer {
             Ok(writer) => writer.json(value),
             Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
-        };
-        if result.is_err() {
-            self.cancel_output();
         }
-        result
     }
     fn dim(&self, text: &str) -> String {
         if self.color {
@@ -104,8 +76,80 @@ impl TerminalUi {
     pub fn turn_streamed(&self) -> bool {
         self.turn_streamed
     }
+
+    fn display_tool_result(&mut self, name: &str, text: &ToolResultText<'_>, is_error: bool) {
+        let mark = if is_error { "✗" } else { "✓" };
+        eprintln!(
+            "{}",
+            self.dim(&format!("{mark} {name}\n{}", text.preview()))
+        );
+    }
 }
-impl Ui for TerminalUi {
+
+#[derive(serde::Deserialize)]
+struct TextClip {
+    prefix_bytes: usize,
+    prefix_before_line_end: bool,
+    total_lines: usize,
+}
+
+struct ToolResultText<'a> {
+    text: &'a str,
+    source_bytes: usize,
+    clip: Option<TextClip>,
+}
+
+impl<'a> ToolResultText<'a> {
+    fn from_rpc(body: &'a serde_json::Value) -> Self {
+        let text = body["text"].as_str().unwrap_or_default();
+        Self {
+            text,
+            source_bytes: body["text_bytes"]
+                .as_u64()
+                .and_then(|bytes| usize::try_from(bytes).ok())
+                .unwrap_or(text.len()),
+            clip: body
+                .get("text_clip")
+                .and_then(|clip| serde::Deserialize::deserialize(clip).ok()),
+        }
+    }
+
+    fn preview(&self) -> String {
+        const MAX_LINES: usize = 6;
+        const MAX_LINE_BYTES: usize = 160;
+        let clipped = self.clip.as_ref().and_then(|clip| {
+            self.text
+                .get(..clip.prefix_bytes)
+                .map(|prefix| (prefix, clip.prefix_before_line_end, clip.total_lines))
+        });
+        let (text, before_line_end, count) =
+            clipped.unwrap_or_else(|| (self.text, false, self.text.lines().count()));
+        let partial_last = clipped.is_some() && !before_line_end && !text.ends_with('\n');
+        let mut lines = text
+            .lines()
+            .chain((before_line_end && text.ends_with('\n')).then_some(""))
+            .peekable();
+        let mut shown = Vec::new();
+        while shown.len() < MAX_LINES {
+            let Some(line) = lines.next() else { break };
+            // A partial line is safe to display only if all of its visible bytes are present.
+            if partial_last && line.len() <= MAX_LINE_BYTES && lines.peek().is_none() {
+                break;
+            }
+            shown.push(format!(
+                "  {}",
+                crate::agent::truncate(line, MAX_LINE_BYTES)
+            ));
+        }
+        let more = count.saturating_sub(shown.len());
+        let mut preview = shown.join("\n");
+        if more > 0 {
+            preview.push_str(&format!("\n  … {more} more lines"));
+        }
+        preview
+    }
+}
+impl TerminalUi {
     fn text_delta(&mut self, text: &str) {
         self.write_text(text.as_bytes());
         self.streamed = true;
@@ -119,29 +163,10 @@ impl Ui for TerminalUi {
             self.dim(&format!("● {name} {}", crate::agent::truncate(first, 140)))
         );
     }
-    fn tool_result(&mut self, name: &str, output: &ToolOutput) {
-        let lines: Vec<&str> = output.text.lines().collect();
-        let shown: Vec<String> = lines
-            .iter()
-            .take(6)
-            .map(|l| format!("  {}", crate::agent::truncate(l, 160)))
-            .collect();
-        let more = if lines.len() > 6 {
-            format!("\n  … {} more lines", lines.len() - 6)
-        } else {
-            String::new()
-        };
-        let mark = if output.is_error { "✗" } else { "✓" };
-        eprintln!(
-            "{}",
-            self.dim(&format!("{mark} {name}\n{}{more}", shown.join("\n")))
-        );
-    }
     fn notice(&mut self, message: &str) {
         self.finish_line();
         eprintln!("{}", self.dim(&format!("· {message}")));
     }
-    // The trait's default approval denies: a headless process cannot ask the operator.
 }
 
 /// The stdout protocol for a non-interactive turn.
@@ -189,12 +214,12 @@ pub struct PrintUi {
 
 impl PrintUi {
     /// Records a denial and explains how to lift it. Shared by name- and id-based results.
-    fn note_denial(&mut self, name: &str, output: &ToolOutput) {
-        if output.is_error && output.text.starts_with("denied") {
+    fn note_denial(&mut self, name: &str, text: &str, is_error: bool) {
+        if is_error && text.starts_with("denied") {
             self.denied = true;
-            if output.text.starts_with("denied by a permission rule") {
+            if text.starts_with("denied by a permission rule") {
                 self.notice(&format!("Tool {name} was denied by a permission rule. Change that rule to permit it; --allow and --yes do not override deny rules."));
-            } else if !output.text.starts_with("denied by the user") {
+            } else if !text.starts_with("denied by the user") {
                 self.notice(&format!("Tool {name} was denied. Use --approval ask --allow {name} to leave readonly mode and approve this tool."));
             }
         }
@@ -229,31 +254,12 @@ impl PrintUi {
     pub fn set_structured_mode(&mut self, enabled: bool) {
         self.structured_mode = enabled;
     }
-    pub fn set_structured(&mut self, value: serde_json::Value) {
-        self.structured = Some(value);
-    }
-    pub fn set_schema_error(&mut self, why: String) {
-        self.schema_error = Some(why);
-    }
-    pub fn set_interrupt(&mut self, interrupt: Arc<AtomicBool>) {
-        self.terminal.set_interrupt(interrupt);
-    }
     /// Check before starting inference and after finishing output; failures remain latched.
     pub fn check_output(&self) -> anyhow::Result<()> {
         if let Some(error) = &self.write_error {
             return Err(io::Error::new(error.kind(), error.to_string()).into());
         }
         self.terminal.check_output()
-    }
-    pub fn set_completed(&mut self, completed: bool) {
-        self.completed = Some(completed);
-    }
-    pub(crate) fn set_usage_breakdown(
-        &mut self,
-        total: crate::llm::usage::Groups,
-        turn: crate::llm::usage::Groups,
-    ) {
-        self.usage_breakdown = serde_json::json!({"total":total,"turn":turn});
     }
 
     fn emit(&mut self, value: serde_json::Value) {
@@ -279,7 +285,6 @@ impl PrintUi {
             eprint!("{text}");
             if let Err(error) = io::stderr().flush() {
                 self.write_error = Some(error);
-                self.terminal.cancel_output();
             }
         }
         self.event(|| {
@@ -291,6 +296,65 @@ impl PrintUi {
         });
     }
 
+    fn todo_snapshot(&mut self, tasks: &serde_json::Value) {
+        self.event(|| serde_json::json!({"type":"todo","tasks":tasks}));
+    }
+
+    fn unsupported_question<T: serde::Serialize>(&mut self, request: &T) {
+        self.event(
+            || serde_json::json!({"type":"question","request":request,"input":"unsupported"}),
+        );
+    }
+
+    fn render_policy_explanation<T: serde::Serialize>(
+        &mut self,
+        call_id: &str,
+        tool: &str,
+        explanation: &T,
+        message: &str,
+    ) {
+        if self.format == OutputFormat::Text {
+            self.notice(&format!("{tool}: {message}"));
+        }
+        self.event(|| serde_json::json!({"type":"policy_explanation", "call_id":call_id, "tool":tool, "explanation":explanation, "message":message}));
+    }
+
+    fn render_tool_result(
+        &mut self,
+        call_id: Option<&str>,
+        name: &str,
+        text: ToolResultText<'_>,
+        is_error: bool,
+        data: Option<&serde_json::Value>,
+    ) {
+        let call = match call_id {
+            Some(id) => self.calls.iter_mut().find(|call| call["call_id"] == id),
+            None => self
+                .calls
+                .iter_mut()
+                .rev()
+                .find(|call| call["name"] == name),
+        };
+        let seconds = call.map_or(0.0, |call| {
+            call["is_error"] = is_error.into();
+            call["seconds"].as_f64().unwrap_or(0.0)
+        });
+        self.note_denial(name, text.text, is_error);
+        if self.format == OutputFormat::Text {
+            self.terminal.display_tool_result(name, &text, is_error);
+        }
+        self.event(|| {
+            let mut event = serde_json::json!({
+                "type":"tool_result", "name":name, "is_error":is_error, "seconds":seconds,
+                "text":crate::agent::safety::guard::clip_middle_with_source_len(text.text, 16_384, text.source_bytes),
+                "data":data,
+            });
+            if let Some(call_id) = call_id {
+                event["call_id"] = serde_json::json!(call_id);
+            }
+            event
+        });
+    }
     pub fn system(&mut self, session: &str, model: &str, cwd: &std::path::Path, tools: &[String]) {
         self.event(|| serde_json::json!({"type":"system", "session_id":session, "model":model, "cwd":cwd, "tools":tools}));
     }
@@ -363,7 +427,7 @@ impl PrintUi {
     }
 }
 
-impl Ui for PrintUi {
+impl PrintUi {
     fn reasoning_delta(&mut self, text: &str) {
         self.reasoning.push_str(text);
         self.event(|| serde_json::json!({"type":"reasoning","delta":text}));
@@ -383,12 +447,6 @@ impl Ui for PrintUi {
             || serde_json::json!({"type":"cached_usage","read_tokens":read,"write_tokens":write}),
         );
     }
-    fn tool_output(&mut self, name: &str, text: &str) {
-        self.tool_output_event(None, name, text);
-    }
-    fn tool_output_with_id(&mut self, call_id: &str, name: &str, text: &str) {
-        self.tool_output_event(Some(call_id), name, text);
-    }
     fn background_notice(&mut self, message: &str) {
         if self.format == OutputFormat::Text {
             eprintln!("background: {message}");
@@ -400,9 +458,6 @@ impl Ui for PrintUi {
             eprintln!("{title}\n{markdown}");
         }
         self.event(|| serde_json::json!({"type":"panel","title":title,"markdown":markdown}));
-    }
-    fn todo(&mut self, todo: &crate::agent::workflow::todo::TodoList) {
-        self.event(|| serde_json::json!({"type":"todo","tasks":todo.snapshot()}));
     }
     fn text_delta(&mut self, text: &str) {
         if self.format != OutputFormat::Text {
@@ -427,25 +482,6 @@ impl Ui for PrintUi {
             call["seconds"] = seconds.into();
         }
     }
-    fn tool_result(&mut self, name: &str, output: &ToolOutput) {
-        let seconds = if let Some(call) = self.calls.iter_mut().rev().find(|c| c["name"] == name) {
-            call["is_error"] = output.is_error.into();
-            call["seconds"].as_f64().unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        self.note_denial(name, output);
-        if self.format == OutputFormat::Text {
-            self.terminal.tool_result(name, output);
-        }
-        self.event(|| {
-            serde_json::json!({
-                "type":"tool_result", "name":name, "is_error":output.is_error, "seconds":seconds,
-                "text":crate::agent::safety::guard::clip_middle(&output.text, 16_384),
-                "data":output.data,
-            })
-        });
-    }
     fn tool_call_with_id(&mut self, call_id: &str, name: &str, summary: &str) {
         if self.format != OutputFormat::Text {
             self.calls.push(serde_json::json!({"call_id":call_id,"name":name,"summary":summary,"is_error":false,"seconds":0.0}));
@@ -454,23 +490,6 @@ impl Ui for PrintUi {
             self.terminal.tool_call(name, summary);
         }
         self.event(|| serde_json::json!({"type":"tool_call","call_id":call_id,"name":name,"summary":summary}));
-    }
-    fn tool_result_with_id(&mut self, call_id: &str, name: &str, output: &ToolOutput) {
-        let seconds = self
-            .calls
-            .iter_mut()
-            .find(|call| call["call_id"] == call_id)
-            .map(|call| {
-                call["is_error"] = output.is_error.into();
-                call["seconds"].as_f64().unwrap_or(0.0)
-            })
-            .unwrap_or(0.0);
-        self.note_denial(name, output);
-        if self.format == OutputFormat::Text {
-            self.terminal.tool_result(name, output);
-        }
-        self.event(|| serde_json::json!({"type":"tool_result","call_id":call_id,"name":name,"is_error":output.is_error,"seconds":seconds,
-            "text":crate::agent::safety::guard::clip_middle(&output.text,16_384),"data":output.data}));
     }
     fn notice(&mut self, message: &str) {
         if self.format == OutputFormat::Text {
@@ -488,49 +507,6 @@ impl Ui for PrintUi {
     fn efficiency(&mut self, report: &serde_json::Value) {
         self.efficiency = report.clone();
         self.event(|| serde_json::json!({"type":"efficiency","report":report}));
-    }
-    fn ask_questions(
-        &mut self,
-        request: &crate::agent::workflow::questions::QuestionRequest,
-        _cancel: &AtomicBool,
-    ) -> crate::agent::workflow::questions::QuestionOutcome {
-        if self.check_output().is_err() {
-            return crate::agent::workflow::questions::QuestionOutcome::Disconnected;
-        }
-        self.event(
-            || serde_json::json!({"type":"question","request":request,"input":"unsupported"}),
-        );
-        crate::agent::workflow::questions::QuestionOutcome::Unsupported(
-            "print mode has no human input channel; state the assumption and continue, or ask in an interactive session".into(),
-        )
-    }
-    fn policy_explanation(
-        &mut self,
-        call_id: &str,
-        tool: &str,
-        explanation: &crate::agent::safety::approval::PolicyExplanation,
-    ) {
-        if self.format == OutputFormat::Text {
-            self.notice(&format!("{tool}: {explanation}"));
-        }
-        self.event(|| serde_json::json!({"type":"policy_explanation", "call_id":call_id, "tool":tool, "explanation":explanation, "message":explanation.to_string()}));
-    }
-    fn approve(&mut self, tool: &str, _summary: &str) -> crate::agent::Decision {
-        if self.check_output().is_err() {
-            self.denied = true;
-            self.terminal.cancel_output();
-            return crate::agent::Decision::Deny;
-        }
-        if self.allowed.iter().any(|name| name == tool) {
-            crate::agent::Decision::Allow
-        } else {
-            self.denied = true;
-            self.notice(&format!("Tool {tool} was denied. Use --allow {tool} to approve this tool, or --yes to approve all tools."));
-            crate::agent::Decision::Deny
-        }
-    }
-    fn approval_reason(&mut self) -> Option<String> {
-        Some("Non-interactive approval was denied; the operator must pre-approve the tool with --allow.".into())
     }
 }
 

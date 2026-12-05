@@ -22,7 +22,7 @@ pub mod modes;
 #[cfg(test)]
 mod verification_state_tests;
 pub use verify::verification::{plan_with_runner, related_tests_with_runner};
-pub use workers::live_tasks::LiveTaskControl;
+pub use workers::live_tasks::{LiveTaskControl, WorkerActivity, WorkerActivityKind};
 
 // Agent impl and helpers split out of this file by concern; private items are glob-imported so
 // sibling modules keep resolving them through `crate::agent::`.
@@ -176,6 +176,8 @@ struct StepChecks {
     observations: u64,
     /// At least one tool settled with uncertain effects; never inferred from diagnostic prose.
     effects_unknown: bool,
+    /// An interrupt between calls closed the batch with explicit results for every pending call.
+    interrupted_batch_settled: bool,
     /// Peer/monitor callbacks carry observations from their existing task, not a fresh work request.
     autonomous_continuation: bool,
     /// Slow check commands and the last observed native-edit count; hints never authorize reuse.
@@ -187,6 +189,8 @@ struct StepChecks {
     finish_accepted: bool,
     /// The checkpoint turn whose changed files the checks cover.
     turn: Option<u64>,
+    /// Wall-clock admission time for comparing file modification times, not for budgeting.
+    started_at: Option<std::time::SystemTime>,
     /// Successful file edits this turn, and how many of them the last check run covered.
     mutations: u64,
     checked: u64,
@@ -248,12 +252,20 @@ struct StepChecks {
     speed_hint_noted: bool,
     /// The request-names-a-reference-tool deferral already fired this turn.
     reference_tool_noted: bool,
+    /// The check-never-read-the-named-input deferral already fired this turn.
+    unread_input_noted: bool,
     /// At most one local advisory awaiting a reply; never consulted by verification gates.
     repair_brief: Option<verify::checks::RepairBrief>,
     /// Revision of the latest successful foreground shell check explicitly declared or configured.
     shell_check_passed: Option<verify::evidence::Revision>,
     /// A foreground validation attempt exited 127. Never itself evidence of a code defect.
     validation_launch_gap: bool,
+    /// Revision at which a successful foreground `bash`, Eval or `read` call last named a file
+    /// changed this turn: the model examined its saved output on the current state.
+    output_examined: Option<verify::evidence::Revision>,
+    /// Unattended evidence gap accepted after its one reminder because the model examined the
+    /// final output; disclosed with the completion instead of leaving it incomplete.
+    accepted_evidence_gap: Option<String>,
     /// `bash` calls marked `check` that ran to an exit this turn, as `(command, passed, revision)`,
     /// so the turn report lists them beside focused checks.
     shell_check_runs: Vec<(String, bool, verify::evidence::Revision)>,
@@ -440,11 +452,10 @@ pub struct Agent<'a> {
     system_messages: Vec<Value>,
     agents_messages: Vec<Value>,
     parts: PromptParts,
-    approval: Approval,
+    approval: crate::config::types::LiveApproval,
     always: Vec<safety::approval::PermissionRule>,
     plan_mode: bool,
     session_cost: Option<f64>,
-    tan_jobs: modes::tan::Jobs,
     pending_plan: Option<String>,
     /// Session-only model override set by `/switch`; the config on disk is never written.
     model_override: Option<Config>,
@@ -535,6 +546,7 @@ pub struct Agent<'a> {
     pending_type: Option<TypeContext>,
     /// Transient UI state attached by a client (e.g. Dial Desktop) for the active turn only.
     active_client_context: Option<ClientContext>,
+    live_speech: bool,
     /// Active Identity persona attached by a client (e.g. Dial Desktop) for the active turn only.
     active_identity_context: Option<IdentityContext>,
     /// Read-only resource root temporarily mounted for `active_identity_context`.
@@ -556,6 +568,9 @@ pub struct Agent<'a> {
     /// holds the backend, so it is drafted and journaled at the next step boundary.
     undrafted_steering: Vec<(Value, String)>,
     request_prefix: window::request_prefix::Tracker,
+    /// The workspace files as the last turn left them. The next turn's scan reads only the
+    /// files that changed since.
+    file_snapshot: Option<run::turn_loop::file_changes::Snapshot>,
     /// True while this agent owns the session lifecycle: `session_start` has been fired for the
     /// session and `session_end` is due when the agent goes away.
     session_lifecycle: bool,

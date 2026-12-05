@@ -173,6 +173,19 @@ pub(in crate::platform) fn spawn_group_limited(
     spawn(command.process_group(0))
 }
 
+pub(in crate::platform) fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    // SAFETY: `setsid` is async-signal-safe and touches no parent memory.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    spawn(command)
+}
+
 pub(in crate::platform) fn kill_group(leader: u32) -> io::Result<()> {
     // SAFETY: killpg only signals; the caller owns the group it names.
     check(unsafe { libc::killpg(pid(leader)?, libc::SIGKILL) })

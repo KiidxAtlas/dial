@@ -171,3 +171,43 @@ fn session_retention_excludes_nonordinary_unfinished_and_empty_captures() {
         });
     }
 }
+
+#[test]
+fn dialect_captures_are_recorded_only_when_the_projected_request_is_exact() {
+    use crate::llm::messages::{WireForm, local_wire_form};
+    use crate::llm::profiles::ModelProfile;
+    use crate::llm::tool_dialect::ToolDialect::Qwen3;
+    let request = [
+        json!({"role":"system","content":"policy"}),
+        json!({"role":"user","content":"task"}),
+    ];
+    let tools = [json!({"type":"function","function":{"name":"read"}})];
+    let target = json!({"role":"assistant","content":"answer"});
+    let mut plain = ModelProfile::minimal("llama-cpp", "model");
+    plain.tool_dialect = Some(Qwen3);
+    let mut forced = plain.clone();
+    forced.force_tool_choice_none = true;
+    for (profile, recorded) in [(Some(&plain), 1), (Some(&forced), 0), (None, 1)] {
+        let form = local_wire_form(profile);
+        let mut capture = Capture::default();
+        capture.record(&request, &tools, target.clone(), form);
+        assert_eq!(
+            capture.payload()["examples"].as_array().unwrap().len(),
+            recorded,
+            "form={form:?}"
+        );
+    }
+    let mut capture = Capture::default();
+    capture.record(
+        &request,
+        &tools,
+        target.clone(),
+        WireForm::UncapturedDialect,
+    );
+    assert_eq!(capture.payload()["examples"], json!([]));
+    let mut expected = Capture::default();
+    expected.record(&request, &tools, target.clone(), WireForm::Dialect(Qwen3));
+    let mut actual = Capture::default();
+    actual.record(&request, &tools, target, local_wire_form(Some(&plain)));
+    assert_eq!(actual.payload(), expected.payload());
+}

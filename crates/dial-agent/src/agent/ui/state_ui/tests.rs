@@ -69,7 +69,7 @@ fn a_retried_attempts_partial_answer_is_interrupted_not_continued() {
     let mut quiet = Quiet;
     let tree = Tree::default();
     let mut ui = StateUi::new(&mut quiet, tree.clone(), None);
-    ui.request_phase(crate::agent::RequestPhase::Waiting);
+    ui.request_started();
     ui.text_delta("Let me write it now.");
     ui.request_phase(crate::agent::RequestPhase::Backoff);
     ui.request_phase(crate::agent::RequestPhase::Retrying);
@@ -188,7 +188,7 @@ fn retry_boundary_arrives_after_the_partial_answer_of_each_kind_is_interrupted()
             ..Default::default()
         };
         let mut ui = StateUi::new(&mut recorder, tree.clone(), None);
-        ui.request_phase(crate::agent::RequestPhase::Waiting);
+        ui.request_started();
         delta(&mut ui, "half an answer");
         ui.request_phase(crate::agent::RequestPhase::Backoff);
         ui.request_phase(crate::agent::RequestPhase::Retrying);
@@ -211,7 +211,7 @@ fn closed_prose_of_a_failed_attempt_is_interrupted_with_the_boundary() {
         ..Default::default()
     };
     let mut ui = StateUi::new(&mut recorder, tree.clone(), None);
-    ui.request_phase(crate::agent::RequestPhase::Waiting);
+    ui.request_started();
     ui.text_delta("first, then thinking");
     // Reasoning closes the answer as completed; the failed attempt still owns that text.
     ui.reasoning_delta("considering");
@@ -236,7 +236,7 @@ fn attempt_without_streamed_output_and_worker_retries_announce_nothing() {
         ..Default::default()
     };
     let mut ui = StateUi::new(&mut silent, tree.clone(), None);
-    ui.request_phase(crate::agent::RequestPhase::Waiting);
+    ui.request_started();
     ui.request_phase(crate::agent::RequestPhase::Backoff);
     drop(ui);
     assert!(silent.delivered.is_empty());
@@ -247,7 +247,7 @@ fn attempt_without_streamed_output_and_worker_retries_announce_nothing() {
         ..Default::default()
     };
     let mut ui = StateUi::new(&mut worker, tree.clone(), None).without_retry_notice();
-    ui.request_phase(crate::agent::RequestPhase::Waiting);
+    ui.request_started();
     ui.text_delta("worker partial");
     ui.request_phase(crate::agent::RequestPhase::Backoff);
     drop(ui);
@@ -474,9 +474,9 @@ fn request_cancellation_and_completion_have_one_shared_terminal_state() {
     let tree = Tree::default();
     let mut sink = Sink;
     let mut ui = StateUi::new(&mut sink, tree.clone(), None);
-    ui.request_phase(crate::agent::RequestPhase::Waiting);
+    ui.request_started();
     ui.request_phase(crate::agent::RequestPhase::Cancelling);
-    ui.request_phase(crate::agent::RequestPhase::Waiting);
+    ui.request_started();
     ui.completion(&serde_json::json!({"outcome":"incomplete","open_tasks":1}));
     ui.finish(true);
     let nodes = tree.snapshots();
@@ -498,6 +498,8 @@ fn retry_backoff_stays_in_one_request_and_timings_survive_settlement() {
     let tree = Tree::default();
     let mut sink = Sink;
     let mut ui = StateUi::new(&mut sink, tree.clone(), None);
+    ui.request_started();
+    ui.request_phase(RequestPhase::Loading);
     ui.request_phase(RequestPhase::Waiting);
     ui.request_phase(RequestPhase::Backoff);
     ui.request_phase(RequestPhase::Retrying);
@@ -527,7 +529,7 @@ fn discarded_request_retains_failed_latency_without_reopening_its_node() {
     let tree = Tree::default();
     let mut sink = Sink;
     let mut ui = StateUi::new(&mut sink, tree.clone(), None);
-    ui.request_phase(RequestPhase::Waiting);
+    ui.request_started();
     ui.request_phase(RequestPhase::Cancelling);
     ui.inference_discarded("silent request");
     ui.request_finished(false);
@@ -561,7 +563,7 @@ fn arguments_only_retry_announces_one_boundary_without_executed_tool_results() {
     let mut observer = Observer::default();
     let tree = Tree::default();
     let mut ui = StateUi::new(&mut observer, tree.clone(), None);
-    ui.request_phase(crate::agent::RequestPhase::Waiting);
+    ui.request_started();
     ui.tool_arguments_delta(0, "draft", "write", "{");
     ui.request_phase(crate::agent::RequestPhase::Backoff);
     ui.request_phase(crate::agent::RequestPhase::Backoff);

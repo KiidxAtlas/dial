@@ -1,6 +1,6 @@
 # Everyday Dial
 
-A short loop: ask, steer, review, and keep what works.
+A short loop: state the goal, plan when needed, check the work, and keep what works.
 
 ## Start
 
@@ -15,6 +15,25 @@ stay visible before recent sessions in short windows.
 On a first visit, a three-step tour explains the essentials. **Esc** or sending your first
 request dismisses it permanently. Its marker is kept in Dial's private user state, not the project.
 
+## Plan and delegate
+
+For a small fix, the request is enough. For work that spans turns, use `/goal set <objective>`
+to keep the objective in view. Use `/plan on` to plan before editing and `/plan-review` to
+reopen a stored plan. Review the proposed scope and checks before approving execution.
+Use `/todo` to inspect progress.
+
+Choose the amount of setup you need:
+
+- `/goal set Fix the failing import test` records an objective directly.
+- `/goal guided Make startup faster` starts a conversation to clarify the objective.
+- `/goal contract Reduce startup time without changing the CLI` starts with a task, constraints, and checkable completion criteria.
+
+The last two are optional, not steps every task must go through. If your objective literally starts with `guided` or `contract`, use `/goal set <objective>`.
+
+Ask Dial to delegate a clearly bounded task when it can run independently, such as a review or a
+test investigation. Open `/workers` to inspect the worker's progress, and review its result before
+accepting it. See [Subagents](subagents.md) for worker controls and limits.
+
 ## Steer
 
 While Dial works, type a correction or another request. Follow the input's busy choices to
@@ -23,6 +42,9 @@ don't commit.” To stop the current answer, press **Ctrl+C** at the empty compo
 open or a draft in the composer, the first press closes the panel or clears the draft instead.
 
 ## Review
+
+Name the check that would show the goal is met, and inspect the results on the delivered changes.
+`/checks` lists the project's check plan; seeing a check listed does not mean it ran.
 
 After an edit, read the compact turn report before accepting the patch. It names changed paths
 and shows whether the recorded checks passed, failed, or no longer cover the latest edit.
@@ -61,6 +83,15 @@ Use `/settings` for preferences and the command palette (**Alt+K** or **F1**) to
 Use `/models` for model selection, roles, downloads, favorites, and filters—all in one panel.
 Keep permission and sandbox choices appropriate to the project, and read approval prompts
 before allowing risky actions.
+
+Use `/mode read-only-tools on` to restrict the tools offered in this session. This is separate from approval policy and sandboxing. Turning it off removes that restriction; it does not grant new permissions.
+
+## Expert workflows
+
+Use `/help all` in terminals that support it to browse advanced actions. Optional workflows such
+as [learning](improvement.md), [benchmarks](benchmarks.md), and
+[encrypted collaboration](collab.md) still have their own commands or CLI entry points; you do not
+need them for ordinary coding work. See [Commands and help](terminal-commands.md#expert-workflows).
 
 ## Command line
 

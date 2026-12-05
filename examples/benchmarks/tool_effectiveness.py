@@ -20,7 +20,7 @@ from reliability import group_trials, run_contract, summarize, task_contract
 
 TRACE_KEYS = {"scope", "complete", "successful_requests", "offered", "invoked"}
 # Optional per-call records (Rust `ToolTraceCounts.calls`); absent in legacy reports.
-TRACE_OPTIONAL_KEYS = {"calls", "calls_omitted"}
+TRACE_OPTIONAL_KEYS = {"calls", "calls_omitted", "invoked_actions"}
 CALL_KEYS = {"ordinal", "tool", "input_sha256", "input_keys", "input_keys_omitted", "duration_ms", "outcome", "executed", "cache"}
 CALL_OPTIONAL_KEYS = {"error_sha256"}
 MAX_CALL_RECORDS = 256
@@ -74,12 +74,16 @@ def tool_names(value, field):
     return names
 
 
-def count_map(value, field):
+def count_map(value, field, *, actions=False):
     if not isinstance(value, dict):
         raise ValueError(f"tool_trace {field} must be an object")
     result = {}
     for name, count in value.items():
-        tool_name(name, field)
+        if actions:
+            if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_]{1,64}\.[a-z0-9_]{1,64}", name):
+                raise ValueError(f"invalid qualified tool action: {field}")
+        else:
+            tool_name(name, field)
         if type(count) is not int or count < 0:
             raise ValueError(f"invalid tool_trace count: {field}.{name}")
         result[name] = count
@@ -141,6 +145,8 @@ def trace(case):
         "offered": count_map(recorded["offered"], "offered"),
         "invoked": count_map(recorded["invoked"], "invoked"),
     }
+    if "invoked_actions" in recorded:
+        result["invoked_actions"] = count_map(recorded["invoked_actions"], "invoked_actions", actions=True)
     if "calls" in recorded:
         result["calls"] = call_records(recorded["calls"])
         omitted = recorded.get("calls_omitted", 0)
@@ -212,10 +218,15 @@ def task_summary(task, trials, checked, declaration):
     recovered = sum(1 for case, work in zip(trials, works)
                     if checked and checked_success(case) and work["errors"] and work["errors"] > 0) if errors_known else None
     observed = [recorded for recorded in traces if recorded is not None]
-    invoked = {}
+    invoked, actions = {}, {}
+    with_actions = 0
     for recorded in observed:
         for name, count in recorded["invoked"].items():
             invoked[name] = invoked.get(name, 0) + count
+        if "invoked_actions" in recorded:
+            with_actions += 1
+            for name, count in recorded["invoked_actions"].items():
+                actions[name] = actions.get(name, 0) + count
     return {
         "id": task,
         "checked": checked,
@@ -249,6 +260,8 @@ def task_summary(task, trials, checked, declaration):
             "trials_without_trace": len(trials) - len(observed),
             # Lower bound: executions recorded in trials that carry a trace; absent calls are never counted.
             "invoked_calls_observed": invoked,
+            **({"trials_with_action_trace": with_actions, "invoked_actions_observed": actions}
+               if with_actions else {}),
         },
         "expectations": tool_outcomes(traces, declaration) if declaration else None,
     }

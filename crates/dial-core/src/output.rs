@@ -110,6 +110,7 @@ struct State {
     next_ticket: u64,
     next_publish: u64,
     pending: BTreeMap<u64, Vec<u8>>,
+    pending_bytes: usize,
 }
 
 /// One ordered byte stream to one descriptor.
@@ -128,17 +129,66 @@ enum Chunk {
     Spool { file: File, start: u64, end: u64 },
 }
 
+/// Local reader for an ordered, memory-only JSON output queue. It never opens a spool.
+pub struct MemoryReader {
+    pipe: Arc<Pipe>,
+}
+
+impl MemoryReader {
+    /// Receive the next complete batch of newline-delimited JSON frames, or time out.
+    pub fn recv_timeout(&self, timeout: Duration) -> io::Result<Vec<u8>> {
+        let start = Instant::now();
+        let mut state = self.pipe.lock();
+        loop {
+            if let Some(error) = &state.failure {
+                return Err(error.error());
+            }
+            if let Some(bytes) = state.memory.pop_front() {
+                state.memory_bytes -= bytes.len();
+                return Ok(bytes);
+            }
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "no local output available",
+                ));
+            }
+            state = self
+                .pipe
+                .wake
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Drop for MemoryReader {
+    fn drop(&mut self) {
+        let mut state = self.pipe.lock();
+        self.pipe.fail(
+            &mut state,
+            &io::Error::new(io::ErrorKind::BrokenPipe, "local reader disconnected"),
+        );
+    }
+}
+
 impl Pipe {
-    /// Take ownership of the writer handle and start its thread.
-    pub(crate) fn spawn(out: File, memory_limit: usize, spool_limit: u64) -> io::Result<Arc<Self>> {
-        let pipe = Arc::new(Self {
+    fn new(memory_limit: usize, spool_limit: u64) -> Self {
+        Self {
             publication: Mutex::new(()),
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
             idle: Condvar::new(),
             memory_limit,
             spool_limit,
-        });
+        }
+    }
+
+    /// Take ownership of the writer handle and start its thread.
+    pub(crate) fn spawn(out: File, memory_limit: usize, spool_limit: u64) -> io::Result<Arc<Self>> {
+        let pipe = Arc::new(Self::new(memory_limit, spool_limit));
         let writer = pipe.clone();
         thread::Builder::new()
             .name("dial-stdout".into())
@@ -160,6 +210,8 @@ impl Pipe {
         }
         state.memory.clear();
         state.memory_bytes = 0;
+        state.pending.clear();
+        state.pending_bytes = 0;
         state.spool = None;
         state.busy = false;
         for interrupt in state.interrupts.iter().filter_map(Weak::upgrade) {
@@ -190,6 +242,16 @@ impl Pipe {
         let mut state = self.lock();
         if let Some(failure) = &state.failure {
             return Err(failure.error());
+        }
+        if self.spool_limit == 0
+            && bytes.len() > self.memory_limit.saturating_sub(state.memory_bytes)
+        {
+            let error = io::Error::new(
+                io::ErrorKind::StorageFull,
+                "local output exceeded its in-memory budget",
+            );
+            self.fail(&mut state, &error);
+            return Err(error);
         }
         let spill = state.spool.is_some()
             || (state.memory_bytes > 0 && state.memory_bytes + bytes.len() > self.memory_limit);
@@ -469,6 +531,11 @@ impl StdoutWriter {
     pub fn new() -> io::Result<Self> {
         Ok(Self::over(stdout_pipe()?))
     }
+    /// An ordered local connection with a strict byte limit and no disk overflow path.
+    pub fn memory_only(limit: usize) -> (Self, MemoryReader) {
+        let pipe = Arc::new(Pipe::new(limit, 0));
+        (Self::over(pipe.clone()), MemoryReader { pipe })
+    }
     pub(crate) fn over(pipe: Arc<Pipe>) -> Self {
         let interrupt = Arc::new(AtomicBool::new(false));
         pipe.register(&interrupt);
@@ -552,16 +619,34 @@ impl StdoutWriter {
             .unwrap_or_else(|p| p.into_inner());
         let ready = {
             let mut state = self.pipe.lock();
+            if let Some(error) = &state.failure {
+                return Err(error.error());
+            }
             if ticket < state.next_publish || ticket >= state.next_ticket {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "invalid or duplicate stdout ticket",
                 ));
             }
-            state.pending.insert(ticket, bytes);
+            if self.pipe.spool_limit == 0 {
+                let total = state.memory_bytes.saturating_add(state.pending_bytes);
+                if bytes.len() > self.pipe.memory_limit.saturating_sub(total) {
+                    let error = io::Error::new(
+                        io::ErrorKind::StorageFull,
+                        "local output exceeded its in-memory budget",
+                    );
+                    self.pipe.fail(&mut state, &error);
+                    return Err(error);
+                }
+            }
+            state.pending_bytes += bytes.len();
+            if let Some(previous) = state.pending.insert(ticket, bytes) {
+                state.pending_bytes -= previous.len();
+            }
             let mut ready = Vec::new();
             let mut next_publish = state.next_publish;
             while let Some(frame) = state.pending.remove(&next_publish) {
+                state.pending_bytes -= frame.len();
                 next_publish = next_publish.wrapping_add(1);
                 ready.push(frame);
             }

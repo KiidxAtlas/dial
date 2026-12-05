@@ -792,6 +792,30 @@ fn approval_is_needed_only_to_start_a_server() {
 }
 
 #[test]
+fn read_only_context_uses_running_server_but_never_launches_it() {
+    let h = Harness::new();
+    h.write("a.fk", "x\n");
+    let args = json!({"action": "hover", "path": "a.fk", "line": 1, "column": 1});
+    let config = Config::default();
+    let ctx = ToolContext {
+        workspace: &h.ws,
+        config: &config,
+        mutation_authorizer: None,
+        confirm: None,
+    };
+    let refused = h.tool.call(&ctx, &args);
+    assert!(refused.is_error, "{}", refused.text);
+    assert!(refused.text.contains("execution-controller authorization"));
+    assert_eq!(h.starts.load(Ordering::SeqCst), 0);
+
+    let expected = h.ok(args.clone());
+    let output = h.tool.call(&ctx, &args);
+    assert!(!output.is_error, "{}", output.text);
+    assert_eq!(output.text, expected);
+    assert_eq!(h.starts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn discovered_bin_is_used_for_start_reload_and_fork() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
@@ -999,28 +1023,45 @@ fn rename_pairs_reject_missing_identical_and_existing_destinations() {
     );
     assert_eq!(
         rename_pairs(&ws, &a, &root.join("c.fk")).unwrap(),
-        vec![(a.clone(), root.join("c.fk"))]
+        (vec![(a.clone(), root.join("c.fk"))], None)
     );
 }
 
 #[test]
-fn rename_directories_expand_to_files_and_skip_git() {
+fn rename_directories_expand_to_files_and_reject_untracked_entries() {
     let (dir, ws) = project();
     let root = dir.path();
-    std::fs::create_dir_all(root.join("src/inner")).unwrap();
-    std::fs::create_dir_all(root.join("src/.git")).unwrap();
-    std::fs::write(root.join("src/a.fk"), "a").unwrap();
-    std::fs::write(root.join("src/inner/b.fk"), "b").unwrap();
-    std::fs::write(root.join("src/.git/config"), "c").unwrap();
-    let mut pairs = rename_pairs(&ws, &root.join("src"), &root.join("lib")).unwrap();
-    pairs.sort();
+    let from = root.join("src");
+    let to = root.join("lib");
+    std::fs::create_dir_all(from.join("inner")).unwrap();
+    std::fs::write(from.join("a.fk"), "a").unwrap();
+    std::fs::write(from.join("inner/b.fk"), "b").unwrap();
     assert_eq!(
-        pairs,
+        rename_pairs(&ws, &from, &to).unwrap().0,
         vec![
-            (root.join("src/a.fk"), root.join("lib/a.fk")),
-            (root.join("src/inner/b.fk"), root.join("lib/inner/b.fk")),
+            (from.join("a.fk"), to.join("a.fk")),
+            (from.join("inner/b.fk"), to.join("inner/b.fk")),
         ]
     );
+    for (name, expected) in [
+        (".git", "Git internals"),
+        ("empty", "empty directory"),
+        ("link", "non-regular entry"),
+    ] {
+        let path = from.join(name);
+        if name == "link" {
+            std::os::unix::fs::symlink("a.fk", &path).unwrap();
+        } else {
+            std::fs::create_dir(&path).unwrap();
+        }
+        let error = rename_pairs(&ws, &from, &to).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        if name == "link" {
+            std::fs::remove_file(path).unwrap();
+        } else {
+            std::fs::remove_dir(path).unwrap();
+        }
+    }
     assert!(
         rename_pairs(&ws, &root.join("src"), &root.join("src/nested"))
             .unwrap_err()
@@ -1029,25 +1070,32 @@ fn rename_directories_expand_to_files_and_skip_git() {
 }
 
 /// Real framing with a deterministic mutation while willRenameFiles is outstanding.
-fn rename_tool(hook: impl Fn() -> Value + Send + Sync + 'static) -> LspTool {
+fn rename_tool(
+    format_on_write: bool,
+    hook: impl Fn() -> Value + Send + Sync + 'static,
+) -> Arc<LspTool> {
     let hook = Arc::new(hook);
-    LspTool::with_launcher(
-        &fake_config(false),
-        Box::new(move |_, root, _| {
-            let (ours, theirs) = UnixStream::pair().unwrap();
-            let hook = Arc::clone(&hook);
-            thread::spawn(move || serve_with_rename(theirs, Log::default(), || hook()));
-            Client::connect(
-                "fake",
-                root,
-                Box::new(ours.try_clone().unwrap()),
-                Box::new(ours),
-                None,
-                fast(),
-                ServerOptions::default(),
-            )
-        }),
-    )
+    Arc::new_cyclic(|owner| {
+        let mut tool = LspTool::with_launcher(
+            &fake_config(format_on_write),
+            Box::new(move |_, root, _| {
+                let (ours, theirs) = UnixStream::pair().unwrap();
+                let hook = Arc::clone(&hook);
+                thread::spawn(move || serve_with_rename(theirs, Log::default(), || hook()));
+                Client::connect(
+                    "fake",
+                    root,
+                    Box::new(ours.try_clone().unwrap()),
+                    Box::new(ours),
+                    None,
+                    fast(),
+                    ServerOptions::default(),
+                )
+            }),
+        );
+        tool.write_owner = Some(owner.clone());
+        tool
+    })
 }
 
 fn reference_edit(path: &Path) -> Value {
@@ -1067,12 +1115,12 @@ fn rename_file_refuses_sources_changed_during_will_rename_even_without_text_edit
         std::fs::write(&reference, "old").unwrap();
         let changed = source.clone();
         let edit = reference_edit(&reference);
-        let tool = rename_tool(move || {
+        let tool = rename_tool(false, move || {
             std::fs::write(&changed, "external change").unwrap();
             if edits { edit.clone() } else { Value::Null }
         });
         let out = run_as(
-            &tool,
+            &*tool,
             &ws,
             json!({"action": "rename_file", "path": "a.fk", "new_name": "b.fk"}),
         );
@@ -1097,12 +1145,12 @@ fn rename_file_refuses_cross_file_edits_changed_during_will_rename() {
     std::fs::write(&reference, "old").unwrap();
     let changed = reference.clone();
     let edit = reference_edit(&reference);
-    let tool = rename_tool(move || {
+    let tool = rename_tool(false, move || {
         std::fs::write(&changed, "external reference change").unwrap();
         edit.clone()
     });
     let out = run_as(
-        &tool,
+        &*tool,
         &ws,
         json!({"action": "rename_file", "path": "a.fk", "new_name": "b.fk"}),
     );
@@ -1118,6 +1166,105 @@ fn rename_file_refuses_cross_file_edits_changed_during_will_rename() {
         "external reference change"
     );
     assert!(!ws.root().join("b.fk").exists());
+}
+
+#[test]
+fn rename_directory_refuses_a_child_added_during_will_rename() {
+    for apply in [false, true] {
+        let (_dir, ws) = project();
+        let source = ws.root().join("src");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("a.fk"), "old").unwrap();
+        let added = source.join("added.fk");
+        let changed = added.clone();
+        let tool = rename_tool(false, move || {
+            std::fs::write(&changed, "external").unwrap();
+            Value::Null
+        });
+        let out = run_as(
+            &*tool,
+            &ws,
+            json!({"action": "rename_file", "path": "src", "new_name": "lib", "apply": apply}),
+        );
+        assert!(out.is_error, "{}", out.text);
+        assert_eq!(std::fs::read_to_string(source.join("a.fk")).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&added).unwrap(), "external");
+        assert!(!ws.root().join("lib").exists());
+    }
+}
+
+#[test]
+fn rename_directory_rolls_back_if_a_text_edit_observer_adds_a_child() {
+    struct AddChild {
+        reference: PathBuf,
+        child: PathBuf,
+    }
+    impl crate::tools::WriteObserver for AddChild {
+        fn before_write(&self, path: &Path) -> anyhow::Result<()> {
+            if path == self.reference && !self.child.exists() {
+                std::fs::write(&self.child, "external")?;
+            }
+            Ok(())
+        }
+    }
+
+    let (_dir, ws) = project();
+    let source = ws.root().join("src");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("a.fk"), "source").unwrap();
+    let child = source.join("added.fk");
+    let reference = ws.root().join("ref.fk");
+    std::fs::write(&reference, "old").unwrap();
+    let edit = reference_edit(&reference);
+    let tool = rename_tool(true, move || edit.clone());
+    let ws = ws.with_observer(Arc::new(AddChild {
+        reference: reference.clone(),
+        child: child.clone(),
+    }));
+    let out = run_as(
+        &*tool,
+        &ws,
+        json!({"action": "rename_file", "path": "src", "new_name": "lib"}),
+    );
+    assert!(out.is_error, "{}", out.text);
+    assert!(
+        out.text.contains("text edits were restored"),
+        "{}",
+        out.text
+    );
+    assert_eq!(std::fs::read_to_string(&reference).unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(&child).unwrap(), "external");
+    assert_eq!(
+        std::fs::read_to_string(source.join("a.fk")).unwrap(),
+        "source"
+    );
+    assert!(!ws.root().join("lib").exists());
+}
+
+#[test]
+fn rename_formats_edited_file_at_its_final_path() {
+    for (from, to, original, moved) in [
+        ("a.fk", "b.fk", "a.fk", "b.fk"),
+        ("src", "lib", "src/inner/a.fk", "lib/inner/a.fk"),
+    ] {
+        let (_dir, ws) = project();
+        let original = ws.root().join(original);
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, "old").unwrap();
+        let edit = reference_edit(&original);
+        let tool = rename_tool(true, move || edit.clone());
+        let out = run_as(
+            &*tool,
+            &ws,
+            json!({"action": "rename_file", "path": from, "new_name": to}),
+        );
+        assert!(!out.is_error, "{}", out.text);
+        assert!(!ws.root().join(from).exists());
+        assert_eq!(
+            std::fs::read_to_string(ws.root().join(moved)).unwrap(),
+            "// formatted\nnew"
+        );
+    }
 }
 
 struct DestinationAppears(PathBuf);
@@ -1140,10 +1287,10 @@ fn rename_file_destination_appearing_at_install_preserves_both_and_reverts_edits
     std::fs::write(&source, "source").unwrap();
     std::fs::write(&reference, "old").unwrap();
     let edit = reference_edit(&reference);
-    let tool = rename_tool(move || edit.clone());
+    let tool = rename_tool(true, move || edit.clone());
     let ws = ws.with_observer(Arc::new(DestinationAppears(target.clone())));
     let out = run_as(
-        &tool,
+        &*tool,
         &ws,
         json!({"action": "rename_file", "path": "a.fk", "new_name": "b.fk"}),
     );
@@ -1648,6 +1795,33 @@ fn call_hierarchy_lists_callers_or_callees_of_the_prepared_item() {
 }
 
 #[test]
+fn symbol_neighborhood_prepares_once_and_shows_both_directions() {
+    let h = Harness::new();
+    h.write("a.fk", "alpha beta\ncall it\n");
+    let result =
+        h.ok(json!({"action": "symbol_neighborhood", "path": "a.fk", "line": 1, "column": 1}));
+    assert_eq!(
+        result,
+        "1 caller of target\ncaller  call at a.fk:2:1  call it\n\n1 callee of target\nhelper  call at a.fk:1:1  alpha beta"
+    );
+    let log = h.log();
+    let log = log.lock();
+    let calls: Vec<_> = log
+        .iter()
+        .filter_map(|message| {
+            let method = message["method"].as_str()?;
+            (method == "textDocument/prepareCallHierarchy" || method.starts_with("callHierarchy/"))
+                .then_some((method, &message["params"]["item"]))
+        })
+        .collect();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].0, "textDocument/prepareCallHierarchy");
+    assert_eq!(calls[1].0, "callHierarchy/incomingCalls");
+    assert_eq!(calls[2].0, "callHierarchy/outgoingCalls");
+    assert_eq!(calls[1].1, calls[2].1);
+}
+
+#[test]
 fn format_applies_the_server_edit_as_one_transaction_and_previews_without_writing() {
     let h = Harness::new();
     h.write("a.fk", "one\n");
@@ -1730,7 +1904,13 @@ fn first_class_actions_and_direction_are_schema_visible() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    for action in ["format", "completion", "signature_help", "call_hierarchy"] {
+    for action in [
+        "format",
+        "completion",
+        "signature_help",
+        "call_hierarchy",
+        "symbol_neighborhood",
+    ] {
         assert!(actions.contains(&action), "schema omits {action}");
     }
     assert_eq!(

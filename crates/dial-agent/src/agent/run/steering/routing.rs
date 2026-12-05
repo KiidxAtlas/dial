@@ -192,7 +192,7 @@ impl Agent<'_> {
                 .unwrap_or("")
                 .to_owned();
             if !self.can_split_now() {
-                ui.notice("An independent worker cannot start now; your message is queued for after this turn.");
+                ui.notice("An independent worker cannot start now.");
                 deferred.push(text);
                 continue;
             }
@@ -218,7 +218,9 @@ impl Agent<'_> {
                     {
                         return Err(error);
                     }
-                    ui.notice(&format!("Could not start an independent worker ({error:#}); your message is queued for after this turn."));
+                    ui.notice(&format!(
+                        "Could not start an independent worker ({error:#})."
+                    ));
                     deferred.push(text);
                 }
             }

@@ -14,8 +14,11 @@ use std::path::{Component, Path};
 /// base64 adds a third; larger files go through frames and a transcript instead.
 pub const MAX_MEDIA_BYTES: u64 = 14 * 1024 * 1024;
 /// Rough wire cost: Gemini counts ~300 tokens a second of video and 32 of audio; at common
-/// bitrates both come to under one token per this many bytes.
+/// bitrates both come to under one token per this many bytes. A compressed clip can be far
+/// smaller than that, so when its length is known the per-second cost counts too.
 const BYTES_PER_TOKEN: u64 = 400;
+const VIDEO_TOKENS_PER_SEC: f64 = 300.0;
+const AUDIO_TOKENS_PER_SEC: f64 = 32.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaKind {
@@ -101,20 +104,60 @@ fn read_inside(root: &Path, path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Length in seconds of an MP4/QuickTime file (also `.m4a`), from its `moov/mvhd` header. Other
+/// containers, and files whose header cannot be read, give `None`.
+pub fn mp4_seconds(bytes: &[u8]) -> Option<f64> {
+    fn boxes(mut data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+        std::iter::from_fn(move || {
+            let size = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as u64;
+            let kind: [u8; 4] = data.get(4..8)?.try_into().ok()?;
+            let (header, size) = match size {
+                1 => (16, u64::from_be_bytes(data.get(8..16)?.try_into().ok()?)),
+                0 => (8, data.len() as u64),
+                n => (8, n),
+            };
+            let size = usize::try_from(size)
+                .ok()
+                .filter(|s| *s >= header && *s <= data.len())?;
+            let body = &data[header..size];
+            data = &data[size..];
+            Some((kind, body))
+        })
+    }
+    let (_, moov) = boxes(bytes).find(|(kind, _)| kind == b"moov")?;
+    let (_, mvhd) = boxes(moov).find(|(kind, _)| kind == b"mvhd")?;
+    let read = |at: usize, len: usize| -> Option<u64> {
+        let field = mvhd.get(at..at + len)?;
+        Some(field.iter().fold(0, |n, b| (n << 8) | u64::from(*b)))
+    };
+    // version 0: 4-byte times and duration; version 1: 8-byte.
+    let (scale, duration) = match mvhd.first()? {
+        0 => (read(12, 4)?, read(16, 4)?),
+        1 => (read(20, 4)?, read(24, 8)?),
+        _ => return None,
+    };
+    let seconds = duration as f64 / scale as f64;
+    (scale > 0 && seconds.is_finite() && seconds > 0.0).then_some(seconds)
+}
+
 /// Reference to a project file the user attached as native media. `path` is relative to `root`.
 pub fn attachment(root: &Path, path: &Path) -> Result<Value> {
     let (kind, mime) = media_type(path).context("not a supported audio or video file")?;
     let root = root.canonicalize()?;
     let bytes = read_inside(&root, path)?;
     ensure!(!bytes.is_empty(), "media file is empty");
-    Ok(json!({
+    let mut reference = json!({
         "root": root,
         "path": path,
         "kind": kind.as_str(),
         "mime": mime,
         "bytes": bytes.len(),
         "sha256": format!("{:x}", Sha256::digest(&bytes)),
-    }))
+    });
+    if let Some(seconds) = mp4_seconds(&bytes) {
+        reference["seconds"] = json!(seconds);
+    }
+    Ok(reference)
 }
 
 fn kind_of(reference: &Value) -> Option<MediaKind> {
@@ -127,11 +170,19 @@ fn kind_of(reference: &Value) -> Option<MediaKind> {
 
 /// Estimated tokens of one reference, for context budgeting before the provider counts it.
 pub fn estimate_tokens(reference: &Value) -> u64 {
-    reference["bytes"]
+    let by_size = reference["bytes"]
         .as_u64()
         .unwrap_or(MAX_MEDIA_BYTES)
-        .div_ceil(BYTES_PER_TOKEN)
-        .max(256)
+        .div_ceil(BYTES_PER_TOKEN);
+    let per_second = match kind_of(reference) {
+        Some(MediaKind::Video) => VIDEO_TOKENS_PER_SEC,
+        Some(MediaKind::Audio) => AUDIO_TOKENS_PER_SEC,
+        None => 0.0,
+    };
+    let by_length = reference["seconds"]
+        .as_f64()
+        .map_or(0, |s| (s.max(0.0) * per_second).ceil() as u64);
+    by_size.max(by_length).max(256)
 }
 
 /// Estimated tokens of a message's `dial_media`.

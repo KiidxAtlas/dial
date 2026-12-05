@@ -47,7 +47,7 @@ const RETRY_BACKOFF: Duration = Duration::from_secs(300);
 const RETRY_BACKOFF: Duration = Duration::from_millis(20);
 /// Shown once per conversation when llama.cpp's `/props` `chat_template_caps` say the model's chat
 /// template cannot render tools natively; llama.cpp's own log warns its fallback may do badly.
-const LLAMA_TOOL_TEMPLATE_NOTICE: &str = "llama-server reports this model's chat template has no native tool support (/props chat_template_caps), so tool calls may be unreliable. Restart it with --jinja --chat-template-file <a tool-use template for this model>; see llama.cpp docs/function-calling.md.";
+const LLAMA_TOOL_TEMPLATE_NOTICE: &str = "llama-server reports this model's chat template has no native tool support (/props chat_template_caps), so tool calls may be unreliable. Restart it with --jinja --chat-template-file <a tool-use template for this model>; see llama.cpp docs/function-calling.md. If the checkpoint emits a supported text format, you can instead select its Tool call format in model settings.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum AdapterPhase {
@@ -142,6 +142,9 @@ pub struct Backend {
     key_pool: Option<llm::key_pool::KeyPool>,
     /// Stable conversation identity for provider proxy attribution and live steering.
     session_id: Option<String>,
+    /// Project root for providers that run a local agent in the workspace (`agy`).
+    workspace: Option<PathBuf>,
+    agy_approval: Option<crate::config::types::LiveApproval>,
     /// A generated transport correlation ID is not a persistent conversation binding.
     /// Set only when an owner supplies a session ID or binds session state.
     session_bound: bool,
@@ -159,6 +162,7 @@ pub struct Backend {
     local_hints: llm::local_hints::LocalHints,
     /// Hints for the next request only (`next_local_hints`), consumed at the request boundary.
     next_local_hints: Option<llm::local_hints::LocalHints>,
+    next_model_loading: bool,
     /// Merged hints the previous request used; the base of a loop-penalty retry.
     last_local_hints: llm::local_hints::LocalHints,
     /// Penalty hints for loop recovery (`set_loop_penalty`); `None` disables retries.
@@ -227,6 +231,7 @@ impl Backend {
             next_profile: None,
             local_hints: Default::default(),
             next_local_hints: None,
+            next_model_loading: false,
             last_local_hints: Default::default(),
             loop_penalty: None,
             loop_penalty_retries: 0,
@@ -239,6 +244,8 @@ impl Backend {
             usage_scope: None,
             account_id,
             session_id: llm::factory_droid::new_request_id().ok(),
+            workspace: None,
+            agy_approval: None,
             session_bound: false,
             prompt_cache_key: None,
             session_identity_error,
@@ -258,6 +265,11 @@ impl Backend {
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }
+
+    /// Give an eligible primary `agy` request the live policy for native Auto mode.
+    pub fn set_agy_approval(&mut self, approval: Option<crate::config::types::LiveApproval>) {
+        self.agy_approval = approval;
+    }
     pub fn with_codex_websocket(mut self, enabled: bool) -> Self {
         self.codex_websocket = enabled;
         self
@@ -273,6 +285,13 @@ impl Backend {
     }
     pub fn account_id(&self) -> Option<&str> {
         self.account_id.as_deref()
+    }
+
+    pub fn chatgpt_account_binding(&self) -> Option<(&Path, &str)> {
+        match &self.kind {
+            ProviderKind::ChatGpt { user_dir, .. } => Some((user_dir, self.account_id()?)),
+            _ => None,
+        }
     }
     pub fn require_session_identity(&self) -> Result<()> {
         if let Some(error) = &self.session_identity_error {
@@ -349,6 +368,18 @@ impl Backend {
         config: &crate::config::types::Config,
         session: &mut impl BoundSession,
     ) -> Result<()> {
+        let mut state = session.control_state();
+        self.bind_session_control(config, session, &mut state)?;
+        session.set_control_state(state)
+    }
+
+    /// Stage provider identity alongside other session changes before journaling them together.
+    pub fn bind_session_control(
+        &mut self,
+        config: &crate::config::types::Config,
+        session: &impl BoundSession,
+        state: &mut serde_json::Value,
+    ) -> Result<()> {
         if self.session_id.as_deref() != Some(session.id()) {
             self.image_notices = Default::default();
             self.tool_template_noticed = false;
@@ -357,9 +388,8 @@ impl Backend {
         self.session_id = Some(session.id().to_owned());
         self.session_bound = true;
         use sha2::{Digest, Sha256};
-        let mut state = session.control_state();
         if !state.is_object() {
-            state = serde_json::json!({});
+            *state = serde_json::json!({});
         }
         let previous = &state["provider_identity"];
         let mut selection = config.selection();
@@ -421,7 +451,6 @@ impl Backend {
         let role_accounts = state["provider_identity"]["role_accounts"].clone();
         state["provider_identity"] = serde_json::json!({"selection":selection,"cache_key":key,
             "role_accounts":role_accounts,"history_generation":history_generation});
-        session.set_control_state(state)?;
         self.session_identity_error = None;
         Ok(())
     }
@@ -479,6 +508,11 @@ impl Backend {
 
     pub fn with_protocol(mut self, protocol: Option<ApiProtocol>) -> Self {
         self.protocol = protocol;
+        self
+    }
+    /// The project root a local agent provider (`agy`) runs in.
+    pub fn with_workspace(mut self, root: PathBuf) -> Self {
+        self.workspace = (!root.as_os_str().is_empty()).then_some(root);
         self
     }
 
@@ -824,6 +858,11 @@ impl Backend {
         self.next_local_hints = Some(hints);
     }
     /// Penalty hints for loop recovery on local routes; `None` disables retries.
+    /// Reuse the agent's residency probe instead of polling the serving endpoint again.
+    pub fn expect_model_load(&mut self) {
+        self.next_model_loading = true;
+    }
+
     pub fn set_loop_penalty(&mut self, hints: Option<llm::local_hints::LocalHints>) {
         self.loop_penalty = hints;
     }
@@ -933,6 +972,7 @@ impl Backend {
     pub fn reset_provider_stream(&mut self) {
         llm::codex_ws::forget(self.session_id.as_deref().unwrap_or("codex-default"));
         llm::gitlab_duo_agent::forget(self.session_id.as_deref().unwrap_or(""));
+        llm::agy::forget(self.session_id.as_deref().unwrap_or(""));
     }
     /// After the caller's silence watchdog has settled an attempt, avoid retrying a stuck Codex
     /// WebSocket route. This backend uses HTTP streaming until rebuilt; configuration is unchanged.
@@ -1270,7 +1310,7 @@ impl Backend {
                 on_notice(&notice);
             }
         }
-        let phase = if self.server.as_ref().is_some_and(|server| {
+        let needs_load = !self.server.as_ref().is_some_and(|server| {
             server.ready_for(
                 model_dir,
                 adapter,
@@ -1278,12 +1318,12 @@ impl Backend {
                 &runtime,
                 self.steering_config.as_ref(),
             )
-        }) {
-            llm::InferencePhase::Processing
-        } else {
-            llm::InferencePhase::Loading
-        };
-        if !on_event(&llm::StreamEvent::Progress(llm::ModelProgress::new(phase))) {
+        });
+        if needs_load
+            && !on_event(&llm::StreamEvent::Progress(llm::ModelProgress::new(
+                llm::InferencePhase::Loading,
+            )))
+        {
             return Err(llm::Interrupted.into());
         }
         let started = {
@@ -1308,6 +1348,9 @@ impl Backend {
             return Err(error);
         }
         self.adapter_monitor.lock().phase = AdapterPhase::Loaded;
+        if needs_load && !on_event(&llm::StreamEvent::WaitingForResponse) {
+            return Err(llm::Interrupted.into());
+        }
         Ok(steering.is_some())
     }
 
@@ -1603,6 +1646,7 @@ impl Backend {
         );
         // A marked tool surface reaches only the wires that carry it; every other route gets the
         // callable set it always received. The Anthropic and Responses exchanges re-check.
+        let model_loading = std::mem::take(&mut self.next_model_loading);
         let offered = llm::tool_offer::normalize(req, self.tool_exposure());
         let req = offered.as_ref();
         let mut profile = self.next_profile.take().or_else(|| self.profile.clone());
@@ -1759,7 +1803,9 @@ impl Backend {
             };
             profile.local_server = local_server;
         }
-        self.tool_template_notice(req, on_notice);
+        if profile.as_ref().is_none_or(|p| p.tool_dialect.is_none()) {
+            self.tool_template_notice(req, on_notice);
+        }
         let (url, auth, model, wire, codex_account_id) = match &self.kind {
             ProviderKind::Apple | ProviderKind::Unconfigured { .. } => {
                 unreachable!("handled above")
@@ -1803,7 +1849,7 @@ impl Backend {
                 )
             }
             ProviderKind::Local { model_dir } => {
-                let wire_form = llm::messages::WireForm::SingleSystemPrefix;
+                let wire_form = llm::messages::local_wire_form(profile.as_ref());
                 let req = wire_form.chat(req)?;
                 if interrupted() {
                     return Err(llm::Interrupted.into());
@@ -1821,39 +1867,39 @@ impl Backend {
                     .server
                     .as_mut()
                     .context("local model server was not started")?;
-                if !on_event(&llm::StreamEvent::Progress(llm::ModelProgress::new(
-                    llm::InferencePhase::Processing,
-                ))) {
-                    self.adapter_monitor.lock().phase = AdapterPhase::Failed;
-                    return Err(server.abort_request(llm::Interrupted.into()));
-                }
                 if let Err(error) = server.begin_request() {
                     self.adapter_monitor.lock().phase = AdapterPhase::Failed;
                     return Err(server.abort_request(error));
                 }
-                let result = exchange(
-                    llm::Endpoint {
-                        headers: &[],
-                        url: &llm::completions_url(server.base_url()),
-                        auth: None,
-                        model: server.request_model(),
-                    },
-                    &req,
-                    timeout_secs,
-                    &mut on_text,
-                    llm::Control {
-                        interrupt: Some(Arc::clone(&interrupt)),
-                        profile: profile.as_ref(),
-                        reasoning_guard: reasoning_guard.as_ref(),
-                        on_event,
-                    },
-                );
+                let result = server.while_running(&interrupt, |request_interrupt| {
+                    exchange(
+                        llm::Endpoint {
+                            headers: &[],
+                            url: &llm::completions_url(server.base_url()),
+                            auth: None,
+                            model: server.request_model(),
+                        },
+                        &req,
+                        timeout_secs,
+                        &mut on_text,
+                        llm::Control {
+                            interrupt: Some(request_interrupt),
+                            profile: profile.as_ref(),
+                            reasoning_guard: reasoning_guard.as_ref(),
+                            on_event,
+                        },
+                    )
+                });
                 let result = if interrupted() {
                     Err(llm::Interrupted.into())
                 } else {
                     result
                 };
-                let result = result.and_then(|reply| server.phase("loaded").map(|()| reply));
+                let result = result.and_then(|reply| {
+                    // A long generation is active time, not time spent idle after the reply.
+                    server.touch();
+                    server.phase("loaded").map(|()| reply)
+                });
                 let result = result.map_err(|error| server.abort_request(error));
                 if result.is_ok() && steering {
                     let previous = self.steering_runtime["state"].clone();
@@ -1931,6 +1977,10 @@ impl Backend {
         if let Some(profile) = &profile {
             profile.validate()?;
             ensure!(
+                profile.tool_dialect.is_none() || wire == Wire::ChatCompletions,
+                "tool_dialect requires a local Chat Completions route"
+            );
+            ensure!(
                 profile.openrouter_routing.is_none()
                     || matches!(wire, Wire::ChatCompletions | Wire::Responses),
                 "OpenRouter routing requires Chat Completions or Responses protocol"
@@ -1939,6 +1989,13 @@ impl Backend {
                 profile.gemini_cache.is_none() || wire == Wire::Gemini,
                 "Gemini explicit caching requires native Gemini protocol"
             );
+        }
+        if model_loading
+            && !on_event(&llm::StreamEvent::Progress(llm::ModelProgress::new(
+                llm::InferencePhase::Loading,
+            )))
+        {
+            return Err(llm::Interrupted.into());
         }
         let model = model.to_owned();
         let retry_policy = llm::retry::Policy::new(
@@ -2049,7 +2106,7 @@ impl Backend {
             let wire_form = if matches!(wire, Wire::ChatCompletions)
                 && llm::host_of(url).is_some_and(|host| llm::is_local_host(&host))
             {
-                llm::messages::WireForm::SingleSystemPrefix
+                llm::messages::local_wire_form(state.profile.as_ref())
             } else {
                 llm::messages::WireForm::Canonical
             };
@@ -2180,13 +2237,17 @@ impl Backend {
                             .as_ref()
                             .and_then(|access| access.project_id.as_deref()),
                         allow_insecure: self.allow_insecure,
+                        cwd: self.workspace.as_deref(),
                     },
                     req,
                     timeout_secs,
-                    &mut on_text,
+                    self.agy_approval.as_ref(),
                     Arc::clone(&interrupt),
                     state.profile.as_ref(),
-                    on_event,
+                    llm::transports::StreamCallbacks {
+                        on_text: &mut on_text,
+                        on_event,
+                    },
                 ),
                 Wire::ChatCompletions => {
                     let req = wire_form.chat(req)?;
@@ -2925,7 +2986,15 @@ fn anthropic_request_variant(
                         } else {
                             name.to_owned()
                         };
-                        let mut schema = json!({"name":name,"input_schema":function["parameters"]});
+                        let mut parameters = function["parameters"].clone();
+                        if let Some(root) = parameters.as_object_mut() {
+                            // Messages rejects combinators at the schema root. Keep the
+                            // property schema on the wire; dispatch still validates actions.
+                            for key in ["oneOf", "allOf", "anyOf"] {
+                                root.remove(key);
+                            }
+                        }
+                        let mut schema = json!({"name":name,"input_schema":parameters});
                         if let Some(description) = function["description"].as_str() {
                             schema["description"] = json!(description);
                         }

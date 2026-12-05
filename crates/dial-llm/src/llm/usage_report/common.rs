@@ -7,8 +7,7 @@
 //!   non-negative Unix-ms `u64`. This is the contract for APIs that always send zoned timestamps
 //!   (Claude, Factory, xAI, Kimi, Copilot, reset credits).
 //! - [`parse_iso_ms_lenient`]: a date-only or offset-less value is read as UTC and the result is a
-//!   signed `i64` (JavaScript `Date.parse` behavior for the shapes Google sends: Gemini,
-//!   Antigravity, Cursor).
+//!   signed `i64` (JavaScript `Date.parse` behavior for the shapes Cursor sends).
 
 use crate::platform::time::calendar::{days_from_civil, is_valid_date};
 use serde_json::Value;

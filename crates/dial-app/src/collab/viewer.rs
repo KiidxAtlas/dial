@@ -1,11 +1,11 @@
 //! The relay's built-in browser viewer. `dial relay` answers a plain `GET /` with the static
-//! viewer from `assets/collab-web/`, so a room can be watched without hosting the page elsewhere.
+//! viewer from `packages/viewers/src/collab-web/`, so a room can be watched without hosting the page elsewhere.
 //! The room key stays in the URL fragment, which browsers never send, so the relay still sees
 //! only metadata. WebSocket upgrades are left untouched for the relay itself.
 use dial_llm::page_policy::{page_headers, page_policy};
 use std::sync::OnceLock;
 
-const PAGE: &str = include_str!("../../../../assets/collab-web/index.html");
+const PAGE: &str = include_str!("../../../../packages/viewers/src/collab-web/index.html");
 /// Longest request head inspected before deciding between the viewer and the relay.
 pub(super) const MAX_HEAD_BYTES: usize = 8 * 1024;
 

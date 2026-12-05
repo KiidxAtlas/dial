@@ -40,6 +40,9 @@ fn plan_discovers_mapping_without_running_commands_or_changing_evidence() {
         .find(|check| check["name"] == "api-boundary")
         .unwrap();
     assert_eq!(check["requirements"], json!(["api-contract"]));
+    assert_eq!(check["selection_reason"], "declared_requirement");
+    assert_eq!(data["change_impact"]["path_count"], 0);
+    assert_eq!(data["change_impact"]["symbol_consumers"], "not_resolved");
     assert_eq!(
         data["requirements"]["requirements"][0]["deliverables"],
         json!(["api-change"])
@@ -47,6 +50,74 @@ fn plan_discovers_mapping_without_running_commands_or_changing_evidence() {
     assert_eq!(data["requirements"]["observed"], 0);
     assert!(!root.path().join("must-not-run").exists());
     assert_eq!(agent.step_checks.evidence.snapshot(revision), before);
+}
+
+#[test]
+fn plan_links_checkpointed_change_with_selected_checks_and_stale_observation() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("member/src")).unwrap();
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nmembers=['member']\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("member/Cargo.toml"),
+        "[package]\nname='member'\nversion='0.1.0'\n",
+    )
+    .unwrap();
+    let mut config = config();
+    config.verification.commands.push(VerificationCommand {
+        name: "rust-contract".into(),
+        command: "touch must-not-run".into(),
+        file_extensions: vec!["rs".into()],
+        timeout_secs: 5,
+    });
+    let mut agent = hermetic_agent(&config, root.path());
+    let checkpoints = std::sync::Arc::new(
+        crate::storage::checkpoint::Checkpoints::new(
+            state.path().join("session"),
+            root.path().into(),
+        )
+        .unwrap(),
+    );
+    agent.step_checks.turn = Some(checkpoints.begin_turn("edit").unwrap());
+    let path = root.path().join("member/src/lib.rs");
+    checkpoints.before_write(&path).unwrap();
+    std::fs::write(&path, "pub fn example() {}\n").unwrap();
+    agent.checkpoints = Some(checkpoints);
+    agent.step_checks.evidence.observe(
+        "touch must-not-run",
+        "rust-contract",
+        CheckStatus::Passed,
+        [0, 0, 0],
+        true,
+    );
+    agent.step_checks.mutations += 1;
+    let result = agent.verify_tool(&json!({"plan":true}), &mut NullUi);
+    assert!(!result.is_error, "{}", result.text);
+    assert!(result.text.contains("member/Cargo.toml"), "{}", result.text);
+    let data = result.data.unwrap();
+    assert_eq!(
+        data["change_impact"]["paths"],
+        json!([{"path":"member/src/lib.rs", "checkpoint_skipped":false, "verification_boundary":{"kind":"cargo_manifest_boundary","path":"member/Cargo.toml"}}])
+    );
+    let checks = data["checks"].as_array().unwrap();
+    let configured = checks
+        .iter()
+        .find(|row| row["name"] == "rust-contract")
+        .unwrap();
+    assert_eq!(configured["selection_reason"], "configured_extension_match");
+    assert_eq!(configured["recorded_status"], "stale");
+    assert_eq!(configured["prior_verdict"], "passed");
+    assert_eq!(configured["observation_revision"], json!([0, 0, 0]));
+    assert!(
+        checks
+            .iter()
+            .any(|row| row["selection_reason"] == "built_in_source_check")
+    );
+    assert!(!root.path().join("must-not-run").exists());
 }
 
 #[test]

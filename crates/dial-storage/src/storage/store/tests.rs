@@ -15,6 +15,37 @@ fn harness() -> Harness {
 }
 
 #[test]
+fn project_learning_store_refuses_a_linked_wal_without_touching_its_target() {
+    use crate::config::{paths::Layout, types::Config};
+
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let layout = Layout::with_user_dir(&project, root.path().join("user")).unwrap();
+    crate::platform::atomic::private_dir(&layout.state_dir).unwrap();
+    let mut config = Config {
+        model: "fixture".into(),
+        use_case: "coding".into(),
+        harness: harness(),
+        ..Config::default()
+    };
+    config.state_dir = config.learning_dir(&layout);
+    let store = Store::open_project(&layout, &config, true)
+        .unwrap()
+        .unwrap();
+    assert!(store.active().is_ok());
+    drop(store);
+
+    let external = root.path().join("external");
+    let bytes = b"not learning state";
+    fs::write(&external, bytes).unwrap();
+    fs::hard_link(&external, config.state_dir.join("state.sqlite3-wal")).unwrap();
+    assert!(Store::open_project_read_only(&layout, &config).is_err());
+    assert!(Store::open_project(&layout, &config, false).is_err());
+    assert_eq!(fs::read(&external).unwrap(), bytes);
+}
+
+#[test]
 fn oversized_tool_recovery_is_skipped_without_truncation_or_poisoning_the_store() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path(), "model", "case", &harness()).unwrap();

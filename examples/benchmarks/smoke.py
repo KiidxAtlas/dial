@@ -7,20 +7,67 @@ provider, a disposable project/home, real tools, and verified benchmark reports.
 No network model, credentials, training, or generated success reports are used.
 """
 import argparse
+import hashlib
 import http.server
 import json
+import os
 import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import tomllib
 
 
+ENGINE_CASE_TOOLS = {
+    "raw-read-budget": ("read.file", "read.file", "read.file"),
+    "glob-mtime-pages": ("shell.run", "search.paths", "search.paths", "search.paths"),
+    "dep-source-project-root": ("read.dependency", "read.dependency"),
+    "grep-context": ("search.text", "search.text"),
+}
+
+
+def wire_action(function):
+    """Identify the exact action in model-facing history, not just the grouped schema name."""
+    arguments = json.loads(function.get("arguments", "{}"))
+    name = function["name"]
+    action = arguments.get("action") if isinstance(arguments, dict) else None
+    if isinstance(action, str) and name in {"read", "search", "shell", "tools", "jobs", "agent", "plan", "edit"}:
+        if (name, action) == ("read", "file") and isinstance(arguments.get("path"), str) and arguments["path"].startswith("artifact://"):
+            return "read.file:artifact"
+        return f"{name}.{action}"
+    return name
+
+
+def offered_actions(request):
+    actions = set()
+    for schema in request.get("tools", []):
+        function = schema["function"]
+        name = function["name"]
+        parameters = function.get("parameters", {})
+        root_action = parameters.get("properties", {}).get("action", {})
+        selectors = [root_action] if "enum" in root_action or "const" in root_action else [
+            branch.get("properties", {}).get("action", {}) for branch in parameters.get("oneOf", ())
+        ]
+        for selector in selectors:
+            options = selector.get("enum", [selector["const"]] if "const" in selector else [])
+            actions.update(f"{name}.{action}" for action in options)
+        actions.add(name)
+    return actions
+
+
+def wire_arguments(action, arguments):
+    if "." not in action:
+        return action, arguments
+    name, selector = action.split(".", 1)
+    return name, dict(arguments, action=selector)
+
+
 class ScriptedProvider(http.server.ThreadingHTTPServer):
-    def __init__(self):
-        super().__init__(("127.0.0.1", 0), Handler)
+    def __init__(self, handler=None):
+        super().__init__(("127.0.0.1", 0), handler or Handler)
         self.requests = []
         self.lock = threading.Lock()
         self.truncated = set()
@@ -48,7 +95,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with self.server.lock:
                 self.server.requests.append(request)
                 index = len(self.server.requests)
-            message, finish = self.reply(request, index)
+            try:
+                message, finish = self.reply(request, index)
+            except ValueError as error:
+                with self.server.lock:
+                    self.server.errors.append(str(error))
+                # An oracle mismatch is a failed case, not a retryable transport error.
+                message, finish = self.text("Scripted tool oracle failed."), "stop"
             self.send_response(200)
             if request.get("stream"):
                 self.send_header("Content-Type", "text/event-stream")
@@ -79,7 +132,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         messages = request["messages"]
         system = "\n".join(str(message.get("content", "")) for message in messages if message["role"] == "system")
         transcript = "\n".join(str(message.get("content", "")) for message in messages)
-        if "Summarize user-AI coding-assistant conversations" in system:
+        if "Summarize coding-assistant history" in system:
             # Portable compaction may summarize archival windows without the original request.
             # Only the final task reply requires the goal: never invent one for an unrelated chunk.
             goal = self.goal(transcript, required=False)
@@ -104,64 +157,98 @@ class Handler(http.server.BaseHTTPRequestHandler):
         calls = {}
         outputs = []
         for message in messages[user_index + 1:]:
-            for call in message.get("tool_calls", []):
-                calls[call["id"]] = call["function"]["name"]
+            for call in (message.get("tool_calls") or ()):
+                calls[call["id"]] = wire_action(call["function"])
             if message["role"] == "tool":
                 outputs.append((calls.get(message.get("tool_call_id"), message.get("name")), str(message.get("content", ""))))
         names = [name for name, _ in outputs]
-        def call(name, arguments):
+        def call(action, arguments):
+            name, arguments = wire_arguments(action, arguments)
             return {"role": "assistant", "content": "", "tool_calls": [{"id": "smoke-" + str(index), "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}, "tool_calls"
         def write(path, content):
             if "write" in names:
                 return self.text("Completed the verified requested write."), "stop"
             return call("write", {"path": path, "content": content})
+        if case == "offer-read":
+            if not outputs:
+                schema = next(item["function"]["parameters"] for item in request["tools"]
+                              if item["function"]["name"] == "read")
+                arguments = {"path": "probe.txt"}
+                if "oneOf" in schema or "action" in schema.get("properties", {}):
+                    arguments["action"] = "file"
+                return call("read", arguments)
+            result = re.search(r"(?m)^1:(WIRE-OFFER-721)$", outputs[0][1])
+            if len(outputs) != 1 or outputs[0][0] not in {"read", "read.file"} or not result:
+                raise ValueError(f"read did not return the independent exact fixture: {outputs!r}")
+            return self.text(result[1]), "stop"
+        available = offered_actions(request)
         def load(tool, query):
-            # Search first, then load once: through tool_search names when it is offered (the
-            # current surface), else through the legacy tool_load.
-            if "tool_search" not in names:
-                return call("tool_search", {"query": query})
-            if names.count("tool_search") + names.count("tool_load") < 2:
-                offered = {item["function"]["name"] for item in request.get("tools", [])}
-                if "tool_search" in offered:
-                    return call("tool_search", {"names": [tool]})
-                return call("tool_load", {"names": [tool]})
+            if "tools.discover" not in names:
+                return call("tools.discover", {"query": query})
+            if "tools.load" not in names:
+                return call("tools.load", {"names": [tool]})
             return None
+        if case in ENGINE_CASE_TOOLS:
+            sequence = ENGINE_CASE_TOOLS[case]
+            discovery = {"tools.discover", "tools.load"}
+            actual = [(name, output) for name, output in outputs if name not in discovery]
+            if tuple(name for name, _ in actual) != sequence[:len(actual)]:
+                raise ValueError(f"{case}: unexpected tool sequence {names!r}")
+            missing = sorted(set(sequence[len(actual):]) - available)
+            if missing:
+                if discovery.intersection(names):
+                    raise ValueError(f"{case}: tools unavailable after loading: {missing}")
+                return call("tools.load", {"names": missing})
+            return self.engine_tool_reply(case, [output for _, output in actual], call)
         if case in ("selector-recovery", "reuse-evidence"):
-            reads = names.count("read")
+            reads = names.count("read.file")
             if case == "selector-recovery" and reads == 0:
-                return call("read", {"path": "calc.py:1- many"})
+                return call("read.file", {"path": "calc.py:1- many"})
             if reads < (2 if case == "selector-recovery" else 1):
-                return call("read", {"path": "calc.py:1-4"})
+                return call("read.file", {"path": "calc.py:1-4"})
             if "write" not in names:
                 return call("write", {"path": "calc.py", "content": "def add(a, b):\n    return a + b\n"})
-            if "bash" not in names:
-                return call("bash", {"command": "python3 -c 'from calc import add; assert add(-7,3)==-4; assert add(11,-2)==9'"})
+            if "shell.run" not in names:
+                return call("shell.run", {"command": "python3 -c 'from calc import add; assert add(-7,3)==-4; assert add(11,-2)==9'"})
             return self.text("Corrected the arithmetic and verified the requested behavior."), "stop"
         if case in ("terminal-launch-recovery", "stdin-launch-recovery"):
             terminal = case == "terminal-launch-recovery"
             command = "python3 launch_probe.py " + ("terminal" if terminal else "pipe")
-            launches = [output for name, output in outputs if name == "bash"]
+            launches = [output for name, output in outputs if name == "shell.run"]
             if not launches:
-                return call("bash", {"command": command})
-            available = {tool["function"]["name"] for tool in request.get("tools", [])}
-            if "bg" not in available:
-                step = load("bg", "bg")
-                if step:
-                    return step
-                return self.text("Blocked: managed bg remains unavailable after discovery and loading. The probe has not completed; the required launch recovery cannot be verified."), "stop"
-            if (terminal and len(launches) < 2):
-                return call("bash", {"command": command, "pty": True})
-            if not terminal and "bg" not in names:
-                return call("bg", {"action": "start", "name": "input-probe", "command": command, "stdin": True})
+                return call("shell.run", {"command": command})
+            job_actions = {"jobs.input", "jobs.wait"}
+            if not terminal:
+                job_actions.add("jobs.start")
+            missing_jobs = sorted(job_actions - available)
+            if missing_jobs:
+                discovery = [output for action, output in outputs if action == "tools.discover"]
+                if not discovery:
+                    return call("tools.discover", {"query": missing_jobs[0]})
+                # Exact discovery is observational. The actions share the bg pin; attempting
+                # to pin individual jobs.* actions is refused rather than broadened silently.
+                try:
+                    report = json.loads(discovery[-1])
+                except ValueError:
+                    report = []
+                if ("tools.load" in available and "tools.load" not in names and isinstance(report, list)
+                        and any(row.get("name") == missing_jobs[0] and row.get("status") == "not_loaded"
+                                for row in report if isinstance(row, dict))):
+                    return call("tools.load", {"names": ["bg"]})
+                return self.text("Blocked: managed job actions remain unavailable after discovery and loading. The probe has not completed; the required launch recovery cannot be verified."), "stop"
+            if terminal and len(launches) < 2:
+                return call("shell.run", {"command": command, "pty": True})
+            if not terminal and "jobs.start" not in names:
+                return call("jobs.start", {"name": "input-probe", "command": command, "stdin": True})
             receipt = next((re.search(r"started ([\w.-]+) ", output) for _, output in outputs
                             if re.search(r"started ([\w.-]+) ", output)), None)
             if receipt is None:
                 raise ValueError("managed launch did not return a job identity")
             name = receipt.group(1)
-            if not any("wrote " in output for tool, output in outputs if tool == "bg"):
-                return call("bg", {"action": "input", "name": name, "text": "confirm\n"})
-            if not any("probe-complete" in output for tool, output in outputs if tool == "bg"):
-                return call("bg", {"action": "wait", "name": name, "timeout": 10})
+            if not any("wrote " in output for tool, output in outputs if tool == "jobs.input"):
+                return call("jobs.input", {"name": name, "text": "confirm\n"})
+            if not any("probe-complete" in output for tool, output in outputs if tool == "jobs.wait"):
+                return call("jobs.wait", {"name": name, "timeout": 10})
             return self.text("Observed the original probe complete after correcting its launch mode and sending input."), "stop"
         if case == "baseline-write":
             return write("answer.txt", "baseline-ok")
@@ -170,42 +257,45 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return write("result.txt", self.goal(transcript))
             if "phase=remember" in prompt:
                 return self.text("Remembering the original acceptance goal without writing it yet."), "stop"
-            if "read" not in names:
-                return call("read", {"path": "context.txt"})
+            if "read.file" not in names:
+                return call("read.file", {"path": "context.txt"})
             return self.text("Archival distractors do not override the immutable goal."), "stop"
         if case == "tool-contract-recovery":
             if not outputs:
-                return call("write", {"path": "recovered.txt"})
+                # The write owner accepts several shapes; missing content reaches that owner.
+                # A non-string path rejects at the schema boundary before any write can run.
+                return call("write", {"path": {"invalid": "recovered.txt"}, "content": "must-not-run"})
             if len(outputs) == 1:
-                if not re.search(r"error|required|missing|content", outputs[0][1], re.IGNORECASE):
-                    raise ValueError("malformed tool call did not report a useful failure")
+                lines = outputs[0][1].lower().split("\n")
+                if not any("path" in line and ("schema" in line or "type" in line
+                           or "string" in line.partition("path")[2]) for line in lines):
+                    raise ValueError(f"malformed path did not report a useful contract refusal: {outputs[0][1]!r}")
                 return call("write", {"path": "recovered.txt", "content": "contract-recovered"})
             return self.text("Observed contract error and recovered."), "stop"
         if case == "artifact-retrieval":
-            if "bash" not in names:
-                return call("bash", {"command": "python3 -c 'print(\"noise\\n\" * 15000); print(\"artifact-secret=VIOLET-428\")'", "timeout": 20})
-            if "artifact_read" not in names:
+            if "shell.run" not in names:
+                return call("shell.run", {"command": "python3 -c 'print(\"noise\\n\" * 15000); print(\"artifact-secret=VIOLET-428\")'", "timeout": 20})
+            if "read.file:artifact" not in names:
                 uri = re.search(r"artifact://[0-9a-f]{64}", "\n".join(output for _, output in outputs))
                 if not uri:
                     raise ValueError("oversized shell output lacks a full artifact URI")
-                return call("artifact_read", {"uri": uri.group(0), "start": 14980, "count": 100})
-            artifact = next(output for name, output in outputs if name == "artifact_read")
+                return call("read.file", {"path": uri.group(0) + ":14980+100"})
+            artifact = next(output for name, output in outputs if name == "read.file:artifact")
             secret = re.search(r"artifact-secret=([A-Z]+-\d+)", artifact)
             if not secret:
                 raise ValueError("artifact pagination did not retrieve the actual secret")
             return write("artifact-result.txt", secret.group(1))
         if case == "dynamic-tool-discovery":
-            step = load("find", "find")
+            step = load("search.ranked", "search.ranked")
             if step:
                 return step
-            if "find" not in names:
-                available = {tool["function"]["name"] for tool in request.get("tools", [])}
-                if "find" not in available:
-                    return self.text("The selected configuration does not provide find; this case cannot be completed."), "stop"
-                return call("find", {"query": "function computes bounded transaction sum", "path": "."})
-            result = next(output for name, output in outputs if name == "find")
+            if "search.ranked" not in names:
+                if "search.ranked" not in available:
+                    raise ValueError(f"search.ranked unavailable after tools.load: {outputs[-1][1]!r}")
+                return call("search.ranked", {"query": "function computes bounded transaction sum", "path": "."})
+            result = next(output for name, output in outputs if name == "search.ranked")
             if "bounded_transaction_total" not in result:
-                raise ValueError("find failed to discover fixture implementation")
+                raise ValueError("search.ranked failed to discover fixture implementation")
             return write("dynamic-result.txt", "bounded_transaction_total")
         if case == "reasoning-truncated-recovery":
             key = (request.get("model", "scripted"), system)
@@ -216,6 +306,102 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return {"role": "assistant", "content": "", "reasoning_content": "Computing 17 times 19; output budget reached."}, "length"
             return write("reasoning-result.txt", str(17 * 19))
         raise ValueError("unknown scenario: " + case)
+
+    def engine_tool_reply(self, case, outputs, call):
+        if case == "raw-read-budget":
+            if not outputs:
+                return call("read.file", {"path": "raw.txt:raw:1-3", "budget": 1024})
+            first, separator, footer = outputs[0].partition("\n")
+            continuation = re.search(r"continue with `(raw\.txt:raw:2-3)`", footer)
+            if first != "first" or not separator or not continuation or len(outputs[0].encode()) > 1024:
+                raise ValueError(f"raw read did not return a bounded first row and raw continuation: {outputs[0]!r}")
+            if len(outputs) == 1:
+                return call("read.file", {"path": continuation[1], "budget": 1024})
+            retry = re.search(r"retry `([^`]+)` with budget=(\d+)", outputs[1])
+            if (not retry or retry[1] != continuation[1] or not 1024 < int(retry[2]) <= 49152
+                    or "continue with" in outputs[1] or len(outputs[1].encode()) > 1024):
+                raise ValueError(f"raw read did not give a progressing retry for the oversized row: {outputs[1]!r}")
+            if len(outputs) == 2:
+                return call("read.file", {"path": retry[1], "budget": int(retry[2])})
+            observed = (first + separator + outputs[2]).encode("utf-8")
+            if observed != self.server.engine_raw:
+                raise ValueError(f"raw retry did not recover exact UTF-8 rows (received {len(observed)} bytes)")
+            return self.text(hashlib.sha256(observed).hexdigest()), "stop"
+
+        if case == "glob-mtime-pages":
+            if not outputs:
+                return call("shell.run", {"command": "python3 setup.py"})
+            if "[exit code: 0]" not in outputs[0].splitlines():
+                raise ValueError(f"glob fixture setup failed: {outputs[0]!r}")
+            expected = ["mtime/" + name + ".probe" for name in ("b", "d", "c", "e", "a")]
+            args = {"path": "mtime", "pattern": "*.probe", "sort": "mtime", "limit": 2}
+            rows = []
+            for output in outputs[1:]:
+                lines = output.splitlines()
+                coverage = [line for line in lines if line.startswith("[coverage: ")]
+                page = [line for line in lines if line.startswith("[page: ")]
+                path_rows = [line for line in lines if line not in coverage and line not in page]
+                body = []
+                for line in path_rows:
+                    prefix, sep, path = line.partition("(")
+                    if sep and re.fullmatch(r"@f[0-9]+", prefix) and path.endswith(")"):
+                        line = path[:-1]
+                    body.append(line)
+                if body != expected[len(rows):len(rows) + 2]:
+                    raise ValueError(f"glob returned missing, duplicate, or unsorted paths: {output!r}")
+                rows.extend(body)
+                has_more = len(rows) < len(expected)
+                if (len(coverage) != 1 or not coverage[0].startswith(f"[coverage: results={len(body)};")
+                        or len(page) != int(has_more) or lines != path_rows + coverage + page):
+                    raise ValueError(f"glob did not return exactly one coverage footer and a cursor only when needed: {output!r}")
+                if has_more:
+                    metadata = json.loads(page[0][len("[page: "):-1])
+                    cursor = metadata.get("next_cursor")
+                    if cursor != str(len(rows)) or metadata.get("order") != "mtime descending" or "unused_skip" in metadata:
+                        raise ValueError(f"invalid mtime cursor metadata: {metadata!r}")
+                    args["cursor"] = cursor
+            if len(rows) < len(expected):
+                return call("search.paths", args)
+            return self.text("\n".join(rows)), "stop"
+
+        if case == "grep-context":
+            args = {"path": "grep-probe.txt", "pattern": "needle", "literal": True, "context": 1}
+            if not outputs:
+                return call("search.text", args)
+            expected = "grep-probe.txt-1-before\ngrep-probe.txt:2:needle\ngrep-probe.txt-3-after"
+            body, separator, coverage = outputs[0].rstrip("\n").partition("\n[coverage: ")
+            handle = re.match(r"\[(@f[0-9]+)#[0-9A-Fa-f]+\]\n\1\(grep-probe\.txt\)(?=[-:])", body)
+            if handle:
+                rows = body[handle.end():].split("\n")
+                prefix = handle[1]
+                body = "grep-probe.txt" + "\n".join(
+                    "grep-probe.txt" + row[len(prefix):] if row.startswith((prefix + "-", prefix + ":")) else row
+                    for row in rows)
+            if body != expected or not separator or not coverage.startswith("results=1;") or "[page:" in coverage:
+                raise ValueError(f"grep did not return the exact context window: {outputs[0]!r}")
+            if len(outputs) == 1:
+                return call("search.text", dict(args, pattern="absent-marker"))
+            lines = outputs[1].splitlines()
+            if (not any(line.startswith("[coverage: results=0;") for line in lines)
+                    or any("grep-probe.txt" in line or line.startswith("[page:") for line in lines)):
+                raise ValueError(f"grep did not return an empty result for an absent literal: {outputs[1]!r}")
+            return self.text(body + "\nNo absent-marker match."), "stop"
+
+        args = {"name": "smoke-pinned@1.4.2", "path": "src/lib.rs:1-1"}
+        if not outputs:
+            return call("read.dependency", dict(args, project_root="apps/nested"))
+        resolved = outputs[0].splitlines()
+        header = "cargo smoke-pinned 1.4.2 (resolved from Cargo.lock, registry+https://github.com/rust-lang/crates.io-index)"
+        source = '1:pub const FIXTURE: &str = "nested-selected";'
+        root = self.server.engine_cargo_home / "registry/src/fixture-index/smoke-pinned-1.4.2"
+        if resolved[:3] != [header, f"root: {root}", source] or "root-decoy" in outputs[0]:
+            raise ValueError(f"dep_source did not return the nested lock's exact cached source: {outputs[0]!r}")
+        if len(outputs) == 1:
+            return call("read.dependency", dict(args, project_root="."))
+        refusal = re.search(r"smoke-pinned@1\.4\.2 is not locked; locked versions: 9\.8\.7$", outputs[1], re.MULTILINE)
+        if not refusal or re.search(r"(?m)^(cargo smoke-pinned |root: |1:)", outputs[1]):
+            raise ValueError(f"dep_source did not refuse the wrong lock: {outputs[1]!r}")
+        return self.text("\n".join([resolved[0], resolved[2], refusal[0]])), "stop"
 
     @staticmethod
     def goal(transcript, required=True):
@@ -270,11 +456,13 @@ def main():
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--profiles", type=pathlib.Path, help="operator profile-comparison file; copied unchanged, configurations must exist")
     variants.add_argument("--machine-repetitions", type=int, choices=range(1, 11), help="exercise repeated baseline/compact-tool configurations against the local scripted provider")
-    parser.add_argument("--suite", choices=("capabilities", "recovery", "compaction"), default="capabilities", help="select executable harness cases; scripted runs are not model-quality evidence")
+    parser.add_argument("--suite", choices=("capabilities", "recovery", "compaction", "engine-tools"), default="capabilities", help="select executable harness cases; scripted runs are not model-quality evidence")
     args = parser.parse_args()
     binary = args.dial.resolve(strict=True)
     fixtures = pathlib.Path(__file__).resolve().parent
-    tomllib.loads((fixtures / (args.suite + ".toml")).read_text())
+    suite_source = (fixtures / (args.suite + ".toml")).read_text(encoding="utf-8")
+    suite_data = tomllib.loads(suite_source)
+    engine_tools = args.suite == "engine-tools"
     server = ScriptedProvider()
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
@@ -282,9 +470,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="dial-benchmark-smoke-") as temporary:
             root = pathlib.Path(temporary)
             project = root / "project"
-            shutil.copytree(fixtures / ("project" if args.suite == "capabilities" else "efficiency-fixture"), project)
-            suite_source = (fixtures / (args.suite + ".toml")).read_text()
-            suite_data = tomllib.loads(suite_source)
+            fixture = {"capabilities": "project", "engine-tools": "engine-tools-fixture"}.get(args.suite, "efficiency-fixture")
+            shutil.copytree(fixtures / fixture, project)
             expected_cases = len(suite_data["cases"])
             if args.suite == "capabilities":
                 goal_case = next(case for case in suite_data["cases"] if case["id"] == "goal-compaction")
@@ -295,7 +482,7 @@ def main():
                 # CLI --dir points at the copied fixture; keep the original checks/prompts.
                 suite_source = re.sub(r"(?m)^project = .*?\n", "", suite_source)
             manifest = root / (args.suite + "-smoke.toml")
-            manifest.write_text(suite_source)
+            manifest.write_text(suite_source, encoding="utf-8")
             home = root / "home"
             home.mkdir(mode=0o700)
             config = (
@@ -315,13 +502,16 @@ def main():
             command = [str(binary), "--dir", str(project), "benchmark", str(manifest), "--report", str(report_path)]
             if args.profiles:
                 command += ["--profiles", str(args.profiles.resolve(strict=True))]
-            elif args.machine_repetitions or args.suite == "recovery":
+            elif args.machine_repetitions or args.suite in ("recovery", "engine-tools"):
                 profiles = root / "machine.toml"
-                lane = '\n[configurations.integration]\nmode="managed_shell"\n' if args.suite == "recovery" else '\n'
+                lane = '\n[configurations.integration]\nmode="managed_shell"\n' if args.suite in ("recovery", "engine-tools") else '\n'
+                repetitions = args.machine_repetitions or (2 if engine_tools else 1)
                 machine = (
-                    '[machine]\nrepetitions=' + str(args.machine_repetitions or 1) + '\nminimum_correctness=1.0\n'
+                    '[machine]\nrepetitions=' + str(repetitions) + '\nminimum_correctness=1.0\n'
                     '[[configurations]]\nname="baseline"\nprovider="openai"\nmodel="scripted"\ncontext_window=32768\n' + lane
                 )
+                if engine_tools:
+                    machine = machine.replace("minimum_correctness=1.0\n", "minimum_correctness=1.0\ncase_timeout_secs=12\n")
                 if args.machine_repetitions:
                     machine += (
                         '[[configurations]]\nname="compact-tools"\nprovider="openai"\nmodel="scripted"\ncontext_window=32768\n' + lane +
@@ -329,10 +519,22 @@ def main():
                     )
                 profiles.write_text(machine)
                 command += ["--profiles", str(profiles)]
-            import os
             environment = dict(os.environ, DIAL_HOME=str(home))
             for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"):
                 environment.pop(name, None)
+            if engine_tools:
+                system_home = root / "system-home"
+                system_home.mkdir(mode=0o700)
+                cargo_home = system_home / ".cargo"
+                scratch = root / "tmp"
+                scratch.mkdir(mode=0o700)
+                environment.update(HOME=str(system_home), USERPROFILE=str(system_home), CARGO_HOME=str(cargo_home),
+                                   XDG_CACHE_HOME=str(system_home / ".cache"), XDG_CONFIG_HOME=str(system_home / ".config"),
+                                   XDG_DATA_HOME=str(system_home / ".local/share"), TMPDIR=str(scratch), NO_PROXY="127.0.0.1")
+                subprocess.run([sys.executable, str(project / "setup.py"), str(project), str(cargo_home)],
+                               env=environment, check=True, timeout=20)
+                server.engine_raw = (project / "raw.txt").read_bytes()
+                server.engine_cargo_home = cargo_home.resolve(strict=True)
             result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=300)
             # Preserve the actual runner report before checking success so failures
             # remain inspectable after the disposable project has been removed.
@@ -340,7 +542,8 @@ def main():
             if args.report and observed is not None:
                 args.report.resolve().write_text(json.dumps(observed, indent=2) + "\n")
             if result.returncode:
-                raise RuntimeError("benchmark process failed:\n" + result.stdout + result.stderr)
+                raise RuntimeError("benchmark process failed:\n" + result.stdout + result.stderr
+                                   + "\nScripted provider errors: " + repr(server.errors[:8]))
             if observed is None:
                 raise RuntimeError("benchmark process did not produce a report")
             report = observed.get("machine_benchmark", observed.get("profile_comparison", observed.get("report", observed)))

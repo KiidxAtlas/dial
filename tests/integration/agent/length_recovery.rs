@@ -73,8 +73,8 @@ fn child_unlimited_steps_bounds_repeated_length_and_preserves_completed_effects(
     for partial_tool in [false, true] {
         let main = serve(vec![
             Reply::Call(
-                "task",
-                json!({"agent":"worker","task":"Write the requested files.","solution_space":"s","max_steps":0}),
+                "agent",
+                json!({"action":"run","role":"worker","task":"Write the requested files.","solution_space":"s","max_steps":0}),
             ),
             Reply::Text("The worker stopped incomplete; its completed effect is retained."),
         ]);

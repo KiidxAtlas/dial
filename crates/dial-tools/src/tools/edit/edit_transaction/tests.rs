@@ -2,19 +2,19 @@ use super::*;
 use crate::tools::edit::revert::restore;
 use crate::tools::{ClientFileIo, Workspace, WriteObserver};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Scripted editor client. `buffer` is the unsaved text `read_text` returns; a successful
-/// `write_text` replaces it, as an editor would.
+/// Scripted editor client with independent unsaved buffers and path-specific write failures.
 #[derive(Default)]
 struct Editor {
     read: bool,
     write: bool,
-    fail: bool,
-    fail_after_write: bool,
-    buffer: Mutex<String>,
+    fail: Option<&'static str>,
+    fail_after_write: Option<&'static str>,
+    buffers: Mutex<BTreeMap<PathBuf, String>>,
     written: Mutex<Vec<(PathBuf, String)>>,
 }
 
@@ -25,19 +25,31 @@ impl ClientFileIo for Editor {
     fn writes(&self) -> bool {
         self.write
     }
-    fn read_text(&self, _path: &Path) -> Result<String, String> {
-        Ok(self.buffer.lock().unwrap().clone())
+    fn read_text(&self, path: &Path) -> Result<String, String> {
+        Ok(self
+            .buffers
+            .lock()
+            .unwrap()
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| "buffer\n".into()))
     }
     fn write_text(&self, path: &Path, content: &str) -> Result<(), String> {
-        if self.fail {
+        if self.fail.is_some_and(|name| path.ends_with(name)) {
             return Err("editor refused the write".into());
         }
         self.written
             .lock()
             .unwrap()
             .push((path.to_path_buf(), content.to_owned()));
-        *self.buffer.lock().unwrap() = content.to_owned();
-        if self.fail_after_write {
+        self.buffers
+            .lock()
+            .unwrap()
+            .insert(path.to_path_buf(), content.to_owned());
+        if self
+            .fail_after_write
+            .is_some_and(|name| path.ends_with(name))
+        {
             return Err("editor applied the buffer but its acknowledgement was lost".into());
         }
         Ok(())
@@ -47,7 +59,7 @@ impl ClientFileIo for Editor {
         path: &Path,
         content: &str,
     ) -> Result<(), crate::tools::ClientWriteError> {
-        if self.fail {
+        if self.fail.is_some_and(|name| path.ends_with(name)) {
             return Err(crate::tools::ClientWriteError::NotWritten(
                 "editor refused the write before delivery".into(),
             ));
@@ -87,7 +99,6 @@ fn editor(read: bool, write: bool) -> Arc<Editor> {
     Arc::new(Editor {
         read,
         write,
-        buffer: Mutex::new("buffer\n".into()),
         ..Default::default()
     })
 }
@@ -137,7 +148,7 @@ fn bridged_write_is_checkpointed_then_published_by_the_client_and_undone_through
         "before the edit",
     );
     assert!(!undo.is_error, "{}", undo.text);
-    assert_eq!(*editor.buffer.lock().unwrap(), "buffer\n");
+    assert_eq!(editor.read_text(&path).unwrap(), "buffer\n");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "disk\n");
     assert_eq!(observed.0.lock().unwrap().len(), 2);
 }
@@ -147,8 +158,7 @@ fn client_write_error_is_a_tool_error_and_no_local_write_follows() {
     let editor = Arc::new(Editor {
         read: true,
         write: true,
-        fail: true,
-        buffer: Mutex::new("buffer\n".into()),
+        fail: Some("a.txt"),
         ..Default::default()
     });
     let (_dir, ws, path) = project(Some(editor.clone()));
@@ -257,7 +267,7 @@ fn already_applied_buffer_edit_never_notifies_the_observer_or_editor_writer() {
     assert!(editor.written.lock().unwrap().is_empty());
     assert!(observed.0.lock().unwrap().is_empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "disk\n");
-    assert_eq!(*editor.buffer.lock().unwrap(), "buffer\n");
+    assert_eq!(editor.read_text(&path).unwrap(), "buffer\n");
 }
 
 #[test]
@@ -265,23 +275,123 @@ fn applied_client_write_with_lost_acknowledgement_has_unknown_effects() {
     let editor = Arc::new(Editor {
         read: true,
         write: true,
-        fail_after_write: true,
-        buffer: Mutex::new("buffer\n".into()),
+        fail_after_write: Some("a.txt"),
         ..Default::default()
     });
     let (_dir, ws, path) = project(Some(editor.clone()));
-    let change = Change::load(&ws, path, Some("new\n".into())).unwrap();
+    let change = Change::load(&ws, path.clone(), Some("new\n".into())).unwrap();
     let output =
         crate::tools::exec::execution::run(&std::sync::atomic::AtomicBool::new(false), || {
             crate::tools::ToolOutput::err(commit(&ws, &[change]).unwrap_err())
         });
-    assert_eq!(*editor.buffer.lock().unwrap(), "new\n");
+    assert_eq!(editor.read_text(&path).unwrap(), "new\n");
     assert_eq!(
         output.execution.effects,
         crate::runtime::execution::Effects::Unknown
     );
     assert!(!output.text.contains("was not written"), "{}", output.text);
     assert!(output.text.contains("not confirmed"), "{}", output.text);
+}
+
+#[test]
+fn bridged_batch_refuses_buffer_changed_by_later_observer_before_any_write() {
+    struct ModifyEarlierBuffer {
+        editor: Arc<Editor>,
+        earlier: PathBuf,
+        trigger: PathBuf,
+    }
+
+    impl WriteObserver for ModifyEarlierBuffer {
+        fn before_write(&self, path: &Path) -> anyhow::Result<()> {
+            if path == self.trigger {
+                self.editor
+                    .buffers
+                    .lock()
+                    .unwrap()
+                    .insert(self.earlier.clone(), "external\n".into());
+            }
+            Ok(())
+        }
+    }
+
+    let editor = editor(true, true);
+    let (dir, ws, earlier) = project(Some(editor.clone()));
+    std::fs::write(dir.path().join("b.txt"), "second disk\n").unwrap();
+    let later = ws.resolve("b.txt").unwrap();
+    let ws = ws.with_observer(Arc::new(ModifyEarlierBuffer {
+        editor: editor.clone(),
+        earlier: earlier.clone(),
+        trigger: later.clone(),
+    }));
+    let changes = [
+        Change::load(&ws, earlier.clone(), Some("first edit\n".into())).unwrap(),
+        Change::load(&ws, later.clone(), Some("second edit\n".into())).unwrap(),
+    ];
+
+    let error = commit(&ws, &changes).unwrap_err();
+    assert!(error.contains("a.txt changed before commit"), "{error}");
+    assert_eq!(editor.read_text(&earlier).unwrap(), "external\n");
+    assert_eq!(editor.read_text(&later).unwrap(), "buffer\n");
+    assert!(editor.written.lock().unwrap().is_empty());
+}
+
+#[test]
+fn bridged_batch_reports_confirmed_writes_and_stops_on_client_error() {
+    use crate::runtime::execution::Effects;
+
+    for (fail, fail_after_write, effects, message, second_buffer) in [
+        (
+            Some("b.txt"),
+            None,
+            Effects::Known,
+            "was not written",
+            "buffer\n",
+        ),
+        (
+            None,
+            Some("b.txt"),
+            Effects::Unknown,
+            "was not confirmed",
+            "edit\n",
+        ),
+    ] {
+        let editor = Arc::new(Editor {
+            read: true,
+            write: true,
+            fail,
+            fail_after_write,
+            ..Default::default()
+        });
+        let (dir, ws, first) = project(Some(editor.clone()));
+        for name in ["b.txt", "c.txt"] {
+            std::fs::write(dir.path().join(name), "disk\n").unwrap();
+        }
+        let second = ws.resolve("b.txt").unwrap();
+        let third = ws.resolve("c.txt").unwrap();
+        let changes = [&first, &second, &third]
+            .map(|path| Change::load(&ws, path.clone(), Some("edit\n".into())).unwrap());
+        let output =
+            crate::tools::exec::execution::run(&std::sync::atomic::AtomicBool::new(false), || {
+                crate::tools::ToolOutput::err(commit(&ws, &changes).unwrap_err())
+            });
+
+        assert_eq!(output.execution.effects, effects);
+        assert_eq!(output.execution.changed_paths, std::slice::from_ref(&first));
+        assert!(output.text.contains(message), "{}", output.text);
+        assert!(
+            output
+                .text
+                .contains("already written by the editor client: a.txt"),
+            "{}",
+            output.text
+        );
+        assert_eq!(editor.read_text(&first).unwrap(), "edit\n");
+        assert_eq!(editor.read_text(&second).unwrap(), second_buffer);
+        assert_eq!(editor.read_text(&third).unwrap(), "buffer\n");
+        for path in [&first, &second, &third] {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "disk\n");
+        }
+    }
 }
 
 /// A local multi-target commit replaces, creates and deletes as asked, keeps permissions and a

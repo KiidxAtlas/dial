@@ -185,7 +185,6 @@ For work that should not share mutable files, use the existing opt-in separation
 than relying on claims: task isolation for delegated workers, or `/wt` for an interactive session.
 Bare `/wt` lists worktrees; `/wt switch <path|branch>` moves the session to an existing worktree.
 `/wt create [branch]` creates a new branch/worktree, carries uncommitted changes and moves the session.
-**Before creating one while another session uses the source checkout**, inspect `worktree.clean_source`:
-when enabled, creation cleans the source checkout after carrying its changes. Set it to `false` if
-the source must remain untouched, or prepare a separate worktree yourself and switch to it. Coordination
-does not implement a second worktree pipeline or silently move sessions between checkouts.
+Inspect `worktree.clean_source` before creating a worktree while another session uses the source
+checkout: when enabled, creation cleans the source afterward.
+Coordination does not implement a second worktree pipeline or silently move sessions.

@@ -35,7 +35,7 @@ pub(super) fn failed_turn_outcome(
         let next = if retry {
             "Next: /retry resends the request once the provider recovers."
         } else {
-            "Next: inspect /review-file and /evidence before continuing; shell effects may be outside /undo."
+            "Next: inspect /review files and /evidence before continuing; shell effects may be outside /undo."
         };
         return crate::ui::transcript::TurnOutcome {
             status: "failed".into(),
@@ -320,20 +320,7 @@ impl Shell {
             Ok(report) => report.outcome,
             Err(_) => crate::agent::TurnOutcome::Failed,
         };
-        if crate::cli::watch::enabled(&app.layout, &self.session_id)
-            && let Err(error) = crate::cli::watch::append(
-                &app.layout,
-                &self.session_id,
-                crate::cli::watch::Event::Text {
-                    title: if outcome == crate::agent::TurnOutcome::Answered {
-                        "Reply delivered"
-                    } else {
-                        "Turn finished"
-                    }
-                    .into(),
-                    body: outcome.label().to_owned(),
-                },
-            )
+        if let Err(error) = crate::cli::watch::turn_outcome(&app.layout, &self.session_id, outcome)
         {
             self.note(
                 "Live feed",

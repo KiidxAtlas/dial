@@ -21,7 +21,13 @@ pub(in crate::tools) fn entries(args: &Value) -> Result<Vec<&Value>, String> {
         .ok_or("write arguments must be an object")?;
     let batch = present(args, "files");
     let allowed: &[&str] = if batch {
-        &["files", "verify", "allow_syntax_errors", "receipt"]
+        &[
+            "files",
+            "verify",
+            "acceptance",
+            "allow_syntax_errors",
+            "receipt",
+        ]
     } else {
         &[
             "path",
@@ -34,6 +40,7 @@ pub(in crate::tools) fn entries(args: &Value) -> Result<Vec<&Value>, String> {
             "executable",
             "receipt",
             "verify",
+            "acceptance",
             "allow_syntax_errors",
         ]
     };
@@ -244,6 +251,7 @@ pub(in crate::tools) fn output(
     execution: &crate::tools::edit::editing::Execution<'_>,
 ) -> Result<ToolOutput, String> {
     crate::tools::edit::editing::verify_targets(args)?;
+    crate::tools::edit::editing::acceptance_check(args)?;
     let execution = crate::tools::edit::editing::Execution {
         refuse_syntax_errors: crate::tools::edit::editing::syntax_gate(ws, args)?,
         ..*execution
@@ -276,6 +284,7 @@ pub(in crate::tools) fn schema(description: &str) -> Value {
     properties["allow_syntax_errors"] =
         json!({"type":"boolean","description":"Only for a parser dialect gap in valid code."});
     properties["verify"] = crate::tools::edit::editing::verify_property();
+    properties["acceptance"] = crate::tools::edit::editing::acceptance_property();
     crate::tools::tool_schema("write", description, properties, &[])
 }
 

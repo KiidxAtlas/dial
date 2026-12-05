@@ -517,7 +517,7 @@ impl Recovery {
             .unwrap_or_default();
         if plan {
             return Ok(format!(
-                "Reasoning gate: {reason}. The generation was discarded and no tool from it ran. Write your thinking down as a todo plan before anything else: call todo with 1-3 concrete unresolved questions (investigation=true) plus the known next steps. Only todo is offered until a plan exists. Then act on the first item; do not restart broad planning in hidden reasoning.{summary}"
+                "Reasoning gate: {reason}. The generation was discarded and no tool from it ran. Take the next useful action, answer, or name the specific evidence you need. If a short todo plan helps, pair it with the first action.{summary}"
             ));
         }
         Ok(format!(
@@ -557,7 +557,10 @@ pub(in crate::agent) fn chat_with_wrap_up(
     } = sinks;
     backend.next_reasoning_guard(config);
     let cancel = Arc::new(AtomicBool::new(false));
-    let state = Mutex::new(Gate::new());
+    let local = backend.local_inference();
+    let mut gate = Gate::new();
+    gate.preparing = local;
+    let state = Mutex::new(gate);
     let (done, wait) = mpsc::channel::<()>();
     let result = thread::scope(|scope| {
         // Own the sender in this scope so unwinding a provider/callback also wakes the watcher.
@@ -612,7 +615,7 @@ pub(in crate::agent) fn chat_with_wrap_up(
                             false
                         } else {
                             *gate = Gate::new();
-                            gate.preparing = *waiting;
+                            gate.preparing = *waiting || local;
                             true
                         }
                     }
@@ -621,7 +624,9 @@ pub(in crate::agent) fn chat_with_wrap_up(
                         gate.check(config)
                     }
                     // Activity keeps the silence watchdog alive, not the pre-action deadline.
-                    StreamEvent::Activity => gate.check(config),
+                    StreamEvent::WaitingForResponse
+                    | StreamEvent::Activity
+                    | StreamEvent::ProviderStatus(_) => gate.check(config),
                     StreamEvent::HiddenText(_) => {
                         gate.begin_generation();
                         gate.check(config)

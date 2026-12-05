@@ -18,7 +18,8 @@ fn every_named_method_is_served_by_plain_rpc() {
             let served = dial_protocol::method(method)
                 .unwrap_or_else(|| panic!("/{name} names unknown method {method}"));
             assert!(
-                super::super::capability_available(served.capability, false),
+                super::super::known_method(method)
+                    && super::super::capability_available(served.capability, false),
                 "/{name} names {method}, which plain RPC does not serve"
             );
         }
@@ -34,7 +35,12 @@ fn surfaces_serialize_with_their_method_or_reason() {
     assert_eq!(parity("theme").unwrap().json()["surface"], "client");
     assert_eq!(parity("wt"), Some(Parity::Method("list_worktrees")));
     assert_eq!(parity("changes"), Some(Parity::Method("list_changes")));
-    assert_eq!(parity("commit").unwrap().json()["surface"], "terminal");
+    assert_eq!(
+        parity("fresh"),
+        Some(Parity::Method("reset_provider_stream"))
+    );
+    assert_eq!(parity("inbox").unwrap().json()["surface"], "client");
+    assert_eq!(parity("commit"), Some(Parity::Method("git_panel")));
     assert!(parity("not-a-command").is_none());
 }
 
@@ -42,41 +48,24 @@ fn surfaces_serialize_with_their_method_or_reason() {
 /// to get a green run: give it an RPC method (or a `Client` classification when it is pure
 /// presentation). Remove names as they gain methods; the test fails until the list shrinks too.
 const TERMINAL_BASELINE: &[&str] = &[
-    "anonymize",
     "autoresearch",
-    "cleanse",
-    "commit",
-    "compute",
-    "contract",
     "debug",
-    "fresh",
     "gc",
-    "git",
-    "graphify",
-    "image",
+    "image", // Its broker-only method was retired; the existing terminal command remains.
     "images",
     "improve",
-    "inbox",
     "laya",
     "learn",
     "loop",
     "marketplace",
     "modelpreset",
-    "outcome",
-    "plan-review",
     "profile",
     "providers",
-    "ratchet",
     "relay",
-    "review",
-    "rule",
-    "seance",
     "security",
     "setup",
     "shake",
     "steering",
-    "tan",
-    "todo",
     "update",
     "weights",
 ];

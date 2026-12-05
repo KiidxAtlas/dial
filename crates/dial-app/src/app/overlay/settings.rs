@@ -7,8 +7,12 @@ use crate::llm::model_config::ModelSelection;
 use crate::ui::overlay::settings::{ChoiceAction, SettingsOverlay, ValueChoice};
 use std::collections::BTreeMap;
 
-/// Read-only findings beside the settings rows that depend on installed programs.
+/// Context and readiness hints for settings rows, without changing their saved values.
 pub(in crate::app) fn apply_settings_hints(overlay: &mut SettingsOverlay, effective: &Config) {
+    overlay.set_hint(
+        "approval",
+        "Approval governs tool use. To restrict which tools are offered this session, use /mode read-only-tools.".into(),
+    );
     for (path, hint) in crate::voice::settings_hints(effective) {
         overlay.set_hint(path, hint);
     }

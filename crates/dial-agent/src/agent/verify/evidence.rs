@@ -27,6 +27,8 @@ struct Observation {
     input_check: Option<FocusedCheck>,
     behavioral: bool,
     diagnostic: Option<String>,
+    #[serde(skip)]
+    foreign_paths: Vec<String>,
     /// Canonical immutable manifest for this observation's native captured log, if retained.
     evidence_ref: Option<String>,
 }
@@ -219,6 +221,7 @@ impl Ledger {
                 input_check: None,
                 behavioral,
                 diagnostic: None,
+                foreign_paths: Vec::new(),
                 evidence_ref: None,
             },
         );
@@ -317,6 +320,18 @@ impl Ledger {
         }
     }
 
+    pub(super) fn bind_foreign_paths(&mut self, command: &str, paths: Vec<String>) {
+        if let Some(observation) = self.latest.get_mut(command) {
+            observation.foreign_paths = paths;
+        }
+    }
+
+    pub(super) fn foreign_paths(&self, command: &str, revision: Revision) -> Option<&[String]> {
+        let observation = self.latest.get(command)?;
+        (observation.current(revision) && !observation.foreign_paths.is_empty())
+            .then_some(&observation.foreign_paths)
+    }
+
     /// Baselines stay visible, but unchanged failures outside declared behavioral/repro scope
     /// must not manufacture unrelated repair assignments. Unknown or changed diagnostics remain
     /// conservative: they can never be suppressed merely because the baseline also failed.
@@ -365,6 +380,28 @@ impl Ledger {
         self.baseline
             .get(command)
             .map(|observation| observation.status)
+    }
+
+    /// Commands that passed at baseline (before the turn's first effect) and are no longer
+    /// passing at `revision`, paired with their current status label (`"stale"`, `"failed"`, etc.).
+    pub fn baseline_passing_regressions(&self, revision: Revision) -> Vec<(String, &'static str)> {
+        self.baseline
+            .iter()
+            .filter(|(_, obs)| obs.status == CheckStatus::Passed)
+            .filter_map(|(command, _)| {
+                let status = self.current_status(command, revision);
+                (status != "passed").then(|| (command.clone(), status))
+            })
+            .collect()
+    }
+
+    /// All distinct check commands observed at baseline or during the turn, sorted deterministically.
+    pub fn observed_commands(&self) -> Vec<String> {
+        let mut set = std::collections::BTreeSet::new();
+        for key in self.baseline.keys().chain(self.latest.keys()) {
+            set.insert(key.clone());
+        }
+        set.into_iter().collect()
     }
 
     /// Register or replace (same name) a reproduction. A replacement starts with no history, so
@@ -466,6 +503,19 @@ impl Ledger {
                 CheckStatus::Unverified => "unverified",
             },
         }
+    }
+
+    pub fn status_detail(&self, command: &str, revision: Revision) -> String {
+        let status = self.current_status(command, revision);
+        if status != "stale" {
+            return status.to_owned();
+        }
+        let reason = if self.latest.get(command).is_some_and(|o| o.invalidated) {
+            "declared inputs could not be revalidated unchanged"
+        } else {
+            "recorded before later effects"
+        };
+        format!("{status}: {reason}")
     }
 
     /// Controller-run checks (including acceptance and reproduction) passing on the current

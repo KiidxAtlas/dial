@@ -12,6 +12,8 @@ pub(in crate::agent) enum CallProvenance {
     #[default]
     Structured,
     RecoveredText,
+    /// A secondary, local project-memory read must not prompt or inherit other tool grants.
+    AuxiliaryRead,
 }
 
 impl CallProvenance {
@@ -55,10 +57,15 @@ pub(in crate::agent) fn authorize_recovered_call(
         return Ok(());
     }
     super::explain(ui, call, PolicyReason::PromptRequired);
-    let summary = format!(
-        "{summary}\nThis call was recovered from model text, not a structured tool call. Approve this action once? No reusable permission will be saved."
-    );
-    let decision = ui.approve_call(&call.id, &call.name, &summary, policy.cancel);
+    let preview = super::ApprovalPreview {
+        once: "This call was recovered from model text, not a structured tool call.".into(),
+        session: None,
+        project: None,
+        unavailable_reason: Some("Recovered calls ask every time.".into()),
+        undo: String::new(),
+    };
+    let decision =
+        ui.approve_call_with_preview(&call.id, &call.name, summary, &preview, policy.cancel);
     let reason = if cancelled() {
         PolicyReason::Cancelled
     } else if decision == crate::agent::Decision::Deny {
@@ -108,6 +115,10 @@ pub(in crate::agent) fn authorize_worker_call(
     } else if needs_approval && policy.read_only {
         super::explain(ui, call, PolicyReason::ReadOnly);
         Err(Denial::ReadOnly)
+    } else if provenance == CallProvenance::AuxiliaryRead
+        && (needs_approval || super::asked_by_rule(policy.rules, call, policy.root).is_some())
+    {
+        Err(Denial::Rule)
     } else if provenance == CallProvenance::RecoveredText {
         authorize_recovered_call(&policy, call, summary, ui)
     } else if !needs_approval {
@@ -115,26 +126,16 @@ pub(in crate::agent) fn authorize_worker_call(
         Ok(())
     } else {
         // Delegates may add session grants, but never persist project permission rules.
-        match policy.cancel {
-            Some(cancel) => super::authorize_with_cancel(
-                policy.approval,
-                policy.rules,
-                policy.root,
-                call,
-                summary,
-                ui,
-                cancel,
-            ),
-            None => super::authorize(
-                policy.approval,
-                policy.rules,
-                policy.root,
-                call,
-                summary,
-                ui,
-            ),
-        }
-        .map(|_persist| ())
+        super::authorize_inner(
+            policy.approval,
+            policy.rules,
+            policy.root,
+            call,
+            summary,
+            ui,
+            (policy.cancel, false),
+        )
+        .map(|_| ())
     };
     if cancelled() {
         policy.rules.truncate(prior_rules);

@@ -41,20 +41,55 @@ pub(super) fn list(layout: &Layout, current: Option<&str>, params: &Value) -> Re
             .ok_or_else(|| invalid("include_empty must be a boolean"))?,
         None => false,
     };
-    let pinned = session_pins::load(&layout.user_dir)?;
+    let query = match params.get("query") {
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| invalid("query must be a string"))?,
+        None => "",
+    };
+    let tree = match params.get("tree") {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid("tree must be a boolean"))?,
+        None => false,
+    };
+    if query.len() > 4096 || (tree && !query.trim().is_empty()) {
+        return Err(invalid(
+            "query must be at most 4096 bytes and is not supported in tree order",
+        ));
+    }
+    use crate::ui::session_picker::{search_rank, search_text, tree_order};
+    let pinned = session_pins::load_for_listing(&layout.user_dir);
     let mut sessions = Session::list_by_activity(layout, usize::MAX)?;
     sessions.retain(|session| {
-        include_empty || session.is_conversation() || Some(session.id.as_str()) == current
+        tree || include_empty || session.is_conversation() || Some(session.id.as_str()) == current
     });
-    let sessions = session_pins::sort_pinned_first(sessions, &pinned, |s| &s.id);
+    let mut sessions = session_pins::sort_pinned_first(sessions, &pinned, |s| &s.id);
+    let order = if tree {
+        tree_order(&sessions)
+    } else {
+        if !query.trim().is_empty() {
+            let mut matched: Vec<_> = sessions
+                .into_iter()
+                .filter_map(|session| {
+                    let rank = search_rank(query, &session.title, &search_text(&session))?;
+                    Some((rank, session))
+                })
+                .collect();
+            matched.sort_by_key(|(rank, _)| *rank);
+            sessions = matched.into_iter().map(|(_, session)| session).collect();
+        }
+        (0..sessions.len()).map(|index| (index, 0)).collect()
+    };
     if offset > sessions.len() {
         return Err(invalid("session offset is past the end"));
     }
     let end = offset + limit.min(sessions.len() - offset);
-    let page: Vec<Value> = sessions[offset..end]
+    let page: Vec<Value> = order[offset..end]
         .iter()
-        .map(|s| {
-            json!({
+        .map(|&(index, depth)| {
+            let s = &sessions[index];
+            let mut row = json!({
                 "session_id": s.id,
                 "title": s.title,
                 "started": s.started,
@@ -71,7 +106,11 @@ pub(super) fn list(layout: &Layout, current: Option<&str>, params: &Value) -> Re
                 "pinned": pinned.contains(&s.id),
                 "current": Some(s.id.as_str()) == current,
                 "open_elsewhere": Some(s.id.as_str()) != current && Session::open_elsewhere(&s.path),
-            })
+            });
+            if tree {
+                row["depth"] = json!(depth);
+            }
+            row
         })
         .collect();
     Ok(json!({
@@ -153,13 +192,12 @@ pub(super) fn resolve(layout: &Layout, params: &Value) -> Result<Value> {
 }
 
 /// The one journal of this project whose id is exactly `wanted`.
-fn find(layout: &Layout, wanted: &str) -> Result<crate::storage::session::SessionInfo> {
+pub(super) fn find(layout: &Layout, wanted: &str) -> Result<crate::storage::session::SessionInfo> {
     if wanted.is_empty() {
         return Err(invalid("session_id must not be empty"));
     }
-    Session::find_prefix(layout, wanted)?
-        .into_iter()
-        .find(|session| session.id == wanted)
+    Session::find_exact(layout, wanted)
+        .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?
         .ok_or_else(|| {
             coded(
                 ErrorCode::NotFound,
@@ -184,6 +222,12 @@ pub(super) fn diagnostic(layout: &Layout, params: &Value) -> Result<Value> {
             let url = crate::stats::trace_url(&layout.user_dir, &info.path)?;
             return Ok(json!({"session_id":session_id,"url":url}));
         }
+        "anonymize" => {
+            let dir = tempfile::Builder::new().prefix("dial-anon-").tempdir()?;
+            let message = crate::cli::anonymize::write_copy(&info.path, dir.path())?;
+            let path = dir.keep();
+            return Ok(json!({"session_id":session_id,"path":path,"message":message}));
+        }
         "dump" => None,
         "dump_all" => Some(DumpKind::All),
         "dump_anon" => Some(DumpKind::Anon),
@@ -202,6 +246,9 @@ pub(super) fn messages(layout: &Layout, params: &Value) -> Result<Value> {
     let info = find(layout, wanted)?;
     let session = Session::read(&info.path)
         .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
+    if params["recent"] == true {
+        return Ok(recent_preview(wanted, session.recent_client_messages(80)));
+    }
     bounded_preview(
         wanted,
         session.client_messages(),
@@ -216,28 +263,116 @@ fn bounded_preview(id: &str, messages: Vec<Value>, limit: usize) -> Result<Value
         .map_err(|_| coded(ErrorCode::Refused, "Session preview exceeds the response budget; resume the session to load paged history"))
 }
 
-/// Deletes another session of this project: its journal, stream supplement, side thread and pin.
-/// The active session is refused, and so is a journal another writer holds.
+/// A bounded read-only preview. Oversized records don't crowd out nearby readable rows.
+fn recent_preview<'a>(
+    id: &str,
+    newest_first: impl Iterator<Item = std::borrow::Cow<'a, Value>>,
+) -> Value {
+    use std::io::{self, Write};
+    struct Budget(usize);
+    impl Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| io::Error::other("preview budget"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut rows = Vec::new();
+    let mut remaining = 120 * 1024usize;
+    for row in newest_first {
+        let Some(limit) = remaining.checked_sub(1) else {
+            break;
+        };
+        let mut budget = Budget(limit);
+        if serde_json::to_writer(&mut budget, row.as_ref()).is_ok() {
+            remaining = budget.0;
+            rows.push(row.into_owned());
+        }
+    }
+    rows.reverse();
+    json!({"session_id": id, "messages": rows})
+}
+
+/// Deletes another session of this project: its journal, stream supplement, side thread, pin and
+/// the unsent input a terminal saved for it. The active session is refused, and so is a journal
+/// another writer holds.
+///
+/// A session whose journal is already gone is still cleaned up: files an earlier delete could not
+/// remove are removed now and reported as `deleted: true`, or as `failed` while they still cannot
+/// be removed. With `missing_ok: true` a session confirmed absent by the exact lookup, with
+/// nothing left behind, reports `deleted: false` instead of `not_found`; every other failure,
+/// including an unreadable journal, is still an error. Without it, absence stays `not_found`.
 pub(super) fn delete(layout: &Layout, current: Option<&str>, params: &Value) -> Result<Value> {
     let wanted = params["session_id"]
         .as_str()
         .ok_or_else(|| invalid("delete_session requires params.session_id"))?;
+    let missing_ok = match params.get("missing_ok").filter(|value| !value.is_null()) {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid("missing_ok must be a boolean"))?,
+        None => false,
+    };
     if Some(wanted) == current {
         return Err(invalid(
             "cannot delete the active session; switch to another session first",
         ));
     }
-    let info = find(layout, wanted)?;
+    let failed = |error: anyhow::Error| coded(ErrorCode::Failed, format!("{error:#}"));
+    let info = match find(layout, wanted) {
+        Ok(info) => info,
+        Err(error) if is_not_found(&error) => {
+            // An earlier delete may have removed the journal but not everything stored beside it.
+            let companions = Session::remove_leftover_companions(layout, wanted).map_err(failed)?;
+            let input =
+                crate::app::remove_saved_input(&layout.state_dir, wanted).map_err(failed)?;
+            if companions || input {
+                return Ok(json!({"session_id": wanted, "deleted": true}));
+            }
+            if missing_ok {
+                return Ok(json!({"session_id": wanted, "deleted": false}));
+            }
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
     if Session::open_elsewhere(&info.path) {
         return Err(coded(
             ErrorCode::Busy,
             "session is open in another process; close it there first",
         ));
     }
-    Session::open(&info.path)?.remove_file()?;
-    // The pin is dropped only after the journal is gone, as the session picker does.
-    session_pins::unpin(&layout.user_dir, wanted)?;
+    // The journal and pin are handled together: once the journal is gone the pin is dropped even if
+    // a companion file failed, and the error says the session was deleted. Saved unsent input goes
+    // with the journal and stays with a journal that was kept.
+    if let Err(error) = Session::open(&info.path)?.delete_with_pin(&layout.user_dir, wanted) {
+        if error.journal_removed {
+            // The companion failure is the one reported; a repeated delete retries both.
+            let _ = crate::app::remove_saved_input(&layout.state_dir, wanted);
+        }
+        return Err(coded(ErrorCode::Failed, error));
+    }
+    crate::app::remove_saved_input(&layout.state_dir, wanted).map_err(|error| {
+        coded(
+            ErrorCode::Failed,
+            format!(
+                "session {wanted} was deleted but its saved unsent input could not be removed: {error:#}"
+            ),
+        )
+    })?;
     Ok(json!({"session_id": wanted, "deleted": true}))
+}
+
+/// Whether `error` is the protocol `not_found` refusal, as opposed to any other failure.
+fn is_not_found(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<super::RequestError>()
+        .is_some_and(|error| error.code == ErrorCode::NotFound)
 }
 
 /// Pins or unpins a session of this project. Idempotent.

@@ -22,7 +22,7 @@ use std::{
 
 const PAGE: &str = concat!(
     "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>Dial stats</title><style>",
-    include_str!("../../../../assets/viewer-chrome.css"),
+    include_str!("../../../../packages/viewers/src/viewer-chrome.css"),
     r#"</style><h1 id=title>Dial usage</h1><p id=sub>Local session and model usage</p><pre id=data>Loading…</pre><script>const hash=location.hash,trace=hash.indexOf('#/traces')===0;const session=new URLSearchParams(hash.split('?')[1]||'').get('s')||'';if(trace){title.textContent='Dial session trace';sub.textContent=session||'No session selected'}const url=trace?(session?'/api/trace?session='+encodeURIComponent(session):null):'/api/stats';if(!url){data.textContent='No session selected. Open a trace with /trace.'}else{fetch(url).then(r=>{if(!r.ok)return r.text().then(t=>{throw Error(r.status+' '+t)});return r.json()}).then(x=>data.textContent=JSON.stringify(x,null,2)).catch(e=>data.textContent='Unable to load: '+e)}</script>"#,
 );
 

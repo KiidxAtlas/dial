@@ -212,6 +212,12 @@ pub fn make_backend(config: &Config) -> Result<Backend> {
         metadata_selection.headers = Some(config.request_headers().to_vec());
     }
     let metadata = llm::catalog::model_metadata(&layout, &metadata_selection);
+    use llm::model_config::ApiProtocol;
+    use llm::profiles::ReasoningApi;
+    let protocol = model_protocol
+        .or_else(|| config.endpoint.as_ref().and_then(|e| e.protocol))
+        .or_else(|| oauth.as_ref().map(|binding| binding.flow().protocol))
+        .or_else(|| config.provider.as_deref().map(ApiProtocol::builtin));
     let mut backend = Backend::new(
         kind,
         config.python.clone(),
@@ -219,24 +225,15 @@ pub fn make_backend(config: &Config) -> Result<Backend> {
     )
     .with_remote_idle_timeout(config.remote_model_idle_timeout_secs)
     .with_codex_websocket(config.codex_websocket)
-    .with_protocol(
-        model_protocol
-            .or_else(|| config.endpoint.as_ref().and_then(|e| e.protocol))
-            .or_else(|| oauth.as_ref().map(|binding| binding.flow().protocol))
-            .or_else(|| {
-                config
-                    .provider
-                    .as_deref()
-                    .map(llm::model_config::ApiProtocol::builtin)
-            }),
-    )
+    .with_protocol(protocol)
     .with_oauth(oauth)
     .with_headers(metadata_selection.headers.take().unwrap_or_default())?
     .with_allow_insecure(config.endpoint.as_ref().is_some_and(|e| e.allow_insecure))
     .with_metadata(metadata)
     .with_local_engine(config.local_engine())
     .with_steering(config)
-    .with_secrets(&config.secrets, &config.user_dir)?;
+    .with_secrets(&config.secrets, &config.user_dir)?
+    .with_workspace(config.project_root.clone());
     if let Some(endpoint) = &config.endpoint {
         backend = backend.with_credential_source(
             &config.user_dir,
@@ -262,18 +259,18 @@ pub fn make_backend(config: &Config) -> Result<Backend> {
     if let Some(id) = account_id {
         backend = backend.with_account(id);
     }
-    if signed_route && provider == "google-antigravity" {
-        // Auto effort is judged against the backend profile. A grouped model needs the account's
-        // listed levels here even before a user has saved a fixed effort in a named profile.
-        if let Some(profile) = crate::config::thinking::reasoning_profile(config)?
-            && (config.active_model_profile().is_some()
-                || profile.capabilities.reasoning
-                    == llm::profiles::ReasoningApi::AntigravityModelVariant)
-        {
-            backend = backend.with_profile(profile);
-        }
-    } else if let Some(profile) = config.active_model_profile() {
+    if let Some(profile) = config.active_model_profile() {
         backend = backend.with_profile(profile.clone());
+    } else if protocol == Some(ApiProtocol::Gemini)
+        && let Some(mut profile) = crate::config::thinking::reasoning_profile(config)?
+        && matches!(
+            profile.capabilities.reasoning,
+            ReasoningApi::GeminiBudget | ReasoningApi::GeminiLevel
+        )
+    {
+        // Request the model's thought summaries without overriding its default effort.
+        profile.reasoning_effort = None;
+        backend = backend.with_profile(profile);
     } else if config.provider.as_deref() == Some(llm::chatgpt::PROVIDER)
         && let Some(profile) = llm::chatgpt::scoped_model_profile(
             &subscription_auth,
@@ -326,18 +323,29 @@ pub(in crate::agent) fn session_auth_config(
     backend: &Backend,
     session: &mut Session,
 ) -> Result<Config> {
+    let mut state = session.control_state();
+    let scoped = session_auth_control(config, backend, session.id(), &mut state)?;
+    session.set_control_state(state)?;
+    Ok(scoped)
+}
+
+pub(in crate::agent) fn session_auth_control(
+    config: &Config,
+    backend: &Backend,
+    session_id: &str,
+    state: &mut Value,
+) -> Result<Config> {
     let mut scoped = config.clone();
     if let Some(id) = backend.account_id() {
         scoped = config.with_account_id(id);
         scoped.chatgpt_pinned_accounts.insert(id.to_owned());
     }
-    let mut state = session.control_state();
     if !state.is_object() {
-        state = json!({});
+        *state = json!({});
     }
     scoped.provider_cache_namespace = Some(format!(
         "{}:history:{}",
-        session.id(),
+        session_id,
         state["provider_identity"]["history_generation"]
             .as_u64()
             .unwrap_or(0)
@@ -380,7 +388,6 @@ pub(in crate::agent) fn session_auth_config(
         roles.insert(role.clone(), identity);
     }
     state["provider_identity"]["role_accounts"] = Value::Object(roles);
-    session.set_control_state(state)?;
     Ok(scoped)
 }
 pub(in crate::agent) fn memory_authority(

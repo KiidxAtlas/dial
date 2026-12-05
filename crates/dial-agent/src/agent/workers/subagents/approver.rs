@@ -61,7 +61,7 @@ pub(in crate::agent) trait Approver {
             result
         }
     }
-    /// Calls recovered from text must reach an approval owner, never an automatic fallback.
+    /// Recovered calls and auxiliary reads require an approval owner, never this fallback.
     fn authorize_from(
         &mut self,
         call: &ToolCall,
@@ -70,7 +70,7 @@ pub(in crate::agent) trait Approver {
         provenance: approval::CallProvenance,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), Denial> {
-        if provenance == approval::CallProvenance::RecoveredText {
+        if provenance != approval::CallProvenance::Structured {
             return Err(Denial::User);
         }
         self.authorize_with_cancel(call, summary, needs_approval, cancel)
@@ -115,6 +115,9 @@ pub(in crate::agent) trait Approver {
     }
     fn peer_message(&mut self, _args: &Value) -> Result<Value, String> {
         Err("peer messaging unavailable in a synchronous task".into())
+    }
+    fn peer_output(&mut self, _args: &Value) -> Result<Value, String> {
+        Err("output exchange requires a collaborating live task".into())
     }
     fn tool_started(&mut self, _call_id: &str, _name: &str, _registry: &Registry) {}
     fn tool_finished(&mut self, _call_id: &str) {}

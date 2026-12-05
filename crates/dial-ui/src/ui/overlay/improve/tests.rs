@@ -127,6 +127,23 @@ fn only_the_previous_version_can_be_rolled_back_after_confirmation() {
 }
 
 #[test]
+fn shared_rollback_routes_the_exact_parent_for_authority_review() {
+    for supports_review in [false, true] {
+        let mut overlay = ImproveOverlay::shared(view(), "local-model", supports_review, true);
+        for code in [KeyCode::Right, KeyCode::Right, KeyCode::Down] {
+            press(&mut overlay, code);
+        }
+        match press(&mut overlay, KeyCode::Enter) {
+            OverlayEvent::Action(action) if supports_review => {
+                assert_eq!(action, "command:/improve rollback 2");
+            }
+            OverlayEvent::None if !supports_review => {}
+            _ => panic!("only a connection supporting review should dispatch rollback"),
+        }
+    }
+}
+
+#[test]
 fn setup_rows_open_the_existing_settings_and_models_views() {
     let mut overlay = ImproveOverlay::new(view());
     for _ in 0..3 {

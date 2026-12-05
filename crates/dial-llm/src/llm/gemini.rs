@@ -197,10 +197,7 @@ fn request(
         ensure!(
             matches!(
                 profile.capabilities.reasoning,
-                ReasoningApi::None
-                    | ReasoningApi::GeminiBudget
-                    | ReasoningApi::GeminiLevel
-                    | ReasoningApi::AntigravityModelVariant
+                ReasoningApi::None | ReasoningApi::GeminiBudget | ReasoningApi::GeminiLevel
             ),
             "profile reasoning API does not match Gemini"
         );
@@ -526,15 +523,6 @@ fn request(
     Ok(body)
 }
 
-pub(super) fn request_for_proxy(
-    endpoint: &Endpoint<'_>,
-    chat: &Chat,
-    profile: Option<&ModelProfile>,
-    scope: &str,
-) -> Result<Value> {
-    request(endpoint, chat, profile, scope)
-}
-
 #[derive(Default)]
 pub(super) struct Accumulator {
     reply: Reply,
@@ -546,9 +534,6 @@ pub(super) struct Accumulator {
     execution_id: Option<String>,
 }
 impl Accumulator {
-    pub(super) fn is_terminal(&self) -> bool {
-        self.terminal
-    }
     #[cfg(test)]
     pub(super) fn execution_id(&self) -> Option<&str> {
         self.execution_id.as_deref()

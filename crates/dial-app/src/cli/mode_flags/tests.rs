@@ -25,8 +25,6 @@ fn protocol_launch_rejects_agent_modes_instead_of_ignoring_intent() {
     for args in [
         vec!["--plan"],
         vec!["--plan", "planner"],
-        vec!["--plan-yolo"],
-        vec!["--prewalk"],
         vec!["--advisor"],
         vec!["--external-thinking"],
     ] {
@@ -78,16 +76,6 @@ fn goal_startup_rejects_conflicting_inputs() {
             .unwrap_err()
             .to_string()
             .contains("positional")
-    );
-    let yolo = GoalStartup {
-        plan_yolo: true,
-        ..ok_base
-    };
-    assert!(
-        validate_goal_startup(Some("x"), yolo)
-            .unwrap_err()
-            .to_string()
-            .contains("--plan-yolo")
     );
     let plan = GoalStartup {
         plan_starts_on_startup: true,
@@ -174,58 +162,19 @@ fn honored_flags_produce_overlay() {
 }
 
 #[test]
-fn no_prewalk_is_accepted_as_existing_behavior() {
-    assert!(resolve(&parse(&["--no-prewalk"]), interactive()).is_ok());
-}
-
-#[test]
-fn prewalk_defaults_to_small_and_into_names_the_target() {
-    assert_eq!(
-        resolve(&parse(&["--prewalk"]), interactive())
-            .unwrap()
-            .prewalk
-            .as_deref(),
-        Some("@small")
-    );
-    let into = parse(&["--prewalk", "--prewalk-into", "@main"]);
-    assert_eq!(
-        resolve(&into, interactive()).unwrap().prewalk.as_deref(),
-        Some("@main")
-    );
-    assert_eq!(resolve(&parse(&[]), interactive()).unwrap().prewalk, None);
-}
-
-#[test]
 fn goal_flag_resolves_to_trimmed_objective() {
     let flags = resolve(&parse(&["--goal", "  ship it  "]), interactive()).unwrap();
     assert_eq!(flags.goal.as_deref(), Some("ship it"));
     assert!(!flags.plan_mode);
-    assert_eq!(flags.plan_yolo, None);
 }
 
 #[test]
-fn goal_flag_rejects_positional_prompt_and_plan_yolo() {
+fn goal_flag_rejects_positional_prompt() {
     let positional = LaunchContext {
         has_positional_prompt: true,
         ..interactive()
     };
     assert!(resolve(&parse(&["--goal", "ship"]), positional).is_err());
-    assert!(resolve(&parse(&["--goal", "ship", "--plan-yolo"]), interactive()).is_err());
-}
-
-#[test]
-fn plan_yolo_resolves_target_and_plan_mode() {
-    let bare = resolve(&parse(&["--plan-yolo"]), interactive()).unwrap();
-    assert!(bare.plan_mode);
-    assert_eq!(bare.plan_yolo.as_deref(), Some("@small"));
-    let into = resolve(
-        &parse(&["--plan-yolo", "--plan-yolo-into", "@main"]),
-        interactive(),
-    )
-    .unwrap();
-    assert_eq!(into.plan_yolo.as_deref(), Some("@main"));
-    let plain = resolve(&parse(&["--plan"]), interactive()).unwrap();
-    assert_eq!(plain.plan_yolo, None);
 }
 
 #[test]
@@ -242,16 +191,19 @@ fn advisor_and_external_thinking_resolve_launch_scoped() {
 }
 
 #[test]
-fn plan_yolo_into_requires_plan_yolo() {
-    let mut argv = vec!["dial", "--plan-yolo-into", "m"];
-    assert!(TestCli::try_parse_from(argv.clone()).is_err());
-    argv.push("--plan-yolo");
-    assert!(TestCli::try_parse_from(argv).is_ok());
-}
-
-#[test]
-fn prewalk_conflicts_with_no_prewalk() {
-    assert!(TestCli::try_parse_from(["dial", "--prewalk", "--no-prewalk"]).is_err());
+fn removed_plan_automation_flags_are_unknown() {
+    for args in [
+        vec!["--plan-yolo"],
+        vec!["--plan-yolo-into", "@main"],
+        vec!["--prewalk"],
+        vec!["--prewalk-into", "@main"],
+        vec!["--no-prewalk"],
+    ] {
+        let Err(error) = TestCli::try_parse_from(std::iter::once("dial").chain(args)) else {
+            panic!("retired flag parsed");
+        };
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
 }
 
 fn temp_module_dir(tag: &str) -> PathBuf {

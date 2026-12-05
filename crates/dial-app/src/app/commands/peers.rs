@@ -139,6 +139,14 @@ fn split_word(text: &str) -> (&str, &str) {
     }
 }
 
+pub(in crate::app) fn claim_paths(rest: &str) -> Result<Vec<String>, &'static str> {
+    let scopes = shlex::split(rest).ok_or("Unclosed quote in /peers claim paths.")?;
+    if scopes.is_empty() || scopes.iter().any(String::is_empty) {
+        return Err("Usage: /peers claim <paths...>");
+    }
+    Ok(scopes)
+}
+
 fn arguments(args: &str) -> Result<Value> {
     let (action, rest) = split_word(args);
     match action {
@@ -152,11 +160,7 @@ fn arguments(args: &str) -> Result<Value> {
             Ok(json!({"action": "send", "to": to, "text": text}))
         }
         "claim" => {
-            let scopes = shlex::split(rest)
-                .ok_or_else(|| anyhow!("Unclosed quote in /peers claim paths. {USAGE}"))?;
-            if scopes.is_empty() || scopes.iter().any(String::is_empty) {
-                bail!(USAGE);
-            }
+            let scopes = claim_paths(rest).map_err(|error| anyhow!(error))?;
             Ok(json!({"action": "claim", "scopes": scopes}))
         }
         _ => bail!(USAGE),

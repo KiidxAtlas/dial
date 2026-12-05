@@ -14,11 +14,12 @@ impl Agent<'_> {
         let RoundRequest {
             step,
             single_call,
-            planning_required,
+            planning_required: _,
             reply,
-            compatibility_loaded,
+            deferred_calls,
             argument_routes,
-            file_handle_errors,
+            argument_errors,
+            request_tools,
         } = *request;
         let call = &reply.tool_calls[index];
         let provenance = crate::agent::safety::approval::CallProvenance::from_reply(reply);
@@ -35,24 +36,28 @@ impl Agent<'_> {
         } = batch;
         let todo_before = self.todo.snapshot();
         let observed_sources = self.experience_sources(call, ui);
+        let check_form = |index, call: &ToolCall| {
+            if let Some(schema) = deferred_calls.get(&index) {
+                call_form_error(
+                    call,
+                    std::slice::from_ref(schema),
+                    std::slice::from_ref(&call.name),
+                )
+            } else {
+                call_form_error(call, schemas, &turn.names)
+            }
+        };
         // Read-only batch results may already have finished before a prior
         // result arms recovery. Consume those results honestly; never label
         // a prefetched operation as unexecuted or shift its result to another call.
         // One-call contract: a leading admitted read-only inspection still runs, so the round
-        // is not wasted; every other call in the batch is skipped unexecuted.
-        let first_ran = single_call
-            && reply.tool_calls.len() > 1
-            && reply.tool_calls.first().is_some_and(|first| {
-                crate::agent::safety::approval::parallel_read(
-                    &self.ext,
-                    &first.name,
-                    &first.arguments,
-                ) && !file_handle_errors.contains_key(&first.id)
-                    && call_form_error(first, schemas, &turn.names).is_none()
-                    && engine.rejection_at(&self.workspace, first).is_none()
-            });
+        // is not wasted; every other call in the batch is skipped unexecuted. Computed once in
+        // `prepare_batch` so call 0 arming a retry barrier cannot flip it mid-batch.
+        let first_ran = batch.single_call_first_ran;
         let mut retry_barrier = false;
-        let form = (if parallel.is_empty() && let Some(reason) = engine.rejection_at(&self.workspace, call) {
+        let form = (if parallel.contains_key(&index) {
+                None
+            } else if let Some(reason) = engine.rejection_at(&self.workspace, call) {
                 retry_barrier = reason.execution.retry_barrier;
                 Some(("recovery_checkpoint", reason.text))
             } else if single_call && reply.tool_calls.len() > 1 && !(first_ran && index == 0) {
@@ -61,34 +66,26 @@ impl Agent<'_> {
                 } else {
                     "This request permits one tool call. The entire batch is rejected without executing it; choose one action and await its result.".into()
                 }))
-            } else if let Some(error) = file_handle_errors.get(&call.id) {
-                Some(("invalid_arguments", format!("File reference refused: {error}")))
-            } else { call_form_error(call, schemas, &turn.names) }).map(|(kind, why)| {
-                if planning_required && call.name != "todo" && kind == "unknown_tool" {
-                    (kind, format!("{} is temporarily withheld until a plan exists. This request offers only todo and finish. Create a plan with todo before requesting read, grep, bash or other tools; they return in the next round after a valid plan. If the request is already answered, call finish.", call.name))
-                } else if kind == "unknown_tool" && compatibility_loaded.contains(&call.name) {
-                    (kind, format!("{} is available and has been loaded for the next request. This call was not executed. Retry using its newly supplied schema; normal approvals and sandbox restrictions still apply.", call.name))
-                } else if kind == "unknown_tool"
+            } else if let Some(error) = argument_errors.get(&index) {
+                Some(("invalid_arguments", error.reason.clone()))
+            } else { check_form(index, call) }).map(|(kind, why)| {
+                if kind == "unknown_tool"
                     && !self.hermetic
                     && !self.plan_mode
                     && turn.names.iter().any(|n| n == "tool_search")
                     && self.catalog().iter().any(|n| n == &call.name)
                 {
-                    (kind, format!("`{}` is a loadable tool not yet active in this turn. Call `tool_search` with `names: [\"{}\"]` first, then call `{}` on the next turn.", call.name, call.name, call.name))
-                } else if kind == "schema" && let Some((keys, owners)) = argument_routes.get(&call.id) {
+                    (kind, format!("`{}` is a loadable tool not yet active in this turn. Use `tools` action=discover to find its public label, then use `tools` action=load with that label in names. Use the supplied schema on the next request.", call.name))
+                } else if kind == "schema" && let Some((keys, owners)) = argument_routes.get(&index) {
                     let keys = keys.iter().map(|key| format!("`{key}`")).collect::<Vec<_>>().join(", ");
                     let owners = owners.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(" or ");
-                    (kind, format!("`{}` does not accept {keys} ({why}). {owners} accepts {keys} and has been loaded for the next request; this call was not executed. Call {owners} directly with its own schema; normal approvals and sandbox restrictions still apply.", call.name))
-                } else if kind == "schema" && compatibility_loaded.contains(&call.name) {
-                    let schema = schemas
-                        .iter()
-                        .find(|s| s["function"]["name"] == call.name)
-                        .and_then(|s| s.pointer("/function/parameters"))
-                        .map(|p| p.to_string())
-                        .unwrap_or_default();
-                    (kind, format!("{} was loaded this round, but these arguments do not match its schema ({why}); this call was not executed. Retry with arguments for this schema: {schema}", call.name))
+                    (kind, format!("`{}` does not accept {keys} ({why}). The matching capability ({owners}) has been loaded for the next request; this call was not executed. Use its new schema and action; normal approvals and sandbox restrictions still apply.", call.name))
                 } else if kind == "schema" && let Some(help) = self.parameter_help(&call.name) {
-                    (kind, format!("{why}\nThis call was not executed. {help}"))
+                    // The full parameter list replaces the short guide: one field list, not two.
+                    let problem = why
+                        .split_once(crate::runtime::arguments::GUIDE_SEPARATOR)
+                        .map_or(why.as_str(), |(problem, _)| problem);
+                    (kind, format!("{problem}. Not run; fix the arguments and call again.\n{help}"))
                 } else {
                     (kind, why)
                 }
@@ -113,7 +110,7 @@ impl Agent<'_> {
         let mut tool_seconds = 0.0;
         // Batched launches retain the snapshot captured before their group was dispatched.
         // A hook may rewrite the command, so no source identity is credited for that path.
-        let target_sources = launch_sources.remove(&call.id).unwrap_or_else(|| {
+        let target_sources = launch_sources.remove(&index).unwrap_or_else(|| {
             if crate::agent::safety::hooks::wanted_for_tool(
                 self.tool_hooks(),
                 "pre_tool_use",
@@ -147,7 +144,8 @@ impl Agent<'_> {
             }
             let mut output = ToolOutput {
                 execution: Default::default(),
-                data: None,
+                // Typed refusal kind for the stats ledger (`telemetry::error_class`).
+                data: Some(json!({"call_form": {"kind": kind}})),
                 text: format!("invalid tool call: {why}"),
                 is_error: true,
             };
@@ -178,7 +176,8 @@ impl Agent<'_> {
                 "tool_call",
                 json!({"name":call.name,"input":call.arguments}),
             )?;
-            if self.enabled_tools.contains(&call.name)
+            if deferred_calls.contains_key(&index)
+                || self.enabled_tools.contains(&call.name)
                 || self.discovered_tools().contains(&call.name)
                 || self.tool_routing.selected.contains(&call.name)
             {
@@ -193,14 +192,24 @@ impl Agent<'_> {
                 let mut plan = self.dependency_wave(&reply.tool_calls[index..]);
                 let mut admitted = 0;
                 for candidate in &plan.calls {
-                    if file_handle_errors.contains_key(&candidate.id)
-                        || call_form_error(candidate, schemas, &turn.names).is_some()
+                    let candidate_index = index + admitted;
+                    let candidate_form_err =
+                        if let Some(schema) = deferred_calls.get(&candidate_index) {
+                            call_form_error(
+                                candidate,
+                                std::slice::from_ref(schema),
+                                std::slice::from_ref(&candidate.name),
+                            )
+                        } else {
+                            call_form_error(candidate, schemas, &turn.names)
+                        };
+                    if argument_errors.contains_key(&candidate_index)
+                        || candidate_form_err.is_some()
                         || engine.rejection_at(&self.workspace, candidate).is_some()
                         || prerequisites
                             .rejection(&self.workspace, self.edit_mode(), &self.ext, candidate)
                             .is_some()
-                        || (admitted > 0
-                            && self.native_edit_preflight(turn, candidate, ui).is_some())
+                        || (admitted > 0 && self.may_need_native_edit_preflight(turn, candidate))
                     {
                         break;
                     }
@@ -213,11 +222,10 @@ impl Agent<'_> {
                         .barrier("admission", plan.barrier_tool.as_deref());
                 }
                 let dispatchable = plan.dispatchable();
-                let verifies = plan.calls.iter().any(|call| {
-                    call.arguments["verify"]
-                        .as_array()
-                        .is_some_and(|entries| !entries.is_empty())
-                });
+                let verifies = plan
+                    .calls
+                    .iter()
+                    .any(|call| crate::agent::verify::verify_tool::check_option(call).is_some());
                 let footprints = std::mem::take(&mut plan.footprints);
                 let group = plan.calls;
                 if dispatchable
@@ -243,8 +251,17 @@ impl Agent<'_> {
                                 beside = streamed.start_beside(
                                     &footprints,
                                     &reply.tool_calls[index + group.len()..],
-                                    &mut |later| {
-                                        self.groupable_read(engine, schemas, &turn.names, later)
+                                    &mut |offset, later| {
+                                        let later_index = index + group.len() + offset;
+                                        !argument_errors.contains_key(&later_index)
+                                            && self.groupable_read(
+                                                engine,
+                                                schemas,
+                                                &turn.names,
+                                                deferred_calls.get(&later_index),
+                                                prerequisites,
+                                                later,
+                                            )
                                     },
                                 );
                                 if beside > 0 {
@@ -261,7 +278,7 @@ impl Agent<'_> {
                             &candidate.arguments,
                         );
                     }
-                    for candidate in group.iter().skip(1) {
+                    for (offset, candidate) in group.iter().enumerate().skip(1) {
                         let sources = if crate::agent::safety::hooks::wanted_for_tool(
                             self.tool_hooks(),
                             "pre_tool_use",
@@ -275,7 +292,7 @@ impl Agent<'_> {
                                 &candidate.arguments,
                             )
                         };
-                        launch_sources.insert(candidate.id.clone(), sources);
+                        launch_sources.insert(index + offset, sources);
                     }
                     let read_reuse = engine.reusable_reads(|id| self.holds_full_result(id));
                     let outputs =
@@ -296,7 +313,7 @@ impl Agent<'_> {
                         ui.tool_timing(&candidate.id, &candidate.name, *seconds);
                         ui.tool_result_with_id(&candidate.id, &candidate.name, output);
                     }
-                    *parallel = outputs.into();
+                    parallel.extend((index..).zip(outputs));
                 }
             }
             if !single_call
@@ -314,7 +331,19 @@ impl Agent<'_> {
                 let count = reply.tool_calls[index..]
                     .iter()
                     .take(crate::agent::run::dispatch::MAX_BATCH_ENTRIES)
-                    .take_while(|c| self.groupable_read(engine, schemas, &turn.names, c))
+                    .enumerate()
+                    .take_while(|(offset, candidate)| {
+                        let candidate_index = index + offset;
+                        !argument_errors.contains_key(&candidate_index)
+                            && self.groupable_read(
+                                engine,
+                                schemas,
+                                &turn.names,
+                                deferred_calls.get(&candidate_index),
+                                prerequisites,
+                                candidate,
+                            )
+                    })
                     .count();
                 let group = &reply.tool_calls[index..index + count];
                 if count > 0 {
@@ -344,7 +373,7 @@ impl Agent<'_> {
                         outputs.iter().map(|(_, seconds)| *seconds),
                     );
                     self.pending_tool_steering.extend(steering);
-                    *parallel = outputs.into();
+                    parallel.extend((index..).zip(outputs));
                     let reused = streamed
                         .as_ref()
                         .map_or(0, |s| s.statistics().1)
@@ -356,9 +385,9 @@ impl Agent<'_> {
             }
 
             let result_presented = parallel
-                .front()
+                .get(&index)
                 .is_some_and(|(out, _)| !crate::agent::run::dispatch::has_image_payload(out));
-            let (mut out, seconds, executed) = match parallel.pop_front() {
+            let (mut out, seconds, executed, action) = match parallel.remove(&index) {
                 Some(result) => {
                     // Batched bash skips `dispatch`; record verification evidence as the serial path does.
                     if call.name == "bash" {
@@ -368,7 +397,9 @@ impl Agent<'_> {
                     // without this, goal mode saw a turn of batched reads as no activity and
                     // stopped its automation as stalled.
                     crate::agent::modes::lifecycle::Lifecycle::dispatched(self, call, &result.0);
-                    (result.0, result.1, true)
+                    let action =
+                        crate::agent::run::public_tools::public_action(&call.name, &call.arguments);
+                    (result.0, result.1, true, action)
                 }
                 None if call.name == "finish"
                     && call.arguments["outcome"] == "completed"
@@ -382,6 +413,7 @@ impl Agent<'_> {
                         })),
                         0.0,
                         false,
+                        None,
                     )
                 }
                 None => {
@@ -402,9 +434,8 @@ impl Agent<'_> {
                             &self.ext,
                             call,
                         );
-                        let verifies = call.arguments["verify"]
-                            .as_array()
-                            .is_some_and(|entries| !entries.is_empty());
+                        let verifies =
+                            crate::agent::verify::verify_tool::check_option(call).is_some();
                         // While this call waits for a human, later reads it cannot affect start;
                         // their results are held until it settles. Scheduling grants nothing:
                         // the call is still authorized below, and a denied call never runs.
@@ -418,8 +449,17 @@ impl Agent<'_> {
                             beside = streamed.start_beside(
                                 std::slice::from_ref(barrier),
                                 &reply.tool_calls[index + 1..],
-                                &mut |later| {
-                                    self.groupable_read(engine, schemas, &turn.names, later)
+                                &mut |offset, later| {
+                                    let later_index = index + 1 + offset;
+                                    !argument_errors.contains_key(&later_index)
+                                        && self.groupable_read(
+                                            engine,
+                                            schemas,
+                                            &turn.names,
+                                            deferred_calls.get(&later_index),
+                                            prerequisites,
+                                            later,
+                                        )
                                 },
                             );
                             if beside > 0 {
@@ -430,14 +470,25 @@ impl Agent<'_> {
                     }
                     let started = Instant::now();
                     let reuse = engine.reusable_reads(|id| self.holds_full_result(id));
-                    let out =
-                        self.dispatch_from_reusing(backend, call, provenance, ui, Some(&reuse));
+                    let (out, action) =
+                        crate::agent::run::public_tools::with_callback_offer(request_tools, || {
+                            self.dispatch_from_reusing(
+                                backend,
+                                call,
+                                provenance,
+                                ui,
+                                Some(&reuse),
+                                crate::agent::run::public_tools::memory::ranked_source_offered(
+                                    |_| true,
+                                ),
+                            )
+                        });
                     if beside > 0
                         && let Some(streamed) = streamed.as_mut()
                     {
                         streamed.settled_beside(&out);
                     }
-                    (out, started.elapsed().as_secs_f64(), true)
+                    (out, started.elapsed().as_secs_f64(), true, action)
                 }
             };
             let reused = out
@@ -449,6 +500,16 @@ impl Agent<'_> {
             // Only admitted calls that reached execution count; rejected, skipped and blocked forms do not.
             if executed {
                 self.metrics.tool_trace.record_invoked(&call.name);
+                use crate::tools::surface::outcome::ToolStatus;
+                if let Some(action) = action
+                    && !matches!(
+                        out.execution.status,
+                        Some(ToolStatus::Blocked | ToolStatus::Skipped)
+                    )
+                    && crate::tools::surface::outcome::result_origin(&out).is_none()
+                {
+                    self.metrics.tool_trace.record_invoked_action(action);
+                }
                 if call.name == "read"
                     && !out.is_error
                     && let Some(path) = call.arguments["path"].as_str()
@@ -483,7 +544,7 @@ impl Agent<'_> {
                         out = ToolOutput {
                             execution: Default::default(),
                             data: None,
-                            text: format!("retaining browser screenshot: {e:#}"),
+                            text: format!("retaining {} screenshot: {e:#}", call.name),
                             is_error: true,
                         }
                     }
@@ -506,7 +567,6 @@ impl Agent<'_> {
                 ui.tool_timing(&call.id, &call.name, seconds);
             }
             tool_seconds = seconds;
-            self.settled(call, &out);
             if call.name == "task"
                 && let Some(data) = &out.data
             {
@@ -554,6 +614,7 @@ impl Agent<'_> {
             });
         Ok(ExecutedCall {
             call,
+            index,
             output,
             image,
             contract_failed,
@@ -572,8 +633,20 @@ impl Agent<'_> {
         engine: &mut crate::agent::run::engine::Engine,
         schemas: &[Value],
         names: &[String],
+        deferred_schema: Option<&Value>,
+        prerequisites: &crate::agent::run::dependency_dispatch::BatchPrerequisites,
         call: &ToolCall,
     ) -> bool {
+        let form_ok = if let Some(schema) = deferred_schema {
+            call_form_error(
+                call,
+                std::slice::from_ref(schema),
+                std::slice::from_ref(&call.name),
+            )
+            .is_none()
+        } else {
+            call_form_error(call, schemas, names).is_none()
+        };
         !crate::agent::safety::hooks::wanted_for_tool(self.tool_hooks(), "pre_tool_use", &call.name)
             && !crate::agent::safety::hooks::wanted_for_tool(
                 self.tool_hooks(),
@@ -587,7 +660,10 @@ impl Agent<'_> {
                 call,
                 self.workspace.root(),
             )
-            && call_form_error(call, schemas, names).is_none()
+            && form_ok
+            && prerequisites
+                .rejection(&self.workspace, self.edit_mode(), &self.ext, call)
+                .is_none()
             && crate::agent::run::directory_access::pending_directories(
                 &self.workspace,
                 &self.ext,
@@ -595,6 +671,7 @@ impl Agent<'_> {
                 &call.arguments,
             )
             .is_empty()
+            && crate::agent::run::dispatch::image_question(call).is_none()
             && !self.speculative_pending(call)
             && engine.rejection_at(&self.workspace, call).is_none()
     }

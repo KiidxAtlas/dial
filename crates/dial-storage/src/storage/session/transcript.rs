@@ -99,7 +99,9 @@ impl Session {
                 continue;
             };
             if role_of(m) == "dial_state" && summary.is_none() {
-                summary = control_entry_field(m, "turn_summary");
+                summary = control_entry_field(m, "turn_summary").filter(|turn| {
+                    !self.uncertain_run_sync || turn["run_id"].as_str() != self.live_run.as_deref()
+                });
             } else if role_of(m) == "user"
                 && m["dial_checkpoint"].is_object()
                 && let Some(s) = summary.take()
@@ -132,6 +134,30 @@ impl Session {
             .collect()
     }
 
+    /// Recover the current notebook window without crossing an explicit context reset.
+    /// Compaction prefixes are projections, not original conversation entries.
+    pub fn archive_since_context_reset(&self) -> Vec<Value> {
+        let branch = &self.active.branch;
+        let reset = branch
+            .iter()
+            .rposition(|&i| matches!(self.entries[i].kind, Kind::ContextReset { .. }));
+        let (prefix, tail) = match reset {
+            Some(at) => match &self.entries[branch[at]].kind {
+                Kind::ContextReset { bootstrap, .. } => (bootstrap.as_slice(), &branch[at + 1..]),
+                _ => unreachable!(),
+            },
+            None => (&[][..], branch.as_slice()),
+        };
+        prefix
+            .iter()
+            .cloned()
+            .chain(tail.iter().filter_map(|&i| match &self.entries[i].kind {
+                Kind::Message(message) if role_of(message) != "dial_state" => Some(message.clone()),
+                _ => None,
+            }))
+            .collect()
+    }
+
     /// Conversation replay including the public projection of settled turn file receipts.
     pub fn client_messages(&self) -> Vec<Value> {
         self.active
@@ -141,13 +167,30 @@ impl Session {
             .collect()
     }
 
+    /// Recent client messages, newest first. Borrow journal rows unless they need projection.
+    pub fn recent_client_messages(
+        &self,
+        limit: usize,
+    ) -> impl Iterator<Item = std::borrow::Cow<'_, Value>> {
+        self.active
+            .client_messages
+            .iter()
+            .rev()
+            .take(limit)
+            .map(|&i| self.client_message(i))
+    }
+
     fn client_message(&self, index: usize) -> std::borrow::Cow<'_, Value> {
         let Kind::Message(message) = &self.entries[index].kind else {
             unreachable!("message index")
         };
         match turn_file_changes(message) {
             Some(receipt) => {
-                std::borrow::Cow::Owned(json!({"role":"dial_turn_files", "file_changes":receipt}))
+                let mut payload = json!({"role":"dial_turn_files", "file_changes":receipt});
+                if message["turn_summary"]["changeset"].is_object() {
+                    payload["changeset"] = message["turn_summary"]["changeset"].clone();
+                }
+                std::borrow::Cow::Owned(payload)
             }
             None if role_of(message) == "tool"
                 && message.get("changed_paths").is_none()
@@ -474,6 +517,23 @@ impl Session {
 
     /// Append directly into a request, avoiding a second history-sized vector.
     pub fn extend_messages(&self, out: &mut Vec<Value>) {
+        self.extend_history(out, false);
+    }
+
+    /// Request projection can identify admitted user entries even when rewriting the history.
+    /// This metadata is not written back into the original journal messages.
+    pub fn extend_model_history(&self, out: &mut Vec<Value>) {
+        self.extend_history(out, true);
+    }
+
+    /// The current conversation with its request-only source identities.
+    pub fn model_history(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        self.extend_model_history(&mut out);
+        out
+    }
+
+    fn extend_history(&self, out: &mut Vec<Value>, source_ids: bool) {
         let (summary, kept) = self.view();
         let prefix = self.compaction_prefix();
         out.reserve(kept.len() + prefix.map_or(usize::from(summary.is_some()), <[Value]>::len));
@@ -484,7 +544,11 @@ impl Session {
         }
         for &i in kept {
             if let Kind::Message(m) = &self.entries[i].kind {
-                out.push(m.clone());
+                let mut message = m.clone();
+                if source_ids && message["role"] == "user" {
+                    message["dial_context_source_entry_id"] = json!(self.entries[i].id);
+                }
+                out.push(message);
             }
         }
     }

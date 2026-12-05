@@ -46,10 +46,10 @@ impl Agent<'_> {
     /// This does not admit input, freeze projection memos, run hooks or contact a provider.
     /// Future enrichment, routing, tools and provider tokenization can change the actual request.
     pub fn context_decision(&self, pending: &[Value]) -> Result<ContextDecision> {
-        let mut history = self.session.messages();
+        let mut history = self.session.model_history();
         history.extend_from_slice(pending);
         let request = self.projected_request(&history, None)?;
-        let fixed = self.projected_request(&[], None)?;
+        let fixed = self.projected_fixed_request(None)?;
         let selection = self.auth_config.selection();
         let policy = &self.config.compaction;
         let identity = CompactionIdentity {
@@ -101,7 +101,7 @@ impl Agent<'_> {
             model: &selection.model,
             agent: None,
         };
-        let request = self.projected_request(&self.session.messages(), None)?;
+        let request = self.projected_request(&self.session.model_history(), None)?;
         let fixed = compaction::replacement_request(&request, &[]);
         let fixed_tokens = compaction::request_tokens_with_policy(&fixed, policy, identity);
         let keep_recent_tokens = match options.keep_recent_tokens {

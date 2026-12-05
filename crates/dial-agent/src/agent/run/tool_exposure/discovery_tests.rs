@@ -74,11 +74,10 @@ fn rejected_arguments_route_to_the_unoffered_tool_that_declares_them() {
     });
 }
 
-/// The bash description names `bg` as a Dial tool to load only when it is not offered and
-/// `tool_search` is.
+/// The shell description suggests loading jobs only while job control is loadable, not offered.
 #[test]
 fn bash_description_says_to_load_bg_only_when_it_is_loadable() {
-    const NOTE: &str = "`bg` is a Dial tool, not a shell command, and is not offered yet";
+    const NOTE: &str = "Job control is not offered yet";
     let description = |agent: &Agent<'_>| {
         let schemas = agent.schemas(&["bash".to_owned()]).unwrap();
         schemas[0]["function"]["description"]
@@ -97,6 +96,11 @@ fn bash_description_says_to_load_bg_only_when_it_is_loadable() {
             agent.offered()
         );
         assert!(agent.offered().contains(&"tool_search".to_owned()));
-        assert!(description(agent).contains(NOTE), "{}", description(agent));
+        let description = description(agent);
+        assert!(description.contains(NOTE), "{description}");
+        assert!(
+            description.contains("`tools` action=load names:[\"bg\"]"),
+            "{description}"
+        );
     });
 }

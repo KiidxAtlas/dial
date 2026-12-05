@@ -203,6 +203,13 @@ impl Approver for Rebase<'_> {
     fn take_messages(&mut self) -> Vec<String> {
         self.inner.take_messages()
     }
+    // Nested workers have their own assignment, never their enclosing worker's output identity.
+    fn peer_output(&mut self, args: &Value) -> Result<Value, String> {
+        if self.descendant.is_some() {
+            return Err("nested workers cannot publish or consume collaboration outputs".into());
+        }
+        self.inner.peer_output(args)
+    }
     fn transcript_sink(
         &self,
     ) -> Option<std::sync::Arc<crate::agent::workers::child_transcript::ChildTranscript>> {

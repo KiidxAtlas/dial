@@ -83,7 +83,7 @@ pub fn pending_assistant(path: &Path, since: u64) -> Option<(u64, String)> {
 
 /// A tool call of a running job whose result is not yet archived. Live views show it until the
 /// settled tool message is recorded; the archive itself never carries these entries.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveTool {
     pub call_id: String,
     pub name: String,
@@ -107,6 +107,7 @@ pub fn live_tools(path: &Path, since: u64) -> Option<(u64, Vec<LiveTool>)> {
 /// Append-only writer for one child job.
 pub struct ChildTranscript {
     path: PathBuf,
+    identity: crate::platform::FileIdentity,
     file: Mutex<File>,
     pending: Arc<Mutex<PendingAssistant>>,
 }
@@ -132,6 +133,7 @@ impl ChildTranscript {
             .open(&path)
             .with_context(|| format!("creating {}", path.display()))?;
         let transcript = Self {
+            identity: crate::platform::fs::identity(&file)?,
             path,
             file: Mutex::new(file),
             pending: Arc::new(Mutex::new(PendingAssistant::default())),
@@ -150,6 +152,14 @@ impl ChildTranscript {
             .unwrap_or_else(|e| e.into_inner())
             .insert(transcript.path.clone(), Arc::downgrade(&transcript.pending));
         Ok(transcript)
+    }
+
+    pub(super) fn reader(&self) -> WorkerReader {
+        WorkerReader {
+            path: self.path.clone(),
+            identity: self.identity,
+            pending: Arc::downgrade(&self.pending),
+        }
     }
 
     /// Appends one archived conversation message, redacted and bounded.
@@ -306,6 +316,212 @@ impl Drop for ChildTranscript {
     }
 }
 
+/// A reader is minted by the writer, never resolved from an RPC path or a caller-supplied
+/// session. Keep no file handle or writer alive after the worker finishes.
+pub(super) struct WorkerReader {
+    path: PathBuf,
+    identity: crate::platform::FileIdentity,
+    pending: Weak<Mutex<PendingAssistant>>,
+}
+
+impl WorkerReader {
+    pub(super) fn page(&self, offset: u64) -> Result<Value> {
+        let file = crate::platform::fs::open_nofollow_nonblocking(
+            OpenOptions::new().read(true),
+            &self.path,
+        )
+        .context("worker transcript unavailable")?;
+        anyhow::ensure!(
+            file.metadata()?.is_file() && crate::platform::fs::identity(&file)? == self.identity,
+            "worker transcript was replaced"
+        );
+        // Serialize the public pending snapshot with assistant commit/clear. Never expose the
+        // header (resume contract), raw deltas, credentials, internal roles or reasoning fields.
+        let pending = self.pending.upgrade();
+        let pending = pending
+            .as_ref()
+            .map(|p| p.lock().unwrap_or_else(|e| e.into_inner()));
+        // Capture the committed extent and the matching live state under one lock. Disk IO,
+        // JSON parsing and redaction must not hold up the worker's next token or commit.
+        let (len, text, tools) = {
+            let len = file.metadata()?.len();
+            let (text, tools) = pending
+                .as_deref()
+                .map(|p| (p.text.clone(), p.tools.clone()))
+                .unwrap_or_default();
+            drop(pending);
+            (len, text, tools)
+        };
+        read_page(file, offset, len, text, tools)
+    }
+}
+
+fn read_page(
+    mut file: File,
+    offset: u64,
+    len: u64,
+    text: String,
+    tools: Vec<LiveTool>,
+) -> Result<Value> {
+    anyhow::ensure!(offset <= len, "invalid worker transcript cursor");
+    if offset > 0 {
+        file.seek(SeekFrom::Start(offset - 1))?;
+        let mut prev = [0];
+        file.read_exact(&mut prev)?;
+        anyhow::ensure!(prev[0] == b'\n', "cursor is not a record boundary");
+    } else {
+        file.seek(SeekFrom::Start(0))?;
+    }
+    let mut bytes = Vec::new();
+    file.take((len - offset).min(TAIL_BYTES))
+        .read_to_end(&mut bytes)?;
+    let mut next = offset;
+    let mut messages = Vec::new();
+    for line in bytes.split_inclusive(|b| *b == b'\n').take(256) {
+        if !line.ends_with(b"\n") {
+            break;
+        }
+        next += line.len() as u64;
+        if let Some(m) = message_record(line)
+            && let Some(role @ ("user" | "assistant" | "tool")) = m["role"].as_str()
+        {
+            let mut public = json!({"role":role});
+            if let Some(text) = m["content"].as_str() {
+                public["content"] = json!(text);
+            } else if let Some(parts) = m["content"].as_array() {
+                public["content"] = json!(
+                    parts
+                        .iter()
+                        .filter(|p| p["type"] == "text")
+                        .filter_map(|p| p["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+            }
+            if let Some(id) = m["tool_call_id"].as_str() {
+                public["tool_call_id"] = json!(id);
+            }
+            if role == "tool" && (m["is_error"] == true || m["isError"] == true) {
+                public["is_error"] = json!(true);
+            }
+            if let Some(calls) = m["tool_calls"].as_array() {
+                public["tool_calls"] = json!(calls.iter().map(|c| json!({"id":c["id"],"type":"function","function":{"name":c["function"]["name"],"arguments":c["function"]["arguments"]}})).collect::<Vec<_>>());
+            }
+            messages.push(public);
+        }
+    }
+    anyhow::ensure!(
+        next > offset || bytes.len() < TAIL_BYTES as usize,
+        "worker transcript record exceeds page limit"
+    );
+    let mut response = json!({"offset":offset,"next":next,"messages":messages,"pending":if next == len {text} else {String::new()}, "tools":if next == len {tools} else {Vec::new()}});
+    redact_value(&mut response);
+    Ok(response)
+}
+
+/// Public, read-only worker history for the session selected by the RPC owner. This is a
+/// projection of the archive, not a source of worker control handles.
+pub fn archived_statuses(layout: &Layout, session: &str, id: Option<&str>) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    scan(layout, session)
+        .into_iter()
+        .filter_map(|summary| {
+            let worker = summary.header["id"].as_str()?;
+            (id.is_none_or(|id| id == worker) && seen.insert(worker.to_owned()))
+                .then(|| public_archive_status(&summary))
+        })
+        .collect()
+}
+
+pub fn archived_page(
+    layout: &Layout,
+    session: &str,
+    id: &str,
+    expected_node: Option<&str>,
+    offset: u64,
+) -> Result<Value> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    anyhow::ensure!(
+        offset == 0 || expected_node.is_some(),
+        "worker transcript cursor requires its node"
+    );
+    // Read the summary and page from the same open file. The caller's ID is compared as
+    // data only; no RPC-supplied component is used to resolve a file.
+    let ((modified, _), file, summary) = summary_files(layout, session)
+        .filter(|(_, _, summary)| summary.header["id"] == id)
+        .max_by(|(a, _, _), (b, _, _)| a.cmp(b))
+        .context("unknown worker")?;
+    let len = file.metadata()?.len();
+    let mut digest = DefaultHasher::new();
+    (
+        session,
+        id,
+        &summary.path,
+        modified,
+        len,
+        crate::platform::fs::identity(&file)?,
+    )
+        .hash(&mut digest);
+    // Distinct from live runtime nodes and tied to this archived incarnation. Replacements
+    // cannot be appended at an old byte offset even if they use the same public worker ID.
+    let node = format!("archive-{:016x}", digest.finish());
+    let offset = if expected_node == Some(&node) {
+        offset
+    } else {
+        0
+    };
+    let page = read_page(file, offset, len, String::new(), Vec::new())?;
+    Ok(json!({"id":id,"node":node,"status":public_archive_status(&summary),"page":page}))
+}
+
+fn public_archive_status(summary: &TranscriptSummary) -> Value {
+    use crate::runtime::Phase;
+
+    let terminal = summary.status.as_ref().unwrap_or(&Value::Null);
+    let status = terminal["status"]
+        .as_str()
+        .filter(|status| Phase::parse(status).is_some_and(|phase| !phase.is_running()))
+        .unwrap_or("interrupted");
+    let mut public = json!({"archived":true,"status":status});
+    // Only metadata used by the viewer; never include the raw header, resume contract,
+    // instruction/assignment, internal fields or location of the transcript on disk.
+    for field in [
+        "id",
+        "task",
+        "name",
+        "agent",
+        "role",
+        "model",
+        "model_source",
+        "model_explanation",
+        "parent",
+        "started_ms",
+        "steps",
+        "tools",
+        "requests",
+        "tokens_in",
+        "tokens_out",
+        "cost_usd",
+        "elapsed_ms",
+        "result",
+    ] {
+        let value = if terminal[field].is_null() || matches!(field, "id" | "task") {
+            &summary.header[field]
+        } else {
+            &terminal[field]
+        };
+        if value.is_string() || value.is_number() {
+            public[field] = value.clone();
+        }
+    }
+    if let Some(finished) = terminal["finished_ms"].as_u64() {
+        public["last_activity_ms"] = json!(finished);
+    }
+    redact_value(&mut public);
+    public
+}
+
 /// Directory holding transcripts for one parent session.
 pub fn transcript_dir(layout: &Layout, parent_session: &str) -> PathBuf {
     crate::storage::subagent::transcript_dir(layout, parent_session)
@@ -321,19 +537,46 @@ pub struct TranscriptSummary {
 
 /// Lists transcripts for a parent session, newest first.
 pub fn scan(layout: &Layout, parent_session: &str) -> Vec<TranscriptSummary> {
-    let Ok(entries) = fs::read_dir(transcript_dir(layout, parent_session)) else {
-        return Vec::new();
-    };
-    let mut found: Vec<(std::time::SystemTime, TranscriptSummary)> = entries
+    let mut found: Vec<_> = summary_files(layout, parent_session)
+        .map(|(order, _, summary)| (order, summary))
+        .collect();
+    found.sort_by(|(a, _), (b, _)| b.cmp(a));
+    found.into_iter().map(|(_, summary)| summary).collect()
+}
+
+fn summary_files<'a>(
+    layout: &'a Layout,
+    parent_session: &str,
+) -> impl Iterator<Item = ((SystemTime, PathBuf), File, TranscriptSummary)> + 'a {
+    let relative = Path::new("subagents").join(safe_component(parent_session));
+    let root = &layout.state_dir;
+    // Do not enumerate through a symlink. Independently open each candidate beneath the
+    // trusted root, so even a directory replacement during enumeration cannot redirect reads.
+    let entries = crate::platform::fs::open_beneath(root, &relative, true)
+        .and_then(|_| fs::read_dir(root.join(&relative)))
+        .ok();
+    entries
+        .into_iter()
         .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
-        .filter_map(|entry| {
+        .flatten()
+        .filter_map(move |entry| {
             let path = entry.path();
-            let modified = entry.metadata().ok()?.modified().ok()?;
-            let header = read_first(&path)?;
-            let status = read_status(&path);
+            if path.extension().is_none_or(|ext| ext != "jsonl") {
+                return None;
+            }
+            let mut file =
+                crate::platform::fs::open_beneath(root, &relative.join(entry.file_name()), false)
+                    .ok()?;
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().ok()?;
+            let header = read_first(&mut file)?;
+            let status = read_status(&mut file, meta.len());
             Some((
-                modified,
+                (modified, path.clone()),
+                file,
                 TranscriptSummary {
                     path,
                     header,
@@ -341,9 +584,6 @@ pub fn scan(layout: &Layout, parent_session: &str) -> Vec<TranscriptSummary> {
                 },
             ))
         })
-        .collect();
-    found.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-    found.into_iter().map(|(_, summary)| summary).collect()
 }
 
 /// Message records from the tail of a transcript, oldest first. Header and status are omitted.
@@ -582,30 +822,33 @@ fn file_identity(_: &fs::Metadata) -> (u64, u64) {
     (0, 0)
 }
 
-fn read_first(path: &Path) -> Option<Value> {
-    let file = File::open(path).ok()?;
+fn read_first(file: &mut File) -> Option<Value> {
     let mut line = Vec::new();
     BufReader::new(file.take(MAX_HEADER as u64 + 1))
         .read_until(b'\n', &mut line)
         .ok()?;
-    if line.len() > MAX_HEADER {
+    if line.len() > MAX_HEADER || !line.ends_with(b"\n") {
         return None;
     }
     let value: Value = serde_json::from_slice(&line).ok()?;
     (value["type"] == "header").then_some(value)
 }
 
-fn read_status(path: &Path) -> Option<Value> {
-    let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
+fn read_status(file: &mut File, len: u64) -> Option<Value> {
     let start = len.saturating_sub(4096);
-    file.seek(SeekFrom::Start(start)).ok()?;
+    file.seek(SeekFrom::Start(start.saturating_sub(1))).ok()?;
     // Bytes, not text: the window may begin inside a multi-byte character of an earlier line.
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    bytes
-        .split(|byte| *byte == b'\n')
+    file.take(len - start.saturating_sub(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let mut lines = bytes.split_inclusive(|byte| *byte == b'\n');
+    if start > 0 {
+        lines.next();
+    }
+    lines
         .rev()
+        .filter(|line| line.ends_with(b"\n"))
         .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
         .find(|record| record["type"] == "status")
 }

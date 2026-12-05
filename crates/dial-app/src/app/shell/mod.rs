@@ -33,7 +33,7 @@ mod autoresearch;
 pub(in crate::app) mod busy;
 mod checkpoint_review;
 pub(in crate::app) mod command;
-mod context_decision;
+pub(crate) mod context_decision;
 mod controls;
 mod file_discovery;
 pub(in crate::app) mod frame_pacing;
@@ -42,6 +42,8 @@ mod history_navigation;
 pub(in crate::app) mod improve;
 pub(in crate::app) mod input;
 mod input_recovery;
+pub(in crate::app) use input_recovery::carry_saved_input;
+pub(crate) use input_recovery::remove_saved_input;
 mod input_recovery_controls;
 pub(in crate::app) mod lifecycle;
 mod live;
@@ -80,7 +82,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod testkit;
+pub(super) mod testkit;
 
 /// How long a keystroke may go unnoticed while the UI is idle; also the animation frame time.
 pub(super) const TICK: Duration = Duration::from_millis(80);
@@ -145,7 +147,7 @@ pub(super) struct Shell {
     pub(super) composer: Composer,
     input_recovery: input_recovery::InputRecovery,
     /// Recent approval-policy decisions, oldest first, for `/permissions why`.
-    pub(super) policy_log: std::collections::VecDeque<String>,
+    pub(super) policy_log: crate::policy_history::PolicyHistory,
     pub(super) paste_guard: crate::ui::input::PasteGuard,
     pub(super) transcript: Transcript,
     pub(super) status: StatusData,

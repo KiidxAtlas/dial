@@ -39,7 +39,7 @@ fn run(agent: &mut Agent<'_>, name: &str, arguments: Value, ui: &mut dyn Ui) -> 
 fn canonical_controller_dispatch_preserves_owners_and_approvals() {
     with_default_agent("", |agent| {
         let mut ui = Human::default();
-        agent.approval = Approval::Auto;
+        agent.set_approval(Approval::Auto);
         let catalog = agent.catalog();
         for name in [
             "tool_load",
@@ -81,7 +81,7 @@ fn canonical_controller_dispatch_preserves_owners_and_approvals() {
             "skill",
             &json!({"action":"load"})
         ));
-        agent.approval = Approval::Ask;
+        agent.set_approval(Approval::Ask);
         let create = json!({"action":"create","name":"controller-regression","description":"A deterministic test procedure","body":"Inspect the supplied fixture and report the observed result."});
         let output = run(agent, "skill", create.clone(), &mut ui);
         assert!(output.is_error);
@@ -219,16 +219,18 @@ fn backend_memory_does_not_intercept_its_codebase_facade_member() {
                 .is_some_and(|runtime| runtime.offers_tool())
         );
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        agent.ext.register(Arc::new(NativeMemoryProbe(
+        agent.ext.register_native(Arc::new(NativeMemoryProbe(
             crate::storage::memory_backend::schema(&agent.config.memory).unwrap(),
         )));
-        agent.ext.register(Arc::new(CodebaseProbe(calls.clone())));
+        agent
+            .ext
+            .register_native(Arc::new(CodebaseProbe(calls.clone())));
         assert!(agent.ext.is_folded("codebase_memory"));
         let schema = agent.full_schemas(&["memory".into()]).unwrap().remove(0);
         let args = json!({"store":"codebase","action":"recall","member_only":"kept"});
         crate::tools::surface::catalog::validate_arguments(&schema, &args).unwrap();
         let mut ui = Human::default();
-        agent.approval = Approval::Ask;
+        agent.set_approval(Approval::Ask);
         let output = run(agent, "memory", args, &mut ui);
         assert!(!output.is_error, "{}", output.text);
         assert!(output.text.contains("synthetic codebase owner"));
@@ -276,4 +278,52 @@ impl crate::tools::integrations::ext::Tool for NativeMemoryProbe {
     fn call(&self, _: &ToolContext, _: &Value) -> ToolOutput {
         panic!("ordinary backend memory must retain its controller handler")
     }
+}
+
+#[test]
+fn live_tts_dispatch_returns_queue_receipt_and_a_text_only_launch_stays_otherwise_text_only() {
+    struct Voice;
+    impl Ui for Voice {
+        fn queue_speech(&mut self, text: &str) -> Option<ToolOutput> {
+            assert_eq!(text, "Checking now.");
+            Some(ToolOutput::ok("Queued for speech.".into()))
+        }
+    }
+
+    with_default_agent("", |agent| {
+        agent.set_approval(Approval::Auto);
+        agent.modes.launch.text_only = true;
+        assert!(agent.offered().is_empty());
+        agent.set_live_speech(true);
+        assert_eq!(agent.offered(), ["tts"]);
+        let output = run(agent, "tts", json!({"text":" Checking now. "}), &mut Voice);
+        assert!(!output.is_error, "{}", output.text);
+        assert_eq!(output.text, "Queued for speech.");
+        agent.set_live_speech(false);
+        assert!(agent.offered().is_empty());
+    });
+}
+
+/// A Desktop Companion conversation launches with the normal tool policy (only its model role
+/// differs), so a hands-free voice turn adds the speech tool without losing read, edit or run
+/// tools and without changing approvals.
+#[test]
+fn live_speech_adds_tts_to_the_normal_offer_without_changing_approvals() {
+    with_default_agent("", |agent| {
+        assert!(!agent.modes.launch.text_only);
+        let approval = agent.approval();
+        let typed = agent.offered();
+        for tool in ["read", "edit", "bash"] {
+            assert!(typed.iter().any(|name| name == tool), "{typed:?}");
+        }
+        agent.set_live_speech(true);
+        let spoken = agent.offered();
+        assert!(spoken.iter().any(|name| name == "tts"), "{spoken:?}");
+        for tool in &typed {
+            assert!(spoken.contains(tool), "voice dropped {tool}: {spoken:?}");
+        }
+        assert!(agent.approval() == approval);
+        agent.set_live_speech(false);
+        assert_eq!(agent.offered(), typed);
+    });
 }

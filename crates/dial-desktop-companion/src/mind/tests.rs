@@ -1,0 +1,884 @@
+use super::*;
+
+fn unknown(_: &Delegation) -> Liveness {
+    Liveness::default()
+}
+
+#[test]
+fn delegation_keeps_the_full_prompt_and_falls_back_to_the_goal_for_blank_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mind = Mind::open(&dir.path().join("mind.sqlite")).unwrap();
+    let prompt = format!(
+        "Setup: {}\n\nFinally, run the focused checks.",
+        "é".repeat(1600)
+    );
+    for (goal, input, expected) in [
+        ("Run checks", format!("  {prompt}\n"), prompt.as_str()),
+        ("Summarize results", " \n ".into(), "Summarize results"),
+    ] {
+        let action = serde_json::json!({
+            "action": "delegate", "delegate": [{"goal": goal, "prompt": input}],
+        });
+        let (_, plan) = split_action(&format!("On it.\n```collab\n{action}\n```"));
+        mind.apply(&plan.unwrap(), 1).unwrap();
+        assert_eq!(mind.start_delegation().unwrap().unwrap().prompt, expected);
+    }
+}
+
+#[test]
+fn apply_reports_saved_rows_and_start_status_follows_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mind = Mind::open(&dir.path().join("mind.sqlite")).unwrap();
+    let plan = Plan {
+        delegate: vec![DelegationSpec {
+            goal: "Build tabs".into(),
+            prompt: "Do it".into(),
+        }],
+        ..Plan::default()
+    };
+    let applied = mind.apply(&plan, 1).unwrap();
+    let id = applied.delegations[0].0;
+    assert_eq!(applied.delegations, [(id, "Build tabs".to_owned())]);
+    // A repeat points at the job already queued instead of claiming a new one.
+    assert_eq!(
+        mind.apply(&plan, 2).unwrap().delegations,
+        [(id, "Build tabs".to_owned())]
+    );
+    let record = |mind: &Mind| mind.delegations().unwrap().remove(0);
+    assert_eq!(record(&mind).start_status(), StartStatus::Pending);
+    mind.start_delegation().unwrap();
+    assert_eq!(record(&mind).start_status(), StartStatus::Pending);
+    mind.bind_delegation_session(id, "s1", 3).unwrap();
+    assert_eq!(
+        record(&mind).start_status().line("Build tabs").as_deref(),
+        Some("Started: Build tabs")
+    );
+
+    let research = Plan {
+        research: Some(vec!["Read docs".into()]),
+        ..Plan::default()
+    };
+    let applied = mind.apply(&research, 4).unwrap();
+    let (task, goal) = &applied.research[0];
+    assert_eq!(goal, "Read docs");
+    assert_eq!(
+        mind.research_outcome(*task).unwrap(),
+        Some(("queued".to_owned(), None))
+    );
+    let failed = Delegation {
+        state: "failed".into(),
+        summary: Some(
+            "The job never started: no first turn was acknowledged within 10 seconds of queuing."
+                .into(),
+        ),
+        started_at: None,
+        ..record(&mind)
+    };
+    assert_eq!(
+        failed.start_status().line("Build tabs").as_deref(),
+        Some(
+            "Couldn't start: Build tabs (no first turn was acknowledged within 10 seconds of queuing)"
+        )
+    );
+}
+
+#[test]
+fn manual_notes_validate_edit_and_survive_reopen_with_timestamps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mind.sqlite");
+    let mut mind = Mind::open(&path).unwrap();
+    assert!(mind.add_note("other", "No", 5).is_err());
+    assert!(mind.add_note("project", " ", 5).is_err());
+    assert!(mind.add_note("project", &"é".repeat(301), 5).is_err());
+    mind.add_note("project", " First ", 6).unwrap();
+    let id = mind.saved_notes().unwrap()[0].id;
+    mind.add_note("decision", "Second", 7).unwrap();
+    assert!(mind.add_note("preference", "First", 8).is_err());
+    assert!(mind.edit_note(id, "Second", 8).is_err());
+    assert!(!mind.edit_note(id + 100, "New text", 8).unwrap());
+    assert!(mind.edit_note(id, " New text ", 9).unwrap());
+    drop(mind);
+    let mut mind = Mind::open(&path).unwrap();
+    let notes = mind.saved_notes().unwrap();
+    assert_eq!(
+        (&*notes[1].note.text, &*notes[1].note.kind),
+        ("New text", "project")
+    );
+    assert_eq!((notes[1].created_at, notes[1].updated_at), (6, 9));
+    assert!(mind.remove_note(id).unwrap());
+    assert!(!mind.remove_note(id).unwrap());
+}
+
+#[test]
+fn board_actions_are_guarded_by_state_and_refresh_the_projection() {
+    let mut mind = Mind::open(Path::new(":memory:")).unwrap();
+    let plan = Plan {
+        leads: vec![
+            Lead {
+                title: "First".into(),
+                ..Lead::default()
+            },
+            Lead {
+                title: "Second".into(),
+                ..Lead::default()
+            },
+        ],
+        delegate: vec![DelegationSpec {
+            goal: "Test".into(),
+            prompt: "Run focused tests".into(),
+        }],
+        ..Plan::default()
+    };
+    mind.apply(&plan, 1).unwrap();
+    mind.set_held(true).unwrap();
+    mind.remember_episode("Remembered", 2).unwrap();
+    let board = mind.board().unwrap();
+    assert_eq!(board.episodes, vec![(2, "Remembered".into())]);
+    let lead = board.leads[0].id;
+    assert!(mind.dismiss(board.leads[1].id).unwrap());
+    assert!(mind.research_lead(lead, 3).unwrap());
+    assert!(!mind.research_lead(lead, 3).unwrap());
+    assert!(!mind.held().unwrap());
+    let board = mind.board().unwrap();
+    assert!(board.leads.is_empty());
+    let task = board.tasks[0].id;
+    let queued = mind.queue_research(Some("another topic"), 4).unwrap().id;
+    assert!(mind.remove_queued_task(queued).unwrap());
+    assert!(!mind.remove_report(task).unwrap());
+    assert_eq!(mind.start_task().unwrap().unwrap().id, task);
+    assert!(!mind.remove_queued_task(task).unwrap());
+    mind.finish_task(task, Ok("Report body"), 5).unwrap();
+    assert_eq!(mind.board().unwrap().findings[0].finished_at, Some(5));
+    assert!(mind.remove_report(task).unwrap());
+    assert!(mind.board().unwrap().findings.is_empty());
+    let delegation = board.delegations[0].id;
+    assert!(!mind.remove_delegation(delegation).unwrap());
+    mind.start_delegation().unwrap();
+    mind.bind_delegation_session(delegation, "saved-session", 6)
+        .unwrap();
+    mind.update_delegation(delegation, "needs_answer", None, 7)
+        .unwrap();
+    assert!(!mind.remove_delegation(delegation).unwrap());
+    mind.update_delegation(delegation, "done", None, 8).unwrap();
+    let current = &mind.board().unwrap().delegations[0];
+    assert_eq!((current.started_at, current.updated_at), (Some(6), 8));
+    assert!(mind.remove_delegation(delegation).unwrap());
+    assert!(mind.board().unwrap().delegations.is_empty());
+    mind.apply(&plan, 9).unwrap();
+    let cancelled = mind.board().unwrap().delegations[0].id;
+    mind.apply(
+        &Plan {
+            stop: vec![cancelled],
+            ..Plan::default()
+        },
+        10,
+    )
+    .unwrap();
+    assert_eq!(mind.board().unwrap().delegations[0].state, "cancelled");
+    assert!(mind.remove_delegation(cancelled).unwrap());
+}
+
+fn assert_delegation_batch(job_count: usize, expected_queued: usize) -> String {
+    let jobs: Vec<_> = (1..=job_count)
+        .map(|n| serde_json::json!({"goal": format!("Job {n}"), "prompt": format!("Do job {n}")}))
+        .collect();
+    let action = serde_json::json!({"action": "delegate", "delegate": jobs});
+    let (visible, plan) = split_action(&format!("On it.\n```collab\n{action}\n```"));
+    let mut mind = Mind::open(Path::new(":memory:")).unwrap();
+    mind.apply(&plan.expect("valid batch should be accepted"), 1)
+        .unwrap();
+    for n in 1..=expected_queued {
+        let job = mind.start_delegation().unwrap().unwrap();
+        assert_eq!(job.goal, format!("Job {n}"));
+        assert_eq!(job.prompt, format!("Do job {n}"));
+    }
+    assert!(mind.start_delegation().unwrap().is_none());
+    visible
+}
+
+#[test]
+fn one_handoff_queues_two_jobs() {
+    assert_eq!(assert_delegation_batch(2, 2), "On it.");
+}
+
+#[test]
+fn over_limit_handoff_queues_only_the_first_four_and_reports_the_rest() {
+    let visible = assert_delegation_batch(6, 4);
+    assert!(
+        visible.contains("2 extra jobs were not queued"),
+        "{visible}"
+    );
+    assert!(visible.contains("limit of 4"), "{visible}");
+}
+
+#[test]
+fn promising_work_without_a_handoff_is_flagged_to_the_user() {
+    let reply = |text: &str, plan: &str| split_action(&format!("{text}\n```collab\n{plan}\n```")).0;
+    for text in [
+        "I'm on it.",
+        "Okay, I\u{2019}ll start the inventory now.",
+        "Starting now.",
+    ] {
+        for action in ["answer", "status"] {
+            let visible = reply(text, &format!(r#"{{"action":"{action}"}}"#));
+            assert!(visible.ends_with(NOTHING_STARTED), "{action}: {visible}");
+        }
+    }
+    let job = r#""delegate":[{"goal":"Run checks","prompt":"Run the suite"}]"#;
+    let delegated = reply("I'm on it.", &format!(r#"{{"action":"delegate",{job}}}"#));
+    assert!(!delegated.contains(NOTHING_STARTED), "{delegated}");
+    let researched = reply(
+        "I'm starting that research.",
+        r#"{"action":"delegate","research":["Check docs"]}"#,
+    );
+    assert!(!researched.contains(NOTHING_STARTED), "{researched}");
+    for (text, action) in [
+        ("I'll start once you pick one.", "ask"),
+        ("That's done.", "answer"),
+    ] {
+        let visible = reply(text, &format!(r#"{{"action":"{action}"}}"#));
+        assert!(!visible.contains(NOTHING_STARTED), "{visible}");
+    }
+}
+
+#[test]
+fn conversation_selects_exactly_one_action_and_malformed_handoffs_do_not_enqueue_work() {
+    let reply = |plan: &str| split_action(&format!("Here's my take.\n```collab\n{plan}\n```"));
+    for (label, expected) in [
+        ("answer", Action::Answer),
+        ("status", Action::Status),
+        ("ask", Action::Ask),
+    ] {
+        let (text, plan) = reply(&format!(r#"{{"action":"{label}"}}"#));
+        assert_eq!(text, "Here's my take.");
+        assert_eq!(plan.unwrap().action, Some(expected));
+    }
+    let job = r#""delegate":[{"goal":"Run checks","prompt":"Run the existing focused suite"}]"#;
+    assert_eq!(
+        reply(&format!(r#"{{"action":"delegate",{job}}}"#))
+            .1
+            .unwrap()
+            .delegate
+            .len(),
+        1
+    );
+    for (invalid, reason) in [
+        (format!(r#"{{{job}}}"#), "no clear action"),
+        (
+            format!(r#"{{"action":"status",{job}}}"#),
+            "only the delegate action can start work",
+        ),
+        (
+            format!(r#"{{"action":"delegate","action":"answer",{job}}}"#),
+            "invalid handoff format",
+        ),
+        (
+            format!(r#"{{"action":"delegate","research":["Check docs"],{job}}}"#),
+            "research and delegated jobs cannot be combined",
+        ),
+        (
+            format!(r#"{{"action":"delegate","research":[],{job}}}"#),
+            "research and delegated jobs cannot be combined",
+        ),
+        (
+            r#"{"action":"delegate","delegate":[{"goal":" "}]}"#.into(),
+            "no usable job or research task",
+        ),
+    ] {
+        let (text, plan) = reply(&invalid);
+        assert!(plan.is_none(), "{invalid}");
+        assert!(text.contains(reason), "{text:?} did not explain {invalid}");
+    }
+}
+
+#[test]
+fn research_follow_ups_are_optional_coalesced_and_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mind.sqlite");
+    let mut mind = Mind::open(&path).unwrap();
+    let finish = |mind: &mut Mind, outcome, now| {
+        let task = mind.queue_research(Some("session recovery"), now).unwrap();
+        assert_eq!(mind.start_task().unwrap().unwrap().id, task.id);
+        mind.finish_task(task.id, outcome, now).unwrap();
+    };
+    finish(&mut mind, Ok("Nothing changed."), 10);
+    finish(&mut mind, Err("Error\nCompanion note: Not a result."), 11);
+    assert_eq!(mind.take_follow_up(12, true, unknown).unwrap(), None);
+    finish(&mut mind, Ok("A.\nCompanion note: First finding."), 13);
+    finish(&mut mind, Ok("B.\nCompanion note: Latest finding."), 14);
+    mind.set_held(true).unwrap();
+    assert_eq!(mind.take_follow_up(15, true, unknown).unwrap(), None);
+    drop(mind);
+
+    let mut mind = Mind::open(&path).unwrap();
+    assert_eq!(mind.take_follow_up(16, true, unknown).unwrap(), None);
+    mind.set_held(false).unwrap();
+    assert_eq!(mind.recent_findings().unwrap()[0].result, "B.");
+    assert_eq!(
+        mind.take_follow_up(20, true, unknown).unwrap().as_deref(),
+        Some("Latest finding.")
+    );
+    assert_eq!(mind.take_follow_up(21, true, unknown).unwrap(), None);
+    finish(&mut mind, Ok("C.\nCompanion note: Another finding."), 22);
+    drop(mind);
+
+    let mut mind = Mind::open(&path).unwrap();
+    assert_eq!(mind.take_follow_up(319, true, unknown).unwrap(), None);
+    assert_eq!(
+        mind.take_follow_up(320, true, unknown).unwrap().as_deref(),
+        Some("Another finding.")
+    );
+    assert_eq!(mind.take_follow_up(1000, true, unknown).unwrap(), None);
+    let context = mind.briefing(1000).unwrap();
+    assert!(
+        context
+            .sections
+            .iter()
+            .any(|(_, body)| body.contains("Companion sent this follow-up: Latest finding."))
+    );
+    assert!(
+        !context
+            .sections
+            .iter()
+            .any(|(_, body)| body.contains("First finding."))
+    );
+}
+
+#[test]
+fn a_worker_follow_up_needs_a_report_and_a_short_final_line() {
+    assert_eq!(split_follow_up("Companion note: No report").1, None);
+    assert_eq!(split_follow_up("Report\nCompanion note: \n").1, None);
+    assert_eq!(
+        split_follow_up("Report\nCompanion note: Middle\nMore report").1,
+        None
+    );
+    assert_eq!(
+        split_follow_up(&format!(
+            "Report\nCompanion note: {}",
+            "😎".repeat(MAX_TEXT + 1)
+        ))
+        .1,
+        None
+    );
+    assert_eq!(
+        split_follow_up("Report\r\nCompanion note: Checked it.\r\n"),
+        ("Report", Some("Checked it."))
+    );
+}
+
+#[test]
+fn plan_block_is_split_from_the_visible_reply() {
+    let reply = "Found a good one.\n\n```collab\n{\"research\":[\"compare  pricing\",\"\"],\"leads\":[{\"title\":\"Indie Hackers\",\"why\":\"fits\",\"source\":\"https://indiehackers.com\"},{\"title\":\"x\",\"source\":\"javascript:alert(1)\"}],\"check_in\":{\"minutes\":1,\"what\":\"replies\"},\"remember\":[{\"kind\":\"weird\",\"text\":\"hates marketing\"}],\"propose\":[{\"kind\":\"post\",\"title\":\"Launch post\",\"detail\":\"Hi all,\\nwe built…\"}]}\n```\n";
+    let (text, plan) = split_plan(reply);
+    assert_eq!(text, "Found a good one.");
+    let plan = plan.unwrap();
+    assert_eq!(
+        plan.research.as_deref(),
+        Some(&["compare pricing".to_owned()][..])
+    );
+    assert_eq!(
+        plan.leads[0].source.as_deref(),
+        Some("https://indiehackers.com")
+    );
+    assert_eq!(plan.leads[1].source, None);
+    assert_eq!(
+        plan.check_in,
+        Some(CheckIn {
+            minutes: MIN_CHECK_IN_MINUTES,
+            what: "replies".into()
+        })
+    );
+    assert_eq!(plan.remember[0].kind, "project");
+    assert_eq!(plan.propose[0].detail, "Hi all,\nwe built…");
+    // The older shape still parses.
+    let (_, old) = split_plan("x\n```collab\n{\"next\":[\"a\"],\"check_in_minutes\":30}\n```");
+    let old = old.unwrap();
+    assert_eq!(old.research.as_deref(), Some(&["a".to_owned()][..]));
+    assert_eq!(old.check_in.unwrap().minutes, 30);
+}
+
+#[test]
+fn replies_without_a_trailing_block_are_untouched() {
+    for reply in [
+        "plain",
+        "```collab\n{}\n```\nthen more text",
+        "```collab\n{\"next\":[\"a\"]}",
+    ] {
+        assert_eq!(split_plan(reply), (reply.to_owned(), None));
+    }
+    // A malformed block is still hidden; it just carries no plan.
+    assert_eq!(
+        split_plan("hi\n```collab\nnot json\n```"),
+        ("hi".to_owned(), None)
+    );
+    assert_eq!(
+        visible_partial("Looking now.\n```collab\n{\"res"),
+        "Looking now.\n"
+    );
+}
+
+#[test]
+fn research_reports_remain_available_for_review_and_follow_up_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mind.sqlite");
+    let mut mind = Mind::open(&path).unwrap();
+    let plan = Plan {
+        research: Some(vec!["a".into(), "b".into()]),
+        ..Plan::default()
+    };
+    mind.apply(&plan, 1000).unwrap();
+    let a = mind.start_task().unwrap().unwrap();
+    assert_eq!(a.goal, "a");
+    // Dial quit while `a` ran: it is queued again, ahead of `b`.
+    drop(mind);
+    let mut mind = Mind::open(&path).unwrap();
+    assert_eq!(
+        mind.board()
+            .unwrap()
+            .tasks
+            .iter()
+            .map(|t| t.state.as_str())
+            .collect::<Vec<_>>(),
+        ["queued", "queued"]
+    );
+    let a = mind.start_task().unwrap().unwrap();
+    assert_eq!(a.goal, "a");
+    mind.finish_task(a.id, Ok("Indie Hackers fits."), 1100)
+        .unwrap();
+    let b = mind.start_task().unwrap().unwrap();
+    mind.finish_task(b.id, Err("No model available"), 1150)
+        .unwrap();
+    // The old delivery bit must not hide a report from the user.
+    mind.db
+        .execute("UPDATE tasks SET told = 1 WHERE id = ?1", [a.id])
+        .unwrap();
+    drop(mind);
+    let mut mind = Mind::open(&path).unwrap();
+    let findings = mind.board().unwrap().findings;
+    assert_eq!(findings.len(), 2);
+    assert!(findings[0].failed);
+    assert_eq!(findings[0].result, "No model available");
+    assert_eq!(findings[1].id, a.id);
+    assert_eq!(findings[1].result, "Indie Hackers fits.");
+    assert!(!findings[1].failed);
+    for now in [1200, 1250] {
+        let briefing = mind.briefing(now).unwrap();
+        assert!(
+            briefing
+                .sections
+                .iter()
+                .any(|(title, body)| title.starts_with("Recent research reports")
+                    && body.contains("Indie Hackers fits."))
+        );
+        assert_eq!(mind.board().unwrap().findings, findings);
+    }
+    mind.apply(
+        &Plan {
+            research: Some(vec!["c".into()]),
+            ..Plan::default()
+        },
+        1250,
+    )
+    .unwrap();
+    // Absent research keeps the queue; an empty list clears it.
+    mind.apply(&Plan::default(), 1300).unwrap();
+    assert_eq!(mind.board().unwrap().tasks.len(), 1);
+    mind.apply(
+        &Plan {
+            research: Some(vec![]),
+            ..Plan::default()
+        },
+        1300,
+    )
+    .unwrap();
+    assert!(mind.board().unwrap().tasks.is_empty());
+}
+
+#[test]
+fn notes_episodes_proposals_and_check_ins_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mind.sqlite");
+    let mut mind = Mind::open(&path).unwrap();
+    let plan = Plan {
+        remember: vec![Note {
+            kind: "person".into(),
+            text: "Dreads marketing".into(),
+        }],
+        propose: vec![Proposal {
+            kind: "post".into(),
+            title: "First post".into(),
+            detail: "draft".into(),
+        }],
+        check_in: Some(CheckIn {
+            minutes: 30,
+            what: "replies on the post".into(),
+        }),
+        episode: Some("Picked Indie Hackers".into()),
+        ..Plan::default()
+    };
+    mind.apply(&plan, 1000).unwrap();
+    mind.apply(&plan, 1000).unwrap();
+    mind.set_held(true).unwrap();
+    drop(mind);
+
+    let mut mind = Mind::open(&path).unwrap();
+    assert!(mind.held().unwrap());
+    let board = mind.board().unwrap();
+    assert_eq!(
+        board.proposals.len(),
+        1,
+        "the same open proposal is updated, not duplicated"
+    );
+    assert_eq!(board.notes.len(), 1);
+    let note_id = board.notes[0].id;
+    let briefing = mind.briefing(1000 + 3600).unwrap();
+    let all = briefing
+        .sections
+        .iter()
+        .map(|(t, b)| format!("{t}\n{b}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(all.contains("Dreads marketing") && all.contains("1 h ago: Picked Indie Hackers"));
+    assert!(all.contains(&format!("id {} [post] First post", board.proposals[0].id)));
+    assert!(!mind.queue_due_check_in(1000).unwrap());
+    assert!(mind.queue_due_check_in(1000 + 1800).unwrap());
+    assert_eq!(
+        mind.board().unwrap().tasks[0].goal,
+        "Check back on: replies on the post"
+    );
+    assert!(!mind.queue_due_check_in(1000 + 1800).unwrap());
+
+    assert!(mind.remove_note(note_id).unwrap());
+    assert!(mind.board().unwrap().notes.is_empty());
+
+    let id = board.proposals[0].id;
+    assert_eq!(mind.resolve(id, true).unwrap().unwrap().title, "First post");
+    assert_eq!(mind.resolve(id, true).unwrap(), None, "settled once");
+    mind.apply(
+        &Plan {
+            resolved: vec![(id, false)],
+            ..Plan::default()
+        },
+        2000,
+    )
+    .unwrap();
+    assert!(mind.board().unwrap().proposals.is_empty());
+}
+
+#[test]
+fn a_missing_queue_insert_can_be_reported_without_retrying_the_job() {
+    let mut mind = Mind::open(std::path::Path::new(":memory:")).unwrap();
+    mind.db
+        .execute_batch(
+            "CREATE TRIGGER lose_queued_delegation AFTER INSERT ON delegations
+         WHEN NEW.state = 'queued' BEGIN DELETE FROM delegations WHERE id = NEW.id; END;",
+        )
+        .unwrap();
+    let plan = Plan {
+        delegate: vec![DelegationSpec {
+            goal: "Build".into(),
+            prompt: "Build it".into(),
+        }],
+        ..Plan::default()
+    };
+    assert!(mind.apply(&plan, 100).is_err());
+    assert!(mind.delegations().unwrap().is_empty());
+    let summary = "The job never started: its delegation record could not be saved.";
+    mind.record_missing_delegation("Build", summary, 100)
+        .unwrap();
+    assert_eq!(mind.delegations().unwrap()[0].state, "failed");
+    assert!(mind.start_delegation().unwrap().is_none());
+    assert_eq!(
+        mind.take_follow_up(101, false, unknown).unwrap().unwrap(),
+        format!(
+            "Build: failed. {summary} [last activity: unknown; current step: unknown; journal lines: unknown]"
+        )
+    );
+    assert!(mind.take_follow_up(102, false, unknown).unwrap().is_none());
+}
+
+#[test]
+fn an_unlaunched_delegation_expires_at_the_queue_deadline() {
+    let mut mind = Mind::open(std::path::Path::new(":memory:")).unwrap();
+    mind.apply(
+        &Plan {
+            delegate: vec![DelegationSpec {
+                goal: "Build".into(),
+                prompt: "Build it".into(),
+            }],
+            ..Plan::default()
+        },
+        100,
+    )
+    .unwrap();
+    mind.expire_queued_delegations(109, 10, "No first turn")
+        .unwrap();
+    assert_eq!(mind.delegations().unwrap()[0].state, "queued");
+    mind.expire_queued_delegations(110, 10, "No first turn")
+        .unwrap();
+    let failed = &mind.delegations().unwrap()[0];
+    assert_eq!(failed.state, "failed");
+    assert_eq!(failed.summary.as_deref(), Some("No first turn"));
+    assert!(mind.start_delegation().unwrap().is_none());
+}
+
+#[test]
+fn delegations_lifecycle_and_briefing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mind.sqlite");
+    let mut mind = Mind::open(&path).unwrap();
+    let plan = Plan {
+        delegate: vec![DelegationSpec {
+            goal: "Fix login race".into(),
+            prompt: "Investigate and fix login race".into(),
+        }],
+        ..Plan::default()
+    };
+    mind.apply(&plan, 1000).unwrap();
+    let d = mind.start_delegation().unwrap().unwrap();
+    assert_eq!(d.goal, "Fix login race");
+    assert_eq!(d.state, "running");
+    mind.bind_delegation_session(d.id, "sess-42", 1010).unwrap();
+    mind.update_delegation(d.id, "done", Some("Patched lock ordering"), 1050)
+        .unwrap();
+    let briefing = mind.briefing(1060).unwrap();
+    assert!(briefing.reported_delegations.is_empty());
+    assert!(
+        briefing
+            .sections
+            .iter()
+            .any(|(t, b)| t.contains("Delegated") && b.contains("Patched lock ordering"))
+    );
+    assert_eq!(
+        mind.take_follow_up(1060, false, unknown)
+            .unwrap()
+            .as_deref(),
+        Some(
+            "Fix login race: done. Patched lock ordering [last activity: unknown; current step: unknown; journal lines: unknown]"
+        )
+    );
+    assert!(mind.unreported_delegations().unwrap().is_empty());
+}
+
+#[test]
+fn delegation_state_changes_queue_follow_ups_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mind.sqlite");
+    let mut mind = Mind::open(&path).unwrap();
+    for (goal, state) in [
+        ("Build", "done"),
+        ("Check", "failed"),
+        ("Watch", "idle"),
+        ("Write", "cancelled"),
+    ] {
+        mind.apply(
+            &Plan {
+                delegate: vec![DelegationSpec {
+                    goal: goal.into(),
+                    prompt: goal.into(),
+                }],
+                ..Plan::default()
+            },
+            1000,
+        )
+        .unwrap();
+        let item = mind.start_delegation().unwrap().unwrap();
+        mind.update_delegation(item.id, state, Some("Details"), 1001)
+            .unwrap();
+    }
+    drop(mind);
+    let mut mind = Mind::open(&path).unwrap();
+    let notice = mind.take_follow_up(1002, false, unknown).unwrap().unwrap();
+    for line in [
+        "Build: done",
+        "Check: failed",
+        "Watch: stalled",
+        "Write: cancelled",
+    ] {
+        assert!(notice.contains(line), "missing {line}: {notice}");
+    }
+    // A repeat observation of the same state must not resurrect a consumed notice.
+    let build = mind
+        .delegations()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.goal == "Build")
+        .unwrap();
+    mind.update_delegation(build.id, "done", Some("Details"), 1003)
+        .unwrap();
+    assert_eq!(mind.take_follow_up(1003, true, unknown).unwrap(), None);
+}
+
+#[test]
+fn repeated_handoffs_are_deduplicated_and_stop_cancels_or_interrupts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mind = Mind::open(&dir.path().join("mind.sqlite")).unwrap();
+    let handoff = |goal: &str| Plan {
+        delegate: vec![DelegationSpec {
+            goal: goal.into(),
+            prompt: format!("Do {goal}"),
+        }],
+        ..Plan::default()
+    };
+    mind.apply(&handoff("Build tabs"), 1000).unwrap();
+    mind.apply(&handoff("Build tabs"), 1001).unwrap();
+    let running = mind.start_delegation().unwrap().unwrap();
+    // The repeat never got its own row, so nothing else is queued.
+    assert!(mind.start_delegation().unwrap().is_none());
+    mind.bind_delegation_session(running.id, "sess-1", 1002)
+        .unwrap();
+
+    mind.apply(&handoff("Write docs"), 1003).unwrap();
+    let queued = mind
+        .board()
+        .unwrap()
+        .delegations
+        .into_iter()
+        .find(|d| d.goal == "Write docs")
+        .unwrap();
+    let stop = Plan {
+        stop: vec![queued.id, running.id],
+        ..Plan::default()
+    };
+    mind.apply(&stop, 1004).unwrap();
+    let board = mind.board().unwrap();
+    let state = |id: i64| {
+        board
+            .delegations
+            .iter()
+            .find(|d| d.id == id)
+            .unwrap()
+            .state
+            .clone()
+    };
+    assert_eq!(state(queued.id), "cancelled");
+    assert_eq!(state(running.id), "stopping");
+    assert_eq!(mind.stopping_delegations().unwrap(), [running.id]);
+    assert!(mind.start_delegation().unwrap().is_none());
+    assert_eq!(
+        mind.take_follow_up(1005, false, unknown)
+            .unwrap()
+            .as_deref(),
+        Some(
+            "Write docs: cancelled. Stopped before it started [last activity: unknown; current step: unknown; journal lines: unknown]"
+        )
+    );
+    let briefing = mind.briefing(1005).unwrap();
+    assert!(
+        briefing
+            .sections
+            .iter()
+            .any(|(title, body)| title.contains("in flight")
+                && body.contains(&format!("[id {}] Build tabs (stopping", running.id)))
+    );
+
+    // A stop pending when Dial quits ends cancelled on the next open.
+    drop(mind);
+    let mind = Mind::open(&dir.path().join("mind.sqlite")).unwrap();
+    assert!(mind.stopping_delegations().unwrap().is_empty());
+}
+
+#[test]
+fn queue_research_and_worker_briefing_cover_topic_memory_and_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mind.sqlite");
+    let mut mind = Mind::open(&path).unwrap();
+    mind.apply(
+        &Plan {
+            remember: vec![Note {
+                kind: "project".into(),
+                text: "Uses Tauri v2".into(),
+            }],
+            leads: vec![Lead {
+                title: "Audit IPC".into(),
+                why: "check perms".into(),
+                source: None,
+            }],
+            ..Plan::default()
+        },
+        1000,
+    )
+    .unwrap();
+
+    let general = mind.queue_research(None, 1010).unwrap();
+    assert_eq!(general.state, "queued");
+    assert!(general.goal.contains("verify saved memory claims"));
+
+    let focused = mind.queue_research(Some("  auth flow  "), 1020).unwrap();
+    assert_eq!(focused.goal, "Research topic: auth flow");
+
+    let first = mind.start_task().unwrap().unwrap();
+    mind.finish_task(first.id, Ok("Verified Tauri v2 in Cargo.toml"), 1030)
+        .unwrap();
+
+    let briefing = mind.worker_briefing().unwrap();
+    assert!(briefing.contains("Uses Tauri v2"));
+    assert!(briefing.contains("[id "));
+    assert!(briefing.contains("Recently completed research"));
+    assert!(briefing.contains("Audit IPC"));
+}
+
+#[test]
+fn open_with_legacy_fallback_migrates_legacy_db_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("collab.mind.sqlite");
+    let modern = dir.path().join("companion.mind.sqlite");
+    {
+        let mut old = Mind::open(&legacy).unwrap();
+        old.remember_episode("prefers pnpm", 1).unwrap();
+    }
+    let migrated = Mind::open_with_legacy_fallback(&modern, &legacy).unwrap();
+    assert!(modern.is_file());
+    assert!(!legacy.exists());
+    let board = migrated.board().unwrap();
+    assert!(board.notes.is_empty());
+}
+
+#[test]
+fn delegation_notices_carry_the_hosts_liveness_facts_and_say_unknown_for_gaps() {
+    let mut mind = Mind::open(std::path::Path::new(":memory:")).unwrap();
+    for goal in ["Build", "Check"] {
+        mind.apply(
+            &Plan {
+                delegate: vec![DelegationSpec {
+                    goal: goal.into(),
+                    prompt: goal.into(),
+                }],
+                ..Plan::default()
+            },
+            1000,
+        )
+        .unwrap();
+        let item = mind.start_delegation().unwrap().unwrap();
+        mind.update_delegation(item.id, "idle", Some("No activity"), 1001)
+            .unwrap();
+    }
+    let notice = mind
+        .take_follow_up(1200, false, |item| {
+            if item.goal == "Build" {
+                Liveness {
+                    last_activity_at: Some(1005),
+                    step: Some("Running   cargo\ntest".into()),
+                    journal_lines: Some(42),
+                }
+            } else {
+                Liveness::default()
+            }
+        })
+        .unwrap()
+        .unwrap();
+    assert!(
+        notice.contains(
+            "Build: stalled. No activity [last activity: 3m 15s ago; current step: Running cargo test; journal lines: 42]"
+        ),
+        "{notice}"
+    );
+    assert!(
+        notice.contains(
+            "Check: stalled. No activity [last activity: unknown; current step: unknown; journal lines: unknown]"
+        ),
+        "{notice}"
+    );
+    assert_eq!(age_text(59), "59s");
+    assert_eq!(age_text(3_725), "1h 2m");
+}

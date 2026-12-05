@@ -105,7 +105,6 @@ fn tool_result<'a>(request: &'a Value, id: &str) -> &'a str {
         .and_then(|message| message["content"].as_str())
         .unwrap_or_else(|| panic!("no result for {id}: {request}"))
 }
-
 // Two independent writes make the guarded call the third member of an otherwise admissible
 // native wave. The earlier writes must still run when that call closes the prefix.
 fn mutation_batch(guarded: Value) -> llm::fake::Script {
@@ -123,7 +122,7 @@ fn with_mutation_scheduler(
     test: impl FnOnce(&mut Agent<'_>),
 ) {
     let config = format!(
-        "approval='auto'\n[compaction]\nenabled=false\n[task]\nmax_concurrency=4\n[experimental]\ndependency_dispatch={waves}\n{policy}"
+        "approval='auto'\n[compaction]\nenabled=false\n[codebase]\nenabled=false\n[task]\nmax_concurrency=4\n[experimental]\ndependency_dispatch={waves}\n{policy}"
     );
     with_agent(&config, |agent| {
         connect(agent, &server.url);
@@ -181,7 +180,8 @@ fn disabled_verify_refuses_before_mutation_with_either_scheduler() {
 #[test]
 fn repro_first_gate_is_delivered_before_retry_with_either_scheduler() {
     for waves in [false, true] {
-        let write = json!({"path":"parser.py","content":"fixed = True\n","if_absent":true});
+        // Exercise source-edit policy without an unrelated inferred Python AST check.
+        let write = json!({"path":"parser.lua","content":"fixed = true\n","if_absent":true});
         let server = llm::fake::serve(vec![
             mutation_batch(write.clone()),
             llm::fake::json(200, &json!({"total_slots":1})),
@@ -197,8 +197,8 @@ fn repro_first_gate_is_delivered_before_retry_with_either_scheduler() {
                     .turn("Fix the parser bug and verify it", &mut NullUi)
                     .unwrap();
                 assert_eq!(
-                    std::fs::read_to_string(agent.workspace.root().join("parser.py")).unwrap(),
-                    "fixed = True\n"
+                    std::fs::read_to_string(agent.workspace.root().join("parser.lua")).unwrap(),
+                    "fixed = true\n"
                 );
             },
         );
@@ -215,11 +215,11 @@ fn repro_first_advice_reaches_only_the_first_applied_fix_with_either_scheduler()
             calls(&[
                 (
                     "write",
-                    json!({"path":"parser.py","content":"fixed = True\n"}),
+                    json!({"path":"parser.lua","content":"fixed = true\n"}),
                 ),
                 (
                     "write",
-                    json!({"path":"lexer.py","content":"fixed = True\n"}),
+                    json!({"path":"lexer.lua","content":"fixed = true\n"}),
                 ),
             ]),
             llm::fake::json(200, &json!({"total_slots":1})),
@@ -233,10 +233,10 @@ fn repro_first_advice_reaches_only_the_first_applied_fix_with_either_scheduler()
                 agent
                     .turn("Fix the parser bug and verify it", &mut NullUi)
                     .unwrap();
-                for path in ["parser.py", "lexer.py"] {
+                for path in ["parser.lua", "lexer.lua"] {
                     assert_eq!(
                         std::fs::read_to_string(agent.workspace.root().join(path)).unwrap(),
-                        "fixed = True\n"
+                        "fixed = true\n"
                     );
                 }
             },
@@ -347,11 +347,12 @@ fn approval_turn(
 ) -> (Value, Prompted, (u64, u64), Option<String>, Option<String>) {
     let slots = llm::fake::json(200, &json!({"total_slots":1}));
     let server = llm::fake::serve(vec![batch, slots, response("Done.", None)]);
-    with_agent("[compaction]\nenabled=false\n", |agent| {
+    let overlay = "[compaction]\nenabled=false\n[codebase]\nenabled=false\n";
+    with_agent(overlay, |agent| {
         connect(agent, &server.url);
         let root = agent.workspace.root().to_owned();
         std::fs::write(root.join("a.txt"), "alpha\n").unwrap();
-        agent.approval = Approval::Ask;
+        agent.set_approval(Approval::Ask);
         let mut ui = Prompted {
             allow,
             asked: Vec::new(),
@@ -460,7 +461,7 @@ fn calls_that_run_without_a_prompt_start_no_reads_beside_them() {
     with_agent("[compaction]\nenabled=false\n", |agent| {
         connect(agent, &server.url);
         std::fs::write(agent.workspace.root().join("a.txt"), "alpha\n").unwrap();
-        agent.approval = Approval::Write;
+        agent.set_approval(Approval::Write);
         let mut ui = Prompted {
             allow: true,
             asked: Vec::new(),
@@ -470,4 +471,47 @@ fn calls_that_run_without_a_prompt_start_no_reads_beside_them() {
         assert!(ui.asked.is_empty());
         assert_eq!(agent.efficiency_metrics.scheduling.early_reads_started, 0);
     });
+}
+
+#[test]
+fn a_refused_read_never_enters_the_group_or_shifts_a_siblings_result() {
+    #[derive(Default)]
+    struct Results(Vec<(String, String)>);
+    impl Ui for Results {
+        fn tool_result_with_id(&mut self, id: &str, _: &str, output: &ToolOutput) {
+            self.0.push((id.to_owned(), output.text.clone()));
+        }
+    }
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
+        calls(&[
+            ("read", json!({"path":"left.txt"})),
+            ("read", json!({"path":"@f9999"})),
+            ("read", json!({"path":"right.txt"})),
+        ]),
+        response("Done.", None),
+    ]);
+    with_agent(
+        "[compaction]\nenabled=false\n[experimental]\ndependency_dispatch=false\ntool_speculation=false\n",
+        |agent| {
+            connect(agent, &server.url);
+            let root = agent.workspace.root();
+            std::fs::write(root.join("left.txt"), "left marker\n").unwrap();
+            std::fs::write(root.join("right.txt"), "right marker\n").unwrap();
+            let mut ui = Results::default();
+            agent.turn("Read both notes.", &mut ui).unwrap();
+            for (id, expected) in [
+                ("call-0", "left marker"),
+                ("call-1", "File reference refused"),
+                ("call-2", "right marker"),
+            ] {
+                let matching: Vec<_> = ui.0.iter().filter(|(seen, _)| seen == id).collect();
+                assert_eq!(matching.len(), 1, "{id}: {matching:?}");
+                assert!(matching[0].1.contains(expected), "{id}: {matching:?}");
+            }
+        },
+    );
+    let requests = completion_requests(&server);
+    let followup = &requests[1];
+    assert!(tool_result(followup, "call-1").contains("File reference refused"));
+    assert!(tool_result(followup, "call-2").contains("right marker"));
 }

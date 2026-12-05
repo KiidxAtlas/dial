@@ -153,7 +153,7 @@ paths = ["source.txt"]
         server.url
     );
     with_contract_agent(&overlay, |agent| {
-        agent.approval = crate::config::types::Approval::Auto;
+        agent.set_approval(crate::config::types::Approval::Auto);
         std::fs::write(agent.workspace.root().join("source.txt"), "candidate").unwrap();
         let reply = agent.start_subagents(&json!({
             "action":"start", "agent":"worker", "task":"Inspect the candidate; do not edit it",
@@ -260,7 +260,7 @@ timeout_secs = 5
         server.url
     );
     with_contract_agent(&overlay, |agent| {
-        agent.approval = crate::config::types::Approval::Auto;
+        agent.set_approval(crate::config::types::Approval::Auto);
         let root = agent.workspace.root().to_path_buf();
         std::fs::write(root.join("source.txt"), "candidate").unwrap();
         let launch = |id: &str| {

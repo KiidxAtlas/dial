@@ -10,13 +10,15 @@ use anyhow::{Result, bail};
 use clap::Args;
 
 use crate::config::tools::integrations::INTEGRATION_TOOLS;
-use crate::config::tools::{BUILTIN, EXTRA_TOOLS, default_tools};
+use crate::config::tools::selectors;
+use crate::config::tools::{BUILTIN, EXTRA_TOOLS};
 
 /// Flags accepted by `dial` for tools, system prompt, skills, rules, LSP, PTY and title.
 #[derive(Debug, Clone, Default, Args)]
 #[command(next_help_heading = crate::cli::help_heading::CONTEXT)]
 pub struct ToolFlagArgs {
-    /// Restrict tools to a comma-separated list (names are normalized and deduplicated).
+    /// Restrict tools to a comma-separated list of owner names or supported public selectors
+    /// (e.g. search.paths, plan.view, shell.*). Quote * to prevent shell expansion.
     #[arg(long, value_name = "CSV")]
     pub tools: Option<String>,
     /// Disable all tools. Ignored when `--tools` is also given.
@@ -95,12 +97,18 @@ pub struct EffectiveSettings {
     pub notes: Vec<Blocked>,
 }
 
+fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
+    BUILTIN
+        .iter()
+        .chain(INTEGRATION_TOOLS)
+        .chain(EXTRA_TOOLS)
+        .copied()
+}
+
 /// Canonical tool names known to Dial, plus caller-supplied registered and operator names.
 pub fn known_tool_names(extra: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = BUILTIN.iter().map(|s| (*s).to_owned()).collect();
-    out.extend(default_tools());
-    out.extend(INTEGRATION_TOOLS.iter().map(|s| (*s).to_owned()));
-    out.extend(EXTRA_TOOLS.iter().map(|s| (*s).to_owned()));
+    let mut out: Vec<String> = builtin_tool_names().map(str::to_owned).collect();
+    out.extend(selectors::scoped_names().map(str::to_owned));
     out.extend(extra.iter().cloned());
     let mut seen = std::collections::HashSet::new();
     out.retain(|name| seen.insert(name.clone()));
@@ -118,14 +126,22 @@ pub fn split_csv(raw: &str) -> Vec<String> {
 
 /// Normalize and deduplicate tool names, preserving first-seen order.
 ///
-/// A name is lowercased only when the lowercased form is a known name; unknown names
-/// (for example MCP tools) keep their spelling.
-pub fn normalize_tool_names(raw: &str, known: &[String]) -> Vec<String> {
+/// Only Dial-owned names are case-insensitive. Provider and operator names are exact.
+pub fn normalize_tool_names(raw: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for name in split_csv(raw) {
-        let name = canonical_tool_name(&name).to_owned();
-        let lower = name.to_ascii_lowercase();
-        let normalized = if known.contains(&lower) { lower } else { name };
+        let canonical = match selectors::equivalent_owner(&name) {
+            Some(owner) => owner,
+            None => canonical_tool_name(&name),
+        };
+        let lower = canonical.to_ascii_lowercase();
+        let normalized = if let Some(scope) = selectors::scoped(&name) {
+            scope.selector.to_owned()
+        } else if builtin_tool_names().any(|builtin| builtin == lower) {
+            lower
+        } else {
+            name
+        };
         if !out.contains(&normalized) {
             out.push(normalized);
         }
@@ -142,6 +158,13 @@ pub fn validate_tool_names(requested: &[String], known: &[String]) -> Result<()>
         .collect();
     if unknown.is_empty() {
         return Ok(());
+    }
+    if unknown.iter().any(|name| selectors::is_qualified(name)) {
+        bail!(
+            "unknown tool(s) for --tools: {}; qualified selector {} (supported examples: search.paths, plan.view, shell.*)",
+            unknown.join(", "),
+            selectors::UNSUPPORTED
+        );
     }
     bail!("unknown tool(s) for --tools: {}", unknown.join(", "));
 }
@@ -211,14 +234,38 @@ pub fn apply(
     base_integrations: &[String],
     extra_known_tools: &[String],
 ) -> Result<EffectiveSettings> {
+    apply_with_registry(args, overlay, base_integrations, extra_known_tools, false)
+}
+
+fn apply_with_registry(
+    args: &ToolFlagArgs,
+    overlay: &mut toml::Table,
+    base_integrations: &[String],
+    extra_known_tools: &[String],
+    defer_provider_names: bool,
+) -> Result<EffectiveSettings> {
     validate_prompt_flags(args)?;
     let mut out = EffectiveSettings::default();
-    let known = known_tool_names(extra_known_tools);
+    let mut known = known_tool_names(extra_known_tools);
 
     // Tools: --tools wins over --no-tools; --no-tools alone means an empty allowlist.
     let tool_list = match (&args.tools, args.no_tools) {
         (Some(csv), _) => {
-            let names = normalize_tool_names(csv, &known);
+            let names = normalize_tool_names(csv);
+            if defer_provider_names {
+                out.deferred_tools = names
+                    .iter()
+                    .filter(|name| {
+                        !known.contains(name)
+                            && name.len() <= 64
+                            && name
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                    })
+                    .cloned()
+                    .collect();
+                known.extend(out.deferred_tools.iter().cloned());
+            }
             validate_tool_names(&names, &known)?;
             Some(names)
         }
@@ -295,24 +342,7 @@ pub fn apply_for_launch(
     base_integrations: &[String],
     extra_known_tools: &[String],
 ) -> Result<EffectiveSettings> {
-    let known = known_tool_names(extra_known_tools);
-    let deferred: Vec<String> = args.tools.as_deref().map_or_else(Vec::new, |csv| {
-        normalize_tool_names(csv, &known)
-            .into_iter()
-            .filter(|name| {
-                !known.contains(name)
-                    && name.len() <= 64
-                    && name
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-            })
-            .collect()
-    });
-    let mut extra = extra_known_tools.to_vec();
-    extra.extend(deferred.iter().cloned());
-    let mut out = apply(args, overlay, base_integrations, &extra)?;
-    out.deferred_tools = deferred;
-    Ok(out)
+    apply_with_registry(args, overlay, base_integrations, extra_known_tools, true)
 }
 
 /// Set a root-level overlay key.

@@ -262,3 +262,202 @@ fn reset_thinking_restores_the_configured_level_and_keeps_the_model() {
     assert_eq!(effort(&agent), Some(ReasoningEffort::Low));
     assert_eq!(agent.modes.switch.as_ref().unwrap().effort, None);
 }
+
+#[cfg(unix)]
+#[test]
+fn managed_switch_rolls_back_preparation_and_journal_failures() {
+    use crate::config::paths::Layout;
+    use crate::platform::procinfo::ProcId;
+    use crate::storage::session::{Session, SessionMeta};
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    // Pin a fake native runtime in a test subprocess rather than modifying global env.
+    let root = if let Some(root) = std::env::var_os("DIAL_TEST_MANAGED_SWITCH_ROOT") {
+        PathBuf::from(root)
+    } else {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agent::modes::switch::tests::managed_switch_rolls_back_preparation_and_journal_failures",
+                "--nocapture",
+            ])
+            .env("DIAL_TEST_MANAGED_SWITCH_ROOT", root.path())
+            .env("DIAL_MISTRALRS_SERVER", root.path().join("launch-server"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    let layout = Layout {
+        project_root: root.clone(),
+        project_dir: root.join(".dial"),
+        user_dir: root.join("user"),
+        state_dir: root.join("state"),
+    };
+    let model = |name| {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("config.json"), "{}").unwrap();
+        fs::write(dir.join("model.safetensors"), "fixture weights").unwrap();
+        ModelSelection {
+            provider: "mlx".into(),
+            model: dir.to_string_lossy().into_owned(),
+            ..Default::default()
+        }
+    };
+    let old = model("old");
+    let new = model("new");
+    let failing = model("fail");
+    let python = crate::llm::server::fixtures::fake_python(&root);
+    let launcher = root.join("launch-server");
+    fs::write(
+        &launcher,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+root = os.path.dirname(__file__)
+args = sys.argv[1:]
+model = args[args.index('-m') + 1]
+port = args[args.index('--port') + 1]
+if os.path.basename(model) != 'old':
+    with open(os.path.join(root, 'old', 'info.json')) as f:
+        pid = json.load(f)['pid']
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        pass
+    else:
+        sys.exit('old server still running at replacement launch')
+if os.path.basename(model) == 'fail':
+    sys.exit('injected local preparation failure')
+os.execv(os.path.join(root, 'fake-python'), ['fake-python', '--model=' + model, '--host=127.0.0.1', '--port=' + port])
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = Config {
+        worker_timeout_secs: 10,
+        python,
+        project_root: layout.project_root.clone(),
+        user_dir: layout.user_dir.clone(),
+        state_dir: layout.state_dir.clone(),
+        ..Config::default()
+    };
+    for (name, selection) in [("old", &old), ("new", &new), ("fail", &failing)] {
+        config.local_model_engines.insert(
+            crate::llm::local_runtime::LocalEngine::model_key(&selection.model),
+            crate::llm::local_runtime::LocalEngine::MistralRs,
+        );
+        config.model_profiles.insert(
+            name.into(),
+            serde_json::from_value(json!({
+                "provider": "mlx", "model": selection.model, "reasoning_effort": "low",
+                "capabilities": {"reasoning": "openai-effort", "reasoning_efforts": ["low", "high"]}
+            }))
+            .unwrap(),
+        );
+    }
+    let config = config.with_selection(&old);
+    let version = Version {
+        id: 0,
+        parent: None,
+        kind: "config".into(),
+        harness: config.harness.clone(),
+        adapter: None,
+        status: "active".into(),
+    };
+    let mut agent = Agent::hermetic(
+        &config,
+        crate::agent::make_backend(&config).unwrap(),
+        &version,
+        &root,
+        None,
+        None,
+    )
+    .unwrap();
+    let session = Session::create(
+        &layout,
+        SessionMeta {
+            model: old.model.clone(),
+        },
+    )
+    .unwrap();
+    let journal = session.path().unwrap().to_owned();
+    agent.session = session;
+    let process = |model: &ModelSelection| {
+        let info: serde_json::Value = serde_json::from_slice(
+            &fs::read(PathBuf::from(&model.model).join("info.json")).unwrap(),
+        )
+        .unwrap();
+        info["pid"].as_i64().unwrap() as i32
+    };
+    let assert_prior = |agent: &Agent, control: &serde_json::Value| {
+        assert_eq!(agent.effective_config().model, old.model);
+        assert_eq!(
+            agent
+                .effective_config()
+                .active_model_profile()
+                .unwrap()
+                .reasoning_effort,
+            Some(ReasoningEffort::Low)
+        );
+        assert_eq!(&agent.session.control_state(), control);
+    };
+
+    agent
+        .switch_model_with_preparation(&old, Some(ReasoningEffort::Low), false, true, None)
+        .unwrap();
+    let first = ProcId::of(process(&old)).unwrap();
+    let control = agent.session.control_state();
+    let error = agent
+        .switch_model_with_preparation(&failing, Some(ReasoningEffort::High), false, true, None)
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("injected local preparation failure"),
+        "{error:#}"
+    );
+    assert_prior(&agent, &control);
+    assert!(!first.alive());
+    assert!(!agent.local_model_resident());
+    agent.turn("retry the previous model", &mut NullUi).unwrap();
+    let restarted = ProcId::of(process(&old)).unwrap();
+    assert_ne!(first, restarted);
+    assert!(agent.local_model_resident());
+
+    // Use a read-only snapshot of our own journal to make the real append fail, even as root.
+    agent.session = Session::read(&journal).unwrap();
+    let control = agent.session.control_state();
+    let error = agent
+        .switch_model_with_preparation(&old, Some(ReasoningEffort::High), false, true, None)
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("read-only session snapshot"),
+        "{error:#}"
+    );
+    assert_prior(&agent, &control);
+    assert!(agent.local_model_resident() && restarted.alive());
+    assert_eq!(process(&old), restarted.pid);
+
+    let error = agent
+        .switch_model_with_preparation(&new, Some(ReasoningEffort::High), false, true, None)
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("read-only session snapshot"),
+        "{error:#}"
+    );
+    assert_prior(&agent, &control);
+    assert!(!restarted.alive());
+    assert!(!crate::platform::process::alive(process(&new) as u32));
+    assert!(!agent.local_model_resident());
+    agent.session = Session::open(&journal).unwrap();
+    agent
+        .turn("retry after reopening the journal", &mut NullUi)
+        .unwrap();
+    assert_ne!(process(&old), restarted.pid);
+    assert!(agent.local_model_resident());
+}

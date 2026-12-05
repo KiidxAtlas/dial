@@ -159,9 +159,6 @@ impl<'a> Walk<'a> {
         matcher: &mut ignore::IncrementalIgnore,
         visit: &mut dyn FnMut(&Path) -> bool,
     ) -> bool {
-        if self.ws.is_protected(path) {
-            return true;
-        }
         let kind = match std::fs::symlink_metadata(path) {
             Ok(meta) => meta.file_type(),
             Err(_) => {
@@ -169,6 +166,14 @@ impl<'a> Walk<'a> {
                 return true;
             }
         };
+        let protected = if kind.is_symlink() {
+            self.ws.is_protected(path)
+        } else {
+            self.ws.is_protected_canonical(path)
+        };
+        if protected {
+            return true;
+        }
         if depth > 0 {
             let (matched, error) = matcher.matched_with_errors(
                 path.strip_prefix(start).expect("walk descendant"),
@@ -255,6 +260,19 @@ pub(in crate::tools) struct SearchWalk<'a> {
     pub next: Option<std::path::PathBuf>,
 }
 
+/// Coverage at an admitted file, before any speculative discovery past it.
+pub(super) struct FileCoverage {
+    entries: usize,
+    directory_entries: usize,
+    unreadable: usize,
+    unreadable_directories: usize,
+    oversized_directories: usize,
+    excluded: usize,
+    symlinks: usize,
+    depth_capped: usize,
+    omissions: usize,
+}
+
 impl<'a> SearchWalk<'a> {
     pub fn new(
         ws: &'a Workspace,
@@ -282,6 +300,47 @@ impl<'a> SearchWalk<'a> {
         }
     }
 
+    fn file_coverage(&self) -> FileCoverage {
+        FileCoverage {
+            entries: self.entries,
+            directory_entries: self.directory_entries,
+            unreadable: self.unreadable,
+            unreadable_directories: self.unreadable_directories,
+            oversized_directories: self.oversized_directories,
+            excluded: self.excluded,
+            symlinks: self.symlinks,
+            depth_capped: self.depth_capped,
+            omissions: self.omissions.len(),
+        }
+    }
+
+    /// Report the same coverage as stopping at this file on a serial walk.
+    /// Terminal only: the traversal budgets must not be reused after this.
+    pub(super) fn stop_at_file(&mut self, coverage: FileCoverage) {
+        self.entries = coverage.entries;
+        self.directory_entries = coverage.directory_entries;
+        self.unreadable = coverage.unreadable;
+        self.unreadable_directories = coverage.unreadable_directories;
+        self.oversized_directories = coverage.oversized_directories;
+        self.excluded = coverage.excluded;
+        self.symlinks = coverage.symlinks;
+        self.depth_capped = coverage.depth_capped;
+        self.omissions.truncate(coverage.omissions);
+        self.next = None;
+        self.stopped = true;
+    }
+
+    pub(super) fn run_with_file_coverage(
+        &mut self,
+        start: &Path,
+        prefix: &Path,
+        visit: &mut dyn FnMut(&Path, FileCoverage) -> bool,
+    ) {
+        self.run_observed(start, prefix, &mut |path, directory, walk| {
+            directory || visit(path, walk.file_coverage())
+        });
+    }
+
     pub fn run_with_prefix(
         &mut self,
         start: &Path,
@@ -299,6 +358,17 @@ impl<'a> SearchWalk<'a> {
         start: &Path,
         prefix: &Path,
         visit: &mut dyn FnMut(&Path, bool) -> bool,
+    ) {
+        self.run_observed(start, prefix, &mut |path, directory, _| {
+            visit(path, directory)
+        });
+    }
+
+    fn run_observed(
+        &mut self,
+        start: &Path,
+        prefix: &Path,
+        visit: &mut dyn FnMut(&Path, bool, &Self) -> bool,
     ) {
         let kind = match std::fs::symlink_metadata(start) {
             Ok(meta) => meta.file_type(),
@@ -398,9 +468,14 @@ impl<'a> SearchWalk<'a> {
         prefix: &Path,
         depth: usize,
         rules: &mut Vec<ignore::gitignore::Gitignore>,
-        visit: &mut dyn FnMut(&Path, bool) -> bool,
+        visit: &mut dyn FnMut(&Path, bool, &Self) -> bool,
     ) -> bool {
-        if self.ws.is_protected(path) {
+        let protected = if kind.is_symlink() {
+            self.ws.is_protected(path)
+        } else {
+            self.ws.is_protected_canonical(path)
+        };
+        if protected {
             self.excluded += 1;
             return true;
         }
@@ -456,7 +531,7 @@ impl<'a> SearchWalk<'a> {
             return true;
         }
         if kind.is_file() {
-            return visit(path, false);
+            return visit(path, false, self);
         }
         if !directory {
             return true;
@@ -476,7 +551,7 @@ impl<'a> SearchWalk<'a> {
             self.omit(path, "unconfined or changed directory");
             return true;
         }
-        if !visit(path, true) {
+        if !visit(path, true, self) {
             return false;
         }
         let children = match bounded_directory(path, MAX_WALK_ENTRIES, &mut self.directory_entries)
@@ -532,46 +607,37 @@ impl<'a> SearchWalk<'a> {
             && self.omissions.is_empty()
     }
 
-    /// Full counters only when something limited the walk; a complete walk gets one short line
-    /// that names only non-default settings and ignored entries.
+    /// Keep search coverage visible; explain actual omissions, not the walker settings.
     pub fn coverage(&self) -> String {
-        if self.is_complete() {
-            let mut line = String::from("walk complete");
-            if self.excluded > 0 {
-                line.push_str(&format!("; excluded_by_ignore_or_policy={}", self.excluded));
+        let complete = self.is_complete();
+        let mut line = if complete {
+            "walk complete".to_owned()
+        } else {
+            format!("truncated=true; walk_entries={}", self.entries)
+        };
+        for (key, count) in [
+            ("excluded_by_ignore_or_policy", self.excluded),
+            ("oversized_directories", self.oversized_directories),
+            ("unreadable_directories", self.unreadable_directories),
+            ("unreadable_entries_or_ignore_rules", self.unreadable),
+            ("depth_capped_directories", self.depth_capped),
+            ("symlinks", if complete { 0 } else { self.symlinks }),
+        ] {
+            if count > 0 {
+                line.push_str(&format!("; {key}={count}"));
             }
-            if !self.hidden {
-                line.push_str("; hidden=false");
-            }
-            if !self.gitignore {
-                line.push_str("; gitignore=false");
-            }
-            return line;
         }
-        format!(
-            "walk_entries={}; directory_entries_read={}; directory_entry_limit={}; oversized_directories={}; unreadable_directories={}; unreadable_entries_or_ignore_rules={}; excluded_hidden_policy_or_ignore_entries={}; symlinks={}; depth_capped_directories={}; hidden={}; gitignore={}; ignored_subtrees={} (not enumerated); local_ignore_limit=1MiB/file,4MiB/call; truncated={}; omitted_paths={}",
-            self.entries,
-            self.directory_entries,
-            MAX_WALK_ENTRIES * (MAX_WALK_DEPTH + 1),
-            self.oversized_directories,
-            self.unreadable_directories,
-            self.unreadable,
-            self.excluded,
-            self.symlinks,
-            self.depth_capped,
-            self.hidden,
-            self.gitignore,
-            if self.gitignore {
-                "excluded by ignore rules"
-            } else {
-                "included"
-            },
-            self.stopped
-                || self.oversized_directories > 0
-                || self.unreadable > 0
-                || self.depth_capped > 0,
-            serde_json::to_string(&self.omissions).unwrap_or_else(|_| "[]".into()),
-        )
+        if !self.hidden {
+            line.push_str("; hidden=false");
+        }
+        if !self.gitignore {
+            line.push_str("; gitignore=false");
+        }
+        if !self.omissions.is_empty() {
+            let paths = serde_json::to_string(&self.omissions).unwrap_or_else(|_| "[]".into());
+            line.push_str(&format!("; omitted_paths={paths}"));
+        }
+        line
     }
 }
 

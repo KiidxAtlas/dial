@@ -28,6 +28,19 @@ impl Tool for Probe {
 }
 
 fn dispatch_query(agent: &mut Agent<'_>, query: &str) -> ToolOutput {
+    dispatch_query_with_load(agent, query, false)
+}
+
+fn dispatch_query_with_load(agent: &mut Agent<'_>, query: &str, load: bool) -> ToolOutput {
+    let arguments = if load {
+        json!({"query":query,"load":true})
+    } else {
+        json!({"query":query})
+    };
+    dispatch_discovery(agent, arguments)
+}
+
+fn dispatch_discovery(agent: &mut Agent<'_>, arguments: Value) -> ToolOutput {
     struct Quiet;
     impl Ui for Quiet {}
     let mut backend = agent.backend.take().unwrap();
@@ -36,7 +49,7 @@ fn dispatch_query(agent: &mut Agent<'_>, query: &str) -> ToolOutput {
         &ToolCall {
             id: "search-regression".into(),
             name: "tool_search".into(),
-            arguments: json!({"query":query}),
+            arguments,
             malformed_arguments: false,
         },
         &mut Quiet,
@@ -118,6 +131,91 @@ fn parameter_capabilities_are_searchable_without_changing_display_or_executing()
 }
 
 #[test]
+fn discovery_indexes_native_parameter_help_without_expanding_offered_schemas() {
+    crate::agent::run::tool_exposure::default_offer_tests::with_default_agent("", |agent| {
+        let schemas = agent.schemas(&["find".into()]).unwrap();
+        assert!(!schemas[0].to_string().contains("basename"));
+        let matches = search(agent, "basename");
+        assert_eq!(
+            matches.first().map(|entry| &entry["name"]),
+            Some(&json!("search.ranked"))
+        );
+        assert!(
+            !agent.schemas(&["find".into()]).unwrap()[0]
+                .to_string()
+                .contains("basename")
+        );
+    });
+}
+
+#[test]
+fn discovery_routes_a_conversation_lookup_past_generic_documentation_matches() {
+    struct Docs;
+    impl Tool for Docs {
+        fn name(&self) -> &str {
+            "mcp__docs__lookup"
+        }
+        fn schema(&self) -> Value {
+            json!({"type":"function","function":{"name":self.name(),
+                "description":"Look up current library documentation and code examples for the project.",
+                "parameters":{"type":"object","properties":{}}}})
+        }
+        fn needs_approval(&self, _: &Value) -> bool {
+            true
+        }
+        fn call(&self, _: &ToolContext, _: &Value) -> ToolOutput {
+            panic!("discovery must not execute the tool")
+        }
+    }
+
+    crate::agent::run::tool_exposure::default_offer_tests::with_default_agent("", |agent| {
+        agent.ext.try_register(Arc::new(Docs)).unwrap();
+        let before = agent.offered();
+        assert!(!before.iter().any(|name| name == "session_search"));
+        for query in [
+            "look up a previous conversation in this project",
+            "archived conversation",
+            "Find earlier transcripts!",
+        ] {
+            let matches = search(agent, query);
+            assert_eq!(matches.len(), 1, "{query}: {matches:?}");
+            assert_eq!(matches[0]["name"], "memory.session", "{query}");
+            assert_eq!(matches[0]["enabled_next_round"], false);
+        }
+        assert_eq!(agent.offered(), before);
+        for query in ["current library documentation", " MCP__DOCS__LOOKUP "] {
+            let matches = search(agent, query);
+            assert_eq!(matches[0]["name"], "mcp__docs__lookup", "{query}");
+        }
+        assert_eq!(agent.offered(), before);
+
+        let query = "look up a previous conversation in this project";
+        let output = dispatch_query_with_load(agent, query, true);
+        assert!(!output.is_error, "{}", output.text);
+        let matches: Vec<Value> = serde_json::from_str(&output.text).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["name"], "memory.session");
+        assert_eq!(matches[0]["enabled_next_round"], true);
+        assert!(agent.offered().contains(&"session_search".to_owned()));
+        assert!(!agent.offered().contains(&"mcp__docs__lookup".to_owned()));
+
+        agent.modes.launch.tools = Some(
+            ["tool_search", "mcp__docs__lookup"]
+                .map(str::to_owned)
+                .into(),
+        );
+        assert!(!agent.tool_eligible("session_search"));
+        let before = agent.offered();
+        let output = dispatch_query_with_load(agent, query, true);
+        assert!(!output.is_error, "{}", output.text);
+        let fallback: Value = serde_json::from_str(&output.text).unwrap();
+        assert_eq!(fallback["listing"], true, "{fallback}");
+        assert_eq!(agent.offered(), before);
+        assert!(!output.text.contains("memory.session"));
+    });
+}
+
+#[test]
 fn exact_name_beats_parameter_matches_and_activation_stays_bounded() {
     with_agent(
         "[assistance]\ncompact_tools=false\nlean_local=true",
@@ -181,7 +279,7 @@ fn discovery_results_state_load_status_and_the_exact_next_action() {
                 let (status, next) = if entry["enabled_next_round"] == true {
                     ("loaded_next_request", "exact name on the next request")
                 } else {
-                    ("not_loaded", "tool_search")
+                    ("not_loaded", "action:load")
                 };
                 assert_eq!(entry["status"], status, "{entry:?}");
                 assert!(
@@ -253,11 +351,7 @@ fn listing_pages_cover_the_eligible_catalog_once_in_sorted_order() {
         "[assistance]\ncompact_tools=false\nlean_local=true",
         |agent| {
             register_probes(agent, "listprobe_", 20);
-            let expected: std::collections::BTreeSet<String> = agent
-                .catalog()
-                .into_iter()
-                .filter(|name| agent.tool_eligible(name))
-                .collect();
+            let expected = agent.public_discovery(false);
             let pages = listing_pages(agent);
             assert!(pages.len() > 1, "fixture must span several pages");
             assert_eq!(pages.len(), expected.len().div_ceil(16));
@@ -282,7 +376,7 @@ fn listing_pages_cover_the_eligible_catalog_once_in_sorted_order() {
                 seen.iter()
                     .cloned()
                     .collect::<std::collections::BTreeSet<_>>(),
-                expected
+                expected.keys().cloned().collect()
             );
         },
     );
@@ -328,11 +422,18 @@ fn listing_reports_status_and_never_activates_or_grants_eligibility() {
             let offered_before = agent.offered();
             for entry in all_entries(agent) {
                 let name = entry["name"].as_str().unwrap();
-                let loaded = offered_before.iter().any(|offered| offered == name);
+                let loaded = offered_before.contains(&agent.public_discovery(false)[name].owner);
                 let (status, next) = if loaded {
-                    ("offered", "exact name")
+                    (
+                        "offered",
+                        if entry.get("operation").is_some() {
+                            "operation arguments"
+                        } else {
+                            "exact name"
+                        },
+                    )
                 } else {
-                    ("not_loaded", "tool_search")
+                    ("not_loaded", "action:load")
                 };
                 assert_eq!(entry["enabled_next_round"], loaded, "{entry:?}");
                 assert_eq!(entry["status"], status, "{entry:?}");
@@ -369,12 +470,17 @@ fn listing_only_shows_tools_eligible_under_the_current_boundary() {
             }
             let entries = all_entries(agent);
             assert!(
-                entries.iter().any(|entry| entry["name"] == "tool_search"),
+                entries
+                    .iter()
+                    .any(|entry| entry["name"] == "tools.discover"),
                 "{mode}: {entries:?}"
             );
             for entry in &entries {
                 let name = entry["name"].as_str().unwrap();
-                assert!(agent.tool_eligible(name), "{mode}: {name}");
+                assert!(
+                    agent.tool_eligible(&agent.public_discovery(false)[name].owner),
+                    "{mode}: {name}"
+                );
                 assert!(
                     name != "mcp__lab__operate" && !name.starts_with("listprobe_"),
                     "{mode}: {name}"
@@ -383,6 +489,186 @@ fn listing_only_shows_tools_eligible_under_the_current_boundary() {
             assert!(agent.discovered_tools().is_empty(), "{mode}");
         });
     }
+}
+
+#[test]
+fn grouped_discovery_exposes_and_loads_only_eligible_owners() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_default_agent;
+    with_default_agent("", |agent| {
+        // Give the group exactly one allowed operation. Explicit load must not add grep/find or
+        // make them callable merely because the provider sees the family name `search`.
+        agent.modes.launch.tools = Some(["tool_search", "glob"].map(str::to_owned).into());
+        let listed = all_entries(agent);
+        let paths = listed
+            .iter()
+            .find(|entry| entry["name"] == "search.paths")
+            .unwrap();
+        assert_eq!(paths["tool"], "search");
+        assert_eq!(paths["operation"], json!({"action":"paths"}));
+        assert!(listed.iter().all(|entry| !matches!(
+            entry["name"].as_str(),
+            Some("glob" | "search.text" | "search.ranked")
+        )));
+        let before = agent.offered();
+        let refused = dispatch_query_with_load(agent, "select:search.text", true);
+        assert!(!refused.is_error, "{}", refused.text);
+        let result: Value = serde_json::from_str(&refused.text).unwrap();
+        assert_eq!(result[0]["status"], "unavailable");
+        assert_eq!(agent.offered(), before);
+        assert_eq!(search(agent, "search")[0]["name"], "search.paths");
+        let names = vec!["search.paths".to_owned()];
+        assert_eq!(agent.selection_owners(&names).unwrap(), vec!["glob"]);
+        assert!(agent.selection_owners(&["search.text".into()]).is_err());
+        assert!(agent.available_tool_names().contains(&"search".to_owned()));
+        assert!(!agent.available_tool_names().contains(&"glob".to_owned()));
+    });
+}
+
+#[test]
+fn qualified_discovery_and_selection_refuse_shared_owner_changes_atomically() {
+    use crate::agent::run::tool_exposure::default_offer_tests::{load_tools, with_default_agent};
+
+    with_default_agent("[assistance]\nlean_local=true", |agent| {
+        assert!(!agent.offered().contains(&"bg".to_owned()));
+        let listed = search(agent, "jobs.wait");
+        assert_eq!(listed[0]["name"], "jobs.wait");
+        assert_eq!(listed[0]["enabled_next_round"], false);
+        let state = agent.session.control_state();
+        let discover = dispatch_query_with_load(agent, "select:jobs.wait", true);
+        assert!(discover.is_error, "{}", discover.text);
+        let load = load_tools(agent, json!({"names":["jobs.wait", "search.paths"]}));
+        assert!(load.is_error, "{}", load.text);
+        assert_eq!(
+            agent.session.control_state()["enabled_tools"],
+            state["enabled_tools"]
+        );
+        assert!(!agent.offered().contains(&"bg".to_owned()));
+
+        let whole_owner = load_tools(agent, json!({"names":["bg"]}));
+        assert!(!whole_owner.is_error, "{}", whole_owner.text);
+        let unload = load_tools(agent, json!({"unload":["jobs.wait"]}));
+        assert!(unload.is_error, "{}", unload.text);
+        assert!(agent.enabled_tools.contains("bg"));
+    });
+}
+
+#[test]
+fn grouped_discovery_is_passive_unless_load_is_explicit() {
+    use crate::agent::run::public_tools::{decode, project};
+
+    with_agent("[assistance]\nlean_local=true", |agent| {
+        let mut schemas = agent.schemas(&["tool_search".to_owned()]).unwrap();
+        project(&mut schemas);
+        agent
+            .ext
+            .try_register(Arc::new(Probe("passive_probe")))
+            .unwrap();
+        assert!(!agent.offered().contains(&"passive_probe".into()));
+        for explicit in [false, true] {
+            let mut arguments = json!({"action":"discover","query":"passive_probe"});
+            if explicit {
+                arguments["load"] = json!(true);
+            }
+            let mut call = ToolCall {
+                id: "public-discover".into(),
+                name: "tools".into(),
+                arguments,
+                malformed_arguments: false,
+            };
+            decode(&mut call, &schemas).unwrap();
+            let output = dispatch_discovery(agent, call.arguments);
+            assert!(!output.is_error, "{}", output.text);
+            let matched: Value = serde_json::from_str(&output.text).unwrap();
+            assert_eq!(matched[0]["enabled_next_round"], explicit);
+            assert_eq!(agent.offered().contains(&"passive_probe".into()), explicit);
+        }
+    });
+}
+
+#[test]
+fn discovery_projects_action_parameters_and_does_not_let_a_collision_activate_a_native_tool() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_default_agent;
+    with_default_agent("", |agent| {
+        let collision = agent
+            .ext
+            .try_register(Arc::new(Probe("search")))
+            .unwrap_err();
+        assert!(collision.to_string().contains("rename the extension"));
+        assert!(agent.ext.owner("search").is_none());
+        let shown = search(agent, "search");
+        assert!(shown.iter().all(|entry| entry["tool"] == "search"));
+        let load = search(agent, "tools.load").pop().unwrap();
+        let params = load["parameters"].as_str().unwrap();
+        assert!(
+            params.contains("action*: load") && params.contains("names*: array"),
+            "{params}"
+        );
+        assert!(!params.contains("query"), "{params}");
+        let listed = all_entries(agent);
+        assert!(listed.iter().all(|entry| entry["name"] != "search"));
+        assert!(!agent.enabled_tools.contains("search"));
+    });
+}
+
+#[test]
+fn withheld_facade_operation_refuses_native_qualified_and_conflicting_calls() {
+    use crate::agent::run::public_tools;
+    with_agent("", |agent| {
+        // A flattened family schema may contain a sibling even when the selected action was
+        // withheld. The provider-visible request, not the facade's full schema, owns admission.
+        let mut tools = agent.schemas(&["bg".into(), "tool_search".into()]).unwrap();
+        public_tools::project_with(
+            &mut tools,
+            |route| route.action != "watch",
+            Some(&agent.ext),
+        );
+        for (name, arguments, error) in [
+            (
+                "jobs",
+                json!({"action":"watch","after_secs":60}),
+                "not offered",
+            ),
+            ("jobs.watch", json!({"after_secs":60}), "not offered"),
+            (
+                "bg",
+                json!({"action":"watch","after_secs":60}),
+                "not offered",
+            ),
+            (
+                "jobs.list",
+                json!({"action":"watch","after_secs":60}),
+                "conflicting",
+            ),
+        ] {
+            let mut call = ToolCall {
+                id: "withheld".into(),
+                name: name.into(),
+                arguments: arguments.clone(),
+                malformed_arguments: false,
+            };
+            let why = public_tools::decode(&mut call, &tools).unwrap_err();
+            assert!(why.contains(error), "{name}: {why}");
+            assert_eq!(call.name, name);
+            assert_eq!(call.arguments, arguments);
+        }
+        for (name, arguments, owner) in [
+            ("jobs.list", json!({}), "bg"),
+            (
+                "functions.tools.discover:0",
+                json!({"query":"*"}),
+                "tool_search",
+            ),
+        ] {
+            let mut call = ToolCall {
+                id: "available".into(),
+                name: name.into(),
+                arguments,
+                malformed_arguments: false,
+            };
+            public_tools::decode(&mut call, &tools).unwrap();
+            assert_eq!(call.name, owner);
+        }
+    });
 }
 
 #[test]
@@ -443,7 +729,7 @@ fn discovery_reports_readiness_without_executing_or_hiding_unknown_tools() {
             assert_eq!(probe["readiness"]["state"], "unknown");
             let read = entries
                 .iter()
-                .find(|entry| entry["name"] == "read")
+                .find(|entry| entry["name"] == "read.file")
                 .unwrap();
             assert_eq!(read["readiness"]["state"], "ready");
             let matches = search(agent, "mcp__lab__operate");
@@ -556,7 +842,7 @@ fn exact_blocked_name_remains_discoverable_but_cannot_bypass_eligibility() {
                 assert!(
                     entries.iter().all(|entry| {
                         let name = entry["name"].as_str().unwrap();
-                        name != "blocked_probe" && agent.tool_eligible(name)
+                        name != "blocked_probe" && agent.public_discovery(false).contains_key(name)
                     }),
                     "{entries:?}"
                 );

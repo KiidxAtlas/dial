@@ -20,14 +20,18 @@ fn names_skills_whose_name_or_description_shares_words_with_the_request() {
     let hint = match_hint(&skills, "Please fill these PDF forms for me", true).unwrap();
     assert!(hint.contains("pdf-forms may match"), "{hint}");
     assert!(!hint.contains("release"), "{hint}");
-    assert!(hint.contains("load it with the `skill` tool"), "{hint}");
-    // Without `skill` in the offer, the hint points at exact `tool_search` loading.
+    assert!(hint.contains("use `skill` action=load"), "{hint}");
+    assert!(!hint.contains("`tools` action=load"), "{hint}");
+    // Without `skill` in the offer, first activate it, then load the body on the next request.
     let hint = match_hint(&skills, "Please fill these PDF forms for me", false).unwrap();
     assert!(
-        hint.contains("`skill` tool with `tool_search` names:[\"skill\"]"),
+        hint.contains("`tools` action=load with names:[\"skill\"]"),
         "{hint}"
     );
-    assert!(!hint.contains("load it with the `skill` tool"), "{hint}");
+    assert!(
+        hint.contains("then use `skill` action=load in the next request"),
+        "{hint}"
+    );
     // Three shared description words suggest a skill the request does not name.
     let hint = match_hint(
         &skills,
@@ -49,10 +53,11 @@ fn ordinary_prompts_get_no_hint() {
 fn short_and_stop_words_never_match_on_their_own() {
     let skills = [skill("review", "Review this and that with care")];
     assert_eq!(match_hint(&skills, "this is with that", true), None);
-    assert_eq!(match_hint(&skills, "review the diff", true), Some(
-        "Skill hint: review may match this request. If a matching skill covers substantial multi-step work, load it with the `skill` tool in the same response as your first reads, not as a round of its own."
-            .into()
-    ));
+    assert!(
+        match_hint(&skills, "review the diff", true)
+            .unwrap()
+            .contains("review may match")
+    );
 }
 
 #[test]

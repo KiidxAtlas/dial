@@ -108,6 +108,7 @@ fn admitted_execution_is_counted_and_every_successful_reply_offers_the_schemas()
         ],
     );
     assert_eq!(trace.invoked.get("read"), Some(&1));
+    assert_eq!(trace.invoked_actions, [("read.file".into(), 1)].into());
     assert_eq!(trace.successful_requests, requests as u64);
     let offered = trace.offered.get("read").copied().unwrap_or(0);
     assert!(
@@ -130,6 +131,7 @@ fn rejected_calls_are_offered_context_but_never_counted_as_invoked() {
         "a rejected form must not count as an execution"
     );
     assert!(trace.invoked.is_empty());
+    assert!(trace.invoked_actions.is_empty());
     assert_eq!(trace.successful_requests, requests as u64);
 }
 

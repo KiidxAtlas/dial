@@ -191,3 +191,43 @@ fn terminal_switch_preserves_launch_roots_but_replaces_session_only_grants() {
     );
     drop(previous);
 }
+
+#[test]
+fn move_without_a_terminal_carries_the_saved_unsent_input_to_the_destination() {
+    let (_home, _project, app) = fixture();
+    let destination = tempfile::tempdir().unwrap();
+    let target = Layout::with_user_dir(destination.path(), app.layout.user_dir.clone()).unwrap();
+    let session = Session::create(
+        &app.layout,
+        SessionMeta {
+            model: app.config.model.clone(),
+        },
+    )
+    .unwrap();
+    let id = session.id().to_owned();
+    // What a terminal left behind for this session: one unsent draft.
+    let record = |layout: &Layout| {
+        layout
+            .state_dir
+            .join("input-recovery")
+            .join(format!("{id}.json"))
+    };
+    std::fs::create_dir_all(record(&app.layout).parent().unwrap()).unwrap();
+    let saved = serde_json::json!({
+        "version": 1,
+        "project": app.layout.project_root,
+        "session": id,
+        "pending": [],
+        "current": {"draft": "unsent before the move"},
+    });
+    std::fs::write(record(&app.layout), serde_json::to_vec(&saved).unwrap()).unwrap();
+    let mut agent = app.make_agent(session).unwrap();
+
+    let outcome = move_session(&mut agent, destination.path().to_str().unwrap()).unwrap();
+
+    assert!(matches!(outcome, MoveOutcome::Moved(_)));
+    assert!(!record(&app.layout).exists(), "the draft was stranded");
+    let carried: Value = serde_json::from_slice(&std::fs::read(record(&target)).unwrap()).unwrap();
+    assert_eq!(carried["project"], serde_json::json!(target.project_root));
+    assert_eq!(carried["pending"].as_array().unwrap().len(), 1);
+}

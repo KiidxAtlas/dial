@@ -638,6 +638,7 @@ fn updated_summary_drops_historical_read_inventory_but_keeps_mutation_targets() 
     prior.add(false, Some("old-navigation.rs"));
     prior.add(true, Some("unfinished-change.rs"));
     let messages = [
+        json!({"role":"user","content":"EXACT-CARRY-NOT-FOR-FOLD","dial_compaction_critical":true}),
         Session::compaction_message(
             &prior.upsert("Active request; approval needed; check still failing"),
         ),
@@ -661,6 +662,8 @@ fn updated_summary_drops_historical_read_inventory_but_keeps_mutation_targets() 
         &mut |_, request, _| {
             let input = request.messages[1]["content"].as_str().unwrap();
             assert!(input.contains("Active request; approval needed; check still failing"));
+            assert!(input.contains("<previous-summary>"));
+            assert!(!input.contains("EXACT-CARRY-NOT-FOR-FOLD"));
             assert!(!input.contains("old-navigation.rs"));
             Ok("Active request; approval needed; check still failing".to_owned())
         },

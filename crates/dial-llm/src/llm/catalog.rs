@@ -16,7 +16,9 @@ mod local_models;
 mod local_removal;
 mod local_servers;
 mod metadata;
+mod ollama_store;
 mod probe;
+pub mod readiness;
 mod subscription;
 use crate::config::paths::Layout;
 use crate::llm::model_config::{ApiProtocol, ModelSelection, ProviderSpec};
@@ -24,19 +26,21 @@ use cache::{cached, persist_cache, probe_cache_key, same_model};
 pub use cache::{saved_listing_models, saved_subscription_models};
 pub(crate) use credentials::origin;
 pub use credentials::{
-    EndpointSettings, credential_token, fill_endpoint_template, known_key_env, remove_credential,
-    remove_provider_credentials, resolve_credential, save_credential, saved_credential_urls,
-    set_cli_api_key, stored_credential_urls,
+    EndpointSettings, KeyEndpoint, configured_key_endpoints, credential_token,
+    fill_endpoint_template, known_key_env, remove_credential, remove_provider_credentials,
+    resolve_credential, save_credential, saved_credential_urls, set_cli_api_key,
+    stored_credential_urls,
 };
 use credentials::{bundled_endpoints, validated_url};
-use local_models::{annotate_embedding_checkpoints, lora_support, mlx_architectures, snapshot};
+pub use local_models::{
+    can_run_mlx_embedding, downloaded_local_models, incomplete_local_image_candidates,
+    is_embedding_checkpoint, local_checkpoint_readiness, local_lora_support, local_model_metadata,
+    resolve_local_model,
+};
 pub(crate) use local_models::{
     chat_template, hf_cache, local_model_entries, local_weights_present, read_json, uses_mlx_vlm,
 };
-pub use local_models::{
-    downloaded_local_models, is_embedding_checkpoint, local_lora_support, local_model_metadata,
-    resolve_local_model,
-};
+use local_models::{lora_support, mlx_architectures, snapshot};
 pub use local_removal::{
     LocalRemoval, ModelInUse, ensure_not_in_use, models_in_use, models_in_use_with_current,
     plan_local_model_removal, remove_local_model,
@@ -54,7 +58,7 @@ pub(crate) use local_servers::{
 pub(crate) use metadata::{CacheWriteSplit, ONE_HOUR_WRITE_INPUT_MULTIPLIER, model_context_window};
 pub use metadata::{
     DeclaredReasoning, LoraCheck, ModelEntry, ModelKind, ModelMetadata, TokenPricing,
-    declared_reasoning, image_generation_api, list_pricing, model_metadata,
+    cached_ollama_digest, declared_reasoning, image_generation_api, list_pricing, model_metadata,
 };
 use probe::{Probe, prepare, probe_models, status};
 pub use probe::{UNREACHABLE_DETAIL, verify_and_save_credential};
@@ -62,23 +66,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 use subscription::{anthropic_subscription_catalog, oauth_catalog};
-pub use subscription::{antigravity_effort_model, antigravity_family};
-
-/// Test fixture entry point: groups `listing` and saves it under the active grant's account and
-/// project, the same path a live fetch takes, so tests can exercise save, reload and backend use.
-#[cfg(any(test, feature = "test-support"))]
-pub fn test_antigravity_listing(
-    user_dir: &Path,
-    listing: &serde_json::Value,
-) -> anyhow::Result<Vec<ModelEntry>> {
-    use anyhow::Context;
-    const ID: &str = "google-antigravity";
-    let base = crate::llm::oauth::grant_route(user_dir, ID)
-        .or_else(|| builtin_provider(ID).map(|provider| provider.base_url.clone()))
-        .context("Antigravity has no route")?;
-    let identity = crate::llm::oauth::active_listing_identity(user_dir, ID);
-    subscription::save_antigravity_listing(user_dir, &base, identity, listing)
-}
 
 pub(super) const MAX_RESPONSE: u64 = 2 * 1024 * 1024;
 const MAX_MODELS: usize = 512;
@@ -191,26 +178,42 @@ const LOCAL_SERVERS: &[(&str, &str, &str, &str)] = &[
         "OSAURUS_BASE_URL",
         "http://127.0.0.1:1337/v1",
     ),
+    (
+        "koboldcpp",
+        "KoboldCpp",
+        "KOBOLDCPP_BASE_URL",
+        "http://127.0.0.1:5001/v1",
+    ),
+    (
+        "xinference",
+        "Xinference",
+        "XINFERENCE_BASE_URL",
+        "http://127.0.0.1:9997/v1",
+    ),
 ];
-/// The base URL for one local server: its override variable, `OLLAMA_HOST` for Ollama, else the default.
+/// Use the same URL for discovery, model setup, and inference. Ollama accepts a bare host:port.
+fn ollama_host_url(host: &str) -> String {
+    if host.contains("://") {
+        host.to_owned()
+    } else {
+        format!("http://{host}")
+    }
+}
+
 fn local_server_url(id: &str, variable: &str, default: &str) -> String {
-    std::env::var(variable)
-        .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
+    let setting = |name| {
+        std::env::var(name)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    setting(variable)
+        .or_else(|| (id == "ollama").then(|| setting("OLLAMA_HOST")).flatten())
+        .map(|s| {
             if id == "ollama" {
-                std::env::var("OLLAMA_HOST")
-                    .ok()
-                    .filter(|s| !s.is_empty())
-                    .map(|s| {
-                        if s.contains("://") {
-                            s
-                        } else {
-                            format!("http://{s}")
-                        }
-                    })
+                ollama_host_url(&s)
             } else {
-                None
+                s
             }
         })
         .unwrap_or_else(|| default.into())
@@ -222,6 +225,19 @@ pub fn local_server_endpoint(provider: &str) -> Option<String> {
         .iter()
         .find(|&&(id, ..)| id == provider)
         .map(|&(id, _, variable, default)| local_server_url(id, variable, default))
+}
+
+/// Installed embedding models for the configured local Ollama provider. No server is contacted.
+pub fn installed_ollama_embeddings(configured: Option<&ProviderSpec>) -> Vec<ModelEntry> {
+    let mut spec = configured.cloned().unwrap_or_default();
+    if spec.uses_default_ollama_url("ollama")
+        && let Some(url) = local_server_endpoint("ollama")
+    {
+        spec.base_url = url;
+    }
+    ollama_store::root().map_or_else(Vec::new, |root| {
+        ollama_store::installed(&root, &spec, |_| true)
+    })
 }
 
 /// Whether something accepts TCP connections at `base_url` within `timeout`.
@@ -269,9 +285,15 @@ pub fn running_local_servers(timeout: Duration) -> Vec<&'static str> {
     })
 }
 fn selection_endpoints(
-    defaults: BTreeMap<String, ProviderSpec>,
+    mut defaults: BTreeMap<String, ProviderSpec>,
     selections: &mut [ModelSelection],
 ) -> Vec<(String, ProviderSpec)> {
+    if let Some(spec) = defaults.get_mut("ollama")
+        && spec.uses_default_ollama_url("ollama")
+        && let Some(url) = local_server_endpoint("ollama")
+    {
+        spec.base_url = url;
+    }
     let mut extra = Vec::new();
     for selection in selections {
         if let Some(base) = &mut selection.base_url {
@@ -354,6 +376,10 @@ pub fn discover(
     if let Some((status, entry)) = super::apple::discover() {
         discovery.providers.push(status);
         discovery.models.extend(entry);
+    }
+    if let Some((status, models)) = super::agy::discover() {
+        discovery.providers.push(status);
+        discovery.models.extend(models);
     }
     let mut endpoints = BTreeMap::new();
     for &(id, label, variable, default) in LOCAL_SERVERS {
@@ -506,7 +532,35 @@ pub fn discover(
                     .collect::<Vec<_>>()
             });
             for ((mut status, mut models), probe) in results.into_iter().zip(batch) {
+                let installed = if probe.id == "ollama"
+                    && (status.detail == UNREACHABLE_DETAIL
+                        || (status.state == "reachable"
+                            && models
+                                .iter()
+                                .any(|entry| entry.metadata.kind == ModelKind::Unknown)))
+                {
+                    ollama_store::root().map_or_else(Vec::new, |root| {
+                        ollama_store::installed(&root, &probe.spec, |id| {
+                            status.state != "reachable"
+                                || models.iter().any(|entry| {
+                                    entry.selection.model == id
+                                        && entry.metadata.kind == ModelKind::Unknown
+                                })
+                        })
+                    })
+                } else {
+                    Vec::new()
+                };
                 if status.state == "reachable" {
+                    for entry in &mut models {
+                        if entry.metadata.kind == ModelKind::Unknown
+                            && installed
+                                .iter()
+                                .any(|local| same_model(&entry.selection, &local.selection))
+                        {
+                            entry.metadata.kind = ModelKind::Embedding;
+                        }
+                    }
                     updates.insert(probe_cache_key(probe), models.clone());
                 } else if status.state == "unavailable" {
                     let saved = cache.get(&probe_cache_key(probe)).map(Vec::as_slice);
@@ -577,6 +631,29 @@ pub fn discover(
                             .detail
                             .push_str("; showing cached metadata as unverified");
                         status.models = models.len();
+                    }
+                }
+                if status.detail.starts_with(UNREACHABLE_DETAIL) {
+                    let mut installed = installed;
+                    installed.retain(|local| {
+                        !models.iter().any(|entry| {
+                            !matches!(
+                                entry.metadata.kind,
+                                ModelKind::Unknown | ModelKind::Embedding
+                            ) && same_model(&entry.selection, &local.selection)
+                        })
+                    });
+                    if !installed.is_empty() {
+                        models.retain(|entry| {
+                            !installed
+                                .iter()
+                                .any(|local| same_model(&entry.selection, &local.selection))
+                        });
+                        models.extend(installed);
+                        status.models = models.len();
+                        status
+                            .detail
+                            .push_str("; showing installed local embeddings");
                     }
                 }
                 discovery.providers.push(status);
@@ -684,7 +761,6 @@ pub fn discover(
             status.models = 0;
         }
     }
-    annotate_embedding_checkpoints(&mut discovery.models);
     if storage_safe {
         let _ = image_capabilities::update_from_discovery(&layout.user_dir, &discovery.models);
         image_capabilities::apply_cached(&layout.user_dir, &mut discovery.models);

@@ -101,7 +101,7 @@ pub(super) static MODEL: &[SettingDef] = &[
         MO,
         "Requests",
         "Auto thinking",
-        "Judge each new prompt's reasoning effort (off to high) once per user turn, clamped to the model's declared efforts. Falls back to the model default when no judge is usable.",
+        "Reuse a fresh matching cached reasoning choice, clamped to the model's supported efforts. Otherwise keep the model default. No separate model request is made.",
         Kind::Bool,
     ),
     field!(
@@ -223,8 +223,8 @@ pub(super) static MODEL: &[SettingDef] = &[
         reasoning_guard.require_plan,
         MO,
         "Roles & Sampling",
-        "Require todo plan after gate",
-        "Opt in to a todo-only retry when the reasoning gate intercepts a generation and no todo is open. Off by default so recovery can resume the next concrete action without replanning.",
+        "Suggest todo plan after gate",
+        "Suggest a short todo plan when recovering from a reasoning stall and no todo is open. The retry keeps its normal tools and can act or answer directly.",
         Kind::Bool,
         true
     ),

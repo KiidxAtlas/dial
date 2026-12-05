@@ -121,12 +121,13 @@ pub fn scheme(input: &str) -> Result<Scheme, String> {
 }
 
 /// What `read` returns for an `artifact://` target, chosen by a path suffix: lines (`:A-B`, `:A+C`,
-/// `:A-`, `:A`; default from line 1), `:info` (retention and availability), `:annotations` (human
+/// `:A-`, `:A`, `:-N`; default from line 1), `:info` (retention and availability), `:annotations` (human
 /// feedback bound to the artifact) or `:bytes=O[+N]` (exact base64 bytes from offset O; without
 /// N, through the end of the artifact as far as one reply allows).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactView {
     Lines { start: u64, count: Option<u64> },
+    Tail { count: u64 },
     Info,
     Annotations,
     Bytes { offset: u64, count: u64 },
@@ -154,6 +155,13 @@ pub fn artifact_target(input: &str) -> Result<(String, ArtifactView), String> {
         },
         Some("info") => ArtifactView::Info,
         Some("annotations") => ArtifactView::Annotations,
+        Some(selector) if selector.starts_with('-') => {
+            let count = number(&selector[1..])?;
+            if count == 0 {
+                return Err("artifact tail count must be at least 1".into());
+            }
+            ArtifactView::Tail { count }
+        }
         Some(selector) => {
             if let Some(bytes) = selector.strip_prefix("bytes=") {
                 let (offset, count) = match bytes.split_once('+') {

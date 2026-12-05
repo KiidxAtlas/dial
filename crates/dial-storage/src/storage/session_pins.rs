@@ -3,11 +3,14 @@
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
 
 static LOCK: Mutex<()> = Mutex::new(());
+/// Listing problems this process has already warned about.
+static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 fn file(user_dir: &Path) -> PathBuf {
     crate::config::paths::session_pins_file(user_dir)
@@ -17,6 +20,26 @@ fn file(user_dir: &Path) -> PathBuf {
 pub fn load(user_dir: &Path) -> Result<Vec<String>> {
     let _guard = LOCK.lock();
     read(user_dir)
+}
+
+/// Pins for read-only listings and lookups: a damaged or unreadable pins file reads as nothing
+/// pinned, so it cannot block the picker or an exact lookup. Writes still go through `read`, which
+/// refuses damaged bytes, so they are never replaced. Listings run on every picker load and RPC
+/// lookup and a damaged file stays damaged, so each distinct problem is warned about once per
+/// process rather than on every call.
+pub fn load_for_listing(user_dir: &Path) -> Vec<String> {
+    load(user_dir).unwrap_or_else(|err| {
+        let problem = format!("{err:#}");
+        if first_report(&problem) {
+            eprintln!("warning: ignoring session pins: {problem}");
+        }
+        Vec::new()
+    })
+}
+
+/// Whether this process has not reported `problem` before; records it as reported.
+fn first_report(problem: &str) -> bool {
+    WARNED.lock().insert(problem.to_owned())
 }
 
 fn read(user_dir: &Path) -> Result<Vec<String>> {

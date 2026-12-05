@@ -3,6 +3,13 @@
 Optional features (voice, language servers, the JavaScript and browser runtimes, embeddings) need
 outside software. Dial sets it up on request, never at startup.
 
+In Desktop, **Settings → Health & setup** checks the optional capability catalog automatically. Use
+**Review setup** for a single capability or review the available setups together. Dial shows the
+installer, destination and prerequisites before you confirm, then installs, saves any settings and
+checks what is ready. If a step fails, later installs in the batch are skipped. Items that need a
+manual prerequisite show what to do first. Recording attachments also offer to set up their missing
+local tools together; you can skip setup and still send the message.
+
 ## First launch and model readiness
 
 First launch offers **Hosted provider** and **Local model** explicitly. Hosted opens the existing
@@ -144,22 +151,30 @@ the transcript shows failures rather than claiming the tool is current.
 - `/setup updates` checks now, bypassing the daily throttle.
 - `/setup update <id>` reviews the update commands and destination.
 - `/setup update <id> yes` explicitly approves that tool's update as a background job.
+- In Desktop open **Settings → Updates → Runtime updates** with an idle project engine. The page checks on open; **Check again** refreshes the list, including manual-only entries. **Update** or **Update all** shows the plan; **Confirm and update** applies the reviewed plan. Older engines must be upgraded first.
+- Engine `runtime_update` `check` runs in the background in its own bounded lane: a check occupies neither the agent's busy slot nor one of the connection's read slots, so turns and other requests keep running while it probes. At most two checks per control connection run at once; a third is refused `busy` until one finishes. It still needs network access and the same sandbox gate, and closing the control connection cancels it. `review` and `apply` remain ordered on the agent. Parameters, results and error codes are in [rpc-and-acp.md](rpc-and-acp.md).
+- A receipt from `review` is single-use and bound to that review. An `apply` with a missing receipt is refused `invalid_params`, and one with a mismatched receipt `conflict`, without consuming the reviewed plan, so the valid receipt can still be used; a later `apply` after a fresh review with a new receipt replaces it.
 
-Updates never run merely because a check found a newer version. Review the plan first,
-especially for Homebrew: changing a global formula can affect software outside Dial.
-Unmanaged/custom installations and unsupported update sources show manual guidance instead
-of being replaced. Updates do not silently downgrade a newer runtime to a bundled fallback.
-Private npm packages are checked against their published stable versions; Homebrew tools
-are checked against formula metadata only after ownership of the active binary is verified.
-Private release-archive runtimes report newer upstream releases for manual review rather
-than downloading unreviewed archives. MLX setup and approved updates use the `uv.lock` bundled
-with the Dial binary, not the latest packages available at startup. The repository checks `/python`
-weekly for dependency updates via Dependabot. Inkling-2-Mini needs the bundled MLX-LM revision
-from [PR #2086](https://github.com/ml-explore/mlx-lm/pull/2086), not the stock MLX-VLM loader.
-After upgrading Dial, use `/setup update mlx-runtime` to review changes to your private environment,
-then `/setup update mlx-runtime yes` to apply them. Browser helpers use their owner's tested manifest;
-independent Playwright/Chromium upgrades are not supported. Other custom/uv/Go/rustup
-installations report manual guidance, not a guarantee that they are current.
+Updates never run just because a check found a newer version. Review and confirm the plan first.
+Dial can update registered npm, uv, pipx, Go and Rustup tools when it can prove that the active
+executable belongs to that manager's installation. A Rustup upgrade affects all installed
+components of the identified rolling stable toolchain, not other toolchains or Rustup itself.
+Homebrew may refresh its shared formula/tap metadata after confirmation and then checks the
+active keg again before upgrading it. Global managers can affect software outside Dial.
+
+Dial-owned release archives are replaced only when a compatible release has a published SHA-256.
+The verified archive is staged and its expected executable checked before replacing the old install.
+Dial never switches package managers, uses sudo, or silently downgrades to a bundled fallback.
+If ownership, a compatible release, or version ordering cannot be verified, the row explains
+why no automated update is available; that does not mean the runtime is up to date.
+
+MLX setup and approved updates use the `uv.lock` bundled with Dial, not the latest packages at
+startup. The repository checks `/python` weekly for updates via Dependabot. Inkling-2-Mini needs
+the bundled MLX-LM revision from [PR #2086](https://github.com/ml-explore/mlx-lm/pull/2086), not the
+stock MLX-VLM loader. After updating Dial, use `/setup update mlx-runtime` to review private
+environment changes, then `/setup update mlx-runtime yes` to apply them. Browser runtime updates
+provision the engine's pinned Playwright/Readability manifest (and pinned Chromium if Dial was
+already its owner); custom Chromium/CDP installations and older cache entries are left alone.
 Restart Dial after updating an active runtime so the next process uses the new version.
 
 ## Local providers that are not running

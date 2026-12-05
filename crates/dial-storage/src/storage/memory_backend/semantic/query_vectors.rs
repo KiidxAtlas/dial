@@ -1,10 +1,8 @@
-//! Bounded, time-limited cache of query embeddings, keyed by the embedding route.
+//! Bounded, time-limited cache of query vectors for one embedding space and bank generation pair.
 //!
-//! A query vector depends only on the text and the embedding endpoint and model, never on the
-//! stored facts, so it is not dropped by store writes. It is checked before any request is made,
-//! so a repeated query costs no embedding call. Entries belong to one route at a time: when the
-//! route (endpoint and model) changes, every entry is dropped. At most `MAX_QUERY_VECTORS` are
-//! kept, and each expires after `TTL`. Failed embeddings are never stored.
+//! Fact writes do not affect query vectors. A repeated query needs no embedding request if the
+//! model, settings, observed dimension and both index generations still match. At most
+//! `MAX_QUERY_VECTORS` are kept, each expiring after `TTL`; failed embeddings are never stored.
 
 use super::QueryVector;
 use std::collections::VecDeque;

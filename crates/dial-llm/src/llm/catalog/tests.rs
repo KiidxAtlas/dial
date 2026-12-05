@@ -1,9 +1,9 @@
 use super::cache::selection_cache_key;
 use super::credentials::env_token;
 use super::local_models::{
-    annotate_image_checkpoints, lmstudio_gguf_models, lmstudio_gguf_models_where,
-    lmstudio_mlx_models, lmstudio_mlx_models_where, local_models, local_models_where,
-    model_card_kind_in, resolve_local_model_in,
+    annotate_embedding_checkpoints, annotate_image_checkpoints, lmstudio_gguf_models,
+    lmstudio_gguf_models_where, lmstudio_mlx_models, lmstudio_mlx_models_where, local_models,
+    local_models_where, model_card_kind_in, resolve_local_model_in,
 };
 use super::local_servers::{
     annotate_lmstudio, declared_kind, kind_from_declared, ollama_show, parse_lmstudio,
@@ -19,6 +19,26 @@ use std::fs;
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Instant;
+
+#[test]
+fn catalog_resolves_an_enabled_ollama_without_a_url_like_model_setup() {
+    let specs = BTreeMap::from([("ollama".into(), ProviderSpec::default())]);
+    let endpoints = selection_endpoints(specs, &mut []);
+    assert_eq!(
+        Some(endpoints[0].1.base_url.clone()),
+        local_server_endpoint("ollama")
+    );
+}
+
+#[test]
+fn ollama_endpoint_accepts_bare_environment_host_and_preserves_explicit_scheme() {
+    assert_eq!(ollama_host_url("localhost:11434"), "http://localhost:11434");
+    assert_eq!(ollama_host_url("[::1]:11434"), "http://[::1]:11434");
+    assert_eq!(
+        ollama_host_url("https://models.example/v1"),
+        "https://models.example/v1"
+    );
+}
 
 #[test]
 fn bundled_providers_are_listed_without_a_key_and_probed_with_one() {
@@ -368,6 +388,14 @@ fn embedding_checkpoints_are_detected_from_metadata_not_names() {
     fs::create_dir_all(sentence.join("1_Pooling")).unwrap();
     fs::write(sentence.join("config.json"), r#"{"model_type":"qwen3"}"#).unwrap();
     assert!(is_embedding_checkpoint(&sentence));
+    let gemma = root.path().join("gemma-encoder");
+    fs::create_dir(&gemma).unwrap();
+    fs::write(
+        gemma.join("config.json"),
+        r#"{"architectures":["Gemma3TextModel"],"model_type":"gemma3_text","use_bidirectional_attention":true}"#,
+    )
+    .unwrap();
+    assert!(is_embedding_checkpoint(&gemma));
     let encoder = root.path().join("encoder");
     fs::create_dir_all(&encoder).unwrap();
     fs::write(
@@ -547,291 +575,6 @@ fn claude_auth_fixture(dir: &Path) {
         .unwrap(),
     )
     .unwrap();
-}
-
-#[test]
-fn antigravity_lists_only_account_wire_ids_including_unknown_models() {
-    use super::subscription::antigravity_models;
-    use serde_json::json;
-    let base = "https://daily-cloudcode-pa.googleapis.com";
-    let result = antigravity_models(
-        base,
-        &json!({"models": {
-            "neon-account-id": {"displayName": "Gemini 4 Neon"},
-            "hidden": {"isInternal": true},
-            "bad\nname": {},
-            "gemini-3.1-pro": {}
-        }}),
-    )
-    .unwrap();
-    let ids: BTreeSet<_> = result.iter().map(|m| m.selection.model.as_str()).collect();
-    assert_eq!(ids, BTreeSet::from(["neon-account-id", "gemini-3.1-pro"]));
-    assert!(result.iter().all(|m| m.available
-        && m.selection.protocol == Some(ApiProtocol::Antigravity)
-        && m.selection.base_url.as_deref() == Some(base)));
-    assert!(
-        antigravity_models(base, &json!({"models": {}}))
-            .unwrap()
-            .is_empty()
-    );
-    assert!(antigravity_models(base, &json!({"models": []})).is_err());
-}
-
-#[test]
-fn antigravity_groups_listed_effort_suffixes_into_model_variant_rows() {
-    use super::subscription::antigravity_models;
-    use crate::llm::profiles::ReasoningEffort;
-    use crate::llm::profiles::ReasoningEffort::{High, Low, Medium, Minimal, Xhigh};
-    use serde_json::json;
-    let base = "https://daily-cloudcode-pa.googleapis.com";
-    let result = antigravity_models(
-        base,
-        &json!({"models": {
-            "gemini-4-neon-low": {}, "gemini-4-neon-medium": {}, "gemini-4-neon-disabled": {},
-            "gemini-4-neon-high": {}, "gemini-4-neon-xhigh": {},
-            "gemini-4-hydrogen": {},
-            "gemini-4-hydrogen-tiered-high": {}, "gemini-4-hydrogen-tiered-xhigh": {},
-            "gemini-3.5-flash-extra-low": {},
-            "gemini-3.5-flash-lite": {},
-            "gpt-oss-120b-medium": {},
-            "gemini-4-carbon-disabled": {},
-            "disabled-preview": {},
-            "explicit-off": {"disabled": true},
-            "internal-only": {"isInternal": true}
-        }}),
-    )
-    .unwrap();
-    // (wire ID, family label, declared levels; None for a plain row).
-    let expected: [(&str, &str, Option<Vec<_>>); 8] = [
-        (
-            "gemini-4-neon-medium",
-            "gemini-4-neon",
-            Some(vec![ReasoningEffort::None, Low, Medium, High, Xhigh]),
-        ),
-        ("gemini-4-hydrogen", "gemini-4-hydrogen", None),
-        (
-            "gemini-4-hydrogen-tiered-high",
-            "gemini-4-hydrogen-tiered",
-            Some(vec![High, Xhigh]),
-        ),
-        (
-            "gemini-3.5-flash-extra-low",
-            "gemini-3.5-flash",
-            Some(vec![Minimal]),
-        ),
-        ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite", None),
-        ("gpt-oss-120b-medium", "gpt-oss-120b", Some(vec![Medium])),
-        ("disabled-preview", "disabled-preview", None),
-        (
-            "gemini-4-carbon-disabled",
-            "gemini-4-carbon",
-            Some(vec![ReasoningEffort::None]),
-        ),
-    ];
-    let mut rows: Vec<_> = result
-        .iter()
-        .map(|m| {
-            (
-                m.selection.model.as_str(),
-                m.label.as_str(),
-                m.metadata.declared_reasoning,
-            )
-        })
-        .collect();
-    rows.sort_by_key(|row| row.0);
-    let mut want: Vec<_> = expected.iter().collect();
-    want.sort_by_key(|row| row.0);
-    assert_eq!(rows.len(), want.len(), "{rows:?}");
-    for ((model, label, declared), (wire, family, levels)) in rows.iter().zip(want) {
-        assert_eq!((model, label), (wire, family));
-        let efforts = declared.map(|d| {
-            assert_eq!(d.mode, ThinkingMode::ModelVariant);
-            d.efforts()
-        });
-        assert_eq!(efforts, levels.clone(), "{wire}");
-    }
-}
-
-#[test]
-fn antigravity_base_row_represents_group_and_family_helpers_round_trip() {
-    use super::{antigravity_effort_model, antigravity_family, subscription::antigravity_models};
-    use crate::llm::profiles::ReasoningEffort::{High, Low, Max, Medium, Minimal, Xhigh};
-    use serde_json::json;
-    let result = antigravity_models(
-        "https://example.test",
-        &json!({"models": {"gemini-3.1-pro": {}, "gemini-3.1-pro-low": {}}}),
-    )
-    .unwrap();
-    assert_eq!(result.len(), 1);
-    assert_eq!(result[0].selection.model, "gemini-3.1-pro");
-    assert_eq!(
-        result[0].metadata.declared_reasoning.map(|d| d.efforts()),
-        Some(vec![Low])
-    );
-    // (input ID, family, effort, wire ID that effort selects in that family).
-    let cases = [
-        (
-            "gemini-3.5-flash-extra-low",
-            "gemini-3.5-flash",
-            Minimal,
-            "gemini-3.5-flash-extra-low",
-        ),
-        (
-            "gemini-4-hydrogen-tiered-high",
-            "gemini-4-hydrogen-tiered",
-            High,
-            "gemini-4-hydrogen-tiered-high",
-        ),
-        (
-            "gemini-4-hydrogen",
-            "gemini-4-hydrogen",
-            Low,
-            "gemini-4-hydrogen-low",
-        ),
-        (
-            "gemini-4-neon-medium",
-            "gemini-4-neon",
-            Xhigh,
-            "gemini-4-neon-xhigh",
-        ),
-        (
-            "gemini-4-neon-medium",
-            "gemini-4-neon",
-            Medium,
-            "gemini-4-neon-medium",
-        ),
-        (
-            "gemini-4-neon-disabled",
-            "gemini-4-neon",
-            crate::llm::profiles::ReasoningEffort::None,
-            "gemini-4-neon-disabled",
-        ),
-    ];
-    for (input, family, effort, wire) in cases {
-        assert_eq!(antigravity_family(input), family);
-        assert_eq!(
-            antigravity_effort_model(input, effort).as_deref(),
-            Some(wire)
-        );
-        // Round trip: the produced wire ID parses back to the same family and level.
-        assert_eq!(antigravity_family(wire), family);
-        assert_eq!(
-            antigravity_effort_model(wire, effort).as_deref(),
-            Some(wire)
-        );
-    }
-    assert_eq!(antigravity_effort_model("gemini-4-neon-low", Max), None);
-}
-
-#[test]
-fn antigravity_group_membership_is_per_listed_level_and_route() {
-    use super::subscription::antigravity_models;
-    use crate::llm::model_config::{ApiProtocol, ModelSelection};
-    use serde_json::json;
-    let base = "https://daily-cloudcode-pa.googleapis.com";
-    let entries = antigravity_models(
-        base,
-        &json!({"models": {"gemini-4-neon-low": {}, "gemini-4-neon-medium": {}, "gemini-4-neon-disabled": {}, "gemini-4-hydrogen": {}}}),
-    )
-    .unwrap();
-    let selection = |model: &str, route: &str, account: Option<&str>| ModelSelection {
-        provider: "google-antigravity".into(),
-        model: model.into(),
-        base_url: Some(route.into()),
-        protocol: Some(ApiProtocol::Antigravity),
-        account_id: account.map(str::to_owned),
-        ..Default::default()
-    };
-    // (selection, expected membership). The bare family is unlisted here, so it is not a member.
-    let cases = [
-        (selection("gemini-4-neon-low", base, None), true),
-        (selection("gemini-4-neon-medium", base, None), true),
-        (selection("gemini-4-neon-high", base, None), false),
-        (selection("gemini-4-neon", base, None), false),
-        (selection("gemini-4-hydrogen", base, None), true),
-        (selection("gemini-4-neon-disabled", base, None), true),
-        (
-            selection("gemini-4-neon-low", "https://other.test", None),
-            false,
-        ),
-        (selection("gemini-4-neon-low", base, Some("acct-2")), false),
-    ];
-    for (candidate, member) in cases {
-        let covered = entries
-            .iter()
-            .any(|entry| entry.represents_selection(&candidate));
-        assert_eq!(covered, member, "{}", candidate.model);
-    }
-}
-
-#[test]
-fn antigravity_saved_listing_is_visible_only_under_the_account_that_fetched_it() {
-    use crate::llm::model_config::{ApiProtocol, ModelSelection};
-    use serde_json::json;
-    let home = tempfile::tempdir().unwrap();
-    let file = crate::llm::credential_store::oauth_path(home.path(), "google-antigravity");
-    let grant = |active: &str| {
-        json!({"active": active, "accounts": {
-            "acct-a": {"access": "a", "expires_at_ms": u64::MAX, "account_id": "acct-a", "project_id": "proj-a"},
-            "acct-b": {"access": "b", "expires_at_ms": u64::MAX, "account_id": "acct-b", "project_id": "proj-b"},
-        }})
-    };
-    write_private(&file, &serde_json::to_vec(&grant("acct-a")).unwrap()).unwrap();
-    let saved = test_antigravity_listing(
-        home.path(),
-        &json!({"models": {
-            "gemini-4-neon-low": {"inputTokenLimit": 200_000, "outputTokenLimit": 8192},
-            "gemini-4-neon-medium": {}
-        }}),
-    )
-    .unwrap();
-    assert_eq!(saved[0].selection.context_window, Some(200_000));
-    let selection = ModelSelection {
-        provider: "google-antigravity".into(),
-        model: "gemini-4-neon-low".into(),
-        base_url: saved[0].selection.base_url.clone(),
-        protocol: Some(ApiProtocol::Antigravity),
-        ..Default::default()
-    };
-    // (active account, whether its saved listing is visible). A switch back restores the row.
-    let cases = [("acct-a", true), ("acct-b", false), ("acct-a", true)];
-    for (active, visible) in cases {
-        write_private(&file, &serde_json::to_vec(&grant(active)).unwrap()).unwrap();
-        let listed = saved_listing_models(home.path())
-            .iter()
-            .any(|m| m.selection.provider == "google-antigravity");
-        assert_eq!(listed, visible, "listing under {active}");
-        assert_eq!(
-            super::model_context_window(home.path(), &selection),
-            Some(if visible { 200_000 } else { 524_288 }),
-            "a listed input limit applies only to its account"
-        );
-        assert_eq!(
-            declared_reasoning(home.path(), &selection).is_some(),
-            visible,
-            "declared levels under {active}"
-        );
-    }
-}
-
-#[test]
-fn antigravity_discovery_does_not_advertise_bundled_ids_as_available() {
-    let home = tempfile::tempdir().unwrap();
-    let id = "google-antigravity";
-    // Signed in but missing a project: discovery cannot verify a single model.
-    let file = crate::llm::credential_store::oauth_path(home.path(), id);
-    write_private(
-        &file,
-        br#"{"access":"fixture","expires_at_ms":18446744073709551615}"#,
-    )
-    .unwrap();
-    let (status, models) = oauth_catalog(home.path(), &[])
-        .into_iter()
-        .find(|(status, _)| status.id == id)
-        .unwrap();
-    assert_eq!(status.state, "unavailable");
-    assert!(status.detail.contains("no project ID"), "{}", status.detail);
-    assert!(models.is_empty());
 }
 
 #[test]
@@ -1042,11 +785,15 @@ fn ollama_models_take_their_purpose_from_api_show_capabilities() {
         ("/api/tags", r#"{"models":[{"name":"qwen3:4b"}]}"#.into()),
         (
             "/api/show",
-            r#"{"capabilities":["completion","tools"]}"#.into(),
+            r#"{"capabilities":["completion","embedding","tools","insert"],"model_info":{"qwen3.context_length":32768}}"#.into(),
         ),
     ]);
     let (_, models) = probe_models(&test_probe(url, "ollama"));
     assert_eq!(models[0].metadata.kind, ModelKind::Chat);
+    assert!(models[0].metadata.declared_operations.chat);
+    assert!(models[0].metadata.declared_operations.embedding);
+    assert_eq!(models[0].metadata.insert, Some(true));
+    assert_eq!(models[0].metadata.declared_context_window, Some(32768));
     // The `/api/show` list is Ollama's own declaration: listed is supported, absent is not.
     assert_eq!(
         (
@@ -1085,6 +832,30 @@ fn ollama_models_take_their_purpose_from_api_show_capabilities() {
         ),
         (None, None, None)
     );
+}
+
+#[test]
+fn ollama_legacy_show_uses_architecture_pooling_but_does_not_override_capabilities() {
+    for (extra, expected) in [
+        ("", ModelKind::Embedding),
+        (r#", "capabilities":["completion"]"#, ModelKind::Chat),
+        (r#", "capabilities":[]"#, ModelKind::Unknown),
+    ] {
+        let url = routed(vec![
+            (
+                "/api/tags",
+                r#"{"models":[{"name":"custom:latest"}]}"#.into(),
+            ),
+            (
+                "/api/show",
+                format!(
+                    r#"{{"model_info":{{"general.architecture":"bert","bert.pooling_type":1}}{extra}}}"#
+                ),
+            ),
+        ]);
+        let (_, models) = probe_models(&test_probe(url, "ollama"));
+        assert_eq!(models[0].metadata.kind, expected);
+    }
 }
 
 #[test]
@@ -1711,15 +1482,10 @@ fn failed_live_probe_retains_cached_and_configured_models_as_unverified() {
     )
     .unwrap();
     let mut configured = BTreeMap::new();
-    for id in [
-        "lm-studio",
-        "ollama",
-        "llama-cpp",
-        "docker-model-runner",
-        "osaurus",
-    ]
-    .into_iter()
-    .chain(KNOWN.iter().map(|row| row.0))
+    for id in LOCAL_SERVERS
+        .iter()
+        .map(|row| row.0)
+        .chain(KNOWN.iter().map(|row| row.0))
     {
         configured.insert(
             id.into(),
@@ -2785,6 +2551,56 @@ fn image_annotation_ignores_custom_endpoints_disabled_rows_and_vision() {
     assert_eq!(entries[1].metadata.vision, Some(true));
 }
 
+#[test]
+fn served_operation_declarations_are_per_role_and_never_inferred_from_input_or_names() {
+    let models = serde_json::json!({"data":[
+        {"id":"multimodal","architecture":{"output_modalities":["text","embedding","image"],"input_modalities":["image"]}},
+        {"id":"looks-like-an-embedding-model","architecture":{"input_modalities":["image"]}},
+        {"id":"router","architecture":{"tokenizer":"Router","output_modalities":["text","image"]}},
+    ]});
+    let rows = parse_models(
+        &models,
+        &test_probe("https://example.invalid/v1".into(), "custom"),
+    )
+    .unwrap();
+    assert!(
+        rows[0].metadata.declared_operations.chat
+            && rows[0].metadata.declared_operations.embedding
+            && rows[0].metadata.declared_operations.image
+    );
+    assert_eq!(rows[0].metadata.vision, Some(true));
+    assert_eq!(rows[1].metadata.declared_operations, Default::default());
+    assert_eq!(rows[2].metadata.declared_operations, Default::default());
+
+    let info = parse_lmstudio(&serde_json::json!({"data":[
+        {"id":"visual","type":"vlm","capabilities":["tool_use"]},
+        {"id":"vectors","type":"embeddings"},
+        {"id":"choice","type":"decision"},
+        {"id":"opaque"},
+    ]}));
+    let listing = serde_json::json!({"data":[{"id":"visual"},{"id":"vectors"},{"id":"choice"},{"id":"opaque"}]});
+    let mut rows = parse_models(
+        &listing,
+        &test_probe("https://example.invalid/v1".into(), "lm-studio"),
+    )
+    .unwrap();
+    annotate_lmstudio(&mut rows, &info);
+    assert!(rows[0].metadata.declared_operations.chat);
+    assert_eq!(
+        (rows[0].metadata.vision, rows[0].metadata.tools),
+        (Some(true), Some(true))
+    );
+    assert!(
+        rows[1].metadata.declared_operations.embedding
+            && rows[1].metadata.declared_operations.excludes_chat()
+    );
+    assert!(
+        rows[2].metadata.declared_operations.decision
+            && rows[2].metadata.declared_operations.excludes_chat()
+    );
+    assert_eq!(rows[3].metadata.declared_operations, Default::default());
+}
+
 /// MLX-Serve rows keep their native declaration; the documented-id fallback never touches them.
 #[test]
 fn mlx_serve_image_annotation_is_unchanged_by_direct_discovery() {
@@ -3106,6 +2922,19 @@ fn local_server_table_has_unique_ids_and_valid_default_urls() {
     for &(id, _, _, default) in LOCAL_SERVERS {
         assert!(ids.insert(id), "duplicate local server {id}");
         assert!(crate::url::parse_url(default).is_ok(), "{id}: {default}");
+    }
+}
+
+#[test]
+fn additional_local_engines_resolve_and_list_chat_models() {
+    for id in ["koboldcpp", "xinference"] {
+        assert!(is_local_provider(id));
+        assert!(local_server_endpoint(id).is_some());
+        let (url, _server) = server(200, r#"{"data":[{"id":"served-model"}]}"#.into());
+        let (_, models) = probe_models(&test_probe(url, id));
+        assert!(models.iter().any(|m| m.selection.provider == id
+            && m.selection.model == "served-model"
+            && m.available));
     }
 }
 

@@ -46,7 +46,7 @@ fn completed_edit_is_short_and_omits_empty_sections() {
         "Changed: src/a.rs\n\
          Checks: current · passed — cargo test passed\n\
          Evidence: no retained log for cargo test\n\
-         Next: /review-file · /undo (checkpointed edits only)"
+         Next: /review files · /undo (checkpointed edits only)"
     );
     let receipt = outcome(&summary, &no_timing()).receipt.unwrap();
     assert_eq!(receipt.paths, ["src/a.rs"]);
@@ -230,11 +230,11 @@ fn next_steps_follow_turn_outcome_without_suggesting_unavailable_undo() {
     for (summary, expected) in [
         (
             json!({"outcome":"completed", "changed_files":["a.rs"]}),
-            "Next: /review-file · /undo (checkpointed edits only)",
+            "Next: /review files · /undo (checkpointed edits only)",
         ),
         (
             json!({"outcome":"failed", "changed_files":["a.rs"]}),
-            "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn · /review-file · /undo (checkpointed edits only)",
+            "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn · /review files · /undo (checkpointed edits only)",
         ),
         (
             json!({"outcome":"failed", "changed_files":[]}),
@@ -511,11 +511,39 @@ fn next_action_prioritizes_open_work_and_verification_over_optional_review() {
         assert!(line(&handoff, "Next:").contains(expected), "{handoff}");
         assert!(!line(&handoff, "Next:").contains("/undo"), "{handoff}");
     }
-    // A no-edit answer must not hide recorded verification failures either.
-    let summary = json!({"outcome":"answered","changed_files":[],"checks_current":true,
-        "recorded_checks":[{"name":"test","status":"failed"}]});
-    let report = render(&summary, &Value::Null).unwrap();
-    assert!(line(&report, "Next:").contains("failed checks"), "{report}");
+    // No-edit answers must distinguish failed checks from environmental or permission gaps.
+    for (status, expected, state) in [
+        ("failed", "failed", ReceiptCheck::Failed),
+        ("code_failed", "failed", ReceiptCheck::Failed),
+        ("failed_unknown_cause", "failed", ReceiptCheck::Failed),
+        (
+            "environment_unavailable",
+            "unverified",
+            ReceiptCheck::Unverified,
+        ),
+        ("permission_denied", "unverified", ReceiptCheck::Unverified),
+    ] {
+        let summary = json!({"outcome":"answered","changed_files":[],"checks_current":true,
+            "recorded_checks":[{"name":"lint","status":status},{"name":"test","status":"passed"}]});
+        let observed = outcome(&summary, &Value::Null);
+        let report = observed.handoff.join("\n");
+        let next = if state == ReceiptCheck::Failed {
+            "failed checks"
+        } else {
+            "verification gaps"
+        };
+        assert!(line(&report, "Next:").contains(next), "{report}");
+        assert!(
+            line(&report, "Checks:").contains(&format!(" · {expected} — lint {status}")),
+            "{report}"
+        );
+        let receipt = observed.receipt.unwrap();
+        assert_eq!(receipt.check, state);
+        assert_eq!(receipt.check_target.as_deref(), Some("lint"));
+        if state == ReceiptCheck::Failed {
+            assert_eq!(receipt.check_label, "1 check failed");
+        }
+    }
 }
 
 #[test]

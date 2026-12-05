@@ -153,7 +153,9 @@ impl Agent<'_> {
             self.push(json!({"role":"user","content":format!("{notice}\nRecovery classifications (at most 16): {sample}"),"dial_session_recovery":true}))?;
         }
         // A plan approved between turns (e.g. /plan-review) must reach this turn's first request.
-        if let Some(plan) = self.pending_plan.take() {
+        if origin != TurnOrigin::CompanionNotice
+            && let Some(plan) = self.pending_plan.take()
+        {
             self.push(json!({"role":"user","content":format!("Approved plan:\n{plan}\nProceed with implementation.")}))?;
         }
         if let Some(prepared) = prepared_recall {

@@ -27,6 +27,7 @@ impl Agent<'_> {
         } = batch;
         let ExecutedCall {
             call,
+            index,
             mut output,
             image,
             contract_failed,
@@ -37,11 +38,19 @@ impl Agent<'_> {
             observed_sources,
             target_sources,
         } = executed;
+        let todo_owner = request
+            .argument_errors
+            .get(&index)
+            .map_or(call.name == "todo", |error| {
+                error.route.is_some_and(|route| route.owner == "todo")
+            });
         let status = if controller_blocked {
             tools::ToolStatus::Blocked
         } else {
             tools::ToolStatus::from_output(&output)
         };
+        // Whether the call itself showed anything, before Dial appends its own notes.
+        let printed = !output.text.trim().is_empty() && !output.text.starts_with("(no output)");
         if matches!(call.name.as_str(), "bash" | "eval") {
             self.note_preserved_input_changes(&mut output)?;
         }
@@ -79,17 +88,17 @@ impl Agent<'_> {
         turn.reliability.observe(
             contract_failed,
             output.is_error,
-            !matches!(
-                call.name.as_str(),
-                "todo"
-                    | "finish"
-                    | "tool_search"
-                    | "tool_load"
-                    | "context_notes"
-                    | "new_context"
-                    | "checkpoint"
-                    | "rewind"
-            ),
+            !todo_owner
+                && !matches!(
+                    call.name.as_str(),
+                    "finish"
+                        | "tool_search"
+                        | "tool_load"
+                        | "context_notes"
+                        | "new_context"
+                        | "checkpoint"
+                        | "rewind"
+                ),
             turn.turn_started
                 .elapsed()
                 .as_millis()
@@ -116,14 +125,24 @@ impl Agent<'_> {
         if call.name == "todo" && !output.is_error {
             self.observe_local_plan_change();
         }
-        let shell_receipt = call.name == "bash"
+        let foreground_bash = call.name == "bash"
             && call.arguments["background"] != true
-            && call.arguments["pty"] != true
+            && call.arguments["pty"] != true;
+        let explicit_receipt = foreground_bash
             && crate::agent::verify::checks::classify_check_source(
                 call,
                 &self.config.verification.commands,
             )
             .is_some_and(|source| source.is_explicit_receipt());
+        // A command that runs tests, or names a file changed this turn and fails on mismatch,
+        // checks the current state as surely as one marked `check:true`; the same masking and
+        // display-only rules still apply when it is settled below.
+        let implicit = if foreground_bash && !explicit_receipt && !controller_blocked {
+            self.implicit_shell_check(call.arguments["command"].as_str().unwrap_or_default())
+        } else {
+            None
+        };
+        let shell_receipt = explicit_receipt || implicit.is_some();
         let is_check = shell_receipt || crate::agent::memory::selfplay::is_check_call(call);
         if call.name == "bash"
             && let Some(command) = call.arguments["command"].as_str()
@@ -151,12 +170,9 @@ impl Agent<'_> {
                         .slow_checks
                         .insert(key, self.step_checks.mutations);
                 }
-                let note = if repeated {
-                    "The same slow check was repeated with no intervening native source edit observed. Reuse its retained output for diagnostics; rerun only for changed inputs or a new verification need. This hint is not proof that external inputs stayed unchanged."
-                } else {
-                    "This check took more than five seconds. Use its retained output for diagnostics and prefer a scoped check during iteration; do not rerun a build just to filter or recover its output."
-                };
-                output.text.push_str(&format!("\n[Check cost] {note}"));
+                if repeated {
+                    output.text.push_str("\n[Check cost] Same slow check with no recorded edit; reuse its output unless inputs or verification needs changed.");
+                }
             }
         }
         if call.name == "read"
@@ -177,11 +193,36 @@ impl Agent<'_> {
                 .step_checks
                 .eval_checks
                 .observe(&call.arguments, &output);
+            let implicit = if failed == 0 {
+                self.implicit_check_paths(call.arguments["code"].as_str().unwrap_or_default())
+            } else {
+                Vec::new()
+            };
+            let implicit_bound = if implicit.is_empty() {
+                0
+            } else {
+                self.step_checks.eval_checks.observe_implicit(
+                    &self.workspace,
+                    &call.arguments,
+                    &output,
+                    passed > 0,
+                    &implicit,
+                )
+            };
+            let passed = passed + u64::from(implicit_bound != 0);
             turn.reliability.passing_checks += passed;
             turn.reliability.failing_checks += failed;
             check_ran |= passed + failed > 0;
             eval_passed = passed > 0;
-            if passed > 0
+            if implicit_bound != 0 {
+                // A passing substitute for a validation command that could not launch.
+                self.step_checks.validation_launch_gap = false;
+                output
+                    .text
+                    .push_str(&crate::agent::verify::checks::implicit_check_note(
+                        &implicit,
+                    ));
+            } else if passed > 0
                 && failed == 0
                 && let Some(note) = self.unbound_eval_check_note()
             {
@@ -495,6 +536,15 @@ impl Agent<'_> {
         if shell_receipt && check_ran {
             self.step_checks.shell_check_passed =
                 shell_check_passed.then(|| self.step_checks.revision());
+            if shell_check_passed {
+                // A passing check after a validation command could not launch is its substitute.
+                self.step_checks.validation_launch_gap = false;
+                if let Some(paths) = &implicit {
+                    output
+                        .text
+                        .push_str(&crate::agent::verify::checks::implicit_check_note(paths));
+                }
+            }
             if self.modes.launch.unattended
                 && !self.hermetic
                 && !self.plan_mode
@@ -508,6 +558,49 @@ impl Agent<'_> {
             }
             self.step_checks.self_confirming_check =
                 self_confirming.map(|values| (self.step_checks.revision(), values));
+        }
+        // The model examined the result on the current state, by whatever means suited it: a
+        // successful command or cell that showed output and named a changed file, a read of one,
+        // a browser inspection, or, when no file changed, any probe that showed output.
+        if !output.is_error
+            && !controller_blocked
+            && matches!(call.name.as_str(), "bash" | "eval" | "read" | "browser")
+            && (printed || call.name == "read")
+            && output
+                .process_outcome()
+                .is_none_or(|process| process.exit_code == Some(0))
+        {
+            let source = match call.name.as_str() {
+                "bash" => call.arguments["command"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                "eval" => call.arguments["code"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                _ => std::iter::once(&call.arguments["path"])
+                    .chain(call.arguments["paths"].as_array().into_iter().flatten())
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            // With no recorded file change, only an inspection that cannot itself change
+            // anything examines the environment; a writing command is not its own evidence.
+            let inspection = match call.name.as_str() {
+                "bash" => !crate::agent::safety::approval::opaque_shell_effect(&source),
+                "eval" => false,
+                _ => true,
+            };
+            let examined = call.name == "browser"
+                || !self.changed_paths_named(&source).is_empty()
+                || (inspection
+                    && self
+                        .verifiable_changed_files()
+                        .is_some_and(|changed| changed.is_empty()));
+            if examined {
+                self.step_checks.output_examined = Some(self.step_checks.revision());
+            }
         }
         if committed && let Some(reminder) = self.artifact_check_reminder() {
             output.text.push('\n');
@@ -545,7 +638,7 @@ impl Agent<'_> {
             let instruction = control["current_instruction"].as_str().unwrap_or_default();
             if let Some(word) = crate::agent::verify::checks::requested_speed(instruction) {
                 output.text.push_str(&format!(
-                    "\n[Dial] The request asks for speed (\"{word}\"). Run a slow original only once, saving its output and time to files, and compare each later version against those files; time the final version on the real input in a check:true."
+                    "\n[Dial] For requested speed (\"{word}\"), save one baseline output and timing; compare against those files and time the final real-input run with check:true."
                 ));
             }
         }
@@ -646,11 +739,10 @@ impl Agent<'_> {
                 .contains(crate::tools::exec::shell::BG_LOAD_HINT)
             && self.load_bg_for_background_job()
         {
-            output.text = output.text.replacen(
-                crate::tools::exec::shell::BG_LOAD_HINT,
-                crate::tools::exec::shell::BG_OFFERED_HINT,
-                1,
-            );
+            let hint = crate::tools::exec::shell::BG_OFFERED_HINT;
+            output.text = output
+                .text
+                .replacen(crate::tools::exec::shell::BG_LOAD_HINT, hint, 1);
         }
         if matches!(call.name.as_str(), "bash" | "bg") {
             let capabilities = self.launch_recovery_capabilities(&turn.names);
@@ -681,13 +773,30 @@ impl Agent<'_> {
         if !self.hermetic
             && !output.is_error
             && matches!(call.name.as_str(), "write" | "edit" | "ast_edit")
-            && let (Some(cache), Some(path)) =
-                (self.codebase.as_ref(), call.arguments["path"].as_str())
-            && turn.reviewed_paths.len() < 4
-            && turn.reviewed_paths.insert(path.to_owned())
+            && let Some(cache) = self.codebase.as_ref()
         {
-            turn.enrichment
-                .submit(cache, vec![path.to_owned()], review_stamp);
+            let candidates: Vec<String> = if !output.execution.changed_paths.is_empty() {
+                output
+                    .execution
+                    .changed_paths
+                    .iter()
+                    .map(|path| self.workspace.rel(path))
+                    .collect()
+            } else {
+                call.arguments["path"]
+                    .as_str()
+                    .map(|path| vec![path.to_owned()])
+                    .unwrap_or_default()
+            };
+            let mut to_review = Vec::new();
+            for path in candidates {
+                if turn.reviewed_paths.len() < 4 && turn.reviewed_paths.insert(path.clone()) {
+                    to_review.push(path);
+                }
+            }
+            if !to_review.is_empty() {
+                turn.enrichment.submit(cache, to_review, review_stamp);
+            }
         }
         let is_duplicate = duplicate.is_some();
         if !is_duplicate && !controller_blocked && !recovery_blocked {
@@ -759,14 +868,22 @@ impl Agent<'_> {
         if outcome.stop.is_none() {
             outcome.stop = recovery_stop;
         }
-        let todo_advice = turn.todo_recovery.observe(
-            call,
-            output.is_error,
-            todo_before != self.todo.snapshot(),
-            &output.text,
-            &self.todo,
-        );
-        if output.is_error {
+        let todo_advice = if todo_owner
+            && let Some(surface) =
+                crate::agent::workflow::todo_recovery::Surface::offered(request.request_tools)
+        {
+            turn.todo_recovery.observe(
+                call,
+                output.is_error,
+                todo_before != self.todo.snapshot(),
+                &output.text,
+                &self.todo,
+                surface,
+            )
+        } else {
+            None
+        };
+        if output.is_error && status != tools::ToolStatus::Skipped {
             self.efficiency_metrics.failed_tool_results += 1;
             // The first failure speaks for itself; coaching starts when the same tool
             // fails again in a row, so the model is not lectured on every error. Patch
@@ -786,8 +903,8 @@ impl Agent<'_> {
             && !output.is_error
             && let Some(note) = crate::agent::workflow::todo_recovery::solo_update_note(
                 &reply.tool_calls,
-                planning_required,
-                single_call,
+                !planning_required && !single_call,
+                turn.names.iter().map(String::as_str),
                 turn.solo_todo_noted,
             )
         {
@@ -851,13 +968,28 @@ impl Agent<'_> {
         let churn_guard = self.config.reliability.edit_churn_guard;
         if churn_guard
             && output.is_error
+            && !controller_blocked
+            && !recovery_blocked
+            && status != tools::ToolStatus::Skipped
             && changed.is_empty()
             && matches!(call.name.as_str(), "edit" | "write" | "ast_edit")
-            && let Some(path) = call.arguments["path"]
-                .as_str()
-                .and_then(|path| self.workspace.resolve(path).ok())
         {
-            turn.edit_churn.observe_failed(&self.workspace.rel(&path));
+            let failed_targets: Vec<String> = match call.name.as_str() {
+                "edit" => crate::tools::editing_targets(self.edit_mode(), &call.arguments)
+                    .unwrap_or_default(),
+                "write" => {
+                    crate::tools::declared_write_targets(&call.arguments).unwrap_or_default()
+                }
+                _ => call.arguments["path"]
+                    .as_str()
+                    .map(|p| vec![p.to_owned()])
+                    .unwrap_or_default(),
+            };
+            for target in failed_targets {
+                if let Ok(path) = self.workspace.resolve(&target) {
+                    turn.edit_churn.observe_failed(&self.workspace.rel(&path));
+                }
+            }
         }
         if churn_guard && let Some(advice) = turn.edit_churn.observe(&changed, check_passed) {
             ui.event(&crate::agent::ui::ui_event::UiEvent::new(
@@ -881,24 +1013,23 @@ impl Agent<'_> {
             output.text.push_str("\n\n");
             output.text.push_str(&advice);
         }
-        if output.is_error {
-            turn.stall.note_error(&call.name, &output.text);
-        }
-        match turn.stall.call(call, output.is_error) {
-            crate::agent::safety::guard::Stall::Warn(advice) => {
-                if self.config.reliability.enabled {
-                    engine.arm(call, &advice);
-                    ui.diagnostic(&format!("Recovery checkpoint: `{}` keeps failing; correct its arguments or choose a different concrete action.", call.name));
-                } else {
-                    ui.event(&crate::agent::ui::ui_event::UiEvent::new(
-                        crate::agent::ui::ui_event::EventKind::Recovery,
-                        advice.as_str(),
-                    ));
+        if status != tools::ToolStatus::Skipped {
+            match turn.stall.call(call, output.is_error) {
+                crate::agent::safety::guard::Stall::Warn(advice) => {
+                    if self.config.reliability.enabled {
+                        engine.arm(call, &advice);
+                        ui.diagnostic(&format!("Recovery checkpoint: `{}` keeps failing; correct its arguments or choose a different concrete action.", call.name));
+                    } else {
+                        ui.event(&crate::agent::ui::ui_event::UiEvent::new(
+                            crate::agent::ui::ui_event::EventKind::Recovery,
+                            advice.as_str(),
+                        ));
+                    }
+                    output.text.push_str("\n\n");
+                    output.text.push_str(&advice);
                 }
-                output.text.push_str("\n\n");
-                output.text.push_str(&advice);
+                crate::agent::safety::guard::Stall::None => {}
             }
-            crate::agent::safety::guard::Stall::None => {}
         }
         Ok(SettledCall {
             call,
@@ -936,10 +1067,33 @@ impl Agent<'_> {
             }
             self.step_checks.mutations += 1;
             self.behavioral_checks.clear();
-            if !self.hermetic
-                && let Some(path) = call.arguments["path"].as_str()
-            {
-                self.step_checks.visual.changed(Path::new(path));
+            // Invalidate the cached portable-rule catalog when a mutation touches a rule path.
+            let touches_rules = output.execution.changed_paths.iter().any(|path| {
+                path.components().any(|comp| {
+                    matches!(
+                        comp.as_os_str().to_str(),
+                        Some(
+                            ".dial"
+                                | ".claude"
+                                | ".cursor"
+                                | ".windsurf"
+                                | ".clinerules"
+                                | ".github"
+                        )
+                    )
+                })
+            });
+            if touches_rules {
+                self.context_rule_catalog = None;
+            }
+            if !self.hermetic {
+                if !output.execution.changed_paths.is_empty() {
+                    for path in &output.execution.changed_paths {
+                        self.step_checks.visual.changed(path);
+                    }
+                } else if let Some(path) = call.arguments["path"].as_str() {
+                    self.step_checks.visual.changed(Path::new(path));
+                }
             }
             if self.repro_first_fires(call, crate::config::types::ReproFirst::Advise) {
                 return Some(crate::agent::verify::repro_first::ADVICE);
@@ -1000,7 +1154,7 @@ pub(in crate::agent) fn unattended_session_job_note(
         None
     }?;
     Some(format!(
-        "\n[Dial] Session job `{job_id}` stops when this unattended run exits. If the task needs it to stay running afterwards (a server, service or VM), stop it with `bg` action=kill name={job_id} and start it with `bg` action=start persist=true name=<name> (without `ready`), then verify it."
+        "\n[Dial] Session job `{job_id}` stops when this unattended run exits. If the task needs it to stay running afterwards, use `jobs` action=kill name={job_id}, then action=start persist=true name=<name> (without `ready`), and verify it."
     ))
 }
 

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "platforms": {
+    "macos": {
+      "sandbox": { "expected": "seatbelt", "tier": "native" },
+      "pty": { "expected": "posix_pty", "tier": "native" },
+      "local_inference": { "expected": "metal_local", "tier": "native" },
+      "webview_capture": { "expected": "wkwebview", "tier": "desktop_host" },
+      "vm_hypervisor": { "expected": "apple_virtualization", "tier": "native" },
+      "service_manager": { "expected": "launchd", "tier": "native" },
+      "notifications": { "expected": "user_notifications", "tier": "native" },
+      "learn": { "expected": "dial-learn", "tier": "optional_plugin" }
+    },
+    "linux": {
+      "sandbox": { "expected": "bubblewrap", "tier": "requires_setup" },
+      "pty": { "expected": "posix_pty", "tier": "native" },
+      "local_inference": { "expected": "local_server", "tier": "requires_setup" },
+      "webview_capture": { "expected": "webkitgtk", "tier": "desktop_host" },
+      "vm_hypervisor": { "expected": "kvm", "tier": "requires_setup" },
+      "service_manager": { "expected": "systemd", "tier": "native" },
+      "notifications": { "expected": "dbus_notifications", "tier": "native" },
+      "learn": { "expected": "dial-learn", "tier": "optional_plugin" }
+    },
+    "windows": {
+      "sandbox": { "expected": "job_object", "tier": "native" },
+      "pty": { "expected": "conpty", "tier": "native" },
+      "local_inference": { "expected": "local_server", "tier": "requires_setup" },
+      "webview_capture": { "expected": "webview2", "tier": "desktop_host" },
+      "vm_hypervisor": { "expected": "qemu_whpx", "tier": "requires_setup" },
+      "service_manager": { "expected": "task_scheduler", "tier": "native" },
+      "notifications": { "expected": "winrt_notifications", "tier": "native" },
+      "learn": { "expected": "dial-learn", "tier": "optional_plugin" }
+    }
+  }
+}

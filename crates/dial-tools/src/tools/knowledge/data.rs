@@ -17,6 +17,7 @@ use crate::tools::{ToolOutput, Workspace};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -44,10 +45,14 @@ impl Tool for DataTool {
         let dates = json!({"type":"array","maxItems":16,"items":{"type":"object","properties":{"column":{"type":"string"},"output":{"type":"string"},"format":{"type":"string","enum":["date","rfc3339"]}},"required":["column","output","format"],"additionalProperties":false}});
         crate::tools::tool_schema(
             "data",
-            "Bounded replayable CSV/JSON/JSONL/XLSX investigation. profile/aggregate/select/chart filter then offset/limit (default100); whole_source:true explicitly removes window (max10,000), conflicts offset/limit. histogram/trend/correlation preserve descriptive row-linked plots, no causal/confidence claims. json_pointers:true flattens nested JSON using RFC6901 paths; JSONL IDs are physical lines. dictionary records caller_declared/model_inferred row meaning, units, missing conventions and constraints without authenticating approval or recoding values. conversions create new columns with compatible dimensions; f64 rounding disclosed. dates: date produces YYYY-MM-DD, rfc3339 requires explicit offset and produces Unix seconds (f64, fractional rounding possible), no guessed time zones. decimal_columns computes exact bounded decimal string sums instead of f64 stats; use string values to preserve input precision. join reads one bounded second source, all duplicate pairs or error, reports unmatched/duplicates and both revisions; keys compare typed lexical JSON without coercion. inspect reads XLSX structure/formulas/cached lexical values only, never evaluates formulas. calculation_reference reuses retained used_rows without reopening source; path only label. Nulls never zero. Maximum8MiB/source,10,000 rows/source,128 columns,1000 default-window/join output rows,100 bins/groups,2MiB result; exceeding limits errors, never silently truncates. No SQL/scripts/network. Untrusted observation, not verification.",
+            "Bounded replayable CSV/JSON/JSONL/XLSX investigation. validate reopens a local CSV with the native reader and compares its exact ordered header and data-record count to required expect.columns and expect.rows; reports SHA-256 of the checked bytes. This does not prove completeness or correctness beyond those assertions. profile/aggregate/select/chart filter then offset/limit (default100); whole_source:true explicitly removes window (max10,000), conflicts offset/limit. histogram/trend/correlation preserve descriptive row-linked plots, no causal/confidence claims. json_pointers:true flattens nested JSON using RFC6901 paths; JSONL IDs are physical lines. dictionary records caller_declared/model_inferred row meaning, units, missing conventions and constraints without authenticating approval or recoding values. conversions create new columns with compatible dimensions; f64 rounding disclosed. dates: date produces YYYY-MM-DD, rfc3339 requires explicit offset and produces Unix seconds (f64, fractional rounding possible), no guessed time zones. decimal_columns computes exact bounded decimal string sums instead of f64 stats; use string values to preserve input precision. join reads one bounded second source, all duplicate pairs or error, reports unmatched/duplicates and both revisions; keys compare typed lexical JSON without coercion. inspect reads XLSX structure/formulas/cached lexical values only, never evaluates formulas. calculation_reference reuses retained used_rows without reopening source; path only label. Nulls never zero. Maximum8MiB/source,10,000 rows/source,128 columns,1000 default-window/join output rows,100 bins/groups,2MiB result; exceeding limits errors, never silently truncates. No SQL/scripts/network. Untrusted observation, not task verification.",
             json!({
                 "path":{"type":"string"},"format":{"type":"string","enum":["json","jsonl","csv","xlsx"]},
-                "sheet":{"type":"string"},"action":{"type":"string","enum":["profile","select","aggregate","chart","histogram","trend","correlation","inspect"]},
+                "sheet":{"type":"string"},"action":{"type":"string","enum":["profile","select","aggregate","chart","histogram","trend","correlation","inspect","validate"]},
+                "expect":{"type":"object","description":"validate: exact ordered CSV header and data-record count (excluding the header); no filters or window.","properties":{
+                    "columns":{"type":"array","minItems":1,"maxItems":MAX_COLUMNS,"uniqueItems":true,"items":{"type":"string","minLength":1}},
+                    "rows":{"type":"integer","minimum":0,"maximum":MAX_ROWS}
+                },"required":["columns","rows"],"additionalProperties":false},
                 "columns":{"type":"array","items":{"type":"string"},"maxItems":128},
                 "filters":{"type":"array","maxItems":16,"items":{"type":"object","properties":{"column":{"type":"string"},"op":{"type":"string","enum":["eq","ne","lt","le","gt","ge","is_null","not_null"]},"value":{}},"required":["column","op"],"additionalProperties":false}},
                 "group_by":{"type":"array","items":{"type":"string"},"maxItems":4},
@@ -84,18 +89,24 @@ impl Tool for DataTool {
         _: &(dyn Fn(crate::tools::integrations::ext::ToolEvent) + Sync),
         cancel: &AtomicBool,
     ) -> ToolOutput {
-        serde_json::from_value(args.clone())
-            .map_err(anyhow::Error::from)
-            .and_then(|args| run(ctx.workspace, args, cancel))
-            .unwrap_or_else(|e| {
-                ToolOutput::err(crate::tools::surface::action_contract::append_contract(
-                    "data",
-                    &self.schema(),
-                    args,
-                    DATA_CONTRACTS,
-                    format!("{e:#}"),
-                ))
-            })
+        let result = if args.get("action").and_then(Value::as_str) == Some("validate") {
+            serde_json::from_value(args.clone())
+                .map_err(anyhow::Error::from)
+                .and_then(|args| validate_csv(ctx.workspace, args, cancel))
+        } else {
+            serde_json::from_value(args.clone())
+                .map_err(anyhow::Error::from)
+                .and_then(|args| run(ctx.workspace, args, cancel))
+        };
+        result.unwrap_or_else(|e| {
+            ToolOutput::err(crate::tools::surface::action_contract::append_contract(
+                "data",
+                &self.schema(),
+                args,
+                DATA_CONTRACTS,
+                format!("{e:#}"),
+            ))
+        })
     }
 }
 
@@ -195,6 +206,12 @@ const DATA_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] 
         optional: &["format", "sheet"],
         note: "XLSX structure/formulas",
     },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "validate",
+        required: &["path", "expect"],
+        optional: &["format"],
+        note: "local CSV only, expect requires columns and rows",
+    },
 ];
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -231,6 +248,52 @@ struct Args {
     #[serde(default)]
     decimal_columns: Vec<String>,
     join: Option<join::Join>,
+}
+
+// Parse separately so query, replay and evidence options cannot be silently ignored.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ValidateArgs {
+    #[serde(rename = "action")]
+    _action: String,
+    path: String,
+    format: Option<String>,
+    expect: CsvExpectation,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CsvExpectation {
+    columns: Vec<String>,
+    rows: usize,
+}
+
+fn validate_csv(ws: &Workspace, args: ValidateArgs, cancel: &AtomicBool) -> Result<ToolOutput> {
+    use super::evidence::source;
+    check_cancel(cancel)?;
+    table::validate_headers(&args.expect.columns).context("invalid expect.columns")?;
+    ensure!(
+        args.expect.rows <= MAX_ROWS,
+        "expect.rows must be at most {MAX_ROWS}"
+    );
+    ensure!(
+        source_format(ws, &args.path, args.format.as_deref())? == "csv",
+        "validate requires csv"
+    );
+    let bytes = source::read_bounded(ws, &args.path, MAX_BYTES as u64)?;
+    let table = table::parse(&bytes, "csv", None, cancel)?;
+    let columns_match = table.columns == args.expect.columns;
+    let rows_match = table.rows.len() == args.expect.rows;
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    check_cancel(cancel)?;
+    Ok(ToolOutput::structured(json!({
+        "action":"validate",
+        "source":{"path":args.path,"format":"csv","bytes":bytes.len(),"sha256":sha256},
+        "matches":columns_match && rows_match,
+        "columns":{"match":columns_match,"expected_count":args.expect.columns.len(),"observed_count":table.columns.len()},
+        "rows":{"match":rows_match,"expected_count":args.expect.rows,"observed_count":table.rows.len()},
+        "limitations":"Only the exact ordered header and parsed data-record count were checked; no proof of semantic correctness or completeness."
+    })))
 }
 
 /// Shared lexical magnitude and finite-f64 guard for descriptive evidence calculations.

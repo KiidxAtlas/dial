@@ -261,6 +261,9 @@ fn request_body(req: &Chat) -> Value {
     });
     if !req.tools.is_empty() {
         body["tools"] = Value::Array(req.tools.clone());
+        for tool in body["tools"].as_array_mut().into_iter().flatten() {
+            llm::tool_offer::strip_bookkeeping(tool);
+        }
     }
     if req.max_tokens > 0 {
         body["max_tokens"] = json!(req.max_tokens);

@@ -67,41 +67,52 @@ pub fn run(layout: &Layout, args: AnonymizeArgs) -> Result<i32> {
         return Ok(2);
     }
 
-    let raw = fs::read(&session_path)
+    println!("{}", write_copy(&session_path, &out_dir)?);
+    Ok(0)
+}
+
+/// Shared export implementation. Callers own session/path selection and supply a new or empty
+/// output directory; individual files are owner-only and cannot replace existing files.
+pub(crate) fn write_copy(session_path: &Path, out_dir: &Path) -> Result<String> {
+    use crate::platform::fs::create_new_owner_only;
+    use std::io::Write;
+
+    let raw = fs::read(session_path)
         .with_context(|| format!("failed to read {}", session_path.display()))?;
     let mut anonymizer = Anonymizer::new(Identity::detect());
     let anon = anonymizer
         .session_jsonl(&raw)
         .with_context(|| format!("{} is not a valid session file", session_path.display()))?;
-    let session = Session::read(&session_path)?;
+    let session = Session::read(session_path)?;
     let request = session.context_request();
 
-    fs::create_dir_all(&out_dir)
+    fs::create_dir_all(out_dir)
         .with_context(|| format!("failed to create {}", out_dir.display()))?;
-    let session_out = out_dir.join(safe_session_name(&session_path));
-    fs::write(&session_out, &anon.bytes)
+    let session_out = out_dir.join(safe_session_name(session_path));
+    create_new_owner_only(&session_out)?
+        .write_all(&anon.bytes)
         .with_context(|| format!("failed to write {}", session_out.display()))?;
     if let Some(value) = request {
         let anon_request = anonymizer.value(&value);
         let request_out = out_dir.join("llm-request.json");
-        fs::write(&request_out, serde_json::to_vec_pretty(&anon_request)?)
+        create_new_owner_only(&request_out)?
+            .write_all(&serde_json::to_vec_pretty(&anon_request)?)
             .with_context(|| format!("failed to write {}", request_out.display()))?;
     }
 
     let records = anon.bytes.iter().filter(|b| **b == b'\n').count();
-    println!("Anonymized {records} record(s) → {}", out_dir.display());
+    let mut notes = vec![format!(
+        "Anonymized {records} record(s) → {}",
+        out_dir.display()
+    )];
     if anon.malformed > 0 {
-        println!(
-            "Skipped {} malformed record(s) in {}",
-            anon.malformed,
-            session_path.display()
-        );
+        notes.push(format!("Skipped {} malformed record(s)", anon.malformed));
     }
     if anon.redacted > 0 {
-        println!("Redacted {} secret(s)", anon.redacted);
+        notes.push(format!("Redacted {} secret(s)", anon.redacted));
     }
-    println!("{REVIEW_NOTE}");
-    Ok(0)
+    notes.push(REVIEW_NOTE.to_owned());
+    Ok(notes.join("\n"))
 }
 
 /// Resolves the session argument. Outer `Result` is I/O failure; inner `Err`

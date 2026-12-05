@@ -9,6 +9,9 @@ Five minutes from install to a reviewed, undoable fix. For the full loop afterwa
 curl -fsSL https://dial.rootatlas.dev/install | sh
 ```
 
+That is the website's installer: it installs the `dial` CLI and, on macOS and graphical Linux, the
+Dial Desktop app. For the CLI alone, add `-s -- --cli` after `sh`.
+
 On Windows use PowerShell: `irm https://github.com/KiidxAtlas/dial/releases/latest/download/install.ps1 | iex`
 (see [Windows](windows.md)). On Linux, install `bubblewrap` if you plan to turn the sandbox on (the
 installer prints the command if it is missing); with the sandbox on and `bubblewrap` missing, shell

@@ -156,10 +156,7 @@ fn mcp(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &str) 
             let step = shell.save(
                 app,
                 agent,
-                &[Change::Set {
-                    path: format!("mcp.{name}.enabled"),
-                    value: toml::Value::Boolean(enabled),
-                }],
+                &[mcp_enabled_change(name, enabled)],
                 mcp_scope(&app.layout, name)?,
             )?;
             shell.note(
@@ -565,16 +562,26 @@ fn parse_transport(value: &str) -> Result<McpTransport> {
 
 /// Layer that owns `name`: project when the project config defines it, otherwise user.
 pub(super) fn mcp_scope(layout: &crate::config::paths::Layout, name: &str) -> Result<Scope> {
-    let project = load_layer(layout, Scope::Project)?;
+    Ok(mcp_scope_in(&load_layer(layout, Scope::Project)?, name))
+}
+
+pub(crate) fn mcp_scope_in(project: &toml::Table, name: &str) -> Scope {
     let defined = project
         .get("mcp")
         .and_then(toml::Value::as_table)
         .is_some_and(|table| table.contains_key(name));
-    Ok(if defined {
+    if defined {
         Scope::Project
     } else {
         Scope::Global
-    })
+    }
+}
+
+pub(crate) fn mcp_enabled_change(name: &str, enabled: bool) -> Change {
+    Change::Set {
+        path: format!("mcp.{name}.enabled"),
+        value: toml::Value::Boolean(enabled),
+    }
 }
 
 fn existing_server<'a>(config: &Config, rest: &'a str, sub: &str) -> Result<&'a str> {
@@ -587,7 +594,7 @@ fn existing_server<'a>(config: &Config, rest: &'a str, sub: &str) -> Result<&'a 
 
 // ---- /tools, /extensions, /agents, /hub ------------------------------------------------------
 
-fn tools_report(agent: &Agent<'_>) -> String {
+pub(crate) fn tools_report(agent: &Agent<'_>) -> String {
     let offered = agent.tool_names();
     let available = agent.available_tool_names();
     let hidden: Vec<&String> = available
@@ -611,7 +618,7 @@ fn extensions_report(config: &Config) -> String {
     format!("Configured MCP servers: {}", config.mcp.len())
 }
 
-fn agents_report(config: &Config) -> String {
+pub(crate) fn agents_report(config: &Config) -> String {
     let catalog = Catalog::load(config);
     let mut lines = Vec::new();
     for def in catalog.iter() {
@@ -695,7 +702,7 @@ fn one_arg<'a>(rest: &'a str, sub: &str) -> Result<&'a str> {
     }
 }
 
-fn valid_server_name(name: &str) -> bool {
+pub(crate) fn valid_server_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name

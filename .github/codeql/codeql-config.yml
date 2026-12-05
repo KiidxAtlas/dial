@@ -1,0 +1,11 @@
+name: "Dial CodeQL config"
+
+paths-ignore:
+  - "**/tests/**"
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+  - "**/*_test.rs"
+  - "**/*.test.*"
+  - "tests/**"
+  - "scripts/test-*.py"
+  - "apps/desktop/scripts/*.test.mjs"

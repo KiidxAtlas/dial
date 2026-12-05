@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 const SCHEMA_VERSION: i64 = 1;
 const PATH_ENV: &str = "DIAL_JUDGE_CACHE_DB";
@@ -54,16 +54,35 @@ impl Cache {
         })
     }
 
+    /// Look up an existing answer without creating the database, updating recency, or waiting
+    /// for a SQLite lock. A caller on the foreground path can treat any read error as a miss.
+    pub(super) fn peek(path: &Path, ttl_secs: u64, key: &str, now: i64) -> Result<Option<String>> {
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(Duration::ZERO)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Ok(None);
+        }
+        Self::read(&conn, i64::try_from(ttl_secs).unwrap_or(i64::MAX), key, now)
+    }
+
+    fn read(conn: &Connection, ttl_secs: i64, key: &str, now: i64) -> Result<Option<String>> {
+        Ok(conn
+            .query_row(
+                "SELECT choice FROM judgments WHERE key = ?1 AND created_at >= ?2",
+                params![key, now.saturating_sub(ttl_secs)],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// The cached choice for `key` if it was written within the time-to-live; refreshes its recency.
     pub fn get(&self, key: &str, now: i64) -> Result<Option<String>> {
         let conn = self.conn.lock();
-        let choice: Option<String> = conn
-            .query_row(
-                "SELECT choice FROM judgments WHERE key = ?1 AND created_at >= ?2",
-                params![key, now.saturating_sub(self.ttl_secs)],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let choice = Self::read(&conn, self.ttl_secs, key, now)?;
         if choice.is_some() {
             conn.execute(
                 "UPDATE judgments SET accessed_at = ?2 WHERE key = ?1",

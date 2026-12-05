@@ -51,6 +51,7 @@ impl TurnState<'_> {
             rule_root: _,
             rule_catalog: _,
             rule_regenerations: _,
+            restored_rejected_responses_state: _,
             unpriced_cap_noted: _,
             turn_cost_warn: _,
             wrap_up_noted: _,
@@ -72,6 +73,8 @@ impl TurnState<'_> {
             revalidated_paths: _,
             // Nothing from a refused edit landed, whatever the context or instruction now holds.
             last_edit_refused: _,
+            // Per-call bookkeeping for stats; consumed when each result is recorded.
+            repaired_calls: _,
             // Per-reply recovery owned by `reply_received` and the compaction helpers.
             compacted_without_reply: _,
             // Consumed by the step that set it.
@@ -97,7 +100,6 @@ impl TurnState<'_> {
             coach_turn,
             automatic_coach_pending,
             auto_continues,
-            planning_notice,
             plan_after_gate,
             wrap_up_next_step,
             reliability,
@@ -123,14 +125,13 @@ impl TurnState<'_> {
             *capability_search = Default::default();
             *pending = None;
             // Shell command identities remain valid until the context or workspace changes.
-            pace.observe_round(&[]);
+            pace.observe_round(&[], true);
             *rejected_edit_previews = 0;
             *recovering_output = false;
             *repair = Default::default();
             *stall_continues = 0;
             *overflow_retries = 0;
             *reasoning_budget = None;
-            *planning_notice = false;
             *plan_after_gate = false;
             *wrap_up_next_step = false;
             *compaction_failed = false;

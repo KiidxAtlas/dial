@@ -1,5 +1,5 @@
 //! `github` op `run_watch`. Read-only: it polls GitHub Actions
-//! through `gh api`, optionally pauses to collect concurrent failures, and returns failed-job logs.
+//! through `gh api`, reports failures as jobs finish, and returns the final job logs.
 
 use std::collections::HashMap;
 use std::process::Command;
@@ -18,6 +18,8 @@ use super::gh_common::{
 };
 use crate::tools::{ToolOutput, Workspace, opt_str};
 
+pub(in crate::tools) mod job_watch;
+
 /// Poll cadence for the first minute of a watch, then the slower cadence.
 const INTERVAL_FAST: Duration = Duration::from_secs(3);
 const INTERVAL_SLOW: Duration = Duration::from_secs(15);
@@ -25,8 +27,6 @@ const FAST_WINDOW: Duration = Duration::from_secs(60);
 /// A commit with no workflow runs after this long is reported instead of polled forever.
 const NO_RUNS_GIVE_UP: Duration = Duration::from_secs(90);
 const MAX_POLL_FAILURES: u32 = 5;
-/// Pause after a failure is seen so concurrent failures land in the same report.
-const GRACE: Duration = Duration::from_secs(5);
 const TAIL_DEFAULT: usize = 15;
 const TAIL_MAX: usize = 200;
 const JOBS_PAGE_SIZE: usize = 100;
@@ -47,13 +47,18 @@ const RUN_FAILURE: &[&str] = &[
 ];
 const JOB_FAILURE: &[&str] = &["failure", "timed_out", "cancelled", "action_required"];
 
-/// Run `op`, reporting each intermediate snapshot through `progress`.
+pub(super) enum WatchUpdate<'a> {
+    Snapshot(&'a str),
+    Failure(&'a str),
+}
+
+/// Run `op`, reporting snapshots and persistent failure notices through `progress`.
 pub(super) fn run_with_progress(
     op: &str,
     ws: &Workspace,
     args: &Value,
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(WatchUpdate<'_>),
 ) -> Result<ToolOutput, String> {
     if op != "run_watch" {
         return Err(format!("unsupported run_watch op: {op}"));
@@ -287,6 +292,7 @@ struct Job {
     started_at: Option<String>,
     completed_at: Option<String>,
     url: Option<String>,
+    failed_step: Option<String>,
 }
 
 #[derive(Clone)]
@@ -356,6 +362,15 @@ fn job_from_json(value: &Value) -> Option<Job> {
         started_at: text_field(value, "started_at"),
         completed_at: text_field(value, "completed_at"),
         url: text_field(value, "html_url"),
+        failed_step: value["steps"].as_array().and_then(|steps| {
+            steps.iter().find_map(|step| {
+                if step["status"] == "completed" && step["conclusion"] == "failure" {
+                    text_field(step, "name")
+                } else {
+                    None
+                }
+            })
+        }),
     })
 }
 
@@ -506,14 +521,16 @@ fn fetch_run_snapshot(
     run_from_json(&value, jobs)
 }
 
-/// Runs for `head` (a commit SHA). Completed runs reuse cached jobs; a run seen in progress evicts its entry,
-/// so a re-run's jobs are never served from the first attempt.
+/// Runs for `head` (a commit SHA). Cache by attempt, even if a rerun finishes between polls.
+type JobsCache = HashMap<u64, (Option<u64>, Vec<Job>)>;
+
+/// Fetch the jobs of runs belonging to this commit, not whatever is now at the branch tip.
 fn fetch_runs_for_commit(
     ws: &Workspace,
     repo: &str,
     head: &str,
     cancel: &AtomicBool,
-    cache: &mut HashMap<u64, Vec<Job>>,
+    cache: &mut JobsCache,
 ) -> Result<Vec<Run>, String> {
     let parsed = repo_ref(repo);
     let mut args = api_args(&parsed);
@@ -529,24 +546,27 @@ fn fetch_runs_for_commit(
         .unwrap_or(&empty);
     let mut runs = Vec::new();
     for item in items {
+        if !text_field(item, "head_sha").is_some_and(|sha| sha.eq_ignore_ascii_case(head)) {
+            continue;
+        }
         let Some(id) = item.get("id").and_then(Value::as_u64) else {
             continue;
         };
+        let attempt = item["run_attempt"].as_u64();
         let completed = text_field(item, "status").as_deref() == Some("completed");
         if !completed {
             cache.remove(&id);
         }
-        let cached = if completed {
-            cache.get(&id).cloned()
-        } else {
-            None
-        };
+        let cached = cache
+            .get(&id)
+            .filter(|(cached_attempt, _)| *cached_attempt == attempt)
+            .map(|(_, jobs)| jobs.clone());
         let jobs = match cached {
             Some(jobs) => jobs,
             None => {
                 let fetched = fetch_run_jobs(ws, repo, id, cancel)?;
                 if completed {
-                    cache.insert(id, fetched.clone());
+                    cache.insert(id, (attempt, fetched.clone()));
                 }
                 fetched
             }
@@ -602,38 +622,72 @@ fn tail_log_lines(log: &str, tail: usize) -> Option<String> {
     Some(lines[start..].join("\n").trim_end().to_owned())
 }
 
-/// Fetch each failed job's log. A failed fetch leaves the log unavailable rather than failing the watch.
-fn fetch_failed_job_logs(
+/// Keep evidence across polls and emit each failed job only once, even if other jobs are pending.
+#[derive(Default)]
+struct FailureProgress(HashMap<(u64, u64), FailedLog>);
+
+impl FailureProgress {
+    fn observe(
+        &mut self,
+        ws: &Workspace,
+        repo: &str,
+        pairs: Vec<(Run, Job)>,
+        tail: usize,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(WatchUpdate<'_>),
+    ) -> Result<(), String> {
+        for (run, job) in pairs {
+            let std::collections::hash_map::Entry::Vacant(entry) = self.0.entry((run.id, job.id))
+            else {
+                continue;
+            };
+            let full = fetch_job_log(ws, repo, job.id, job_watch::LOG_TIMEOUT, cancel)?;
+            if job.conclusion.as_deref() != Some("cancelled") {
+                progress(WatchUpdate::Failure(&job_watch::render_failure(
+                    repo,
+                    &run,
+                    &job,
+                    full.as_deref(),
+                )));
+            }
+            let tail = full.as_deref().and_then(|log| tail_log_lines(log, tail));
+            entry.insert(FailedLog {
+                run,
+                job,
+                full,
+                tail,
+            });
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, runs: &[Run]) -> Vec<FailedLog> {
+        failed_pairs(runs)
+            .into_iter()
+            .filter_map(|(run, job)| self.0.remove(&(run.id, job.id)))
+            .collect()
+    }
+}
+
+/// A failed fetch leaves the log unavailable rather than failing the watch.
+fn fetch_job_log(
     ws: &Workspace,
     repo: &str,
-    pairs: Vec<(Run, Job)>,
-    tail: usize,
+    job: u64,
+    timeout: Duration,
     cancel: &AtomicBool,
-) -> Result<Vec<FailedLog>, String> {
+) -> Result<Option<String>, String> {
+    check_cancel(cancel)?;
     let parsed = repo_ref(repo);
-    let mut logs = Vec::with_capacity(pairs.len());
-    for (run, job) in pairs {
-        let mut args = api_args(&parsed);
-        args.push(format!(
-            "/repos/{}/actions/jobs/{}/logs",
-            parsed.slug, job.id
-        ));
-        let full = match gh(ws, &args, GH_TIMEOUT, cancel) {
-            Ok(stdout) => Some(normalize_block(&stdout)).filter(|log| !log.is_empty()),
-            Err(_) => {
-                check_cancel(cancel)?;
-                None
-            }
-        };
-        let tail_text = full.as_deref().and_then(|log| tail_log_lines(log, tail));
-        logs.push(FailedLog {
-            run,
-            job,
-            full,
-            tail: tail_text,
-        });
+    let mut args = api_args(&parsed);
+    args.push(format!("/repos/{}/actions/jobs/{job}/logs", parsed.slug));
+    match gh(ws, &args, timeout, cancel) {
+        Ok(stdout) => Ok(Some(normalize_block(&stdout)).filter(|log| !log.is_empty())),
+        Err(_) => {
+            check_cancel(cancel)?;
+            Ok(None)
+        }
     }
-    Ok(logs)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -683,13 +737,6 @@ fn handle_poll_error(err: String, cancel: &AtomicBool, failures: &mut u32) -> Re
         return Err(err);
     }
     wait_for(INTERVAL_SLOW, cancel)
-}
-
-fn failure_note() -> String {
-    format!(
-        "Failure detected. Waiting {}s to capture concurrent failures before fetching logs.",
-        GRACE.as_secs()
-    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1229,7 +1276,7 @@ fn watch(
     ws: &Workspace,
     args: &Value,
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(WatchUpdate<'_>),
 ) -> Result<ToolOutput, String> {
     check_cancel(cancel)?;
     let branch_input = opt_str(args, "branch")?
@@ -1255,14 +1302,15 @@ fn watch_run(
     tail: usize,
     cancel: &AtomicBool,
     started: Instant,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(WatchUpdate<'_>),
 ) -> Result<ToolOutput, String> {
     let mut poll_count = 0u64;
     let mut failures = 0u32;
+    let mut evidence = FailureProgress::default();
     loop {
         check_cancel(cancel)?;
         poll_count += 1;
-        let mut run = match fetch_run_snapshot(ws, repo, run_id, cancel) {
+        let run = match fetch_run_snapshot(ws, repo, run_id, cancel) {
             Ok(run) => run,
             Err(err) => {
                 handle_poll_error(err, cancel, &mut failures)?;
@@ -1270,37 +1318,17 @@ fn watch_run(
             }
         };
         failures = 0;
-        progress(&format_run_snapshot(repo, &run, poll_count, None));
+        progress(WatchUpdate::Snapshot(&format_run_snapshot(
+            repo, &run, poll_count, None,
+        )));
 
-        let mut failed = failed_jobs(&run.jobs);
-        let completed = run.status.as_deref() == Some("completed");
-        if !failed.is_empty() {
-            if !completed {
-                let note = failure_note();
-                progress(&format_run_snapshot(
-                    repo,
-                    &run,
-                    poll_count,
-                    Some(note.as_str()),
-                ));
-                wait_for(GRACE, cancel)?;
-                match fetch_run_snapshot(ws, repo, run_id, cancel) {
-                    Ok(refetched) => {
-                        // An auto-retry can reset conclusions during the grace window; keep the detected failures then.
-                        let again = failed_jobs(&refetched.jobs);
-                        if !again.is_empty() {
-                            run = refetched;
-                            failed = again;
-                        }
-                    }
-                    Err(_) => check_cancel(cancel)?,
-                }
+        let runs = std::slice::from_ref(&run);
+        evidence.observe(ws, repo, failed_pairs(runs), tail, cancel, progress)?;
+        if run.status.as_deref() == Some("completed") {
+            let logs = evidence.finish(runs);
+            if !logs.is_empty() {
+                return run_failure_output(ws, repo, &run, &logs, tail);
             }
-            let pairs: Vec<(Run, Job)> = failed.into_iter().map(|job| (run.clone(), job)).collect();
-            let logs = fetch_failed_job_logs(ws, repo, pairs, tail, cancel)?;
-            return run_failure_output(ws, repo, &run, &logs, tail);
-        }
-        if completed {
             let text = format_run_result(repo, &run, &[], LogMode::Tail(tail));
             let data = run_result_details(repo, &run, &[], now_ms());
             return Ok(finish(text, data, None, run.url.as_deref()));
@@ -1334,7 +1362,7 @@ fn watch_commit(
     tail: usize,
     cancel: &AtomicBool,
     started: Instant,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(WatchUpdate<'_>),
 ) -> Result<ToolOutput, String> {
     let (branch, head) = match branch_input {
         Some(branch) => {
@@ -1363,11 +1391,12 @@ fn watch_commit(
     let mut failures = 0u32;
     let mut settled: Option<String> = None;
     let mut ever_saw_runs = false;
-    let mut cache: HashMap<u64, Vec<Job>> = HashMap::new();
+    let mut cache = JobsCache::new();
+    let mut evidence = FailureProgress::default();
     loop {
         check_cancel(cancel)?;
         poll_count += 1;
-        let mut runs = match fetch_runs_for_commit(ws, repo, &head, cancel, &mut cache) {
+        let runs = match fetch_runs_for_commit(ws, repo, &head, cancel, &mut cache) {
             Ok(runs) => runs,
             Err(err) => {
                 handle_poll_error(err, cancel, &mut failures)?;
@@ -1378,39 +1407,27 @@ fn watch_commit(
         if !runs.is_empty() {
             ever_saw_runs = true;
         }
-        progress(&format_commit_snapshot(
+        progress(WatchUpdate::Snapshot(&format_commit_snapshot(
             repo, &head, &branch, &runs, poll_count, None,
-        ));
+        )));
 
+        evidence.observe(ws, repo, failed_pairs(&runs), tail, cancel, progress)?;
+        if runs
+            .iter()
+            .any(|run| run.status.as_deref() != Some("completed"))
+        {
+            settled = None;
+            wait_for(current_interval(started), cancel)?;
+            continue;
+        }
         match collection_outcome(&runs) {
-            Outcome::Failure => {
-                let mut pairs = failed_pairs(&runs);
-                let note = failure_note();
-                progress(&format_commit_snapshot(
-                    repo,
-                    &head,
-                    &branch,
-                    &runs,
-                    poll_count,
-                    Some(note.as_str()),
-                ));
-                wait_for(GRACE, cancel)?;
-                match fetch_runs_for_commit(ws, repo, &head, cancel, &mut cache) {
-                    Ok(refetched) => {
-                        let again = failed_pairs(&refetched);
-                        if !again.is_empty() {
-                            runs = refetched;
-                            pairs = again;
-                        }
-                    }
-                    Err(_) => check_cancel(cancel)?,
-                }
-                let logs = fetch_failed_job_logs(ws, repo, pairs, tail, cancel)?;
-                return commit_failure_output(ws, repo, &head, &branch, &runs, &logs, tail);
-            }
-            Outcome::Success => {
+            Outcome::Success | Outcome::Failure => {
                 let signature = run_signature(&runs);
                 if settled.as_deref() == Some(signature.as_str()) {
+                    if collection_outcome(&runs) == Outcome::Failure {
+                        let logs = evidence.finish(&runs);
+                        return commit_failure_output(ws, repo, &head, &branch, &runs, &logs, tail);
+                    }
                     let text =
                         format_commit_result(repo, &head, &branch, &runs, &[], LogMode::Tail(tail));
                     let data =
@@ -1421,17 +1438,17 @@ fn watch_commit(
                 // Wait one more interval so runs created by the same push have time to appear.
                 let confirm = current_interval(started);
                 let note = format!(
-                    "All known workflow runs completed successfully. Waiting {}s to ensure no additional runs appear for this commit.",
+                    "All known workflow runs finished. Waiting {}s to ensure no additional runs appear for this commit.",
                     confirm.as_secs()
                 );
-                progress(&format_commit_snapshot(
+                progress(WatchUpdate::Snapshot(&format_commit_snapshot(
                     repo,
                     &head,
                     &branch,
                     &runs,
                     poll_count,
                     Some(note.as_str()),
-                ));
+                )));
                 wait_for(confirm, cancel)?;
             }
             Outcome::Pending => {

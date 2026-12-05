@@ -173,6 +173,31 @@ fn tools_list_error_classes_and_legacy_outcome_rows_migrate() {
         })
         .unwrap();
     }
+    for (class, repaired) in [("bad_args", false), ("unknown_tool", true)] {
+        db.record_tool(&ToolRecord {
+            status: Some(crate::tools::ToolStatus::Error),
+            ts_ms: 2,
+            tool: "bash".into(),
+            error: true,
+            error_class: Some(class.into()),
+            facts: crate::telemetry::ExecutionFacts {
+                arguments_repaired: repaired,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    db.record_tool(&ToolRecord {
+        ts_ms: 2,
+        tool: "bash".into(),
+        facts: crate::telemetry::ExecutionFacts {
+            arguments_repaired: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
     let tools = db.tools(None).unwrap();
     let verify = tools.iter().find(|group| group.tool == "verify").unwrap();
     // The legacy row was never rolled up, so it shows in the outcome statuses only.
@@ -184,12 +209,16 @@ fn tools_list_error_classes_and_legacy_outcome_rows_migrate() {
     };
     assert_eq!(
         breakdown("verify"),
-        serde_json::json!({"command_or_check": 2, "execution_failure": 1, "unclassified": 1})
+        serde_json::json!({"command_or_check": 2, "execution_failure": 1, "unclassified": 1, "bad_args": 0})
     );
     assert_eq!(
         breakdown("bash"),
-        serde_json::json!({"command_or_check": 1, "execution_failure": 1, "unclassified": 3})
+        serde_json::json!({"command_or_check": 1, "execution_failure": 1, "unclassified": 3, "bad_args": 2})
     );
+    let bash = tools.iter().find(|group| group.tool == "bash").unwrap();
+    // Repaired calls count whatever their outcome, including a refused one.
+    assert_eq!(bash.repaired, 2);
+    assert_eq!(verify.repaired, 0);
     // The pre-class row stays unclassified rather than being guessed.
     assert_eq!(
         names(&verify.error_classes),
@@ -203,4 +232,6 @@ fn tools_list_error_classes_and_legacy_outcome_rows_migrate() {
         text.contains("[2 check_failed, 1 verify_refused]"),
         "class breakdown missing:\n{text}"
     );
+    assert!(text.contains("bad arguments: 2"), "{text}");
+    assert!(text.contains("2 repaired"), "{text}");
 }

@@ -286,6 +286,7 @@ impl Shell {
                 return;
             }
             self.session_id = id.to_owned();
+            self.policy_log = Default::default();
             self.search.invalidate();
         }
     }

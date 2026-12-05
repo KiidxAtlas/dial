@@ -518,7 +518,7 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         TO,
         "Shell",
         "Undo shell changes",
-        "Copy the project's source files before a turn's first shell command that may change files, so /undo and /rollback also restore files bash changed, created or deleted. Ignored files, dependency and build directories, credential-like files and effects outside the project are not covered. Projects over 20,000 source files or 512 MiB are not copied. Copies are instant on copy-on-write filesystems (APFS, Btrfs, XFS reflink) and full copies elsewhere.",
+        "Copy the project's source files before a turn's first shell command that may change files, so /undo and /undo files also restore files bash changed, created or deleted. Ignored files, dependency and build directories, credential-like files and effects outside the project are not covered. Projects over 20,000 source files or 512 MiB are not copied. Copies are instant on copy-on-write filesystems (APFS, Btrfs, XFS reflink) and full copies elsewhere.",
         Kind::Bool,
     ),
 ];
@@ -558,6 +558,15 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         "Verification",
         "Require runs of requested paths",
         "When the latest user request begins with run, launch, start, execute or play and names an existing workspace path, refuse completion until a bash or bg run naming that path was observed to stay running or exit zero after the last edit. Lexical and narrow; process evidence, not behavior verification. Grants no execution permission.",
+        Kind::Bool,
+    ),
+    field!(
+        "verification.completion_evidence",
+        verification.completion_evidence,
+        TO,
+        "Verification",
+        "Require verification evidence to finish",
+        "Hold a completion that has no passing check on the final state: an unattended run with effects, a validation command that could not launch, or a new standalone output. Tests, assertions on the output and reading back documentation count as checks. Off (the default) accepts such completions without that evidence; failing checks still block completion while verification is enabled.",
         Kind::Bool,
     ),
     field!(

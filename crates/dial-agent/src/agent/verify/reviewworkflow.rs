@@ -298,9 +298,24 @@ fn snapshot(root: &Path, target: &str, interrupt: &AtomicBool) -> Result<String>
     };
     if words.is_empty() || words == ["uncommitted"] {
         let top = Path::new(git(root, &["rev-parse", "--show-toplevel"])?.trim()).to_path_buf();
-        for path in git(&top, &["ls-files", "--others", "--exclude-standard", "-z"])?
-            .split('\0')
-            .filter(|p| !p.is_empty())
+        // The per-session build directory and its lease are created by Dial, not by
+        // the change under review. Tracked changes are still captured by `git diff`.
+        let cargo_target = format!(
+            "--exclude=/{}/cargo-target/",
+            crate::workspace_copy::SCRATCH_DIR
+        );
+        for path in git(
+            &top,
+            &[
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                &cargo_target,
+                "-z",
+            ],
+        )?
+        .split('\0')
+        .filter(|p| !p.is_empty())
         {
             anyhow::ensure!(!interrupt.load(Ordering::SeqCst), "Review cancelled");
             let full = top.join(path);
@@ -350,6 +365,47 @@ fn schema() -> Value {
     },"required":["verdict","summary","findings"],"additionalProperties":false})
 }
 impl Agent<'_> {
+    /// RPC review is deliberately limited to the session workspace's own Git root. A service
+    /// rooted at a subdirectory must not capture the parent repository or its untracked files.
+    pub fn review_project(
+        &mut self,
+        target: &str,
+        instructions: &str,
+        allow_remote: bool,
+        ui: &mut dyn Ui,
+    ) -> Result<String> {
+        let words: Vec<_> = target.split_whitespace().collect();
+        let remote = allow_remote && pr_selector(target)?.is_some();
+        anyhow::ensure!(
+            remote
+                || matches!(
+                    words.as_slice(),
+                    [] | ["uncommitted"] | ["base" | "ref" | "commit", _]
+                ),
+            "Invalid review target: use uncommitted, base <ref>, ref <ref>, commit <ref>, or a PR target on a shared controller"
+        );
+        let root = self.workspace.root();
+        let top = crate::agent::safety::hooks::with_heartbeat(ui, || {
+            git(root, &["rev-parse", "--show-toplevel"], &self.interrupt)
+        })?;
+        let top = Path::new(top.trim_end_matches(['\r', '\n']));
+        anyhow::ensure!(
+            top.canonicalize()? == root.canonicalize()?,
+            "RPC review requires the active workspace to be the Git root"
+        );
+        if remote {
+            let summary = format!("Fetch the read-only PR snapshot from GitHub for {target}?");
+            if matches!(
+                ui.approve_with_cancel("review PR", &summary, &self.interrupt),
+                crate::agent::Decision::Deny
+            ) || self.interrupt.load(Ordering::SeqCst)
+            {
+                anyhow::bail!("PR review was not approved");
+            }
+        }
+        self.review_target(target, instructions, ui)
+    }
+
     pub fn review_target(
         &mut self,
         target: &str,
@@ -478,7 +534,7 @@ impl Agent<'_> {
                     };
                     let parent = crate::agent::workers::subagents::Parent {
                         env,
-                        approval: self.approval,
+                        approval: self.approval(),
                         always: &mut self.always,
                         main: &mut backend,
                         side: &mut self.subagent_backend,

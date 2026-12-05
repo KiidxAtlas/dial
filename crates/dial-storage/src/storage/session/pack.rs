@@ -21,7 +21,6 @@ use super::migrate::{CURRENT_SCHEMA_VERSION, header_version};
 use super::{Session, artifact_root, read_bounded_line, transfers, valid_id};
 use crate::config::paths::Layout;
 use crate::platform::fs as platform_fs;
-use crate::runtime::fingerprint::sha256_file;
 use crate::storage::artifact::ArtifactStore;
 use crate::storage::artifact::transfer::collect_references;
 use crate::storage::{side_thread, subagent};
@@ -112,6 +111,131 @@ struct Staged {
     bytes: u64,
 }
 
+/// Fixed portable archive name presented by the shared client before confirmation.
+pub fn project_pack_name(session_id: &str) -> Result<String> {
+    ensure!(valid_id(session_id), "session id is not a valid archive id");
+    Ok(format!("session-{session_id}.dialpack"))
+}
+
+/// Pack only the attached project's active journal and publish a fresh, private file at its root.
+pub fn pack_project_session(layout: &Layout, session: &Session) -> Result<PackReport> {
+    let path = session.path().context("session has no journal")?;
+    ensure!(
+        path.starts_with(layout.sessions_dir()),
+        "session is outside attached project storage"
+    );
+    let name = project_pack_name(session.id())?;
+    let root = open_absolute(&layout.project_root, true)?;
+    pack_with_access(
+        layout,
+        path,
+        Output::Project(&root, Path::new(&name)),
+        Limits {
+            member_bytes: 64 << 20,
+            total_bytes: 256 << 20,
+            members: 512,
+        },
+        Some(session),
+    )
+}
+
+fn open_absolute(path: &Path, directory: bool) -> io::Result<File> {
+    let root = path
+        .ancestors()
+        .last()
+        .filter(|p| p.has_root())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an absolute project path",
+            )
+        })?;
+    platform_fs::open_beneath(
+        root,
+        path.strip_prefix(root).map_err(io::Error::other)?,
+        directory,
+    )
+}
+
+enum Output<'a> {
+    Legacy(&'a Path),
+    Project(&'a File, &'a Path),
+}
+
+/// Shared reads walk from the volume root through each component, not just the final name.
+fn open_member(path: &Path, strict: bool) -> Result<Option<File>> {
+    let opened = if strict {
+        open_absolute(path, false)
+    } else {
+        platform_fs::open_nofollow_nonblocking(OpenOptions::new().read(true), path)
+    };
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("opening {}", path.display())),
+    };
+    ensure!(
+        file.metadata()?.is_file(),
+        "{} is not a regular file",
+        path.display()
+    );
+    ensure!(
+        !strict || platform_fs::link_count(&file)? == 1,
+        "{} is hard linked",
+        path.display()
+    );
+    Ok(Some(file))
+}
+
+fn pack_transcripts(layout: &Layout, id: &str, strict: bool) -> Result<Vec<PathBuf>> {
+    if !strict {
+        return subagent::transcript_files(layout, id);
+    }
+    let path = subagent::transcript_dir(layout, id);
+    let dir = match open_absolute(&path, true) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).context("opening project worker transcripts"),
+    };
+    let mut names = platform_fs::read_dir_beneath(&dir)?;
+    names.retain(|name| {
+        Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext == "jsonl")
+    });
+    names.sort_unstable();
+    Ok(names.into_iter().map(|name| path.join(name)).collect())
+}
+
+struct Budget {
+    limits: Limits,
+    bytes: u64,
+    members: usize,
+}
+
+impl Budget {
+    fn charge(&mut self, file: &File) -> Result<()> {
+        let len = file.metadata()?.len();
+        ensure!(
+            len <= self.limits.member_bytes,
+            "member exceeds the {} byte member limit",
+            self.limits.member_bytes
+        );
+        self.bytes = self.bytes.saturating_add(len);
+        self.members += 1;
+        ensure!(
+            self.bytes <= self.limits.total_bytes,
+            "session archive exceeds the {} byte limit",
+            self.limits.total_bytes
+        );
+        ensure!(
+            self.members < self.limits.members,
+            "session archive exceeds the {} member limit",
+            self.limits.members
+        );
+        Ok(())
+    }
+}
 /// Packs the session at `session_path` with its companions into a new archive at `out`.
 pub fn pack_session(layout: &Layout, session_path: &Path, out: &Path) -> Result<PackReport> {
     pack_session_with(layout, session_path, out, Limits::default())
@@ -128,13 +252,37 @@ fn pack_session_with(
     out: &Path,
     limits: Limits,
 ) -> Result<PackReport> {
-    ensure!(
-        is_regular(session_path)?,
-        "session {} is not a regular file",
-        session_path.display()
-    );
-    let snapshot = Session::read(session_path)?;
-    let session_id = snapshot.id.clone();
+    pack_with_access(layout, session_path, Output::Legacy(out), limits, None)
+}
+
+fn pack_with_access(
+    layout: &Layout,
+    session_path: &Path,
+    out: Output<'_>,
+    limits: Limits,
+    active: Option<&Session>,
+) -> Result<PackReport> {
+    let strict = active.is_some();
+    let mut budget = Budget {
+        limits,
+        bytes: 0,
+        members: 0,
+    };
+    let journal = open_member(session_path, strict)?.context("session journal is missing")?;
+    budget.charge(&journal)?;
+    let session_id = if let Some(session) = active {
+        let owned = session
+            .file
+            .as_ref()
+            .context("active session has no journal writer")?;
+        ensure!(
+            platform_fs::identity(&journal)? == platform_fs::identity(owned)?,
+            "active journal changed before packing"
+        );
+        session.id().to_owned()
+    } else {
+        Session::read(session_path)?.id
+    };
     ensure!(
         valid_id(&session_id),
         "session id is not a valid archive id"
@@ -146,7 +294,8 @@ fn pack_session_with(
         path: session_path.to_path_buf(),
     }];
     let side = side_thread::path_for(session_path);
-    if is_regular(&side)? {
+    if let Some(file) = open_member(&side, strict)? {
+        budget.charge(&file)?;
         sources.push(Source {
             name: SIDE_MEMBER.to_owned(),
             path: side,
@@ -155,21 +304,25 @@ fn pack_session_with(
 
     // Artifacts referenced by the journal, or by live stream nodes, travel with the session.
     let mut refs = HashSet::new();
-    collect_journal_references(session_path, &source_root, &mut refs)?;
+    collect_journal_references(journal.try_clone()?, &source_root, &mut refs, limits)?;
     let stream = crate::runtime::stream_journal::path(session_path);
-    for node in crate::runtime::stream_journal::recover(session_path)? {
-        collect_references(&serde_json::to_value(node)?, &source_root, &mut refs);
-    }
-    if is_regular(&stream)? {
+    if let Some(file) = open_member(&stream, strict)? {
+        budget.charge(&file)?;
+        for node in crate::runtime::stream_journal::recover_file(file)? {
+            collect_references(&serde_json::to_value(node)?, &source_root, &mut refs);
+            ensure!(refs.len() < limits.members, "too many referenced artifacts");
+        }
         sources.push(Source {
             name: STREAM_MEMBER.to_owned(),
             path: stream,
         });
     }
 
-    let transcripts = subagent::transcript_files(layout, &session_id)?;
+    let transcripts = pack_transcripts(layout, &session_id, strict)?;
     for path in &transcripts {
-        collect_journal_references(path, &source_root, &mut refs)?;
+        let file = open_member(path, strict)?.context("worker transcript disappeared")?;
+        budget.charge(&file)?;
+        collect_journal_references(file, &source_root, &mut refs, limits)?;
         let file = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -184,55 +337,37 @@ fn pack_session_with(
         });
     }
 
+    let blob_path = |uri: &str| -> Result<PathBuf> {
+        let id = crate::storage::artifact::artifact_id(uri).map_err(anyhow::Error::msg)?;
+        Ok(source_root.join(id))
+    };
     if !refs.is_empty() {
-        ArtifactStore::new(&source_root)?.expand_evidence_references(&mut refs)?;
+        if strict {
+            ArtifactStore::expand_evidence_references_with(&mut refs, |uri| {
+                open_member(&blob_path(uri)?, true)
+            })?;
+        } else {
+            ArtifactStore::new(&source_root)?.expand_evidence_references(&mut refs)?;
+        }
     }
 
     let mut uris: Vec<String> = refs.into_iter().collect();
     uris.sort();
-    if !uris.is_empty() {
-        let store = ArtifactStore::new(&source_root)?;
-        for uri in &uris {
-            let id = crate::storage::artifact::artifact_id(uri).map_err(anyhow::Error::msg)?;
-            let blob = store.blob_path(uri)?;
-            ensure!(
-                is_regular(&blob)?,
+    for uri in &uris {
+        let id = crate::storage::artifact::artifact_id(uri).map_err(anyhow::Error::msg)?;
+        let blob = blob_path(uri)?;
+        let file = open_member(&blob, strict)?.with_context(|| {
+            format!(
                 "referenced artifact {uri} is missing from {}",
                 source_root.display()
-            );
-            ensure!(
-                sha256_file(&blob)? == id,
-                "referenced artifact {uri} has corrupt content"
-            );
-            sources.push(Source {
-                name: format!("{ARTIFACT_PREFIX}{id}"),
-                path: blob,
-            });
-        }
+            )
+        })?;
+        budget.charge(&file)?;
+        sources.push(Source {
+            name: format!("{ARTIFACT_PREFIX}{id}"),
+            path: blob,
+        });
     }
-
-    ensure!(
-        sources.len() < limits.members,
-        "session archive would hold {} members, over the limit of {}",
-        sources.len() + 1,
-        limits.members
-    );
-    let mut total = 0u64;
-    for source in &sources {
-        let len = fs::symlink_metadata(&source.path)?.len();
-        ensure!(
-            len <= limits.member_bytes,
-            "{} is {len} bytes, over the {} byte member limit",
-            source.name,
-            limits.member_bytes
-        );
-        total += len;
-    }
-    ensure!(
-        total <= limits.total_bytes,
-        "session archive would hold {total} bytes, over the {} byte limit",
-        limits.total_bytes
-    );
 
     let manifest = Manifest {
         format: FORMAT.to_owned(),
@@ -248,7 +383,7 @@ fn pack_session_with(
         members: Vec::new(),
         artifacts: uris.clone(),
     };
-    let written = write_archive(out, &sources, manifest, limits.member_bytes)?;
+    let written = write_archive(out, journal, &sources, manifest, limits, strict)?;
     let bytes = written.members.iter().map(|m| m.bytes).sum();
     Ok(PackReport {
         session_id,
@@ -262,42 +397,79 @@ fn pack_session_with(
 /// Writes the archive, streaming each member once through SHA-256. The manifest is written last
 /// because it records what was hashed. Returns the completed manifest.
 fn write_archive(
-    out: &Path,
+    out: Output<'_>,
+    journal: File,
     sources: &[Source],
     mut manifest: Manifest,
-    member_limit: u64,
+    limits: Limits,
+    strict: bool,
 ) -> Result<Manifest> {
-    // Opening is outside the cleanup path: a refused open means the archive was never ours to remove.
-    let file = platform_fs::create_new_owner_only(out).with_context(|| {
-        format!(
-            "creating {} (an existing archive is never overwritten)",
-            out.display()
-        )
-    })?;
-    match write_members(file, sources, &mut manifest, member_limit) {
-        Ok(()) => Ok(manifest),
-        Err(error) => {
-            let _ = fs::remove_file(out);
-            Err(error)
+    let (file, staged) = match out {
+        Output::Legacy(path) => (
+            platform_fs::create_new_owner_only(path).with_context(|| {
+                format!(
+                    "creating {} (an existing archive is never overwritten)",
+                    path.display()
+                )
+            })?,
+            None,
+        ),
+        Output::Project(dir, name) => {
+            // Publish only complete ZIPs. Never unlink the confirmed destination, including on failure.
+            let stage = PathBuf::from(format!(
+                ".{}.{:032x}.partial",
+                name.display(),
+                rand::random::<u128>()
+            ));
+            let file = platform_fs::create_new_beneath(dir, &stage, true)?;
+            (file, Some(stage))
         }
+    };
+    let result = write_members(file, journal, sources, &mut manifest, limits, strict);
+    match (out, staged) {
+        (Output::Project(dir, name), Some(stage)) => {
+            let published = result
+                .and_then(|()| platform_fs::link_beneath(dir, &stage, name).map_err(Into::into));
+            let _ = platform_fs::remove_beneath(dir, &stage);
+            published?;
+        }
+        (Output::Legacy(path), _) => {
+            if let Err(error) = result {
+                let _ = fs::remove_file(path);
+                return Err(error);
+            }
+        }
+        _ => unreachable!("project pack must be staged"),
     }
+    Ok(manifest)
 }
 
 fn write_members(
     file: std::fs::File,
+    mut journal: File,
     sources: &[Source],
     manifest: &mut Manifest,
-    member_limit: u64,
+    limits: Limits,
+    strict: bool,
 ) -> Result<()> {
+    use std::io::Seek;
+    journal.rewind()?;
     let mut zip = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default();
+    let mut remaining = limits.total_bytes;
     for source in sources {
         zip.start_file(source.name.as_str(), options)?;
-        let mut input =
-            platform_fs::open_nofollow_nonblocking(OpenOptions::new().read(true), &source.path)
-                .with_context(|| format!("reading {}", source.path.display()))?;
-        let (sha256, bytes) = copy_hashed(&mut input, &mut zip, member_limit)
+        let mut input = if source.name == SESSION_MEMBER {
+            journal.try_clone()?
+        } else {
+            open_member(&source.path, strict)?.context("archive member disappeared")?
+        };
+        let (sha256, bytes) = copy_hashed(&mut input, &mut zip, limits.member_bytes.min(remaining))
             .with_context(|| format!("archiving {}", source.name))?;
+        remaining -= bytes;
+        if let Some(id) = source.name.strip_prefix(ARTIFACT_PREFIX) {
+            ensure!(sha256 == id, "referenced artifact {id} has corrupt content");
+        }
         manifest.members.push(MemberEntry {
             name: source.name.clone(),
             sha256,
@@ -305,14 +477,27 @@ fn write_members(
         });
     }
     zip.start_file(MANIFEST, options)?;
-    zip.write_all(&serde_json::to_vec_pretty(manifest)?)?;
+    let bytes = serde_json::to_vec_pretty(manifest)?;
+    ensure!(
+        bytes.len() as u64 <= limits.member_bytes.min(remaining),
+        "archive manifest exceeds remaining byte limit"
+    );
+    zip.write_all(&bytes)?;
     let file = zip.finish()?;
     crate::platform::fs::sync_file(&file)?;
     Ok(())
 }
 
-fn collect_journal_references(path: &Path, root: &Path, refs: &mut HashSet<String>) -> Result<()> {
-    let mut reader = BufReader::new(File::open(path)?);
+fn collect_journal_references(
+    file: File,
+    root: &Path,
+    refs: &mut HashSet<String>,
+    limits: Limits,
+) -> Result<()> {
+    use std::io::Seek;
+    let mut file = file;
+    file.rewind()?;
+    let mut reader = BufReader::new(file.take(limits.member_bytes + 1));
     let mut line = Vec::new();
     while let Some(raw) = read_bounded_line(&mut reader, &mut line)? {
         if raw.terminated
@@ -320,8 +505,13 @@ fn collect_journal_references(path: &Path, root: &Path, refs: &mut HashSet<Strin
             && let Ok(value) = serde_json::from_slice::<Value>(&line)
         {
             collect_references(&value, root, refs);
+            ensure!(refs.len() < limits.members, "too many referenced artifacts");
         }
     }
+    ensure!(
+        reader.get_ref().limit() != 0,
+        "journal grew beyond archive member limit"
+    );
     Ok(())
 }
 
@@ -621,10 +811,20 @@ fn verify_artifact_dependencies(
 
     let journal = staged[SESSION_MEMBER].path.clone();
     let mut references = HashSet::new();
-    collect_journal_references(&journal, &root, &mut references)?;
+    collect_journal_references(
+        File::open(&journal)?,
+        &root,
+        &mut references,
+        Limits::default(),
+    )?;
     for (name, file) in staged.iter() {
         if name.starts_with(SUBAGENT_PREFIX) {
-            collect_journal_references(&file.path, &root, &mut references)?;
+            collect_journal_references(
+                File::open(&file.path)?,
+                &root,
+                &mut references,
+                Limits::default(),
+            )?;
         }
     }
     if let Some(stream) = staged.get_mut(STREAM_MEMBER) {

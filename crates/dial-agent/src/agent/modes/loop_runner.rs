@@ -46,6 +46,12 @@ pub struct Parsed {
     pub prompt: Option<String>,
 }
 
+impl Parsed {
+    pub fn has_condition(&self) -> bool {
+        self.condition.is_some()
+    }
+}
+
 /// Parses `/loop` arguments: an optional leading limit, optional `--while`/`--until`, then the prompt.
 pub fn parse_args(args: &str) -> Result<Parsed, String> {
     let trimmed = args.trim();
@@ -354,7 +360,12 @@ pub(crate) fn evaluate(
         thread::sleep(Duration::from_millis(10));
     };
     let output = format!("{}{}", collect(stdout), collect(stderr));
-    match status.code() {
+    condition_verdict(condition, status.code(), &output)
+}
+
+fn condition_verdict(condition: &Condition, code: Option<i32>, output: &str) -> Verdict {
+    let quoted = format!("`{}`", condition.command);
+    match code {
         Some(0) if condition.until => Verdict::Stop(format!(
             "Loop condition {quoted} is now satisfied. Loop mode disabled."
         )),
@@ -470,7 +481,7 @@ pub(super) fn collect(stream: Option<Receiver<String>>) -> String {
 #[derive(Clone, Copy, Debug)]
 enum Budget {
     Iterations { initial: u64, remaining: u64 },
-    Deadline { total: Duration, at: Instant },
+    Deadline { total: Duration, started: Instant },
 }
 
 impl Budget {
@@ -482,7 +493,7 @@ impl Budget {
             },
             Limit::Duration(total) => Budget::Deadline {
                 total,
-                at: now + total,
+                started: now,
             },
         }
     }
@@ -490,7 +501,7 @@ impl Budget {
     fn exhausted(&self, now: Instant) -> bool {
         match *self {
             Budget::Iterations { remaining, .. } => remaining == 0,
-            Budget::Deadline { at, .. } => now >= at,
+            Budget::Deadline { total, started } => now.saturating_duration_since(started) >= total,
         }
     }
 
@@ -502,7 +513,7 @@ impl Budget {
                 true
             }
             Budget::Iterations { .. } => false,
-            Budget::Deadline { at, .. } => now < *at,
+            Budget::Deadline { total, started } => now.saturating_duration_since(*started) < *total,
         }
     }
 
@@ -530,6 +541,12 @@ pub enum Due {
     Paused(String),
 }
 
+/// The shared client schedules repeats, but only its authority can evaluate a condition.
+pub enum SharedDue {
+    Evaluate(String),
+    Iteration(Due),
+}
+
 /// In-memory `/loop` state. Not persisted: a resumed session starts with the loop off.
 #[derive(Debug, Default)]
 pub struct LoopMode {
@@ -543,6 +560,8 @@ pub struct LoopMode {
     submitting: bool,
     /// A running `--while` / `--until` condition, if any. Dropping it cancels the condition.
     gate: Option<Gate>,
+    awaiting_shared_gate: bool,
+    shared_verdict: Option<Verdict>,
 }
 
 impl LoopMode {
@@ -605,14 +624,20 @@ impl LoopMode {
         self.paused = true;
         self.due_at = None;
         self.submitting = false;
+        self.clear_gates();
+    }
+
+    fn clear_gates(&mut self) {
         self.gate = None;
+        self.awaiting_shared_gate = false;
+        self.shared_verdict = None;
     }
 
     /// Called when a turn starts. A loop-submitted turn is already accounted for. A manual
     /// prompt becomes the loop prompt, resumes a paused loop, and spends one iteration.
     pub fn turn_started(&mut self, text: &str) {
         self.due_at = None;
-        self.gate = None;
+        self.clear_gates();
         if !self.enabled || std::mem::take(&mut self.submitting) {
             return;
         }
@@ -649,24 +674,64 @@ impl LoopMode {
             self.gate = None;
             return self.admit(now, verdict);
         }
-        match self.due_at {
-            Some(due_at) if now >= due_at => self.due_at = None,
-            _ => return Due::Idle,
-        }
-        if !self.enabled || self.paused {
-            return Due::Idle;
-        }
-        if self.prompt.is_none() {
-            return Due::Idle;
-        }
-        if self.budget.is_some_and(|budget| budget.exhausted(now)) {
-            return self.stop(LIMIT_REACHED.to_string());
+        if let Err(due) = self.ready_for_iteration(now) {
+            return due;
         }
         if let Some(condition) = self.condition.clone() {
             self.gate = Some(start(&condition));
             return Due::Idle;
         }
         self.admit(now, Verdict::Continue)
+    }
+
+    /// Poll only after queued input and drafts have been given priority.
+    pub fn take_due_shared(&mut self, now: Instant) -> SharedDue {
+        if self.awaiting_shared_gate {
+            return SharedDue::Iteration(Due::Idle);
+        }
+        if let Some(verdict) = self.shared_verdict.take() {
+            return SharedDue::Iteration(self.admit(now, verdict));
+        }
+        if let Err(due) = self.ready_for_iteration(now) {
+            return SharedDue::Iteration(due);
+        }
+        if let Some(condition) = &self.condition {
+            self.awaiting_shared_gate = true;
+            SharedDue::Evaluate(condition.command.clone())
+        } else {
+            SharedDue::Iteration(self.admit(now, Verdict::Continue))
+        }
+    }
+
+    /// A stale or cancelled result cannot re-arm an abandoned loop. An absent exit status is
+    /// not a false condition: denial, timeout, and other failures never cause another send.
+    pub fn settle_shared_gate(&mut self, exit_code: Option<i32>) {
+        if !std::mem::take(&mut self.awaiting_shared_gate) {
+            return;
+        }
+        if let Some(condition) = &self.condition {
+            self.shared_verdict = Some(match exit_code {
+                Some(code) => condition_verdict(condition, Some(code), ""),
+                None => Verdict::Stop(
+                    "The service did not confirm a loop condition result. Loop mode disabled."
+                        .into(),
+                ),
+            });
+        }
+    }
+
+    fn ready_for_iteration(&mut self, now: Instant) -> Result<(), Due> {
+        match self.due_at {
+            Some(due_at) if now >= due_at => self.due_at = None,
+            _ => return Err(Due::Idle),
+        }
+        if !self.enabled || self.paused || self.prompt.is_none() {
+            return Err(Due::Idle);
+        }
+        if self.budget.is_some_and(|budget| budget.exhausted(now)) {
+            return Err(self.stop(LIMIT_REACHED.to_string()));
+        }
+        Ok(())
     }
 
     /// Applies a condition verdict, spends one iteration, and submits the loop prompt.

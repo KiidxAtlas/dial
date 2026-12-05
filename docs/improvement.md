@@ -23,13 +23,13 @@ A recorded turn becomes a training example only once it is approved. Dial approv
 | Its configured behavioral checks all pass at the latest native/shell/extension effect revision, with no open progress obligations or missing required visual evidence | good (`checks:behavioral`) |
 | You press **Alt+Down** (`app.turn.rateBad`) | bad (`user:rating`) |
 | You run `/undo` | bad (`user:undo`) |
-| `/outcome <0-100>` | that score (`user`) |
 
-Your own verdict always wins: a commit never overwrites a rating, `/undo` or `/outcome`, while a
-later rating replaces anything. Files you edit by hand before committing change the content, so a
-corrected turn is not credited. Dial watches the last eight turns that changed files in the project
-root; changes in added directories are not tracked. Turns that do not change files need Alt+Up,
-checks or `/outcome` to count. Training still waits for the training threshold, the larger of
+Your own verdict always wins: a commit never overwrites a rating, an undo rejection, or a saved
+historical user verdict. A later turn rating replaces an earlier signal. Files you edit by hand
+before committing change the content, so a corrected turn is not credited. Dial watches the last
+eight turns that changed files in the project root; changes in added directories are not tracked.
+Turns that do not change files need a positive rating or passing behavioral checks to count.
+Training still waits for the training threshold, the larger of
 `improve.lora_min_examples` and `training.batch_size` (24 by default), approved examples and
 runs only when you ask (`/improve train` or `/improve cycle`); a new version serves only after it
 passes the evaluation gate. `/improve` shows how many approved turns are recorded. After a local-model
@@ -110,7 +110,7 @@ time. Eligibility also depends on verified training data, so an elapsed cooldown
 
 1. **Observe and monitor explicit evaluations.** Keep evaluation tool events, repaired calls and completed evaluation conversations. The event-feature logistic probe ranks risky steps when enough externally scored trajectories exist and its held-out AUC is informative; predicted risk remains separate from ground-truth scores.
 
-   Historical learning-enabled trajectories retain their human verdicts and undo rejections; normal coding journals do not create new learning trajectories. A turn that ends cleanly after its last edit, with every behavioral check run in that turn passing, is recorded automatically as `checks:behavioral` score 100; a later `/outcome` or `/undo` replaces it.
+   Historical learning-enabled trajectories retain their human verdicts and undo rejections; normal coding journals do not create new learning trajectories. A turn that ends cleanly after its last edit, with every behavioral check run in that turn passing, is recorded automatically as `checks:behavioral` score 100; a later turn rating or `/undo` replaces it.
 
    `/improve` shows previously recorded verified turns and explicit evaluation results. Shell exit codes alone are telemetry, not task-success labels.
 2. **Practice with external checks.** Run 24 generated file-editing, scripting, search and structured-data tasks in disposable, strictly sandboxed workspaces. Files, JSON values, answers and command results are checked deterministically. Later cycles prioritize train families with low verified pass rates, high risk scores or recent tool-error categories; gate/anchor families never enter self-play.
@@ -208,7 +208,6 @@ dial improve diagnose
 dial improve harvest
 dial improve propose proposal.json
 dial improve rollback
-dial improve outcome 42 --score 100 --source human-review
 ```
 
 ## Verified local-model workflows
@@ -353,9 +352,10 @@ learn_from = ["claude-sonnet-5-5"]   # or learn_from_all_verified = true
 
 1. Run the local model through Dial's own MLX runtime (`provider = "mlx"` with a local checkpoint
    path). LM Studio, Ollama and other endpoint models cannot be trained.
-2. Use the other model in this project as usual. Its sessions record trajectories in its own learning
-   database; verify the good ones with `/outcome` (or `dial improve outcome <id> --score 100`).
-   Its automatic improvement cycles also add self-play trajectories that a checker verified.
+2. Use the other model in this project. For hosted models, use explicit session teaching above to
+   approve retained examples for the local model. For learning-enabled local source models, passing
+   behavioral checks and positive turn ratings can supply verified turns; self-play can also
+   supply checker-verified trajectories.
 3. Switch back to the local model. The next improvement cycle harvests the verified records,
    trains a LoRA candidate and admits it only if it passes the gate. To request training without
    a full improvement cycle, use `/improve train` inside Dial (or `dial improve train` in a terminal).
@@ -543,6 +543,10 @@ problem, picks components using the atlas and `attribute`, tests them with `try`
 edit (`dial weights promote NAME`). The head roles are attention-pattern heuristics measured on six
 short texts: leads for the model to check, not proof of function. Mixture-of-experts and
 linear-attention layers have no per-head or dense-neuron entries and the result says so.
+
+`dial weights improve GOAL` uses the ordinary terminal engine, or the owned stdio engine with
+`--print`. Use `--resume` to continue a saved conversation or `--fork` to work in a separate copy.
+Use `--from-claude PATH` or `--from-codex PATH` to import a local conversation.
 
 `dial weights` inspects the configured model; when the saved default is a hosted provider, select
 the local checkpoint with `--provider mlx --model <path or repo>`.

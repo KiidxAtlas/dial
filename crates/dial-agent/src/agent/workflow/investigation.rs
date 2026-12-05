@@ -370,6 +370,13 @@ pub(in crate::agent) fn is_unchanged_read(body: &str) -> bool {
     body.starts_with(UNCHANGED_READ)
 }
 
+/// Row reuse is insufficient when the caller explicitly needs rows or a supplemental view.
+fn read_requires_render(args: &serde_json::Value) -> bool {
+    ["fresh", "structural_context"]
+        .into_iter()
+        .any(|field| args[field].as_bool() == Some(true))
+}
+
 /// Turn-local source rows returned by reads, edits and opt-in discovery previews.
 /// Fresh rereads reuse only unchanged ranges whose earlier result remains visible in full.
 #[derive(Default)]
@@ -445,9 +452,7 @@ impl ReturnedReads {
             .join("\0");
         let key = observation_key(call, text);
         let sections = shown_runs(text);
-        // `fresh: true` asks for every row again, for example after the earlier result was summarized.
-        let fresh = call.arguments["fresh"].as_bool() == Some(true);
-        let ids = if fresh {
+        let ids = if read_requires_render(&call.arguments) {
             None
         } else if let Some((previous, id)) = self.seen.get(&target)
             && *previous == key
@@ -588,7 +593,7 @@ impl ReadReuse {
     ) -> crate::runtime::tool_output::ToolOutput {
         use crate::runtime::tool_output::ToolOutput;
         use serde_json::json;
-        if self.is_empty() || args["fresh"].as_bool() == Some(true) {
+        if self.is_empty() || read_requires_render(args) {
             return read(args);
         }
         if args
@@ -725,10 +730,10 @@ impl ReadReuse {
             output.text.push_str(&format!("\n[Read reuse] Requested ranges {reused} are already visible; only missing ranges {ranges} were sent to the native read renderer."));
             output
         };
-        output.data = Some(json!({"read_reuse":{
+        output.data.get_or_insert_with(|| json!({}))["read_reuse"] = json!({
             "path":selection.path,"source_sha256":selection.revision,
             "covered":covered,"executed_ranges":missing,"fully_reused":fully_reused
-        }}));
+        });
         output
     }
 
@@ -798,11 +803,11 @@ impl ReadReuse {
             output.text.push_str(&format!("\n{note}"));
             output
         };
-        output.data = Some(json!({"read_reuse":{
+        output.data.get_or_insert_with(|| json!({}))["read_reuse"] = json!({
             "path":plan.path,"source_sha256":plan.revision,"earlier_sha256":revision,
             "covered":covered,"executed_ranges":plan.missing,
             "fully_reused":plan.missing.is_empty(),"delta":true
-        }}));
+        });
         Some(output)
     }
 

@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+pub(super) mod shared;
 const POLL: Duration = Duration::from_millis(100);
 
 /// The one extension change running at a time.
@@ -32,13 +33,25 @@ pub(super) struct ExtensionJobs {
 }
 
 /// `list_extensions`: the rows `/extensions` shows, from disk and `config`.
-pub(super) fn list(layout: &Layout, config: &Config) -> Value {
+pub(super) fn list(layout: &Layout, config: &Config, status_only: bool) -> Value {
     let snapshot = crate::app::extensions_snapshot(layout, config);
+    if status_only {
+        // An installed skill's source spec can contain credentials in a Git URL. Send only
+        // display names and status, not source specs, command metadata, or discovery paths.
+        return json!({
+            "mcp": snapshot.mcp.iter().map(status_row).collect::<Vec<_>>(),
+            "skills": snapshot.skills.iter().map(status_row).collect::<Vec<_>>(),
+        });
+    }
     json!({
         "mcp": snapshot.mcp.iter().map(row).collect::<Vec<_>>(),
         "discovery_paths": crate::tools::integrations::mcp::foreign::source_labels().collect::<Vec<_>>(),
         "skills": snapshot.skills.iter().map(row).collect::<Vec<_>>(),
     })
+}
+
+fn status_row(row: &Row) -> Value {
+    json!({"title": row.title, "origin": row.origin, "state": row.state})
 }
 
 fn row(row: &Row) -> Value {

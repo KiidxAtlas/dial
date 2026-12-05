@@ -1,0 +1,67 @@
+name: Publish Shared Packages
+
+on:
+  push:
+    tags:
+      - 'pkgs-v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run pnpm publish --dry-run without publishing to npm'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish @kiidxatlas/dial-* packages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js (npm OIDC Trusted Publishing)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'pnpm'
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Stage and verify packages
+        run: |
+          pnpm run packages:build
+          pnpm run packages:typecheck
+          pnpm run packages:test
+
+      - name: Publish packages with npm provenance
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            pnpm -r --filter './packages/*' publish --access public --no-git-checks --dry-run
+          else
+            pnpm -r --filter './packages/*' publish --access public --provenance --no-git-checks
+          fi
+
+      - name: Notify dial-web to open package sync PR
+        if: ${{ success() && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        env:
+          GH_TOKEN: ${{ secrets.DIAL_WEB_DISPATCH_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "DIAL_WEB_DISPATCH_TOKEN is not configured; skipping dial-web dispatch."
+            exit 0
+          fi
+          gh api repos/KiidxAtlas/dial-web/dispatches \
+            -f event_type=dial-packages-published \
+            -f "client_payload[tag]=$TAG"

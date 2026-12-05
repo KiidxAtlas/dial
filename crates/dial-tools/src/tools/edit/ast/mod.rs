@@ -68,22 +68,7 @@ impl Tool for AstSearch {
     }
 
     fn schema(&self) -> Value {
-        tool_schema(
-            "ast_search",
-            &format!(
-                "Structural code search with an ast-grep pattern: a code fragment where `$VAR` matches one syntax node and `$$$ARGS` \
-                 any run of nodes (e.g. `foo($A, $$$REST)`, `fn $NAME($$$) -> Result<$T, $E>`). Unlike grep it ignores formatting and \
-                 comments and understands syntax. Prints `path:line:col: line text` and the captured variables. {}",
-                lang_help()
-            ),
-            json!({
-                "pattern": {"type": "string", "description": "ast-grep pattern: valid code in the target language with metavariables"},
-                "lang": {"type": "string", "description": "Language name; omit to infer from file extensions"},
-                "path": {"type": "string", "description": "File or directory to search (default: the workspace)"},
-                "limit": {"type": "integer", "description": format!("Maximum matches to show (default {DEFAULT_LIMIT}, max {MAX_LIMIT})")},
-            }),
-            &["pattern"],
-        )
+        search_schema()
     }
 
     fn needs_approval(&self, _args: &Value) -> bool {
@@ -98,6 +83,26 @@ impl Tool for AstSearch {
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
         search_output(ctx.workspace, args)
     }
+}
+
+/// Shared with public projections of the built-in structural `grep` mode.
+pub fn search_schema() -> Value {
+    tool_schema(
+        "ast_search",
+        &format!(
+            "Structural code search with an ast-grep pattern: a code fragment where `$VAR` matches one syntax node and `$$$ARGS` \
+                 any run of nodes (e.g. `foo($A, $$$REST)`, `fn $NAME($$$) -> Result<$T, $E>`). Unlike grep it ignores formatting and \
+                 comments and understands syntax. Prints `path:line:col: line text` and the captured variables. {}",
+            lang_help()
+        ),
+        json!({
+            "pattern": {"type": "string", "description": "ast-grep pattern: valid code in the target language with metavariables"},
+            "lang": {"type": "string", "description": "Language name; omit to infer from file extensions"},
+            "path": {"type": "string", "description": "File or directory to search (default: the workspace)"},
+            "limit": {"type": "integer", "description": format!("Maximum matches to show (default {DEFAULT_LIMIT}, max {MAX_LIMIT})")},
+        }),
+        &["pattern"],
+    )
 }
 
 /// Structural search reached through `grep` with `ast=true`, preserving source observations.
@@ -199,7 +204,7 @@ fn edit_schema(with_token: bool) -> Value {
     let mut required: &[&str] = &["pattern", "rewrite"];
     if with_token {
         description.push_str(
-            " A dry run that found changes ends with an `apply_token`; call `ast_edit` with only that `apply_token` \
+            " A dry run that found changes ends with an `apply_token`; call `edit` with action=structural and that `apply_token` \
              (no pattern, rewrite or path) to apply exactly the previewed rewrite without repeating it. It is refused if \
              any affected file changed since the preview or the token is unknown or evicted; run the dry run again then. \
              `pattern` and `rewrite` are required unless `apply_token` is given.",
@@ -360,7 +365,7 @@ fn edit(ctx: &ToolContext, args: &Value) -> Result<String, String> {
                 Some(token) => {
                     let _ = writeln!(
                         out,
-                        "apply_token: {token} (call ast_edit with only this apply_token to apply exactly this preview)"
+                        "apply_token: {token} (call edit with action=structural and this apply_token to apply exactly this preview)"
                     );
                 }
                 None => out.push_str(
@@ -400,7 +405,7 @@ fn apply_staged(
     }
     let staged = ctx.workspace.staged_rewrites();
     let (files, footer) = staged.get(token).ok_or_else(|| {
-        "unknown or expired apply_token; run the ast_edit dry run again for a new one".to_owned()
+        "unknown or expired apply_token; rerun the structural edit dry run for a new one".to_owned()
     })?;
     let result = apply(ctx, &files, &footer, refuse_syntax_errors);
     // A token is single-use: after an attempt that reached the files it is spent or stale.

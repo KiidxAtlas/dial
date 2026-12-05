@@ -19,6 +19,7 @@ fn parses_full_client_context() {
     let parsed = parse(&json!({
         "client_context": {
             "voice_mode": true,
+            "collab_mode": true,
             "active_panel": "changes",
             "active_file": {
                 "path": "src/App.vue",
@@ -36,6 +37,7 @@ fn parses_full_client_context() {
     .unwrap()
     .unwrap();
     assert!(parsed.voice_mode);
+    assert!(parsed.collab_mode);
     assert_eq!(parsed.active_panel.as_deref(), Some("changes"));
     let file = parsed.active_file.unwrap();
     assert_eq!(file.path, "src/App.vue");
@@ -52,6 +54,7 @@ fn parses_full_client_context() {
 fn rejects_invalid_fields_and_oversize_values() {
     assert!(parse(&json!({"client_context": "bad"})).is_err());
     assert!(parse(&json!({"client_context": {"voice_mode": "yes"}})).is_err());
+    assert!(parse(&json!({"client_context": {"collab_mode": "yes"}})).is_err());
     assert!(parse(&json!({"client_context": {"active_file": {"path": ""}}})).is_err());
     assert!(
         parse(&json!({"client_context": {"active_file": {"path": "a.rs", "lines": [5, 2]}}}))

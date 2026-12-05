@@ -143,7 +143,6 @@ fn switch_reason(reason: SwitchReason) -> &'static str {
         SwitchReason::Fallback => "fallback after an error",
         SwitchReason::Restore => "primary restored",
         SwitchReason::Promotion => "larger context window",
-        SwitchReason::Prewalk => "prewalk handoff",
     }
 }
 

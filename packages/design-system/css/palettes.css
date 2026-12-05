@@ -1,0 +1,215 @@
+/* Colour themes beyond the default "Graphite" set in styles.css. Each has a dark and a light set,
+   applied by `data-palette` on <html> (appearance.ts) alongside `data-theme`. As in styles.css,
+   the dark set also covers the sidebar, code and an empty pane over artwork in the light theme.
+   The ids match PALETTES in appearancePrefs.ts; status colours (success, danger…) are shared.
+   Like Graphite, every theme keeps its surfaces close to neutral grey with only a faint tint and
+   lets one accent carry its character: tinted backgrounds and coloured borders tire the eye over
+   a day of use. Body, muted and faint text keep at least 4.5:1 contrast on the page and panels. */
+
+/* Studio */
+:root[data-palette="studio"],
+:root[data-palette="studio"][data-theme="light"] .has-backdrop:not(.conversing),
+:root[data-palette="studio"][data-theme="light"] .sidebar,
+:root[data-palette="studio"][data-theme="light"] .code-block {
+  --bg: #151917;
+  --sidebar: #101311;
+  --surface: #1c211e;
+  --raised: #242a27;
+  --bubble: #0d100e;
+  --hover: rgb(232 238 234 / 6%);
+  --active: rgb(232 238 234 / 10%);
+  --border: rgb(232 238 234 / 10%);
+  --border-strong: rgb(232 238 234 / 18%);
+  --focus-border: rgb(232 238 234 / 30%);
+  --text: #ebeee9;
+  --text-muted: #babfbb;
+  --text-faint: #959c97;
+  --text-strong: #ffffff;
+  --accent: #5fb08d;
+  --accent-hover: #74c19f;
+  --accent-soft: #a9d7c0;
+  --on-accent: #0f1613;
+  --code-inline: #cfe6d9;
+  --ink: rgb(232 238 234 / 32%);
+  --user-bubble: #2a322d;
+}
+:root[data-palette="studio"][data-theme="light"] {
+  --bg: #f4f5f2;
+  --sidebar: #e9ebe6;
+  --surface: #e7e9e4;
+  --raised: #fbfbf9;
+  --bubble: #dde0da;
+  --hover: rgb(21 26 23 / 5%);
+  --active: rgb(21 26 23 / 9%);
+  --border: rgb(0 0 0 / 18%);
+  --border-strong: rgb(0 0 0 / 28%);
+  --focus-border: rgb(21 26 23 / 45%);
+  --text: #151a17;
+  --text-muted: #464c48;
+  --text-faint: #5b615d;
+  --text-strong: #000000;
+  --accent: #2a7152;
+  --accent-hover: #215e44;
+  --accent-soft: #cfe3d7;
+  --on-accent: #fbfbf9;
+  --code-inline: #222823;
+  --ink: #151a17;
+  --user-bubble: #dbe5dd;
+  --shadow-pop: 6px 6px 0 rgb(21 26 23 / 16%), 0 0 0 2px var(--ink);
+}
+
+/* Rust */
+:root[data-palette="rust"],
+:root[data-palette="rust"][data-theme="light"] .has-backdrop:not(.conversing),
+:root[data-palette="rust"][data-theme="light"] .sidebar,
+:root[data-palette="rust"][data-theme="light"] .code-block {
+  --bg: #191615;
+  --sidebar: #131110;
+  --surface: #211d1b;
+  --raised: #2a2523;
+  --bubble: #0f0d0c;
+  --hover: rgb(240 234 230 / 6%);
+  --active: rgb(240 234 230 / 10%);
+  --border: rgb(240 234 230 / 10%);
+  --border-strong: rgb(240 234 230 / 18%);
+  --focus-border: rgb(240 234 230 / 30%);
+  --text: #eeeae7;
+  --text-muted: #c0b9b4;
+  --text-faint: #9d9590;
+  --text-strong: #ffffff;
+  --accent: #e08a5c;
+  --accent-hover: #eb9f76;
+  --accent-soft: #f0c3a8;
+  --on-accent: #1c1310;
+  --code-inline: #f0d6c2;
+  --ink: rgb(240 234 230 / 32%);
+  --user-bubble: #332b27;
+}
+:root[data-palette="rust"][data-theme="light"] {
+  --bg: #f6f4f2;
+  --sidebar: #ebe8e5;
+  --surface: #e9e5e1;
+  --raised: #fcfbfa;
+  --bubble: #e0dbd6;
+  --hover: rgb(26 22 20 / 5%);
+  --active: rgb(26 22 20 / 9%);
+  --border: rgb(0 0 0 / 18%);
+  --border-strong: rgb(0 0 0 / 28%);
+  --focus-border: rgb(26 22 20 / 45%);
+  --text: #1a1614;
+  --text-muted: #4d4643;
+  --text-faint: #625a56;
+  --text-strong: #000000;
+  --accent: #a64a25;
+  --accent-hover: #8e3f1f;
+  --accent-soft: #f0d6c8;
+  --on-accent: #fcfbfa;
+  --code-inline: #2a2320;
+  --ink: #1a1614;
+  --user-bubble: #ecdcd2;
+  --shadow-pop: 6px 6px 0 rgb(26 22 20 / 16%), 0 0 0 2px var(--ink);
+}
+
+/* Midnight */
+:root[data-palette="midnight"],
+:root[data-palette="midnight"][data-theme="light"] .has-backdrop:not(.conversing),
+:root[data-palette="midnight"][data-theme="light"] .sidebar,
+:root[data-palette="midnight"][data-theme="light"] .code-block {
+  --bg: #14161c;
+  --sidebar: #0f1116;
+  --surface: #1b1e25;
+  --raised: #23262f;
+  --bubble: #0c0d11;
+  --hover: rgb(228 232 242 / 6%);
+  --active: rgb(228 232 242 / 10%);
+  --border: rgb(228 232 242 / 10%);
+  --border-strong: rgb(228 232 242 / 18%);
+  --focus-border: rgb(228 232 242 / 30%);
+  --text: #e8eaf0;
+  --text-muted: #b7bbc6;
+  --text-faint: #9196a3;
+  --text-strong: #ffffff;
+  --accent: #7aa2f7;
+  --accent-hover: #94b5fa;
+  --accent-soft: #bdd0fb;
+  --on-accent: #0d1220;
+  --code-inline: #cdd8f0;
+  --ink: rgb(228 232 242 / 32%);
+  --user-bubble: #262c3a;
+}
+:root[data-palette="midnight"][data-theme="light"] {
+  --bg: #f4f5f8;
+  --sidebar: #e8eaef;
+  --surface: #e6e8ee;
+  --raised: #fbfcfd;
+  --bubble: #dcdfe6;
+  --hover: rgb(20 23 31 / 5%);
+  --active: rgb(20 23 31 / 9%);
+  --border: rgb(0 0 0 / 18%);
+  --border-strong: rgb(0 0 0 / 28%);
+  --focus-border: rgb(20 23 31 / 45%);
+  --text: #14171f;
+  --text-muted: #464b57;
+  --text-faint: #5a5f6b;
+  --text-strong: #000000;
+  --accent: #3460c8;
+  --accent-hover: #2a50ad;
+  --accent-soft: #d3ddf5;
+  --on-accent: #fbfcfd;
+  --code-inline: #1f2430;
+  --ink: #14171f;
+  --user-bubble: #dce3f2;
+  --shadow-pop: 6px 6px 0 rgb(20 23 31 / 16%), 0 0 0 2px var(--ink);
+}
+
+/* Plum */
+:root[data-palette="plum"],
+:root[data-palette="plum"][data-theme="light"] .has-backdrop:not(.conversing),
+:root[data-palette="plum"][data-theme="light"] .sidebar,
+:root[data-palette="plum"][data-theme="light"] .code-block {
+  --bg: #18151a;
+  --sidebar: #121014;
+  --surface: #201c22;
+  --raised: #28232b;
+  --bubble: #0e0c0f;
+  --hover: rgb(238 232 240 / 6%);
+  --active: rgb(238 232 240 / 10%);
+  --border: rgb(238 232 240 / 10%);
+  --border-strong: rgb(238 232 240 / 18%);
+  --focus-border: rgb(238 232 240 / 30%);
+  --text: #ede8ef;
+  --text-muted: #bdb5c0;
+  --text-faint: #9a919d;
+  --text-strong: #ffffff;
+  --accent: #c792dd;
+  --accent-hover: #d4a9e6;
+  --accent-soft: #e3c9ee;
+  --on-accent: #1a1120;
+  --code-inline: #e6d4ec;
+  --ink: rgb(238 232 240 / 32%);
+  --user-bubble: #30293a;
+}
+:root[data-palette="plum"][data-theme="light"] {
+  --bg: #f6f4f6;
+  --sidebar: #ebe8eb;
+  --surface: #e9e5e9;
+  --raised: #fcfbfc;
+  --bubble: #e0dbe0;
+  --hover: rgb(27 22 29 / 5%);
+  --active: rgb(27 22 29 / 9%);
+  --border: rgb(0 0 0 / 18%);
+  --border-strong: rgb(0 0 0 / 28%);
+  --focus-border: rgb(27 22 29 / 45%);
+  --text: #1b161d;
+  --text-muted: #4c454f;
+  --text-faint: #615a64;
+  --text-strong: #000000;
+  --accent: #844aa3;
+  --accent-hover: #6f3c8b;
+  --accent-soft: #e6d6ee;
+  --on-accent: #fcfbfc;
+  --code-inline: #2a222d;
+  --ink: #1b161d;
+  --user-bubble: #e9dcee;
+  --shadow-pop: 6px 6px 0 rgb(27 22 29 / 16%), 0 0 0 2px var(--ink);
+}

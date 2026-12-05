@@ -112,6 +112,9 @@ pub enum Assertion {
     /// Integration-path coverage, not an independent task outcome or tool-count objective.
     ToolInvoked {
         tool: String,
+        /// Exact qualified operation, when the check requires more than a legacy owner count.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
     },
 }
 
@@ -266,6 +269,9 @@ pub struct ToolTrace {
     pub offered: std::collections::BTreeMap<String, u64>,
     /// Per tool: admitted calls that reached execution.
     pub invoked: std::collections::BTreeMap<String, u64>,
+    /// Per canonical `family.action`. Older snapshots did not record action identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invoked_actions: Option<std::collections::BTreeMap<String, u64>>,
     /// Every call that reached dispatch, in order, from the child's bounded per-call trace. Absent
     /// for snapshots from before per-call tracing, so call details stay unknown rather than empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,6 +331,10 @@ impl ToolTrace {
             Some(value) => value.as_u64()?,
         };
         Some(Self {
+            invoked_actions: match snapshot.get("invoked_actions") {
+                None => None,
+                Some(_) => Some(counts("invoked_actions")?),
+            },
             scope: ToolTraceScope::MainAgent,
             complete,
             successful_requests: snapshot.get("successful_requests")?.as_u64()?,
@@ -1448,12 +1458,27 @@ impl BenchmarkSuite {
                         !content.trim().is_empty() && content.len() <= MAX_CONTEXT_BYTES,
                         "response_equals needs a nonempty bounded answer"
                     ),
-                    Assertion::ToolInvoked { tool } => ensure!(
-                        !tool.is_empty()
-                            && tool.len() <= 256
-                            && !tool.chars().any(char::is_control),
-                        "tool_invoked needs an exact nonempty tool name"
-                    ),
+                    Assertion::ToolInvoked { tool, action } => {
+                        ensure!(
+                            !tool.is_empty()
+                                && tool.len() <= 256
+                                && !tool.chars().any(char::is_control),
+                            "tool_invoked needs an exact nonempty tool name"
+                        );
+                        if let Some(action) = action {
+                            let identifier = |s: &str| {
+                                !s.is_empty()
+                                    && s.len() <= 64
+                                    && s.bytes().all(|b| {
+                                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'
+                                    })
+                            };
+                            ensure!(
+                                identifier(tool) && identifier(action),
+                                "tool_invoked with action needs canonical family and action identifiers"
+                            );
+                        }
+                    }
                     Assertion::Metric { min, max, .. } => {
                         ensure!(
                             min.is_some() || max.is_some(),
@@ -1641,16 +1666,19 @@ impl BenchmarkSuite {
                         metrics.response_sha256.as_deref()
                             == Some(response_sha256(content).as_str())
                     }
-                    Assertion::ToolInvoked { tool } => {
-                        let invoked = metrics.tool_trace.as_ref().is_some_and(|trace| {
-                            trace.invoked.get(tool).is_some_and(|count| *count > 0)
+                    Assertion::ToolInvoked { tool, action } => {
+                        let trace = metrics.tool_trace.as_ref();
+                        let observed = trace.and_then(|trace| match action {
+                            Some(action) => trace.invoked_actions.as_ref().map(|counts| {
+                                counts
+                                    .get(&format!("{tool}.{action}"))
+                                    .copied()
+                                    .unwrap_or(0)
+                            }),
+                            None => Some(trace.invoked.get(tool).copied().unwrap_or(0)),
                         });
-                        if !invoked
-                            && metrics
-                                .tool_trace
-                                .as_ref()
-                                .is_none_or(|trace| !trace.complete)
-                        {
+                        let invoked = observed.is_some_and(|count| count > 0);
+                        if !invoked && (observed.is_none() || trace.is_none_or(|t| !t.complete)) {
                             unavailable_check_indices.push(index);
                         }
                         invoked

@@ -146,7 +146,7 @@ impl<'a> Agent<'a> {
         let policy = if self.plan_mode {
             Approval::Readonly
         } else {
-            self.approval
+            self.approval()
         };
         for call in &reply.tool_calls {
             if call.name != "edit" || call.malformed_arguments {

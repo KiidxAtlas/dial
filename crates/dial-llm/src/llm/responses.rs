@@ -28,6 +28,7 @@ fn known_code(code: &str, reason: &str) -> &'static str {
         "rate_limit_exceeded" => "rate_limit_exceeded",
         "insufficient_quota" => "insufficient_quota",
         "context_length_exceeded" => "context_length_exceeded",
+        "invalid_encrypted_content" => "invalid_encrypted_content",
         "usage_not_included" => "usage_not_included",
         "usage_limit_reached" => "usage_limit_reached",
         "invalid_api_key" => "invalid_api_key",
@@ -105,6 +106,9 @@ impl TerminalFailure {
             code: known,
             details,
         }
+    }
+    pub(super) fn invalid_encrypted_content(&self) -> bool {
+        self.code == "invalid_encrypted_content"
     }
     /// Unrecognized `error`/`response.failed` codes are retried like server errors: they come from
     /// mid-stream provider faults far more often than from a request that can never succeed, and
@@ -1190,12 +1194,22 @@ fn stream_body(
 /// # Errors
 /// Fails on transport errors, unfinished responses or a response without an image.
 pub fn generate_image(endpoint: Endpoint<'_>, body: &Value, timeout: u64) -> Result<Vec<String>> {
+    generate_image_with_control(endpoint, body, timeout, Arc::new(AtomicBool::new(false)))
+}
+
+/// Cancellable variant of [`generate_image`].
+pub fn generate_image_with_control(
+    endpoint: Endpoint<'_>,
+    body: &Value,
+    timeout: u64,
+    cancel: Arc<AtomicBool>,
+) -> Result<Vec<String>> {
     let reply = stream_body_inner(
         endpoint,
         body,
         timeout,
         &mut None,
-        Arc::new(AtomicBool::new(false)),
+        cancel,
         &mut |_| true,
         StreamPurpose::Image,
     )?;

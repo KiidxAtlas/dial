@@ -25,9 +25,9 @@ fn blocked_step_and_blocked_deliverable_drive_rejection_outcome_and_blocker_text
 
     let empty_todo = TodoList::default();
     let blocked_working = json!({
-        "deliverables": [
+        "working_state": {"deliverables": [
             {"id": "d1", "description": "Signed bundle", "status": "blocked", "reason": "no key"}
-        ]
+        ]}
     });
     let obligations = Obligations::collect(&empty_todo, &blocked_working);
     assert!(obligations.has_external_blocker());
@@ -56,9 +56,8 @@ fn open_steps_refuse_completion_while_optional_follow_ups_do_not() {
     assert_eq!(obligations.rejection_outcome(), TurnOutcome::Incomplete);
     assert!(obligations.completion_blocker().is_none());
     let notice = obligations
-        .outstanding_notice(TurnOutcome::Answered)
+        .outstanding_notice()
         .expect("optional follow-up stays reported");
     assert!(notice.contains("0 execution step(s)"));
     assert!(notice.contains("1 optional follow-up(s)"));
-    assert!(notice.contains("does not mark that work complete"));
 }

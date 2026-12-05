@@ -41,6 +41,50 @@ fn git_and_activity_centralize_discovery_without_removing_legacy_handlers() {
     assert_eq!(during_turn("activity", "queue"), DuringTurn::Now);
     assert_eq!(during_turn("commit", "--dry-run"), DuringTurn::AfterTurn);
 }
+
+#[test]
+fn retired_commands_are_not_registered_and_remain_available_for_custom_commands() {
+    for name in [
+        "guided-goal",
+        "contract",
+        "vibe",
+        "skillful",
+        "prewalk",
+        "ratchet",
+        "tan",
+        "outcome",
+        "plan-yolo",
+    ] {
+        assert!(command_spec(name).is_none(), "/{name}");
+        let custom = [crate::agent::window::context::CommandDef {
+            name: name.into(),
+            description: "a local workflow".into(),
+            template: String::new(),
+            source: Default::default(),
+        }];
+        assert!(
+            command_entries(&custom, &[])
+                .iter()
+                .any(|row| row.name == name),
+            "/{name}"
+        );
+    }
+}
+
+#[test]
+fn workflow_argument_completions_are_available() {
+    let completions = super::completions::command_argument_completions(&Default::default(), &[]);
+    for form in [
+        "/goal set",
+        "/goal guided",
+        "/goal contract",
+        "/mode read-only-tools",
+        "/mode skillful",
+    ] {
+        assert!(completions.iter().any(|entry| entry == form), "{form}");
+    }
+}
+
 /// A name a user can type that dispatches to a real command, not counting aliases.
 fn registered(name: &str) -> bool {
     BUILTIN_COMMANDS
@@ -77,16 +121,7 @@ fn every_alias_resolves_to_a_registered_command_and_is_not_listed() {
 #[test]
 fn consolidated_commands_hide_compatibility_names_without_changing_turn_policy() {
     let listed = command_entries(&[], &[]);
-    for name in [
-        "clear",
-        "resume",
-        "palette",
-        "commands",
-        "tree",
-        "branch",
-        "rollback",
-        "review-file",
-    ] {
+    for name in ["clear", "resume", "palette", "commands", "tree", "branch"] {
         assert!(listed.iter().all(|entry| entry.name != name), "/{name}");
     }
     for (alias, target) in [
@@ -97,8 +132,9 @@ fn consolidated_commands_hide_compatibility_names_without_changing_turn_policy()
         assert_eq!(canonical_command(alias), target);
         assert_eq!(during_turn(alias, ""), during_turn(target, ""));
     }
-    assert_eq!(during_turn("rollback", "2"), DuringTurn::Stop);
-    assert_eq!(during_turn("review-file", ""), DuringTurn::AfterTurn);
+    for removed in ["rollback", "review-file"] {
+        assert!(command_spec(removed).is_none(), "/{removed}");
+    }
 }
 
 #[test]
@@ -371,8 +407,6 @@ fn one_table_preserves_the_legacy_command_contract() {
         "leave",
         "add-dir",
         "remove-dir",
-        "vibe",
-        "skillful",
     ];
     // Extensions gains tab arguments; /hooks becomes a hidden shortcut to its tab.
     const EXTENSIONS_STATS_MENU_CHANGES: &[&str] = &["extensions", "hooks"];
@@ -396,14 +430,13 @@ fn one_table_preserves_the_legacy_command_contract() {
         ),
         ("laya", "local Laya advice on how much context to retrieve"),
         (
-            "tan",
-            "fork the session into a background clone that runs one request",
-        ),
-        (
             "shake",
             "drop heavy content (tool results, images, reasoning) from context",
         ),
-        ("prewalk", "hand off to @small once the todo plan is done"),
+        (
+            "goal",
+            "set or manage an ongoing objective for this session",
+        ),
         (
             "switch",
             "switch the model for this session only (default unchanged)",
@@ -756,7 +789,6 @@ fn alias_and_compatibility_spellings_resolve_once_for_idle_and_busy_routes() {
         ("accounts", "pin", ("session", "pin")),
         ("accounts", "pin acct-1", ("session", "pin acct-1")),
         ("help", "commands", ("commands", "")),
-        ("review", "files turn src", ("review-file", "turn src")),
         ("sessions", "fork", ("fork", "")),
     ];
     for (name, args, expected) in cases {

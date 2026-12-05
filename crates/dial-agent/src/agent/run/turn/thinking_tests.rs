@@ -13,10 +13,9 @@ fn profile() -> ModelProfile {
 }
 
 #[test]
-fn auto_thinking_waits_for_a_supported_request_and_runs_once_per_turn() {
+fn auto_thinking_miss_never_contacts_the_judge() {
     let reply = json!({"choices":[{"message":{"role":"assistant","content":"{\"choice\":\"medium\"}"},"finish_reason":"stop"}]});
-    // Empty script sets can be inspected without waiting for a future request.
-    let server = llm::fake::serve(vec![]);
+    let server = llm::fake::serve(vec![llm::fake::json(200, &reply)]);
     with_agent(
         "thinking_auto=true\n[assistance]\nlean_local=false",
         |agent| {
@@ -27,44 +26,100 @@ fn auto_thinking_waits_for_a_supported_request_and_runs_once_per_turn() {
                 }))
                 .unwrap(),
             );
+            agent
+                .session
+                .set_control_state(json!({"current_instruction": "fix the bug"}))
+                .unwrap();
             let mut backend = agent.backend.take().unwrap();
             let mut ui = NullUi;
             let mut turn = agent
                 .begin_turn(&mut backend, &[], 10, "fix the bug", &mut ui)
                 .unwrap();
             assert!(turn.pending_thinking.is_some());
-            assert!(
-                server.requests().is_empty(),
-                "setup must not make a judgment request"
-            );
-            agent.judge_turn_effort(&mut turn, None, &mut ui);
-            agent.judge_turn_effort(&mut turn, Some(&ModelProfile::default()), &mut ui);
-            assert!(
-                server.requests().is_empty(),
-                "unsupported requests cannot use a judgment"
-            );
+            agent.resolve_turn_effort(&mut turn, None);
+            agent.resolve_turn_effort(&mut turn, Some(&ModelProfile::default()));
             assert!(
                 turn.pending_thinking.is_some(),
                 "a supported fallback must retain its opportunity"
             );
-            let server = llm::fake::serve(vec![llm::fake::json(200, &reply)]);
-            agent.auth_config.endpoint.as_mut().unwrap().base_url = format!("{}/v1", server.url);
-            agent.judge_turn_effort(&mut turn, Some(&profile()), &mut ui);
-            assert_eq!(server.requests().len(), 1);
-            assert_eq!(turn.turn_effort, Some(ReasoningEffort::Medium));
-            assert_eq!(agent.last_auto_thinking.as_deref(), Some("medium"));
+            agent.resolve_turn_effort(&mut turn, Some(&profile()));
+            assert_eq!(turn.turn_effort, None);
+            assert_eq!(agent.last_auto_thinking.as_deref(), None);
             // Ordinary steps and repair/stop-hook rounds retain this same turn state.
             for _ in 0..3 {
-                agent.judge_turn_effort(&mut turn, Some(&profile()), &mut ui);
+                agent.resolve_turn_effort(&mut turn, Some(&profile()));
             }
-            assert_eq!(server.requests().len(), 1);
+            assert!(turn.pending_thinking.is_none());
+            assert_only_explicit_judgment(agent, &server, 1);
             agent.backend = Some(backend);
         },
     );
 }
 
 #[test]
-fn auto_thinking_exclusions_and_failed_judgments_do_not_retry() {
+fn auto_thinking_reuses_a_cache_hit_then_clears_it_for_a_different_prompt() {
+    let reply = json!({"choices":[{"message":{"role":"assistant","content":"{\"choice\":\"medium\"}"},"finish_reason":"stop"}]});
+    let server = llm::fake::serve(vec![
+        llm::fake::json(200, &reply),
+        llm::fake::json(200, &reply),
+    ]);
+    with_agent("thinking_auto=true", |agent| {
+        agent.auth_config.provider = Some("lm-studio".into());
+        agent.auth_config.endpoint = Some(
+            serde_json::from_value(json!({ "base_url": format!("{}/v1", server.url) })).unwrap(),
+        );
+        // An explicit judgment seeds the same persisted cache used by older foreground turns.
+        crate::judgment::judge_turn_thinking(
+            &agent.auth_config,
+            &agent.config.user_dir,
+            "fix the parser",
+            None,
+            agent.interrupt.clone(),
+        )
+        .unwrap();
+
+        let mut backend = agent.backend.take().unwrap();
+        let mut ui = NullUi;
+        for (prompt, expected) in [("fix the parser", Some("medium")), ("fix the lexer", None)] {
+            agent
+                .session
+                .set_control_state(json!({"current_instruction": prompt}))
+                .unwrap();
+            let mut turn = agent
+                .begin_turn(&mut backend, &[], 10, prompt, &mut ui)
+                .unwrap();
+            agent.resolve_turn_effort(&mut turn, Some(&profile()));
+            assert_eq!(turn.turn_effort, expected.map(|_| ReasoningEffort::Medium));
+            assert_eq!(agent.last_auto_thinking(), expected);
+        }
+        assert_only_explicit_judgment(agent, &server, 2);
+        agent.backend = Some(backend);
+    });
+}
+
+// The fake waits for all scripted requests. Use an explicit probe to consume the last
+// script and check it was not consumed by automatic effort instead.
+fn assert_only_explicit_judgment(agent: &Agent<'_>, server: &llm::fake::Fake, requests: usize) {
+    let probe = "explicit test probe";
+    crate::judgment::judge_turn_thinking(
+        &agent.auth_config,
+        &agent.config.user_dir,
+        probe,
+        None,
+        agent.interrupt.clone(),
+    )
+    .unwrap();
+    let seen = server.requests();
+    assert_eq!(seen.len(), requests);
+    assert!(
+        llm::fake::body(seen.last().unwrap())
+            .to_string()
+            .contains(probe)
+    );
+}
+
+#[test]
+fn auto_thinking_respects_exclusions_and_cancellation() {
     with_agent("thinking_auto=true", |agent| {
         let mut backend = agent.backend.take().unwrap();
         let mut ui = NullUi;
@@ -75,7 +130,7 @@ fn auto_thinking_exclusions_and_failed_judgments_do_not_retry() {
                 .begin_turn(&mut backend, &[], 10, "question", &mut ui)
                 .unwrap();
             assert!(turn.pending_thinking.is_none());
-            agent.judge_turn_effort(&mut turn, Some(&profile()), &mut ui);
+            agent.resolve_turn_effort(&mut turn, Some(&profile()));
             assert!(turn.turn_effort.is_none());
         }
         agent.hermetic = false;
@@ -83,14 +138,14 @@ fn auto_thinking_exclusions_and_failed_judgments_do_not_retry() {
         let mut turn = agent
             .begin_turn(&mut backend, &[], 10, "question", &mut ui)
             .unwrap();
-        // Cancellation fails before opening the cache or contacting any provider.
+        // Cancellation consumes the pending choice before reading the cache.
         agent
             .interrupt
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        agent.judge_turn_effort(&mut turn, Some(&profile()), &mut ui);
+        agent.resolve_turn_effort(&mut turn, Some(&profile()));
         assert!(turn.pending_thinking.is_none());
         assert!(turn.turn_effort.is_none());
-        agent.judge_turn_effort(&mut turn, Some(&profile()), &mut ui);
+        agent.resolve_turn_effort(&mut turn, Some(&profile()));
         agent.backend = Some(backend);
     });
 }

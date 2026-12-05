@@ -64,6 +64,8 @@ Nonstreaming and cache-warm requests keep the same definitions; proxies keep the
 format. Dial still accumulates and validates complete arguments before admitting a tool call;
 partial or truncated JSON never executes. Client-observed silent gaps do not establish provider
 inactivity, and fine-grained delivery alone does not reduce generated tokens or prove faster work.
+Anthropic Messages tool schemas omit top-level `oneOf`, `allOf`, and `anyOf`, which the endpoint
+rejects. Property schemas and runtime validation of tool actions are unchanged.
 
 Text/reasoning recovery of tool calls is limited to local/private endpoints and names offered
 in that request. A fenced JSON example embedded in prose is not executable. Recovered calls
@@ -374,7 +376,10 @@ absolute path or home path, such as `@"/Users/me/Desktop/Screenshot 1.png"` or `
 Pasted standalone or quoted image paths also attach automatically without `@`. The model can reread
 exactly those supplied images; other external tool reads stay confined. Sessions store file references and content hashes, not base64;
 changed or missing attachments are skipped with a notice rather than silently replaced on replay.
-Browser screenshots attach rendered pixels automatically, and Dial's visual-work guidance calls for
+Browser screenshots and non-silent desktop screenshots attach rendered pixels automatically.
+On the native Anthropic Messages route, a vision-capable Claude model receives these pixels as
+`image` blocks after the tool results; it does not need a separate grounding model. A silent desktop
+capture returns screenshot metadata without attaching pixels. Dial's visual-work guidance calls for
 proactive inspection when looking would help. Visual tasks receive an initial inspection reminder;
 edits to styles/templates/components trigger a bounded completion checkpoint when no fresh rendered
 pixels have reached the model. Earlier screenshots become stale after subsequent edits. If visual
@@ -419,6 +424,38 @@ reasoning = "openai-effort"
 reasoning_efforts = ["low"]
 output_limit = "max-completion-tokens"
 ```
+
+#### Local tool formats
+
+Leave **Tool call format** unset when the server handles structured tools. This is the default for every model. If a tool-trained checkpoint instead emits calls as text, choose its format in model settings, or set it on the exact `[model_profiles.NAME]` table:
+
+```toml
+tool_dialect = "mistral"  # example for a checkpoint that emits [TOOL_CALLS]
+```
+
+The setting belongs to a profile whose `provider` is one of the built-in local Chat Completions ids: `mlx`, `lm-studio`, `mlx-serve`, `llama-cpp`, `docker-model-runner`, `osaurus`, `koboldcpp` or `xinference`. Model settings show **Tool call format** only for those. A profile is checked by its provider id alone, so `ollama`, `apple`, every hosted id and any custom `[providers.<id>]` name are refused when the configuration loads (`tool_dialect requires a built-in local Chat Completions provider`), even when the custom entry points at a private address. A server of a listed kind that runs elsewhere on a private network is selected under its own id through that id's base-URL variable (see [providers and discovery](provider-catalog.md#providers-and-discovery)). At send time the resolved URL must still be loopback or private.
+
+| Setting | What a tool call looks like |
+|---|---|
+| `qwen3` | Hermes JSON object in `<tool_call>` (also used by Qwen2.5) |
+| `qwen3-coder` | Nested `<function=…>` and `<parameter=…>` tags |
+| `mistral` | `[TOOL_CALLS]` followed by call data |
+| `llama-json` | `<\|python_tag\|>` followed by a named JSON call |
+| `deep-seek`, `kimi` | The corresponding model's explicit call/argument/end tokens |
+| `inkling`, `harmony` | Addressed Inkling JSON frames or Harmony commentary function calls |
+| `glm` | `<tool_call>` with `<arg_key>` and `<arg_value>` parameters; a parameter declared as a string keeps an unquoted value exactly as written |
+| `pythonic` | A literal list such as `[read(path="a.rs")]`; never evaluated as code. Function and argument names may contain dashes and dots after the first character |
+| `fenced-json` | A fenced JSON object with `name` and `arguments` |
+
+Select by the checkpoint's **output syntax**, not its filename or vendor. Dial sends the function definitions as text, encodes prior assistant calls in the selected syntax, and groups tool results into user turns marked with `<tool_response>`. These are Chat Completions messages, not replacements for the checkpoint's tokenizer or chat template. Saved history is not rewritten. Training capture uses the same projection or skips a request it cannot reproduce. Tool-free calls do not gain tools. Prose, truncated frames, reasoning and calls to unoffered functions are not executable in this mode. Recovered calls still pass through schema validation and the usual approval policy. Reset the setting to return to native handling. Hosted routes, native Ollama chat and strict native tool generation do not use these text codecs.
+
+A recovered call is lifted only when the selected format can write it back into the conversation; one it cannot spell again stays as text, so a single unusual reply cannot fail every later request. A request that offers `pythonic` a tool or top-level parameter name outside its grammar (a leading digit, a space, a `$`) is refused with an error naming it, rather than advertising a function the model could not call.
+
+When replaying parallel calls, Dial matches results by call ID before dropping the native fields. It refuses incomplete or ambiguous batches rather than attributing one tool’s output to another. A reply that holds more calls than a one-call request asked for is not an error: every call is lifted and the [one-call rule](async-execution.md#reply-result-budget-and-one-call-batches) decides which of them run, as it does for native calls. The provider tests exercise all eleven formats with hand-written frames. To check a particular checkpoint against `llama-server`, set `DIAL_TEST_GGUF` to its local file and `DIAL_TEST_TOOL_DIALECT` to its format, then run `cargo test -p dial-llm --lib live_tool_dialect_result_round_trip -- --ignored`.
+
+**Runtime settings are independent of syntax.** With model sampling enabled, Dial reads managed checkpoint defaults rather than assigning sampling presets by family. Along with temperature, top-p, top-k and min-p, it recognizes `repetition_penalty` in `generation_config.json` and `general.sampling.penalty_repeat` in GGUF. The two sources are not merged value by value: a `generation_config.json` that sets any of temperature, top-p, top-k or min-p is used on its own, and the GGUF header is then ignored. Only a config that sets nothing but `repetition_penalty` keeps the header's sampler values, with the config's penalty replacing the header's. Explicit settings win: a temperature set by the harness or the profile, or adaptive sampling, keeps the checkpoint's sampler values and its shipped repetition penalty off the wire. Selecting a tool format does not resize the context, enable thinking, install a draft model or change an external server's launch flags.
+
+Format references: [Qwen function calling](https://qwen.readthedocs.io/en/latest/framework/function_call.html), [Qwen3-Coder's template](https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct/blob/main/chat_template.jinja) and [sampling settings](https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct/blob/main/generation_config.json), [Mistral tokenizers](https://mistralai.github.io/mistral-common/usage/tokenizers/), and [OpenAI Harmony](https://developers.openai.com/cookbook/articles/openai-harmony).
 
 Unprofiled chat-completions requests to `api.openai.com` for a model the catalog records as an
 effort-based reasoning model send the output allowance as `max_completion_tokens`, since OpenAI
@@ -491,7 +528,7 @@ history breakpoints always use the five-minute default, which keeps every longer
 of the shorter ones and avoids paying the one-hour write price on every turn's new history. Long-lived cache writes can cost more for API keys; retention does not reduce
 generated reasoning/output tokens, and Claude subscription quota savings must be measured separately.
 
-Endpoint/model selections can declare `protocol = "chat-completions"`, `"responses"`, `"anthropic"`, `"gemini"` or `"ollama"`, or another of the recognized wire protocols (`bedrock`, `vertex`, `vertex-anthropic`, `azure-responses`, `copilot`, `cloud-code-assist`, `antigravity`, `gitlab-duo`, `gitlab-duo-agent`, `factory-droid`, `devin-agent`). No provider-name guess converts a custom endpoint into a different wire
+Endpoint/model selections can declare `protocol = "chat-completions"`, `"responses"`, `"anthropic"`, `"gemini"` or `"ollama"`, or another of the recognized wire protocols (`bedrock`, `vertex`, `vertex-anthropic`, `azure-responses`, `copilot`, `gitlab-duo`, `gitlab-duo-agent`, `factory-droid`, `devin-agent`). No provider-name guess converts a custom endpoint into a different wire
 format. Native encrypted/signed history stays scoped to its real provider/model/endpoint/account;
 changing that identity requires a clean or safely reconstructed portable view.
 

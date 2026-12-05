@@ -400,6 +400,7 @@ pub(super) struct Accumulator {
     reasoning_tokens: Option<u64>,
     cached_prompt_tokens: Option<u64>,
     patience: Option<Patience>,
+    report_first_response: bool,
     prefill_tps: Option<f64>,
     decode_tps: Option<f64>,
     timing_cache_n: Option<u64>,
@@ -411,6 +412,10 @@ impl Accumulator {
             patience: Some(patience),
             ..Self::default()
         }
+    }
+
+    pub(super) fn report_first_response(&mut self) {
+        self.report_first_response = true;
     }
 
     /// Fold one `data:` payload in. Returns true on `[DONE]`. `on_text`
@@ -485,6 +490,18 @@ impl Accumulator {
                 ),
             )
             .into());
+        }
+        // A validated local response (including a role-only preamble) establishes that the
+        // request reached the server. Empty data and transport keep-alives do not.
+        if (event.get("choices").is_some_and(Value::is_array)
+            || event.get("dial_progress").is_some_and(Value::is_object)
+            || event.get("prompt_progress").is_some_and(Value::is_object))
+            && std::mem::take(&mut self.report_first_response)
+            && !on_event(&super::StreamEvent::Progress(super::ModelProgress::new(
+                super::InferencePhase::Processing,
+            )))
+        {
+            return Err(Interrupted.into());
         }
         let mut progress_seen = false;
         if let Some(raw) = event.get("dial_progress")

@@ -28,7 +28,7 @@ fn working_directory(
     command: &str,
 ) -> Result<(std::path::PathBuf, String), String> {
     let mut cwd = ws.root().to_path_buf();
-    if let Some(value) = args.get("cwd") {
+    if let Some(value) = args.get("cwd").filter(|v| !v.is_null()) {
         let value = value.as_str().ok_or("cwd must be a string")?;
         cwd = ws.resolve(value)?;
         if !cwd.is_dir() {
@@ -136,26 +136,32 @@ fn sqlite_wal_guard(ws: &Workspace, args: &Value, command: &str) -> Option<Strin
             let Ok(file) = std::fs::File::open(&wal_path) else {
                 continue;
             };
-            if file.take(64 * 1024 * 1024).read_to_end(&mut bytes).is_err()
-                || !crate::tools::fs::binary::wal_discards_data(&bytes)
-            {
+            if file.take(64 * 1024 * 1024).read_to_end(&mut bytes).is_err() {
                 continue;
             }
-            let report = crate::tools::fs::binary::wal(&bytes);
+            let Some((report, hint)) = crate::tools::fs::binary::wal_discard_report(&bytes) else {
+                continue;
+            };
             let summary = report.lines().next().unwrap_or_default();
             let summary = summary.split(". ").next().unwrap_or(summary);
-            return Some(format!(
+            let mut message = format!(
                 "Blocked before running: `{wal_name}` ({} bytes) holds data SQLite would discard ({summary}). This read-write `sqlite3` open would checkpoint, truncate or delete it, and the bytes could not be recovered afterwards. Inspect without changing anything: `read {database}` (schema, rows and WAL status) or `read {wal_name}:bytes=0+64`; query with `sqlite3 -readonly` or a `file:{database}?mode=ro` URI. Repair the WAL before a writable open, or move it aside first if it should really be discarded.",
                 bytes.len()
-            ));
+            );
+            if let Some(hint) = hint {
+                message.push('\n');
+                message.push_str(&hint);
+            }
+            return Some(message);
         }
     }
     None
 }
 const MAX_COMMAND: usize = 64 * 1024;
-// Keep the model-facing preview small; complete output is spooled independently below.
-const BASH_HEAD: usize = 4 * 1024;
-const BASH_TAIL: usize = 4 * 1024;
+// Keep the model-facing preview tail-biased so build/test summaries fit inline without an
+// extra artifact-read round, while complete output is still spooled independently below.
+const BASH_HEAD: usize = 6 * 1024;
+const BASH_TAIL: usize = 10 * 1024;
 /// Complete outputs up to this size are re-read from their artifact so the output filter can
 /// apply even when the inline view had to be cut to head and tail.
 const FULL_FILTER_MAX: u64 = 4 * 1024 * 1024;
@@ -166,12 +172,11 @@ const BASH_LINE_SLACK: usize = 512;
 #[cfg(not(windows))]
 const CLT_DIR: &str = "/Library/Developer/CommandLineTools";
 
-/// Adoption hint when `bg` is offered: the job's result comes from one `bg wait`.
+/// Advice when job control is available (possibly starting on the next request).
 pub const BG_OFFERED_HINT: &str =
-    " Do independent work first. When blocked, `bg wait` returns its output; no polling.";
-/// Adoption hint when `bg` is loadable but not offered. The agent replaces it with
-/// [`BG_OFFERED_HINT`] when it loads `bg` for the next request itself.
-pub const BG_LOAD_HINT: &str = " Load the Dial `bg` tool with `tool_search` names:[\"bg\"] to wait for or stop it; no polling.";
+    " Do independent work first. When blocked, `jobs` action=wait returns its output; no polling.";
+/// The agent replaces this with [`BG_OFFERED_HINT`] after activating job control itself.
+pub const BG_LOAD_HINT: &str = " If needed, use `tools` action=load names:[\"bg\"] to load the shared job owner, then use `jobs` action=wait; no polling.";
 
 /// Helper languages the session prompt reports, each with the program names that provide it.
 const SHELL_INTERPRETERS: &[(&str, &[&str])] = &[
@@ -288,7 +293,11 @@ fn entries_to_depth(dir: &Path, max_depth: usize) -> Option<DirectoryEntries> {
                 continue;
             }
             let kind = entry.file_type().ok();
-            let size = kind
+            // Only top-level entries are checked for size shrinkage in `created_entries_note`;
+            // skip per-file `stat` syscalls at deeper levels.
+            let size = (depth == 1)
+                .then_some(kind)
+                .flatten()
                 .filter(|kind| kind.is_file())
                 .and_then(|_| entry.metadata().ok())
                 .map(|meta| meta.len());
@@ -455,7 +464,7 @@ pub(crate) fn background_output_note(command: &str) -> Option<String> {
     if !files.is_empty() {
         let shown: Vec<String> = files.iter().take(3).map(|f| format!("`{f}`")).collect();
         notes.push(format!(
-            "It writes output to {}; `bg wait until=` matches only what the job itself prints, never that file's contents, so wait for its exit (no `until`) or read the file.",
+            "It writes output to {}; `jobs` action=wait with until only matches the job's own output, not that file. Wait without until or read the file.",
             shown.join(", ")
         ));
     }
@@ -472,7 +481,7 @@ pub(crate) fn background_output_note(command: &str) -> Option<String> {
             .find(|seconds| *seconds >= 10)
         {
             notes.push(format!(
-                "Its fixed `sleep {seconds}` delays the job's own exit and output by {seconds}s even if the forked work ends sooner; `bg wait` already blocks without polling."
+                "Its fixed `sleep {seconds}` delays the job's own exit and output by {seconds}s even if the forked work ends sooner; `jobs` action=wait already blocks without polling."
             ));
         }
     }
@@ -1064,7 +1073,7 @@ fn idle_timeout_secs(
 /// Explicit command-result semantics, never inferred from diagnostic text. Acceptance checks
 /// and managed jobs retain their own unmodified exit contracts.
 fn expected_exit_codes(args: &Value) -> Result<Vec<i32>, String> {
-    let Some(value) = args.get("expected_exit_codes") else {
+    let Some(value) = args.get("expected_exit_codes").filter(|v| !v.is_null()) else {
         return Ok(vec![0]);
     };
     let values = value
@@ -1145,6 +1154,53 @@ pub fn bash_tool_streaming(
     })
 }
 
+/// Run one foreground loop predicate. An exit code is meaningful only after the configured
+/// shell itself starts: a sandbox launcher can fail with the same status as a false predicate.
+/// The script remains operator-authored and gets the same interception and sandbox as `bash`.
+pub fn run_loop_predicate(
+    ws: &Workspace,
+    command: &str,
+    timeout_secs: u64,
+    on_output: &(dyn Fn(&[u8]) + Sync),
+    cancel: &AtomicBool,
+) -> Result<ToolOutput, String> {
+    const START: &[u8] = b"DIAL_LOOP_PREDICATE_STARTED";
+    // Capture only the first marker-length bytes, independent of the shell's chunking.
+    let prefix = std::sync::Mutex::new(Vec::with_capacity(START.len()));
+    let observe = |bytes: &[u8]| {
+        let mut prefix = prefix.lock().unwrap_or_else(|p| p.into_inner());
+        let n = bytes.len().min(START.len() - prefix.len());
+        prefix.extend_from_slice(&bytes[..n]);
+        on_output(bytes);
+    };
+    let args = serde_json::json!({"command":command,"expected_exit_codes":[0,1]});
+    let mut output = super::signals::scope(&super::signals::CallSignals::new(), || {
+        with_bash_interceptor(ws, &args, |command, expected_codes| {
+            run_bash(
+                ws,
+                &args,
+                command,
+                expected_codes,
+                timeout_secs,
+                0,
+                &observe,
+                cancel,
+                &|mut job: ForegroundJob| {
+                    let _ = crate::platform::process::kill_group(job.child.id());
+                    let _ = job.child.wait();
+                    Err("loop predicates cannot run in the background".into())
+                },
+                Some("DIAL_LOOP_PREDICATE_STARTED"),
+            )
+        })
+    })?;
+    if prefix.into_inner().unwrap_or_else(|p| p.into_inner()) != START {
+        output.execution.process = None;
+        output.is_error = true;
+    }
+    Ok(output)
+}
+
 pub fn bash_tool_streaming_with_adopter(
     ws: &Workspace,
     args: &Value,
@@ -1171,6 +1227,7 @@ pub fn bash_tool_streaming_with_adopter(
             on_output,
             cancel,
             on_adopt,
+            None,
         )?;
         if let Some(trace) = trace {
             trace.finish(&mut output);
@@ -1228,7 +1285,7 @@ fn with_bash_interceptor(
         None => None,
     };
     let mut output = run(command, &expected_codes)?;
-    if let Some(codes) = args.get("expected_exit_codes") {
+    if let Some(codes) = args.get("expected_exit_codes").filter(|v| !v.is_null()) {
         let data = output.data.get_or_insert_with(|| serde_json::json!({}));
         if let Some(data) = data.as_object_mut() {
             data.insert("expected_exit_codes".into(), codes.clone());
@@ -1240,10 +1297,10 @@ fn with_bash_interceptor(
     }
     if !is_check
         && let Some((config, offered, _)) = interceptor
-        && let Some(line) = hint
-            .or_else(|| bash_interceptor::ci_poll_hint(config, &offered, command, &output.text))
-            .or_else(|| bash_interceptor::trim_hint(config, command))
-            .or_else(|| bash_interceptor::notes_hint(config, command))
+        && let Some(line) = path_lookup_recovery(config, &offered, command, &output)
+            .map(str::to_owned)
+            .or(hint)
+            .or_else(|| later_hint(config, &offered, command, &output.text))
     {
         if !output.text.ends_with('\n') {
             output.text.push('\n');
@@ -1251,6 +1308,82 @@ fn with_bash_interceptor(
         output.text.push_str(&line);
     }
     Ok(output)
+}
+
+/// Advisory lines that depend on the finished command, in the order `bash` offers them.
+fn later_hint(
+    config: &crate::config::tools::bash_interceptor::BashInterceptorConfig,
+    offered: &[&str],
+    command: &str,
+    text: &str,
+) -> Option<String> {
+    use crate::tools::exec::bash_interceptor;
+    bash_interceptor::ci_poll_hint(config, offered, command, text)
+        .or_else(|| bash_interceptor::trim_hint(config, command))
+        .or_else(|| bash_interceptor::notes_hint(config, command))
+}
+
+fn path_lookup_recovery(
+    config: &crate::config::tools::bash_interceptor::BashInterceptorConfig,
+    offered: &[&str],
+    command: &str,
+    output: &ToolOutput,
+) -> Option<&'static str> {
+    if !output.is_error
+        || !output
+            .execution
+            .process
+            .as_ref()?
+            .exit_code
+            .is_some_and(|code| code != 0)
+    {
+        return None;
+    }
+    crate::tools::exec::bash_interceptor::failed_path_lookup_hint(config, offered, command)
+}
+
+/// Remove the advisory usage line `bash` appended to `text` for `command`. A controller-run
+/// verification check is the operator's command, not a shell line the model wrote, so advice
+/// about which tool to call is noise in its diagnostics. Only the exact line `bash` would add
+/// is removed; program output that merely starts with `[hint]` is kept.
+pub fn strip_advisory_hint(ws: &Workspace, command: &str, output: &mut ToolOutput) {
+    use crate::tools::exec::bash_interceptor::{self, Verdict};
+    let text = &output.text;
+    let body_end = text
+        .trim_end_matches('\n')
+        .rfind('\n')
+        .map_or(0, |index| index + 1);
+    let last = text[body_end..].trim_end_matches('\n');
+    if !last.starts_with("[hint] ") {
+        return;
+    }
+    let Some((config, offered)) = ws.bash_interceptor() else {
+        return;
+    };
+    let offered: Vec<&str> = offered.iter().map(String::as_str).collect();
+    let loadable: Vec<&str> = ws
+        .bash_interceptor_loadable()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let expected = if let Some(line) = path_lookup_recovery(config, &offered, command, output) {
+        Some(line.to_owned())
+    } else {
+        match bash_interceptor::check_in_with_loadable(
+            config,
+            &offered,
+            &loadable,
+            command,
+            &|path| ws.resolve(path).is_ok(),
+        ) {
+            Some(Verdict::Hint(line)) => Some(line),
+            Some(Verdict::Block(_)) => None,
+            None => later_hint(config, &offered, command, &text[..body_end]),
+        }
+    };
+    if expected.as_deref() == Some(last) {
+        output.text.truncate(body_end);
+    }
 }
 
 /// A PTY always belongs to `bg`; the caller supplies its registry-backed launch, never a runner.
@@ -1262,7 +1395,7 @@ pub(super) fn bash_tool_pty(
     for field in ["session", "timeout", "idle_timeout"] {
         if args.get(field).is_some_and(|value| !value.is_null()) {
             return Err(format!(
-                "bash pty=true does not accept {field}; it starts a managed bg terminal immediately, controlled with bg input, output, wait, resize or kill"
+                "shell.run with pty=true does not accept {field}; it starts a managed terminal immediately. Use `jobs` with action=input, output, wait, resize or kill."
             ));
         }
     }
@@ -1286,7 +1419,7 @@ pub(super) fn bash_tool_pty(
                 .bash_interceptor()
                 .is_none_or(|(_, offered)| offered.iter().any(|tool| tool == "bg"));
             if !bg_offered {
-                output.text.push_str("\nLoad the Dial `bg` tool with `tool_search` names:[\"bg\"] (it is not a shell command) to control this terminal.");
+                output.text.push_str("\nIf permitted, load the shared job owner with `tools` action=load names:[\"bg\"], then call the `jobs` action you need.");
             }
             if !output
                 .process_outcome()
@@ -1310,10 +1443,13 @@ fn run_bash(
     on_output: &(dyn Fn(&[u8]) + Sync),
     cancel: &AtomicBool,
     on_adopt: &dyn Adopter,
+    start_marker: Option<&str>,
 ) -> Result<ToolOutput, String> {
     let session = crate::tools::opt_str(args, "session")?;
     let asynchronous = opt_bool(args, "background")?;
-    let explicit_exit_codes = args.get("expected_exit_codes").is_some();
+    let explicit_exit_codes = args
+        .get("expected_exit_codes")
+        .is_some_and(|v| !v.is_null());
     if let Some(name) = session {
         if name.is_empty()
             || name.len() > 64
@@ -1349,7 +1485,7 @@ fn run_bash(
         return Err("workspace shell state limit is 128 named sessions".into());
     }
     let mut effective = args.clone();
-    if effective.get("cwd").is_none()
+    if effective.get("cwd").is_none_or(Value::is_null)
         && let Some(seed) = &seed
     {
         effective["cwd"] = serde_json::json!(seed.cwd);
@@ -1368,10 +1504,10 @@ fn run_bash(
     if let Some(refusal) = super::git_guard::guard(ws, &command, &cwd) {
         return Ok(refusal);
     }
-    if preview_server(&command) {
+    if !asynchronous && preview_server(&command) {
         let start = serde_json::json!({"action":"start","name":"preview","command":command});
         return Ok(ToolOutput::err(format!(
-            "Command not started: preview servers must use the managed background tool `bg`: {start}"
+            "Command not started: preview servers must use `jobs` action=start: {start}"
         )));
     }
     let requested_timeout = opt_u64(args, "timeout")?;
@@ -1385,6 +1521,17 @@ fn run_bash(
         Some(ws.snapshot_command_observations(&cwd, &command))
     } else {
         None
+    };
+    let command = if let Some(marker) = start_marker {
+        // Add the marker only after guards and working-directory resolution see the exact script.
+        // Explicit `exit 1` retains its meaning. An unterminated/malformed script does not start.
+        if runner_for(ws)? == Runner::PowerShell {
+            format!("Write-Output '{marker}';\n{command}")
+        } else {
+            format!("printf '%s\\n' '{marker}'\n{command}")
+        }
+    } else {
+        command
     };
     // Background requests need a child process, so they take the child-host path below.
     if !asynchronous
@@ -1406,7 +1553,16 @@ fn run_bash(
         }
         return result;
     }
-    let entries_before = directory_entries(&cwd);
+    if asynchronous && !on_adopt.available() {
+        return Err(
+            "cannot run command in background: background job slots are unavailable or disabled; wait for or kill an existing job first".into(),
+        );
+    }
+    let entries_before = if asynchronous {
+        None
+    } else {
+        directory_entries(&cwd)
+    };
     let mut spool = ws
         .artifacts()
         .map(|store| store.spool())
@@ -1650,12 +1806,12 @@ fn run_bash(
             "[no output for {}s; process group killed by idle_timeout]\n",
             idle_timeout.map_or(0, |idle| idle.as_secs())
         ));
-        text.push_str("[idle_timeout only stops a command that is silent for its whole limit; for long quiet work use bg, or raise idle_timeout]\n");
+        text.push_str("[idle_timeout stops a command that was silent for the full limit; for long quiet work use jobs.start if offered, or raise idle_timeout]\n");
     } else if timed_out {
         text.push_str(&format!(
             "[timed out after {timeout_secs}s; process group killed]\n"
         ));
-        text.push_str("[foreground commands do not survive this timeout; for a dev server/watcher discover/load bg, reuse an existing process or start it with bg, then wait for readiness before browser navigation]\n");
+        text.push_str("[foreground commands do not survive this timeout; reuse an existing service or use jobs.start if offered, then wait for readiness before browsing]\n");
     } else if let Some(code) = status.code() {
         append_exit_note(&mut text, &command, code, expected_codes);
     } else if let Some(signal) = crate::platform::process::exit_signal(&status) {
@@ -1981,10 +2137,10 @@ fn powershell_command(script: &str) -> Result<std::process::Command, String> {
     Ok(spawn)
 }
 
-/// A command that runs a user-written script outside the `bash` tool, such as `/loop --while`
-/// conditions and ratchet flow commands: `sh -c` on Unix. Windows has no `sh`, so it uses Git for
-/// Windows' bash when installed and otherwise Windows PowerShell, the `bash` tool's `auto` order
-/// without the built-in shell. Environment, stdio and process ownership belong to the caller.
+/// A command that runs a user-written script outside the `bash` tool, such as a `/loop --while`
+/// condition: `sh -c` on Unix. Windows has no `sh`, so it uses Git for Windows' bash when installed
+/// and otherwise Windows PowerShell, the `bash` tool's `auto` order without the built-in shell.
+/// Environment, stdio and process ownership belong to the caller.
 pub fn host_script_command(script: &str) -> Result<std::process::Command, String> {
     if !cfg!(windows) {
         let mut command = std::process::Command::new("sh");

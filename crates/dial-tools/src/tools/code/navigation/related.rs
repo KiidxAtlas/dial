@@ -60,8 +60,8 @@ impl Row {
             self.text.as_str()
         };
         format!(
-            "  {} {}:{}-{} provenance={} source_sha256={} {}\n",
-            self.label, self.path, self.start, self.end, self.provenance, self.sha256, text
+            "  {} {}:{}-{} provenance={} {}\n",
+            self.label, self.path, self.start, self.end, self.provenance, text
         )
     }
 }

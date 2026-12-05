@@ -32,7 +32,6 @@ impl Agent<'_> {
             lightweight,
             single_call,
             planning_required,
-            research_step,
             repeat_streak,
         } = prepared;
         // One-shot notes stay queued until a reply proves delivery (`TurnState::reply_received`):
@@ -61,7 +60,7 @@ impl Agent<'_> {
             {
                 profile.capabilities.parallel_tool_calls = Some(false);
             }
-            self.judge_turn_effort(turn, profile.as_ref(), ui);
+            self.resolve_turn_effort(turn, profile.as_ref());
             if turn.turn_effort.is_none()
                 && let Some(profile) = profile.as_mut()
             {
@@ -227,7 +226,15 @@ impl Agent<'_> {
         let mut rule_monitor = turn
             .rule_catalog
             .monitor(&turn.rule_root, &turn.rule_state, "main");
-        let rewritten = self.provider_request_with(&request, ui)?;
+        use crate::agent::run::public_tools;
+        let offer = crate::llm::tool_offer::callable(&request.tools).into_owned();
+        let mut rewritten = self.provider_request_with(&request, ui)?;
+        // Validate/project native contracts and run provider hooks first. The wire facade is
+        // derived afterwards from a trusted, request-scoped native offer, never hook metadata.
+        if !self.hermetic {
+            let wire = rewritten.get_or_insert_with(|| request.clone());
+            public_tools::project_request(self, wire, &offer);
+        }
         let provider_request = rewritten.as_ref().unwrap_or(&request);
         let prefix = self.request_prefix.observe(
             &self.auth_config.selection().display_name(),
@@ -255,7 +262,8 @@ impl Agent<'_> {
         });
         // Experimental: admitted reads start while the reply still streams (`run/streaming_dispatch.rs`).
         let mut streamed = (!self.hermetic
-            && !research_step
+            // Scoped owners are checked against the completed, normalized reply before dispatch.
+            && !self.has_scoped_selection()
             && !single_call
             && self.effective_config().experimental.streaming_dispatch)
             .then(|| {
@@ -267,13 +275,14 @@ impl Agent<'_> {
                     crate::agent::run::streaming_dispatch::Admission {
                         hooks: self.tool_hooks().to_vec(),
                         always: self.always.clone(),
-                        schemas: provider_request.tools.clone(),
+                        schemas: offer.clone(),
                         names: turn.names.clone(),
                         failed_calls: engine.failed_calls(),
                     },
                 )
                 // Coverage visible when the request was sent; settled reads cannot change it.
                 .with_reuse(engine.reusable_reads(|id| self.holds_full_result(id)))
+                .with_wire_tools(provider_request.tools.clone())
             });
         // With a configured fallback still untried, failures it accepts come back after a brief
         // retry so the turn fails over instead of waiting out every provider retry first.
@@ -282,6 +291,19 @@ impl Agent<'_> {
                 .then_some(self.effective_config().retry.fallback_on),
         );
         self.route.note_attempt(backend, provider_request);
+        // `agy` executes its own tools, so do not delegate automatic approval in turns
+        // where Dial's sandbox, permission rules or tool hooks would constrain execution.
+        let agy_auto_eligible = !self.hermetic
+            && !self.has_scoped_selection()
+            && !self.plan_mode
+            && !repairing
+            && self.effective_config().sandbox.mode == crate::config::types::SandboxMode::Off
+            && self.tool_hooks().is_empty()
+            && !self
+                .always
+                .iter()
+                .any(|rule| rule.effect != crate::agent::safety::approval::Effect::Allow);
+        backend.set_agy_approval(agy_auto_eligible.then(|| self.live_approval()));
         let result = if self.hermetic {
             crate::learn::compute::background_call(self.config, backend, |backend, cancel| {
                 chat_with_ui(
@@ -312,9 +334,7 @@ impl Agent<'_> {
                 provider_request,
                 ChatOptions {
                     timeout,
-                    render_text: !research_step
-                        && self.external_thinking_instruction().is_none()
-                        && !repairing,
+                    render_text: self.external_thinking_instruction().is_none() && !repairing,
                     context_tokens: Some(request_context),
                     policy: Some(&reasoning_policy),
                     recovery: Some(&self.config.request_recovery),
@@ -362,6 +382,7 @@ impl Agent<'_> {
                 },
             )
         };
+        backend.set_agy_approval(None);
         // Matches whose interruptMode let this reply proceed; journaled once the reply is accepted.
         let rule_deferred = std::mem::take(&mut rule_monitor.deferred);
         if let Some(previous) = previous_usage {
@@ -400,8 +421,6 @@ impl Agent<'_> {
             Some(rewritten) => (rewritten.messages, rewritten.tools),
             None => (std::mem::take(&mut request.messages), request.tools.clone()),
         };
-        // What this request offered: calls are normalized and repaired against it.
-        let offer = request.tools;
         // Receipts still outstanding after the stream ends: wait to their deadline, then commit.
         match self.settle_live_steering(ui, &mut live_steering) {
             Ok(true) => steered_during_generation = true,
@@ -465,7 +484,6 @@ impl Agent<'_> {
                 started,
                 single_call,
                 planning_required,
-                research_step,
                 repairing,
                 requested_tokens,
                 request_estimate,

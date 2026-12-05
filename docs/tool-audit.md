@@ -148,6 +148,11 @@ make audit-tools AUDIT_TIER=rust AUDIT_OUT=benchmarks/audit-native-001
 python3 examples/benchmarks/tool_audit.py run --tier rust --check edit-contracts \
   --out benchmarks/audit-edit-001
 
+# Run compatible exact dial-tools library checks without repeated Cargo startup.
+python3 examples/benchmarks/tool_audit.py run --tier rust --prebuild \
+  --check read-recovery-retry-after-failure --check search-recovery-cursor-resume \
+  --out benchmarks/audit-prebuilt-001
+
 # Show fresh evidence and remaining gaps; no strict completeness claim.
 python3 examples/benchmarks/tool_audit.py gate \
   --receipt benchmarks/audit-native-001/run.json
@@ -169,6 +174,14 @@ logs and reports are created exclusively; reruns need a new path. `run.json` rec
 check and its associated log. Missing programs are `unavailable`, failed/zero-test/changed-input
 runs are not passes, and `run` exits nonzero if any selected check did not pass. Interrupting
 an executing child stops further checks and retains completed/interrupted evidence.
+
+`--prebuild` accepts only exact `dial-tools` library checks using the embedded-host
+wrapper. It prepares the host and test executable once (`preparation.elapsed_ns`,
+`prebuild.log`), then runs each selected test directly. Each `command_elapsed_ns`
+measures child launch through exit: with `--prebuild` it excludes build, wrapper,
+and receipt hashing; otherwise it includes any build work performed by the command.
+Compare timings in the same mode and report preparation separately. These are native
+test timings, not model latency or token measurements.
 
 Tiers stay separate:
 

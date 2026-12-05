@@ -17,6 +17,156 @@ pub(super) fn inspect(agent: &crate::agent::Agent<'_>) -> Result<Value> {
     value["steering"]["runtime"] = agent.steering_runtime();
     Ok(value)
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LearningView {
+    Status,
+    Panel,
+    Jobs,
+    Versions,
+    Tasks,
+    Steering,
+    Laya,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LearningStatus {
+    view: LearningView,
+}
+
+fn learning_request(params: &Value) -> Result<LearningStatus> {
+    serde_json::from_value(params.clone()).map_err(|error| coded(ErrorCode::InvalidParams, error))
+}
+
+pub(super) fn learning_stop(
+    layout: &crate::config::paths::Layout,
+    params: &Value,
+) -> Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        state_id: String,
+    }
+    let Request { state_id } = serde_json::from_value(params.clone())
+        .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+    if state_id.is_empty() || !state_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(coded(
+            ErrorCode::InvalidParams,
+            "use a model state ID from /improve jobs",
+        ));
+    }
+    auto::request_stop(layout, &state_id)
+}
+
+/// Controller-only inspection of the active project's learning state. No probes, evaluation,
+/// scheduler changes, or store initialization are implicit in a status view.
+pub(super) fn learning_status(
+    layout: &crate::config::paths::Layout,
+    agent: &crate::agent::Agent<'_>,
+    params: &Value,
+) -> Result<Value> {
+    let LearningStatus { view } = learning_request(params)?;
+    let config = agent.effective_config();
+    let text = match view {
+        LearningView::Panel => {
+            let target = crate::learn::session::target_config(layout, config, &config.selection())?;
+            let store = Store::open_project_read_only(layout, &target)?;
+            let dashboard = crate::app::improve_view::dashboard(layout, &target, store.as_ref());
+            return Ok(json!({
+                "view": view,
+                "session_id": agent.session().id(),
+                "model": config.model,
+                "dashboard": dashboard,
+            }));
+        }
+        LearningView::Status => {
+            let saved = learning_store_report(config, false)?;
+            format!(
+                "Model: {} · session version: {}\n{saved}",
+                config.model,
+                serde_json::to_string(&agent.version())?
+            )
+        }
+        LearningView::Versions => learning_store_report(config, true)?,
+        LearningView::Jobs => auto::jobs_summary(layout)?,
+        LearningView::Tasks => {
+            let tasks = crate::learn::repository::load(config)?;
+            if tasks.is_empty() {
+                "No repository exercises registered.".into()
+            } else {
+                tasks
+                    .iter()
+                    .map(|task| {
+                        format!(
+                            "{} · {} · {} files · {}",
+                            task.spec.id,
+                            task.spec.split,
+                            task.files.len(),
+                            task.digest.chars().take(12).collect::<String>()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        }
+        LearningView::Steering => {
+            let mut value = crate::steering::status(config);
+            value["runtime"] = agent.steering_runtime();
+            crate::steering::render(&value)
+        }
+        LearningView::Laya => {
+            let enabled = if config.laya.enabled {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            let mut text = format!(
+                "Decision advice {enabled} · request timeout: {}s\nManaged service was not contacted.",
+                config.laya.timeout_secs
+            );
+            if let Some(last) = agent.session().control_state().get("laya") {
+                text.push_str(&format!(
+                    "\nLast session observation: {}",
+                    crate::agent::truncate(&last.to_string(), 4096)
+                ));
+            }
+            text
+        }
+    };
+    Ok(json!({"view": view, "text": crate::agent::truncate(&text, 30_000)}))
+}
+
+fn learning_store_report(config: &Config, versions: bool) -> Result<String> {
+    if !config.state_dir.join("state.sqlite3").try_exists()? {
+        return Ok("No learning store has been initialized for this model.".into());
+    }
+    let store = Store::open_read_only(&config.state_dir)?;
+    let active = store.active()?.id;
+    if versions {
+        return Ok(store
+            .versions()?
+            .iter()
+            .map(|row| {
+                let marker = if row.id == active { " · live" } else { "" };
+                format!("v{} · {}{marker}", row.id, row.status)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"));
+    }
+    let last = store
+        .get_meta("auto_status")?
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let state = last
+        .as_ref()
+        .and_then(|value| value["state"].as_str())
+        .unwrap_or("idle");
+    Ok(format!(
+        "Stored live version: v{active} · {state}\nNext cycle: {}",
+        auto::readiness(config, &store)?
+    ))
+}
 /// Read stored learning evidence without initializing state, loading a model or running a gate.
 pub(super) fn status(config: &Config) -> Result<Value> {
     let learning = if config.state_dir.join("state.sqlite3").try_exists()? {

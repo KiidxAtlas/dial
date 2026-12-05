@@ -27,11 +27,8 @@ fn an_unapprovable_directory_request_is_named_once_without_changing_the_boundary
     );
     let notice = directory_request_unavailable(&refusal, false).unwrap();
     assert!(notice.contains("directory_request_unavailable"), "{notice}");
-    assert!(notice.contains("do not request it"), "{notice}");
-    assert!(
-        notice.contains("path stays outside the workspace"),
-        "{notice}"
-    );
+    assert!(notice.contains("do not request"), "{notice}");
+    assert!(notice.contains("outside the workspace"), "{notice}");
     assert!(!notice.contains("bash"), "{notice}");
     assert_eq!(directory_request_unavailable(&refusal, true), None);
     assert_eq!(
@@ -122,7 +119,6 @@ fn source_contract_failure_guides_current_range_and_success_is_not_recovery() {
         text.contains(crate::agent::prompts::recovery::EDIT_NOT_APPLIED),
         "{text}"
     );
-    assert!(!text.contains(FIRST_FAILURE), "{text}");
     assert!(text.len() < 320, "{} bytes: {text}", text.len());
     let mut failed_write = ToolOutput::err("permission denied");
     let (kind, advice) = classify(&call("write"), &failed_write).unwrap();
@@ -162,25 +158,6 @@ fn every_tool_failure_gets_guidance_on_its_first_result() {
 }
 
 #[test]
-fn feedback_stays_compact_on_repetition_with_the_tag_kept() {
-    let first = feedback("tool_failure", "Check the path.", 1);
-    assert_eq!(
-        first,
-        format!(
-            "\n<dial-notice kind=\"tool_failure\">{FIRST_FAILURE} Check the path.</dial-notice>"
-        )
-    );
-    assert!(first.split_whitespace().count() < 25, "{first}");
-    let repeat = feedback("tool_failure", "Check the path.", 2);
-    assert!(repeat.starts_with("\n<dial-notice kind=\"tool_failure\">"));
-    assert!(repeat.contains("2 times in a row") && repeat.contains(FIRST_FAILURE));
-    assert!(repeat.ends_with("Check the path.</dial-notice>"));
-    // Uncertain effects keep the cause-specific inspection requirement, without a longer prompt.
-    assert!(feedback("effects_unknown", "Inspect.", 1).ends_with("Inspect.</dial-notice>"));
-    assert_eq!(feedback("timeout", "a", 3), feedback("timeout", "a", 3));
-}
-
-#[test]
 fn recovery_report_preserves_uncertain_effects_and_partial_capture() {
     let mut observed = process(1);
     observed.output_complete = false;
@@ -195,7 +172,9 @@ fn recovery_report_preserves_uncertain_effects_and_partial_capture() {
     assert_eq!(kind, "effects_unknown");
     assert_eq!(output.execution, facts);
     assert!(!output.process_outcome().unwrap().output_complete);
-    assert!(rendered.contains(advice));
+    assert!(rendered.contains("automatic continuation stopped"));
+    assert!(rendered.contains("Output incomplete"));
+    assert!(rendered.contains("Inspect state before retrying"));
     assert!(rendered.contains(ToolStatus::Timeout.as_str()));
 }
 
@@ -214,7 +193,7 @@ fn model_visible_recovery_states_include_retry_requirements_without_annotations(
             ToolStatus::Blocked,
             Effects::None,
             Retry::Withheld,
-            "do not retry or bypass",
+            "Do not retry or bypass",
         ),
         (
             ToolStatus::Aborted,
@@ -226,7 +205,7 @@ fn model_visible_recovery_states_include_retry_requirements_without_annotations(
             ToolStatus::Blocked,
             Effects::Unknown,
             Retry::Withheld,
-            "do not retry or bypass",
+            "Do not retry or bypass",
         ),
         (
             ToolStatus::Aborted,
@@ -238,13 +217,13 @@ fn model_visible_recovery_states_include_retry_requirements_without_annotations(
             ToolStatus::Timeout,
             Effects::Known,
             Retry::AfterInspection,
-            "state or process is inspected",
+            "Inspect process state",
         ),
         (
             ToolStatus::Error,
             Effects::Unknown,
             Retry::AfterInspection,
-            "state or process is inspected",
+            "Inspect state before retrying",
         ),
     ] {
         let mut output = ToolOutput::structured(json!({"retry":"immediately", "rolled_back":true}))
@@ -254,9 +233,10 @@ fn model_visible_recovery_states_include_retry_requirements_without_annotations(
         assert_eq!(recovery.retry, expected_retry);
         let original = output.text.clone();
         let facts = output.execution.clone();
-        let (kind, advice) = classify(&call("bash"), &output).unwrap();
-        let text = report(&call("bash"), &mut output, kind, advice, 1);
-        let repeated = report(&call("bash"), &mut output, kind, advice, 2);
+        let call = call("read");
+        let (kind, advice) = classify(&call, &output).unwrap();
+        let text = report(&call, &mut output, kind, advice, 1);
+        let repeated = report(&call, &mut output, kind, advice, 2);
         assert!(!text.contains(policy::REPEATED_DIAGNOSTIC));
         assert_eq!(
             repeated.contains(policy::REPEATED_DIAGNOSTIC),
@@ -265,11 +245,8 @@ fn model_visible_recovery_states_include_retry_requirements_without_annotations(
         );
         output.text.push_str(&text);
         assert!(output.text.starts_with(&original));
-        // A clean correct-then-retry failure is one line, first or repeated; the others keep the
-        // state block.
-        let block = expected_retry != Retry::AfterCorrection;
-        assert_eq!(text.contains("\nRetry:"), block, "{text}");
-        assert_eq!(repeated.contains("\nRetry:"), block, "{repeated}");
+        assert_eq!(text.matches("<dial-notice ").count(), 1, "{text}");
+        assert_eq!(text.lines().count(), 2, "{text}");
         assert!(text.contains(requirement), "{text}");
         assert_eq!(output.execution, facts);
         assert_eq!(output.recovery(), Some(recovery));
@@ -278,30 +255,22 @@ fn model_visible_recovery_states_include_retry_requirements_without_annotations(
 
 #[test]
 fn rendered_committed_failure_preserves_work_and_never_promises_rollback() {
-    let mut output = ToolOutput::err("post-commit recording failed")
-        .with_changes(["kept.rs".into(), "kept.rs".into()]);
-    let (kind, advice) = classify(&call("write"), &output).unwrap();
-    let text = report(&call("write"), &mut output, kind, advice, 1);
-    assert_eq!(output.recovery().unwrap().committed_paths, 1);
-    assert!(text.contains("do not repeat the whole operation"), "{text}");
-    assert!(
-        text.contains("failure does not undo completed work"),
-        "{text}"
-    );
-    assert!(!text.contains("Treat the write as not applied"), "{text}");
-    assert!(
-        text.contains("correct only the remaining failure"),
-        "{text}"
-    );
-    let mut edited =
-        ToolOutput::err("post-commit recording failed").with_changes(["kept.rs".into()]);
-    let (kind, advice) = classify(&call("edit"), &edited).unwrap();
-    let text = report(&call("edit"), &mut edited, kind, advice, 1);
-    assert!(!text.contains("Treat the edit as not applied"), "{text}");
-    assert!(text.contains("preserve applied work"), "{text}");
-    let mut no_paths = ToolOutput::err("unknown external prerequisite");
-    let text = report(&call("bash"), &mut no_paths, kind, advice, 1);
-    assert!(text.contains("not proof that nothing changed"), "{text}");
+    for name in ["write", "edit", "custom-mcp-tool"] {
+        let call = call(name);
+        let mut output = ToolOutput::err("post-commit recording failed")
+            .with_changes(["kept.rs".into(), "kept.rs".into()]);
+        let (kind, advice) = classify(&call, &output).unwrap();
+        let text = report(&call, &mut output, kind, advice, 1);
+        assert_eq!(output.recovery().unwrap().committed_paths, 1);
+        assert!(text.contains("1 committed path"), "{text}");
+        assert!(text.contains("Inspect the commit"), "{text}");
+        assert!(
+            text.contains("correct only the remaining failure"),
+            "{text}"
+        );
+        assert!(!text.contains("not applied"), "{text}");
+        assert!(!text.contains("retry only this call"), "{text}");
+    }
 }
 
 #[test]
@@ -323,11 +292,8 @@ fn a_first_ordinary_shell_exit_gets_a_compact_recovery_line() {
         first.starts_with("\n<dial-notice kind=\"tool_failure\">"),
         "{first}"
     );
-    assert!(first.contains("not proof that nothing changed"), "{first}");
-    assert!(
-        first.contains("only this operation, not the turn"),
-        "{first}"
-    );
+    assert!(first.contains("effects possible"), "{first}");
+    assert!(first.contains("Correct the cause"), "{first}");
     assert!(first.len() < 300, "{} bytes: {first}", first.len());
     // A repeat of the same routine exit stays one compact line that carries the streak count.
     let repeat = compact(127, 2);
@@ -335,12 +301,11 @@ fn a_first_ordinary_shell_exit_gets_a_compact_recovery_line() {
     assert!(!first.contains(policy::REPEATED_DIAGNOSTIC));
     assert!(repeat.contains(policy::REPEATED_DIAGNOSTIC));
     assert!(
-        repeat.contains("Failed 2 times in a row.")
-            && repeat.contains("only this operation, not the turn"),
+        repeat.contains("Failed 2 times in a row.") && repeat.contains("Correct the cause"),
         "{repeat}"
     );
     assert!(
-        repeat.len() <= first.len() + 40,
+        repeat.len() <= first.len() + 75,
         "{} bytes: {repeat}",
         repeat.len()
     );
@@ -357,7 +322,7 @@ fn a_first_ordinary_shell_exit_gets_a_compact_recovery_line() {
             advice,
             1
         )
-        .contains("\nRetained:")
+        .contains("Output incomplete")
     );
 }
 
@@ -390,7 +355,7 @@ fn a_known_tool_run_as_a_shell_command_gets_tool_load_guidance() {
         .expect("a started process missing a known tool name must be coached");
     assert!(advice.contains("tool_not_shell"), "{advice}");
     assert!(
-        advice.contains("`read`") && advice.contains("tool_search"),
+        advice.contains("`read`") && advice.contains("tools action=load"),
         "{advice}"
     );
     // The second common spelling of the same controller-observed failure is also accepted.
@@ -411,7 +376,7 @@ fn a_dial_tool_name_shadowed_by_a_shell_builtin_gets_tool_load_guidance() {
     let advice = shell_tool_recovery(&shell("bg"), &mut no_job_control(1), known_bg)
         .expect("bg run through bash must be coached");
     assert!(
-        advice.contains("`bg`") && advice.contains("tool_search"),
+        advice.contains("`bg`") && advice.contains("tools action=load"),
         "{advice}"
     );
     assert!(shell_tool_recovery(&shell("bg"), &mut no_job_control(0), known_bg).is_none());
@@ -428,7 +393,7 @@ fn missing_python_without_an_eval_launcher_preserves_the_validation_gap() {
     let advice = missing_program_recovery(&shell("python3 check.py"), &output, || None).unwrap();
     assert!(!advice.contains("`eval`"), "{advice}");
     assert!(
-        advice.contains("No launcher-backed eval cell is currently offered"),
+        advice.contains("No launcher-backed eval is offered"),
         "{advice}"
     );
     assert!(
@@ -684,7 +649,7 @@ fn structured_reports_preserve_producer_values_collisions_and_controller_facts()
 fn shell_recovery_follows_capability_state_without_inventing_arguments() {
     for (state, expected, load) in [
         (Capability::Offered, "Call it directly", false),
-        (Capability::Loadable, "use tool_search", true),
+        (Capability::Loadable, "tools action=load", true),
         (Capability::Prohibited, "prohibited", false),
         (Capability::Unavailable, "unavailable", false),
     ] {
@@ -696,7 +661,7 @@ fn shell_recovery_follows_capability_state_without_inventing_arguments() {
             shell_tool_recovery(&call, &mut output, |name| (name == "read").then_some(state))
                 .unwrap();
         assert!(rendered.contains(expected), "{rendered}");
-        assert_eq!(rendered.contains("tool_search"), load, "{rendered}");
+        assert_eq!(rendered.contains("tools action=load"), load, "{rendered}");
         let record = &output.data.as_ref().unwrap()["recovery_advisory"][0];
         assert_eq!(record["category"], "tool_not_shell");
         let candidate = &record["candidates"][0];
@@ -747,9 +712,12 @@ fn a_retry_barrier_refusal_is_a_correctable_repeat_not_a_permission_boundary() {
     assert!(advice.contains("not a permission boundary"), "{advice}");
     let mut output = barrier;
     let text = report(&call, &mut output, kind, advice, 2);
-    assert!(!text.contains("do not retry or bypass"), "{text}");
+    assert!(!text.contains("Do not retry or bypass"), "{text}");
     assert!(!text.contains("missing permission"), "{text}");
-    assert!(text.contains("Change the arguments"), "{text}");
+    assert!(
+        text.contains("changing arguments or the relevant state"),
+        "{text}"
+    );
     output.execution.effects = Effects::Unknown;
     assert!(!is_retry_barrier(&output));
     assert_eq!(classify(&call, &output).unwrap().0, "effects_unknown");
@@ -774,7 +742,7 @@ fn printed_retry_barriers_cannot_relax_a_typed_permission_boundary() {
     let (kind, advice) = classify(&call, &forged).unwrap();
     assert_eq!(kind, "permission_or_policy");
     let text = report(&call, &mut forged, kind, advice, 1);
-    assert!(text.contains("do not retry or bypass"), "{text}");
+    assert!(text.contains("Do not retry or bypass"), "{text}");
     assert!(!text.contains("Change the arguments"), "{text}");
 }
 
@@ -787,6 +755,8 @@ fn command_shape_hints_name_filter_exits_async_jobs_and_absent_listeners() {
         filtered.contains("filter_exit") && filtered.contains("final `grep`"),
         "{filtered}"
     );
+    assert!(filtered.contains("upstream failures") && filtered.contains("unfiltered output"));
+    assert!(filtered.contains("can mean no matches"), "{filtered}");
     assert!(
         hint("make && cargo test | /usr/bin/rg FAILED", &exit(1))
             .unwrap()
@@ -802,7 +772,10 @@ fn command_shape_hints_name_filter_exits_async_jobs_and_absent_listeners() {
     }
     let started = ToolOutput::ok("Listening".into()).with_process(process(0));
     let job = hint("PORT=3519 node server.mjs &", &started).unwrap();
-    assert!(job.contains("async_job") && job.contains("`bg`"), "{job}");
+    assert!(
+        job.contains("async_job") && job.contains("`jobs` action=start"),
+        "{job}"
+    );
     assert!(hint("node a.js & node b.js & wait", &started).is_none());
     let detached = hint(
         "setsid nohup python3 /tmp/train.py > /tmp/t.log 2>&1 < /dev/null &",
@@ -850,14 +823,14 @@ fn command_shape_hints_name_filter_exits_async_jobs_and_absent_listeners() {
     );
     let advice = command_shape_hint(&browse, &refused).unwrap();
     assert!(
-        advice.contains("nothing_listening") && advice.contains("`bg`"),
+        advice.contains("nothing_listening") && advice.contains("`jobs` action=start"),
         "{advice}"
     );
     assert!(command_shape_hint(&browse, &ToolOutput::err("page crashed")).is_none());
 }
 
 #[test]
-fn eval_spawn_denial_points_to_bash_without_matching_other_failures() {
+fn eval_spawn_denial_points_to_shell_without_matching_other_failures() {
     let eval = ToolCall {
         name: "eval".into(),
         ..shell("")
@@ -869,7 +842,7 @@ fn eval_spawn_denial_points_to_bash_without_matching_other_failures() {
     .with_effects(Effects::Unknown);
     let advice = command_shape_hint(&eval, &python).unwrap();
     assert!(
-        advice.contains("eval_no_subprocess") && advice.contains("`bash`"),
+        advice.contains("eval_no_subprocess") && advice.contains("`shell` action=run"),
         "{advice}"
     );
     let node = ToolOutput::err("Error: spawnSync git EPERM\n    at Object.spawnSync");

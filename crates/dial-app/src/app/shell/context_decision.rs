@@ -6,7 +6,7 @@ use crate::config::compaction::{CompactionMethod, CompactionOptions};
 use anyhow::Result;
 use serde_json::Value;
 
-pub(super) fn render_context(agent: &Agent<'_>, pending: &[Value]) -> Result<String> {
+pub(crate) fn render_context(agent: &Agent<'_>, pending: &[Value]) -> Result<String> {
     Ok(render_decision(&agent.context_decision(pending)?))
 }
 
@@ -81,7 +81,7 @@ fn render_decision(report: &ContextDecision) -> String {
     text
 }
 
-pub(super) fn render_compaction_preflight(
+pub(crate) fn render_compaction_preflight(
     agent: &Agent<'_>,
     options: &CompactionOptions,
 ) -> Result<String> {

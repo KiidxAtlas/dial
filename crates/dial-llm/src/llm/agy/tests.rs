@@ -1,0 +1,269 @@
+use super::render::{self, PermissionOption};
+use super::{Chat, PERMISSION_CALL};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+fn chat(messages: Vec<Value>) -> Chat {
+    Chat {
+        messages,
+        tools: Vec::new(),
+        temperature: 0.0,
+        max_tokens: 0,
+        seed: None,
+    }
+}
+
+fn options() -> Vec<PermissionOption> {
+    render::permission_options(&json!({"options": [
+        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+    ]}))
+}
+
+#[test]
+fn native_auto_is_scoped_and_restores_the_original_mode() {
+    let session = json!({"modes": {
+        "currentModeId": "accept-edits",
+        "availableModes": [{"id": "accept-edits"}, {"id": "auto"}],
+    }});
+    let mut mode = super::client::SessionMode::from_session(&session).unwrap();
+    let mut selected = Vec::new();
+    let mut select = |id: &str| {
+        selected.push(id.to_owned());
+        Ok(())
+    };
+    for enable in [false, true, true, false, false] {
+        mode.sync(enable, &mut select).unwrap();
+    }
+    assert_eq!(selected, ["auto", "accept-edits"]);
+}
+
+#[test]
+fn native_auto_can_be_revoked_even_if_agy_started_in_auto() {
+    let advertised = |modes| json!({"modes": {"currentModeId": "auto", "availableModes": modes}});
+    let mut mode = super::client::SessionMode::from_session(&advertised(
+        json!([{"id":"auto"}, {"id":"default"}]),
+    ))
+    .unwrap();
+    let mut selected = Vec::new();
+    for enable in [true, false, false, true] {
+        mode.sync(enable, |id| {
+            selected.push(id.to_owned());
+            Ok(())
+        })
+        .unwrap();
+    }
+    assert_eq!(selected, ["default", "auto"]);
+
+    let mut auto_only =
+        super::client::SessionMode::from_session(&advertised(json!([{"id":"auto"}]))).unwrap();
+    assert!(
+        auto_only
+            .sync(false, |_| panic!("no supported manual mode"))
+            .is_err()
+    );
+}
+
+#[test]
+fn native_auto_is_not_assumed_and_failed_switches_are_not_committed() {
+    let without_auto = json!({"modes": {
+        "currentModeId": "default", "availableModes": [{"id": "default"}],
+    }});
+    assert!(super::client::SessionMode::from_session(&without_auto).is_none());
+    assert!(super::client::SessionMode::from_session(&json!({})).is_none());
+
+    let mut mode = super::client::SessionMode::from_session(&json!({"modes": {
+        "currentModeId": "default", "availableModes": [{"id": "default"}, {"id": "auto"}],
+    }}))
+    .unwrap();
+    mode.sync(true, |_| Ok(())).unwrap();
+    assert!(mode.sync(false, |_| anyhow::bail!("rejected")).is_err());
+    let mut attempted = None;
+    mode.sync(false, |id| {
+        attempted = Some(id.to_owned());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(attempted.as_deref(), Some("default"));
+
+    assert!(mode.sync(true, |_| anyhow::bail!("timed out")).is_err());
+    mode.sync(false, |id| {
+        assert_eq!(id, "default");
+        attempted = None;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(attempted, None);
+}
+
+#[test]
+fn prompt_sends_only_the_new_user_turn_without_dials_system_prompt() {
+    let req = chat(vec![
+        json!({"role": "system", "content": "Dial system prompt"}),
+        json!({"role": "user", "content": "first"}),
+        json!({"role": "assistant", "content": "answer"}),
+        json!({"role": "user", "content": [
+            {"type": "text", "text": "second"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ]}),
+    ]);
+    let prompt = render::prompt(&req, None).unwrap();
+    assert_eq!(
+        prompt,
+        vec![
+            json!({"type": "text", "text": "second"}),
+            json!({"type": "image", "mimeType": "image/png", "data": "AAAA"}),
+        ]
+    );
+}
+
+#[test]
+fn a_new_agy_session_receives_earlier_history_once() {
+    let req = chat(vec![
+        json!({"role": "system", "content": "Dial system prompt"}),
+        json!({"role": "user", "content": "first"}),
+        json!({"role": "assistant", "content": "answer"}),
+        json!({"role": "user", "content": "second"}),
+    ]);
+    let prompt = render::prompt(&req, Some(1000)).unwrap();
+    let history = prompt[0]["text"].as_str().unwrap();
+    assert!(history.contains("user: first") && history.contains("assistant: answer"));
+    assert!(!history.contains("Dial system prompt"));
+    assert_eq!(prompt[1], json!({"type": "text", "text": "second"}));
+    // A first message has no history to forward.
+    let first = chat(vec![json!({"role": "user", "content": "hi"})]);
+    assert_eq!(render::prompt(&first, Some(1000)).unwrap().len(), 1);
+}
+
+#[test]
+fn permission_answer_maps_the_chosen_label_and_rejects_otherwise() {
+    let call = format!("{PERMISSION_CALL}1");
+    let answered = |content: &str| {
+        chat(vec![
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": call}]}),
+            json!({"role": "tool", "tool_call_id": call, "content": content}),
+        ])
+    };
+    let allow = answered(
+        "User answers:\n{\"id\":\"permission\",\"selectedOptions\":[\"Allow\"],\"timedOut\":false}",
+    );
+    assert_eq!(
+        render::permission_answer(&allow, &call, &options()).as_deref(),
+        Some("allow")
+    );
+    let cancelled = answered("Ask input was cancelled; no answer was committed");
+    assert_eq!(
+        render::permission_answer(&cancelled, &call, &options()).as_deref(),
+        Some("deny")
+    );
+    // A request that does not answer the parked call leaves it unanswered.
+    let unrelated = chat(vec![json!({"role": "user", "content": "never mind"})]);
+    assert_eq!(
+        render::permission_answer(&unrelated, &call, &options()),
+        None
+    );
+}
+
+#[test]
+fn permission_question_lists_agys_options_and_details() {
+    let params = json!({"toolCall": {
+        "title": "File hello.txt", "kind": "edit",
+        "locations": [{"path": "/w/hello.txt"}],
+        "content": [{"type": "diff", "path": "/w/hello.txt", "newText": "hi"}],
+    }});
+    let ask = render::permission_question(&params, &options());
+    let question = &ask["questions"][0];
+    assert_eq!(question["id"], "permission");
+    assert_eq!(
+        question["options"],
+        json!([{"label": "Allow"}, {"label": "Deny"}])
+    );
+    assert_eq!(question["recommended"], 0);
+    let text = question["question"].as_str().unwrap();
+    assert!(text.starts_with("Antigravity wants to: File hello.txt"));
+    assert!(text.contains("/w/hello.txt") && text.contains("hi"));
+}
+
+#[test]
+fn acp_progress_is_not_model_reasoning() {
+    let mut turn = super::Turn::default();
+    let mut events = Vec::new();
+    for update in [
+        json!({"sessionUpdate":"agent_thought_chunk","content":{"text":"Considering options"}}),
+        json!({"sessionUpdate":"tool_call","toolCallId":"1","title":"Inspect file"}),
+        json!({"sessionUpdate":"plan","entries":[{"content":"Inspect file"}]}),
+        json!({"sessionUpdate":"agent_message_chunk","content":{"text":"Done"}}),
+    ] {
+        super::apply_update(&mut turn, &update, &mut None, &mut |event| {
+            events.push(event.clone());
+            true
+        })
+        .unwrap();
+    }
+    assert_eq!(turn.reasoning, "Considering options");
+    assert_eq!(turn.text, "Done");
+    assert!(
+        matches!(events.as_slice(), [super::StreamEvent::Reasoning(thought), super::StreamEvent::ProviderStatus(tool), super::StreamEvent::ProviderStatus(plan)] if thought == "Considering options" && tool.contains("Inspect file") && plan.contains("[agy] plan:"))
+    );
+}
+
+#[test]
+fn tool_activity_reports_start_and_finish_once() {
+    let mut titles = HashMap::new();
+    let start = json!({"sessionUpdate": "tool_call", "toolCallId": "a", "title": "Run tests", "status": "pending"});
+    let running =
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "in_progress"});
+    let done =
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed"});
+    assert_eq!(
+        render::tool_activity(&mut titles, &start).as_deref(),
+        Some("\n[agy] ▸ Run tests\n")
+    );
+    assert_eq!(render::tool_activity(&mut titles, &running), None);
+    assert_eq!(
+        render::tool_activity(&mut titles, &done).as_deref(),
+        Some("[agy] ✓ Run tests\n")
+    );
+}
+
+#[test]
+fn model_rows_parse_agy_models_output() {
+    let text = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\n";
+    assert_eq!(
+        render::model_rows(text),
+        vec![
+            (
+                "gemini-4-neon-high".to_owned(),
+                "Gemini 4 Neon (High)".to_owned()
+            ),
+            (
+                "claude-opus-5-5-low".to_owned(),
+                "Claude Opus 5.5 (Low)".to_owned()
+            ),
+        ]
+    );
+    assert!(render::model_rows("Error: Please sign in to view available models.").is_empty());
+}
+
+#[test]
+fn errors_explain_how_to_sign_in() {
+    let text = super::client::describe_error(
+        &json!({"code": -32000, "message": "Authentication required"}),
+    );
+    assert!(text.contains("agy acp --login"), "{text}");
+    assert_eq!(super::client::request_key(&json!("1")), "1");
+    assert_eq!(super::client::request_key(&json!(7)), "7");
+}
+
+#[test]
+#[ignore = "runs the installed agy"]
+fn live_discover() {
+    eprintln!("binary {:?}", super::binary());
+    let found = super::discover();
+    eprintln!(
+        "{:?}",
+        found
+            .as_ref()
+            .map(|(status, models)| (status, models.len()))
+    );
+}

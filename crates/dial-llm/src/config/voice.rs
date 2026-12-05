@@ -44,6 +44,7 @@ pub enum TtsBackendChoice {
     Auto,
     Say,
     Piper,
+    Kokoro,
     Espeak,
     Openai,
 }
@@ -72,6 +73,9 @@ pub struct TtsConfig {
     pub auto_speak: bool,
     /// Longest spoken reply in characters; longer replies are cut at a sentence boundary.
     pub auto_speak_max_chars: usize,
+    /// Silence in milliseconds played before the first clip after idle playback, so Bluetooth
+    /// and other sinks that wake on audio don't swallow the first words. 0 disables it.
+    pub lead_in_ms: u32,
 }
 
 impl Default for TtsConfig {
@@ -89,6 +93,7 @@ impl Default for TtsConfig {
             player: Vec::new(),
             auto_speak: false,
             auto_speak_max_chars: 4000,
+            lead_in_ms: 250,
         }
     }
 }
@@ -190,7 +195,7 @@ impl Default for SttConfig {
             input_device: String::new(),
             capture_command: Vec::new(),
             max_recording_secs: 120,
-            end_silence_ms: 600,
+            end_silence_ms: 1200,
             min_speech_ms: 200,
             timeout_secs: 120,
         }
@@ -198,11 +203,25 @@ impl Default for SttConfig {
 }
 
 /// `[voice.live]`: hands-free voice sessions started by protocol clients (`live_start`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct LiveConfig {
     /// Voice for spoken replies; empty uses `voice.tts.voice`.
     pub voice: String,
     /// Extra guidance added to every prompt sent during a live session; empty adds none.
     pub instructions: String,
+    /// Allow confirmed microphone speech to interrupt live playback.
+    pub barge_in: bool,
+}
+
+// `barge_in` defaults on only on macOS; elsewhere clippy sees an all-default impl.
+#[allow(clippy::derivable_impls)]
+impl Default for LiveConfig {
+    fn default() -> Self {
+        Self {
+            voice: String::new(),
+            instructions: String::new(),
+            barge_in: cfg!(target_os = "macos"),
+        }
+    }
 }

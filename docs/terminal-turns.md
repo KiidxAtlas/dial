@@ -103,7 +103,7 @@ failures (including checkpoint failures) are not reset by this recovery.
   saved default for new sessions; other running Dial sessions keep their models.
   Other commands wait for the turn to finish, with a notice, except commands
   that replace or alter the active session/work: `/exit` (`/quit`, `/q`), `/new`, `/clear`, `/resume`, `/sessions`,
-  `/tree`, `/fork`, `/undo`, `/rollback`, `/compact` and `/plan` stop it first.
+  `/tree`, `/fork`, `/undo` (including `/undo files`), `/compact` and `/plan` stop it first.
   While a turn runs, the command menu labels these commands "stops the current turn first" in place of
   their usual description, so a typed command never stops work by surprise.
   `/queue` inspection and queue edits also leave the current turn running. `/model restart` (also
@@ -124,7 +124,7 @@ failures (including checkpoint failures) are not reset by this recovery.
   for changed paths and check results; expand for supporting evidence. A check recorded before a
   later edit is not a pass for the final files. Missing freshness or verdicts remain unverified;
   recorded shell tests are not silently promoted to configured checks. Detail is bounded; `/evidence check`, `/todo` and
-  `/review-file` expose the owning evidence. Plain completed answers remain quiet. These are
+  `/review files` expose the owning evidence. Plain completed answers stay quiet. These are
   observations from `turn_summary`, not permission to retry or replay completed work. Turns that
   failed on a provider or transport error suggest `/retry`.
   Recorded verification remains visible even when no files changed. `Next:` prioritizes retained
@@ -150,7 +150,7 @@ failures (including checkpoint failures) are not reset by this recovery.
   shows target identity, an unchanged/stale line, a verdict (`do not ship` for any P0/P1; else `inconclusive`
   if any chunk failed or was inconclusive; else `ship with fixes` for P2/P3 only; else `ship`), counts per
   priority, and findings grouped P0..P3, followed by the same data as machine-readable JSON);
-  `/review-file` opens the latest changed turn's file browser directly. Every row shows its writers
+  `/review files` opens the latest changed turn's file browser directly. Every row shows its writers
   (`main` or a worker label; older checkpoints show `unattributed`), overlap signals and whether that
   exact version was kept as reviewed. Selection, writer/overlap filters and review marks survive
   returning to the browser and reopening it in the session; later edits invalidate review marks.
@@ -168,7 +168,7 @@ failures (including checkpoint failures) are not reset by this recovery.
   later turn, is marked *overlap*: that is a risk signal, not proof either way, so it is never part
   of a group revert and a single-file revert asks for separate confirmation. No recorded overlap
   does not prove a file is
-  independent of other code (a renamed function and its callers). `/review-file <turn> [path]`
+  independent of other code (a renamed function and its callers). `/review files <turn> [path]`
   previews one file with **Keep reviewed version / Revert file / Next file / Previous file / Back to files**. The review also says how many shell
   commands and extension calls in the latest turn were not checkpointed: their effects cannot be
   shown or reverted here. Files too large to checkpoint are listed as not reviewable.
@@ -233,8 +233,7 @@ by the terminal; optional capabilities remain available through `/setup` without
 Some events and results get a card of their own instead of a plain line. The evidence-expansion
 key shows the full text or the ordinary tool card.
 
-- **Model switches** read `from → to` and say why: fallback, restored, promoted for context, or
-  a prewalk handoff.
+- **Model switches** read `from → to` and say why: fallback, restored, or promoted for context.
 - **Advisor reviews** are a quoted card marked *unverified advice*, with the severity on its edge.
 - **Recoveries** are an amber card that says what went wrong and what Dial did, folded after a few
   rows.

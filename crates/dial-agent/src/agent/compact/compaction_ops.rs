@@ -71,7 +71,7 @@ impl<'a> Agent<'a> {
         // Validate lossless carry before spending any summary request.
         let critical =
             super::critical::message(&self.session.control_state(), &self.todo.snapshot())?;
-        let visible_history = self.session.messages();
+        let visible_history = self.session.model_history();
         let native_request = self.projected_request(&visible_history, template)?;
         let archive_migration = visible_history
             .iter()
@@ -248,6 +248,42 @@ impl<'a> Agent<'a> {
         let supplemental_context = gate.map_err(|reason| {
             anyhow::anyhow!("compaction refused by before_compact hook: {reason}")
         })?;
+        if options.reason == crate::config::compaction::CompactionReason::RejectedResponsesState {
+            use crate::agent::compact::compaction::{
+                CompactionOutcome, CompactionOutcomeKind, PreparedCompaction,
+            };
+            use crate::config::compaction::CompactionMethod;
+            let mut snapshot = self.compaction_snapshot(template)?;
+            ensure!(
+                snapshot.archive_migration,
+                "no Responses compaction state to replace"
+            );
+            let archive = self.session.archive_since_context_reset();
+            ensure!(
+                !archive.is_empty(),
+                "no archived messages available to recover"
+            );
+            snapshot.source.messages = archive;
+            let prepared = PreparedCompaction {
+                summary: "Restored conversation from the session archive after encrypted Responses state was rejected.".into(),
+                prefix: Vec::new(), first_kept: 0, method: CompactionMethod::Shake,
+                outcome: CompactionOutcome {
+                    kind: CompactionOutcomeKind::Compaction, method: Some(CompactionMethod::Shake),
+                    tokens_before: 0, tokens_after: 0, retained_messages: snapshot.source.messages.len(),
+                    summarized_messages: 0, continue_allowed: false, native_usage: None,
+                    handoff_path: None, handoff_error: None, reset_entry_id: None,
+                    reset_digest: None, journal_warning: None,
+                },
+            };
+            return self.commit_compaction(
+                ui,
+                &snapshot,
+                prepared,
+                options,
+                template,
+                Some(backend),
+            );
+        }
         if self.config.compaction.experimental_context_management
             && options.method.is_none()
             && options.strategy.is_none()
@@ -256,7 +292,7 @@ impl<'a> Agent<'a> {
         {
             ensure!(
                 options.reason == crate::config::compaction::CompactionReason::Manual,
-                "experimental context management never automatically resets or summarizes a turn; save context notes and explicitly invoke new_context"
+                "experimental context management never automatically resets or summarizes a turn; save context notes and explicitly use plan action=new_context"
             );
             if self.config.compaction.summary_instructions.is_none() {
                 return self.compact_context_using(backend, ui, template, options);
@@ -418,7 +454,7 @@ impl<'a> Agent<'a> {
                 && self.compaction_configuration_signature()? == snapshot.config_signature,
             "compaction snapshot is stale after a session/model/config change; original history is unchanged"
         );
-        let current = self.session.messages();
+        let current = self.session.model_history();
         ensure!(
             current.starts_with(&snapshot.visible_history),
             "compaction snapshot is stale after a branch or context replacement; original history is unchanged"
@@ -451,10 +487,14 @@ impl<'a> Agent<'a> {
         prepared.prefix.retain(|message| {
             message["dial_compaction_critical"] != true && message["dial_compaction_files"] != true
         });
-        prepared.prefix.push(super::critical::message(
-            &self.session.control_state(),
-            &self.todo.snapshot(),
-        )?);
+        let critical =
+            super::critical::message(&self.session.control_state(), &self.todo.snapshot())?;
+        if prepared.outcome.native_usage.is_some() {
+            // A provider-owned prefix must keep its own replay order.
+            prepared.prefix.push(critical);
+        } else {
+            prepared.prefix.insert(0, critical);
+        }
         if !self.hermetic {
             let edited = crate::agent::compact::compaction::edited_this_turn(&current);
             if let Some(files) =
@@ -542,7 +582,8 @@ impl<'a> Agent<'a> {
         let previous = self.projected_request(&current, template)?;
         let previous_tokens = self.projected_tokens(&previous);
         ensure!(
-            remaining < previous_tokens,
+            options.reason == crate::config::compaction::CompactionReason::RejectedResponsesState
+                || remaining < previous_tokens,
             "compaction would not reduce the actual next projected request (about {remaining} tokens after, {previous_tokens} before); no compaction was committed"
         );
         {
@@ -775,7 +816,7 @@ impl<'a> Agent<'a> {
             .path()
             .map(|path| path.to_string_lossy().into_owned());
         format!(
-            "{}\n\nRetained evidence (read and mutation results): {}\nFull conversation archive: session {} ({}); {archived_note}retrieve omitted details with session_search; retrieve evidence by reading its artifact:// URI with read. Exact current request, state and todos are carried separately in the machine contract.",
+            "{}\n\nRetained evidence (read and mutation results): {}\nFull conversation archive: session {} ({}); {archived_note}retrieve omitted details with memory action=session when available; retrieve evidence by reading its artifact:// URI with read action=file. Exact current request, state and todos are carried separately in the machine contract.",
             summary.trim(),
             shown,
             self.session.id(),

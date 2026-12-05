@@ -429,3 +429,56 @@ fn session_failures_pair_errors_with_their_calls_and_strip_notices() {
         ["No failed tool calls or failed turns recorded."]
     );
 }
+
+#[test]
+fn project_failures_are_scoped_sorted_and_omit_arguments() {
+    let home = tempfile::tempdir().unwrap();
+    let user = home.path().join("dial");
+    let root = tempfile::tempdir().unwrap();
+    let layout = crate::config::paths::Layout::with_user_dir(root.path(), user.clone()).unwrap();
+    let directory = layout.sessions_dir();
+    let failed = |second: u8| serde_json::json!({"type":"message","ts":format!("2026-01-02T03:04:{second:02}.000Z"),"message":{"role":"tool","tool_call_id":"same","content":"synthetic failure","is_error":true}});
+    let call = serde_json::json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"same","function":{"name":"read","arguments":"not for the report"}}]}});
+    for (id, second) in [("first", 11), ("second", 12)] {
+        write_session(
+            &directory,
+            "20260102T000000000Z",
+            id,
+            root.path().to_str().unwrap(),
+            &[call.clone(), failed(second)],
+        );
+    }
+    write_session(
+        &user.join("projects/other/sessions"),
+        "20260102T000000000Z",
+        "other",
+        "/other",
+        &[failed(13)],
+    );
+    let archive = Archive::new(&user);
+    let view = archive.failures(Some(root.path()), 1).unwrap();
+    assert_eq!(view.records.failures_total, 2);
+    assert_eq!(view.records.sessions.len(), 2);
+    assert_eq!(view.records.failures.len(), 1);
+    assert_eq!(view.records.failures[0].session, "second");
+    assert_eq!(view.records.failures[0].failure.name, "read");
+    assert!(view.records.failures[0].failure.arguments.is_none());
+    assert!(view.text.starts_with("Failures: showing 1 of 2"));
+    assert!(
+        !serde_json::to_string(&view)
+            .unwrap()
+            .contains("not for the report")
+    );
+}
+
+#[test]
+fn failure_scan_accepts_json_spacing_and_does_not_reuse_settled_calls() {
+    let lines = concat!(
+        "{\"type\":\"message\",\"message\":{\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":\"read\"}}]}}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"tool\",\"tool_call_id\":\"a\"}}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"tool\",\"tool_call_id\":\"a\", \"is_error\" : true}}\n",
+    );
+    let (rows, total) = scan_failures(lines.as_bytes(), 2).unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(rows[0].name, "tool");
+}

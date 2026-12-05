@@ -17,7 +17,14 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const READ_ONLY: &[&str] = &["read", "glob", "grep", "skill", "session_search"];
+const READ_ONLY: &[&str] = &[
+    "read",
+    "glob",
+    "grep",
+    "skill",
+    "session_search",
+    crate::agent::run::public_tools::memory::SEARCH_OWNER,
+];
 
 /// One plain argv of literal shell words. Unsupported syntax asks, never guesses.
 /// The shared lexer owns quoting and escaping; this consumer rejects every operator
@@ -680,6 +687,7 @@ pub fn parallel_read(ext: &Registry, name: &str, args: &Value) -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
     Allow,
+    Ask,
     Deny,
 }
 
@@ -883,6 +891,7 @@ impl PermissionRule {
     pub fn scope(&self) -> String {
         let effect = match self.effect {
             Effect::Allow => "allow",
+            Effect::Ask => "ask",
             Effect::Deny => "deny",
         };
         let mut text = format!("{effect} {}", self.tool);
@@ -929,7 +938,15 @@ impl PermissionRule {
         // applying, and an allow rule for the successor never widens to its members. Deny rules for
         // the successor still cover every member.
         let owner = crate::tools::surface::facade::owner_view(&call.name, &call.arguments).0;
-        let applies = self.tool == owner || (self.effect == Effect::Deny && self.tool == call.name);
+        let applies = self.tool == owner
+            || (self.effect == Effect::Deny
+                && (self.tool == call.name
+                    || (matches!(self.tool.as_str(), "read" | "memory")
+                        && crate::agent::run::public_tools::public_action(
+                            &call.name,
+                            &call.arguments,
+                        )
+                        .is_some_and(|(public, _)| self.tool == public))));
         if !applies {
             return false;
         }
@@ -941,9 +958,9 @@ impl PermissionRule {
             if targets.is_empty() {
                 return self.effect == Effect::Deny;
             }
-            // A call touching several files is allowed only if every file is covered, denied if any is.
+            // A call touching several files is allowed only if every file is covered, denied/asked if any is.
             return match self.effect {
-                Effect::Deny => targets.iter().any(|t| set.is_match(t)),
+                Effect::Deny | Effect::Ask => targets.iter().any(|t| set.is_match(t)),
                 Effect::Allow => targets.iter().all(|t| set.is_match(t)),
             };
         }
@@ -956,8 +973,10 @@ impl PermissionRule {
         let command = call.arguments["command"].as_str().unwrap_or_default();
         let (argvs, complete) = shell_argvs(command);
         match self.effect {
-            // Deny: any executed argv, or any part that cannot be parsed, is a match.
-            Effect::Deny => !complete || argvs.iter().any(|a| a.starts_with(&self.command_prefix)),
+            // Deny/Ask: any executed argv, or any part that cannot be parsed, is a match.
+            Effect::Deny | Effect::Ask => {
+                !complete || argvs.iter().any(|a| a.starts_with(&self.command_prefix))
+            }
             // Allow: only when every executed argv is covered and nothing is hidden.
             Effect::Allow => {
                 complete
@@ -975,6 +994,95 @@ pub(crate) struct MutationPolicy<'a> {
     pub(crate) root: &'a Path,
     pub(crate) extra_roots: &'a [PathBuf],
     pub(crate) read_only: bool,
+}
+
+/// Project-relative paths targeted by `call` for path-scoped policy evaluation.
+pub(crate) fn call_project_paths(call: &ToolCall, root: &Path) -> Vec<String> {
+    call_paths(call, root).unwrap_or_default()
+}
+
+/// Returns the first `Effect::Ask` rule scope matching `call`, if any.
+pub(crate) fn asked_by_rule(
+    rules: &[PermissionRule],
+    call: &ToolCall,
+    root: &Path,
+) -> Option<String> {
+    rules
+        .iter()
+        .find(|r| r.effect == Effect::Ask && r.matches(call, root))
+        .map(PermissionRule::scope)
+}
+
+/// Checks computed native mutation paths against `[contract]` deny rules.
+pub(crate) fn authorize_contract_mutation_paths(
+    contract: &crate::config::types::RepoContractConfig,
+    paths: &[PathBuf],
+    root: &Path,
+) -> std::result::Result<(), String> {
+    if !contract.is_active() || paths.is_empty() {
+        return Ok(());
+    }
+    let targets: Vec<String> = paths
+        .iter()
+        .map(|path| project_relative(root, &path.to_string_lossy()))
+        .collect();
+    if let Some((crate::config::types::ContractApproval::Deny, rules)) =
+        crate::agent::safety::contract::effective_approval(contract, &targets)
+    {
+        return Err(format!(
+            "native mutation denied by repo contract rule(s): {}",
+            rules.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// One-shot mandatory human approval prompt for repo contract `ask` rules (applies even in `auto`/`yolo`).
+pub(crate) fn authorize_mandatory_ask(
+    approval: Approval,
+    call: &ToolCall,
+    summary: &str,
+    reason: &str,
+    ui: &mut dyn Ui,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<bool, Denial> {
+    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+        explain(ui, call, PolicyReason::Cancelled);
+        return Err(Denial::User);
+    }
+    if approval == Approval::Readonly {
+        explain(ui, call, PolicyReason::ReadOnly);
+        return Err(Denial::ReadOnly);
+    }
+    explain(ui, call, PolicyReason::PromptRequired);
+    let prompt = format!("{summary}\n{reason} This approval is one-shot and not reusable.");
+    let mut grant = approval_grant(call);
+    grant.preview.project = None;
+    let decision = ui.approve_call_with_preview(
+        &call.id,
+        &crate::tools::surface::facade::owner_view(&call.name, &call.arguments).0,
+        &prompt,
+        &grant.preview,
+        cancel,
+    );
+    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+        explain(ui, call, PolicyReason::Cancelled);
+        return Err(Denial::User);
+    }
+    explain(
+        ui,
+        call,
+        if decision == Decision::Deny {
+            PolicyReason::OperatorDeny
+        } else {
+            PolicyReason::OperatorAllow
+        },
+    );
+    if decision == Decision::Deny {
+        Err(Denial::User)
+    } else {
+        Ok(false)
+    }
 }
 
 /// Checks native targets after the server has computed them but before any effects.
@@ -1184,6 +1292,18 @@ pub fn save(path: &Path, rules: &[PermissionRule]) -> Result<()> {
 /// concurrent Dial sessions cannot lose each other's edits. Readers take no lock: `save` replaces
 /// the file atomically, so `load` always sees a complete file.
 pub fn update(path: &Path, edit: impl FnOnce(&mut Vec<PermissionRule>)) -> Result<()> {
+    try_update(path, |rules| {
+        edit(rules);
+        true
+    })
+    .map(|_| ())
+}
+
+/// As `update`, but the edit can decline under the lock without replacing the file.
+pub(crate) fn try_update(
+    path: &Path,
+    edit: impl FnOnce(&mut Vec<PermissionRule>) -> bool,
+) -> Result<bool> {
     let parent = path.parent().context("permissions path has no parent")?;
     fs::create_dir_all(parent)?;
     let lock = fs::OpenOptions::new()
@@ -1195,8 +1315,11 @@ pub fn update(path: &Path, edit: impl FnOnce(&mut Vec<PermissionRule>)) -> Resul
         .context("opening project permissions lock")?;
     lock.lock().context("locking project permissions")?;
     let mut rules = load(path)?;
-    edit(&mut rules);
-    save(path, &rules)
+    if !edit(&mut rules) {
+        return Ok(false);
+    }
+    save(path, &rules)?;
+    Ok(true)
 }
 
 /// Observational provenance, never an authorization token.
@@ -1283,11 +1406,21 @@ pub(crate) fn explain_rule(
         &PolicyExplanation { reason, rule_scope },
     );
 }
+#[derive(Debug)]
 pub enum Denial {
     ReadOnly,
     User,
     Rule,
 }
+
+impl std::fmt::Display for Denial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for Denial {}
+
 impl Denial {
     /// Model-facing text for the tool result. Never shown as a user notice: the user sees the
     /// policy explanation (or made the decision themselves).
@@ -1545,6 +1678,26 @@ pub struct ApprovalPreview {
     pub undo: String,
 }
 
+impl ApprovalPreview {
+    /// Keep the text fallback for clients that do not render structured scopes.
+    pub fn format_summary(&self, summary: &str) -> String {
+        let mut summary = format!("{summary}\nOnce: {}", self.once);
+        if !self.undo.is_empty() {
+            summary.push_str(&format!("\nUndo: {}", self.undo));
+        }
+        if let Some(scope) = &self.session {
+            summary.push_str(&format!("\nSession: {scope}"));
+        }
+        if let Some(scope) = &self.project {
+            summary.push_str(&format!("\nProject: {scope}"));
+        }
+        if let Some(reason) = &self.unavailable_reason {
+            summary.push_str(&format!("\nReusable approval unavailable: {reason}"));
+        }
+        summary
+    }
+}
+
 /// What `/undo` covers for this call. Checkpoints hold file edits made through the editing tools;
 /// this function cannot see `shell.undo_snapshot`, so shell coverage is stated conditionally. The
 /// command's risk is stated once, by [`bash_prompt_reason`], not repeated here.
@@ -1681,7 +1834,7 @@ pub fn authorize(
     summary: &str,
     ui: &mut dyn Ui,
 ) -> Result<bool, Denial> {
-    authorize_inner(approval, rules, root, call, summary, ui, None)
+    authorize_inner(approval, rules, root, call, summary, ui, (None, true))
 }
 
 pub(crate) fn authorize_with_cancel(
@@ -1693,7 +1846,15 @@ pub(crate) fn authorize_with_cancel(
     ui: &mut dyn Ui,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<bool, Denial> {
-    authorize_inner(approval, rules, root, call, summary, ui, Some(cancel))
+    authorize_inner(
+        approval,
+        rules,
+        root,
+        call,
+        summary,
+        ui,
+        (Some(cancel), true),
+    )
 }
 /// Recheck policy using a finite exact-call choice instead of asking again. This never
 /// creates a permission rule; callers must consume the matching call identity once.
@@ -1779,7 +1940,7 @@ pub(in crate::agent) fn authorize_automatic_check(
         };
     }
     let summary = format!("Verification {} runs: {}", check.name, check.command);
-    authorize_inner(approval, rules, root, &call, &summary, ui, cancel)
+    authorize_inner(approval, rules, root, &call, &summary, ui, (cancel, true))
 }
 
 /// Structured outcome of a check that did not run. `Blocked` is what verification's classifier reads as
@@ -1802,7 +1963,7 @@ fn authorize_inner(
     call: &ToolCall,
     summary: &str,
     ui: &mut dyn Ui,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    (cancel, can_persist): (Option<&std::sync::atomic::AtomicBool>, bool),
 ) -> Result<bool, Denial> {
     if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
         explain(ui, call, PolicyReason::Cancelled);
@@ -1812,6 +1973,16 @@ fn authorize_inner(
         explain_rule(ui, call, root, rules, Effect::Deny);
         return Err(Denial::Rule);
     }
+    if let Some(scope) = asked_by_rule(rules, call, root) {
+        return authorize_mandatory_ask(
+            approval,
+            call,
+            summary,
+            &format!("Permission rule `{scope}` requires interactive approval."),
+            ui,
+            cancel,
+        );
+    }
     // A watch grants future automatic continuation; never reuse a broad tool grant or Auto mode.
     if starts_watch(call) {
         if approval == Approval::Readonly {
@@ -1820,7 +1991,7 @@ fn authorize_inner(
         }
         explain(ui, call, PolicyReason::PromptRequired);
         let summary = format!(
-            "{summary}\nApprove this one-shot application watch? New matching output may wake Dial to diagnose and fix within the current task and existing permissions. No additional process control is granted. This approval is not reusable."
+            "{summary}\nApprove this application watch? Matching output or job failures may wake Dial to investigate within the current task and existing permissions. A GitHub watch polls the specified repository and commit until stopped or expired. No process control or GitHub writes are granted. This approval is not reusable."
         );
         let grant = approval_grant(call);
         let decision = ui.approve_call_with_preview(
@@ -1869,7 +2040,10 @@ fn authorize_inner(
             };
             explain(ui, call, PolicyReason::PromptRequired);
             // The prompt itself says approval is required; the summary stays the action alone.
-            let grant = approval_grant(call);
+            let mut grant = approval_grant(call);
+            if !can_persist {
+                grant.preview.project = None;
+            }
             let decision = ui.approve_call_with_preview(
                 &call.id,
                 &crate::tools::surface::facade::owner_view(&call.name, &call.arguments).0,
@@ -1893,7 +2067,7 @@ fn authorize_inner(
             match decision {
                 Decision::Allow => Ok(false),
                 Decision::AllowAlways | Decision::AllowProject => {
-                    let persist = decision == Decision::AllowProject;
+                    let persist = can_persist && decision == Decision::AllowProject;
                     let Some(rule) = grant.rule else {
                         ui.notice("Not saved as a reusable rule: this call supports one-time approval only.");
                         return Ok(false);

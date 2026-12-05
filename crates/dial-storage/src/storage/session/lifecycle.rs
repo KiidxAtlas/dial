@@ -40,7 +40,23 @@ impl Session {
         forked_from: Option<&str>,
         origin: &ImportOrigin,
     ) -> Result<Session> {
+        Self::create_file_at_using(layout, model, forked_from, origin, relocate::sync_dir)
+    }
+
+    pub(super) fn create_file_at_using(
+        layout: &Layout,
+        model: &str,
+        forked_from: Option<&str>,
+        origin: &ImportOrigin,
+        sync_dir: impl Fn(&Path) -> io::Result<()>,
+    ) -> Result<Session> {
         let dir = layout.sessions_dir();
+        // A previously created project/home may not yet have been flushed. Include the
+        // parent that links DIAL_HOME, and walk through any additional missing ancestors.
+        let durability_root = layout
+            .user_dir
+            .parent()
+            .and_then(|dir| dir.ancestors().find(|ancestor| ancestor.is_dir()));
         crate::platform::atomic::private_dir(&dir)?;
         let ms = now_ms();
         let started = origin.started.clone().unwrap_or_else(|| iso(ms));
@@ -67,12 +83,28 @@ impl Session {
             platform_fs::try_lock_journal(&file, true).context("claiming new session writer")?;
             file.write_all(format!("{header}\n").as_bytes())
                 .context("writing session header")?;
-            Ok(crate::runtime::stream_journal::Journal::create_new(&path)?)
+            platform_fs::sync_file_data(&file).context("syncing session header")?;
+            let journal = crate::runtime::stream_journal::Journal::create_new(&path)?;
+            let sync_directories = (|| -> io::Result<()> {
+                for directory in dir.ancestors() {
+                    sync_dir(directory)?;
+                    if Some(directory) == durability_root {
+                        break;
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(error) = sync_directories {
+                drop(journal);
+                let _ = crate::runtime::stream_journal::remove(&path);
+                return Err(error).context("syncing the new session journal directory entries");
+            }
+            Ok(journal)
         })();
         let journal = match created {
             Ok(journal) => journal,
             Err(error) => {
-                // This call created the session file, so a failed claim or header leaves nothing behind.
+                // No caller can acquire an owner or admit work on a failed creation.
                 drop(file);
                 let _ = fs::remove_file(&path);
                 return Err(error);
@@ -96,6 +128,9 @@ impl Session {
             history_generation_floor: 0,
             additional_dirs: Vec::new(),
             recovery: Vec::new(),
+            live_run: None,
+            uncertain_run_sync: false,
+            run_history_untrusted: false,
             io: SessionIoMetrics::default(),
         })
     }
@@ -118,6 +153,9 @@ impl Session {
             history_generation_floor: 0,
             additional_dirs: Vec::new(),
             recovery: Vec::new(),
+            live_run: None,
+            uncertain_run_sync: false,
+            run_history_untrusted: false,
             io: SessionIoMetrics::default(),
         }
     }
@@ -134,11 +172,65 @@ impl Session {
     /// Resume only the requested journal identity. Contention or a recorded move is refused
     /// without creating a sibling or mutating the stale source.
     pub fn open_exact(layout: &Layout, path: &Path) -> Result<Session> {
+        Self::ensure_not_moved(layout, path)?;
+        Self::open(path)
+    }
+
+    /// Claim a runnable session for the shared authority. Refuse untrusted run history or a
+    /// changed identity on the locked journal before any writer-side repair or app initialization.
+    pub fn open_exact_for_run(layout: &Layout, path: &Path, expected_id: &str) -> Result<Session> {
+        Self::claim_exact(layout, path, expected_id, None)
+    }
+
+    /// Claim the reviewed inode for relocation only: refuse contention or replacement and do
+    /// not run append-side repairs on the original. The destination adopts its own runtime.
+    pub fn open_exact_for_relocation(
+        layout: &Layout,
+        path: &Path,
+        expected_id: &str,
+        identity: crate::platform::FileIdentity,
+    ) -> Result<Session> {
+        ensure!(
+            path.parent() == Some(layout.sessions_dir().as_path()),
+            "source journal is not in the project store"
+        );
+        Self::claim_exact(layout, path, expected_id, Some(identity))
+    }
+
+    fn claim_exact(
+        layout: &Layout,
+        path: &Path,
+        expected_id: &str,
+        identity: Option<crate::platform::FileIdentity>,
+    ) -> Result<Session> {
+        Self::ensure_not_moved(layout, path)?;
+        match Self::claim_open_with(path, identity.is_none(), |snapshot, file| {
+            ensure!(
+                snapshot.id() == expected_id,
+                "exact session identity changed during open"
+            );
+            if let Some(expected) = identity {
+                ensure!(
+                    platform_fs::identity(file)? == expected,
+                    "source journal changed after move review"
+                );
+                // A prior writer may have completed another relocation between our first
+                // ledger check and this lock claim while leaving its source copy behind.
+                Self::ensure_not_moved(layout, path)?;
+            }
+            snapshot.check_run_history()
+        })? {
+            Claimed::Owned(session) => Ok(*session),
+            Claimed::Contended(error) => Err(busy_session_error(path, error)),
+        }
+    }
+
+    fn ensure_not_moved(layout: &Layout, path: &Path) -> Result<()> {
         ensure!(
             Self::moved_snapshot(layout, path)?.is_none(),
             "session moved away from this project; resume it at its destination"
         );
-        Self::open(path)
+        Ok(())
     }
 
     fn moved_snapshot(layout: &Layout, path: &Path) -> Result<Option<Session>> {

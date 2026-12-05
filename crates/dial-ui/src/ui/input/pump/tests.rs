@@ -88,6 +88,37 @@ fn reader_events_are_delivered_in_order() {
 }
 
 #[test]
+fn input_lookahead_ignores_releases_without_consuming_them() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+    let pump = pump();
+    let probe = Arc::new(Probe::default());
+    let mut idle = Scripted::boxed(Vec::new(), &probe);
+    let release = Event::Key(KeyEvent::new_with_kind(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+    ));
+    pump.start(Scripted::boxed(vec![release.clone(), resize(1)], &probe))
+        .expect("start");
+    assert!(
+        pump.poll_with(Duration::from_secs(1), idle.as_mut())
+            .unwrap()
+    );
+    assert!(!pump.poll_input(Duration::from_millis(25)).unwrap());
+    pump.stop();
+
+    let key = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    pump.start(Scripted::boxed(vec![key.clone()], &probe))
+        .expect("restart");
+    assert!(pump.poll_input(Duration::from_secs(1)).unwrap());
+    assert_eq!(pump.read_with(idle.as_mut()).unwrap(), release);
+    assert_eq!(pump.read_with(idle.as_mut()).unwrap(), resize(1));
+    assert_eq!(pump.read_with(idle.as_mut()).unwrap(), key);
+    pump.stop();
+}
+
+#[test]
 fn focus_reports_update_focus_state_and_are_not_delivered() {
     let pump = pump();
     let probe = Arc::new(Probe::default());

@@ -155,9 +155,33 @@ fn terminal_input_and_blocked_outcomes_are_finished_resumable_and_not_running() 
 }
 
 #[test]
+fn queued_live_worker_can_be_cancelled_without_requesting_operator_input() {
+    let mut worker = entry("task-2", None, AgentStatus::Running, None);
+    apply_body(
+        &mut worker,
+        &serde_json::json!({"phase":"waiting for worker capacity", "waiting_for_outputs":true}),
+        "",
+        Phase::Running,
+        0,
+    );
+    worker.collaboration = WorkerCollaboration::from_data(&serde_json::json!({"queued":true}));
+    let live = HashSet::from([worker.id.clone()]);
+    finish_projection(&mut worker, &live, 0);
+    assert_eq!(worker.status, AgentStatus::Queued);
+    assert_eq!(
+        worker.current.as_deref(),
+        Some("waiting for worker capacity")
+    );
+    assert!(
+        worker.cancellable && !worker.steerable && !worker.resumable && !worker.needs_attention()
+    );
+}
+
+#[test]
 fn status_counts_bucket_every_status_once() {
     let agents: Vec<AgentEntry> = [
         AgentStatus::Running,
+        AgentStatus::Queued,
         AgentStatus::Waiting,
         AgentStatus::NeedsInput,
         AgentStatus::Failed,
@@ -174,9 +198,10 @@ fn status_counts_bucket_every_status_once() {
     assert_eq!(
         counts,
         StatusCounts {
-            total: 9,
-            live: 2,
+            total: 10,
+            live: 3,
             running: 1,
+            queued: 1,
             needs_input: 2,
             trouble: 3,
             done: 2,
@@ -184,7 +209,12 @@ fn status_counts_bucket_every_status_once() {
         }
     );
     assert_eq!(
-        counts.running + counts.needs_input + counts.trouble + counts.done + counts.stopped,
+        counts.running
+            + counts.queued
+            + counts.needs_input
+            + counts.trouble
+            + counts.done
+            + counts.stopped,
         counts.total
     );
 }
@@ -453,6 +483,25 @@ fn transcript_projection_reads_header_status_and_metrics() {
         Some(1),
         "entry is the index into messages()"
     );
+}
+
+#[test]
+fn archived_collaboration_worker_keeps_its_transcript_but_cannot_resume() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_path_buf()).unwrap();
+    ChildTranscript::create(
+        &layout,
+        "parent",
+        "task-1",
+        serde_json::json!({"id":"task-1", "resume_contract":{"version":1,"collaboration":true}}),
+    )
+    .unwrap()
+    .finish(serde_json::json!({"status":"done"}))
+    .unwrap();
+    let snap = snapshot(&layout, "parent", &Tree::default(), None);
+    let worker = &snap.agents[0];
+    assert!(worker.transcript.is_some() && !worker.resumable);
 }
 
 #[test]

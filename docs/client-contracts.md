@@ -1,14 +1,16 @@
 # Client compatibility and conformance
 
-Use this guide with [RPC and ACP](rpc-and-acp.md) and the authoritative runtime owners
-`crates/dial-app/src/{rpc,acp}.rs`. No network listener, remote authority or new transport is
-introduced. Launch one local stdio process per controller; stdout is exclusively protocol data.
+Use this guide with [RPC and ACP](rpc-and-acp.md) and the runtime owners
+`crates/dial-app/src/{rpc,acp}.rs`. Clients launch `dial rpc` or `dial acp` as a local stdio child;
+stdout is exclusively protocol data. The interactive terminal runs its own engine.
 
 ## Compatibility policy
 
 - Plain RPC starts at version 1 and supports negotiated version 2. Check
-  `ready.supported_protocol_versions`, then `methods`, `capabilities` and `limits`;
-  send `hello` before other requests to negotiate. Do not infer capability from a build
+  `ready.supported_protocol_versions`, then `methods`, `capabilities` and `limits`.
+  The schema can still describe methods from retired transports; only call methods advertised by
+  the current connection.
+  Send `hello` before other requests to negotiate. Do not infer capability from a build
   version or unrelated transport. Fail closed on no compatible version.
 - Existing v1 method meanings and required fields must remain compatible. Additive optional
   response/event metadata may appear: ignore unknown fields, but do not interpret them as grants.
@@ -21,14 +23,31 @@ introduced. Launch one local stdio process per controller; stdout is exclusively
 - Rust facade re-exports are not a separately versioned external SDK. Pin the crate revision when
   embedding; prefer the versioned transports for independently released clients. Rust frontends
   should use the `dial-client` crate ([Rust client](#rust-client)), which speaks the transport.
-- Session IDs identify durable state, not request idempotency keys. There is no exactly-once retry
-  or event replay cursor. Never automatically repeat a mutating request after an ambiguous failure.
+- Session IDs identify durable state, not request idempotency keys. Stdio RPC has no event replay cursor. Never automatically repeat a mutating request after an ambiguous failure.
 
 To check an independently built consumer against a local executable, run
-`cargo run --locked --manifest-path sdk/client-smoke/Cargo.toml -- /absolute/path/to/dial`.
-The [consumer](../sdk/client-smoke/src/main.rs) uses its own Cargo workspace and lockfile, a temporary
+`cargo run --locked --manifest-path tests/client-smoke/Cargo.toml -- /absolute/path/to/dial`.
+The [consumer](../tests/client-smoke/src/main.rs) uses its own Cargo workspace and lockfile, a temporary
 project and a temporary Dial home. It expects negotiated v2, an empty history page, and the coded
 `invalid_params` refusal. It sends no prompt. This checks the supplied binary, not historical releases.
+
+## One-shot terminal turns
+
+`dial --print` launches an owned stdio engine and uses `send` with `unattended: true`. Check `ready.features.unattended_send` before submitting. The engine owns execution, approval policy, schema correction, and terminal results. A lost reply is neither success nor permission to submit again.
+
+To exercise private print and review with a scripted provider, run
+`python3 scripts/embedded-host.py -- cargo test --locked --test integration cli_print::`
+from the engine checkout.
+
+## Write and verify smoke test
+
+From the engine checkout, run `cargo test --locked --test integration client_write_and_verify_smoke`.
+This starts the real RPC executable with a temporary project, a temporary Dial home, and a scripted
+loopback model provider. It calls `search.paths` on a seeded file, writes a new file, checks a
+deliberately wrong value, then the right one. The client checks the correlated search, write,
+shell, and verification outcomes, and independently compares the saved bytes. No provider key
+or Desktop launch is required. This checks
+the existing single-controller transport, not live model behavior or multi-client recovery.
 
 ## Client parity
 
@@ -38,6 +57,7 @@ server supports them. Runtime offers and normal approvals remain authoritative.
 | Capability | Terminal | Plain RPC | ACP v1 |
 | --- | --- | --- | --- |
 | Human questions | Native dialogs | Correlated question events, presentation acknowledgment and answers | Not negotiated; `questionInput.supported=false` |
+| Turn draft review | Accept once, accept all in this terminal, or cancel | Protocol 2 opt-in: accept this draft or cancel | No interactive review |
 | Tool permissions | Native approval UI | Pending `approval_id` only (`allow`, `always`, `project`, `deny`) | `session/request_permission` with once, always, project and deny options; permission choices are not question answers |
 | Editor-buffer filesystem | Local workspace files | Local workspace files and separately declared host integrations | Negotiated `fs.writeTextFile`; reads use client buffers when `fs.readTextFile` is also offered |
 | Image prompts | Supported for image-capable models | `send` `images`/`inline_images`; check `ready.image_input` | Check `promptCapabilities.image` |
@@ -46,14 +66,26 @@ server supports them. Runtime offers and normal approvals remain authoritative.
 | Provider sign-in | Native setup | `auth` methods after protocol 2 negotiation, for every provider (typed values arrive as `auth_prompt`, masked when `secret`) | Existing external configuration only; no terminal/OAuth bridge |
 | Extensions and MCP sign-in | `/extensions`, `/mcp login` | `list_extensions`, `extension_action` (with `confirm` for risky actions), `mcp_login`/`mcp_logout`, then `apply_settings` (`reconnect: true` after a sign-in) | Not exposed |
 | Session administration | Session picker | `list_sessions`, `pin_session`, `delete_session`, `fork_session` | `session/list`, `session/fork`, `session/close`; no pin or delete |
-| Models and thinking | `/model`, `/thinking` | `list_models`, `delete_local_model`, `set_model`, `set_thinking`, `state.current_model` | `model` and `thought_level` config options |
+| Models and thinking | `/model`, `/thinking` | `list_models`, `delete_local_model`, `set_model`, `set_role_model` (image, embedding, decision), `set_thinking`, `state.current_model` | `model` and `thought_level` config options |
 | Settings | `/settings` | `settings_schema`, `get_settings`, `set_setting`, `reset_setting`, then `apply_settings` to apply in the running session | Not exposed |
 | Approval mode, retry, managed model | `/approval`, `/retry`, `/model restart` | `set_approval`, `retry`, `restart_model`; `state.approval` | Not exposed |
 | Workspace directories | `/add-dir`, `/remove-dir`, `/dirs`, directory-access prompts | `add_dir`, `remove_dir`, `list_dirs`; directory-access prompts after `hello {interactive: true}` | Not exposed |
-| Background jobs | `/processes` | `list_jobs`, `stop_job` (no terminal attach) | Not exposed |
+| Background jobs | `/processes` | `list_jobs`, `stop_job` | Not exposed |
 | Provider usage and plan | `/usage`, status line | `usage` (`plan`, limits and notes per signed-in provider; `/usage reset` stays terminal-only) | Not exposed |
 | Slash-command parity | Every command | `get_available_commands` rows carry `rpc`: the method, client presentation, or terminal-only with a reason | ACP `available_commands_update` |
 | Client code generation | Not applicable | `get_schema` (same document as `docs/rpc-schema.json`) | ACP's own schema |
+
+If `ready.features.draft_review` is true, a frontend that can actually render a draft may send
+`hello {protocol_version:2, interactive:true, draft_review:true}`. The reply confirms the opt-in.
+Render the full `question.request.questions[0].question` as untrusted presentation text when
+`request.purpose` is `draft_review`. Only after it is shown, acknowledge its exact question ID,
+generation and session with `question_presented`. Then send `question_answer` with either
+`kind:"answers"` and the one offered option, or `kind:"cancel"` with no results, using the same
+correlation. The draft prompt does not grant tools; it accepts no freeform input, notes, paths,
+or chat handoff. Do not infer consent from an informational panel or transcript.
+Legacy interactive clients that did not opt in still decline drafts; unattended behavior is unchanged.
+`dial-client` treats `.draft_review(true)` as a requirement: it fails connection setup if the
+capability is absent or not confirmed rather than submitting with a possibly unattended policy.
 
 ACP's filesystem bridge does not grant new directory access or turn permission responses into
 free-form user input. Clients needing questions or live voice should use plain RPC; there is no
@@ -114,8 +146,8 @@ observed. Reconnect means launching a fresh process, negotiating again and expli
 persisted RPC session (ACP: initialize, then session/load). Drop old request IDs, pending approval
 cards and partial tool correlations. Rebuild from state/history, not from the old stream. Unfinished
 workers are not restarted by resume. A fresh adapter does not consume a late response from the old
-connection. Session writer locks can refuse a second writer: surface that error rather than claiming
-shared multi-client mutation support. Failed/unavailable snapshots are errors, not empty success.
+connection. Session writer locks can refuse a second writer; surface that error. Failed or
+unavailable snapshots are errors, not empty success.
 
 History cursors are decimal offsets into a snapshot, not stable cross-branch bookmarks. An offset at
 the end yields an empty page; beyond the end or malformed offsets are errors. Refresh history after
@@ -140,11 +172,14 @@ It provides:
   messages and the reply arrives through `poll`. The bound keeps memory finite without dropping any
   response or approval.
   Reader and writer FIFO queues each enforce a 16 MiB wire-payload budget plus a frame-count limit.
-  A legal frame above the budget (up to 64 MiB) occupies its queue alone; each worker can also
-  hold one in-flight frame. These are wire-byte budgets, not a total JSON heap-memory bound.
+  A legal frame above the budget occupies its queue alone; each worker can also hold one
+  in-flight frame. These are wire-byte budgets, not a total JSON heap-memory bound.
   Request writes use a bounded FIFO worker queue, so pipe backpressure cannot block `request`,
   `call` deadlines or shutdown. A full queue returns `ClientError::Io` (`WouldBlock`) without
-  admitting the request; frames larger than `MAX_FRAME_BYTES` return `InvalidInput`.
+  admitting the request. Outgoing JSON payloads (excluding the newline) use the engine's
+  `limits.max_request_bytes`, locally capped at 96 MiB.
+  A missing or invalid limit falls back to 1 MiB. Oversized requests return `InvalidInput`;
+  incoming frames retain their separate 64 MiB ceiling.
   Asynchronous write failures surface through disconnect accounting. `call` timeouts include
   queue/write waiting: an admitted request remains outstanding and may still reach the engine
   after timeout. Do not retry mutations automatically; `kill` or bounded `shutdown` terminates
@@ -205,6 +240,10 @@ same-connection sequence and replaces transcript and live interaction state toge
 stale or wrong-session snapshots are refused without changing the view. Older engines without
 this method cannot certify complete recovery from a history query alone. `state.live` is an
 interaction-only snapshot, not a full transcript recovery fence.
+Dial Desktop automatically retries recovery when the active turn or its workers are still
+running. It leaves the work running and stops retrying if the engine disconnects or the active
+session changes. Events handled by Desktop (such as Identity tool calls) still count toward
+the connection sequence.
 Each connection has its own `seq` space (`ready` is `seq` 1 and the first event is 2). After
 a reconnect or restart, feed the old connection's handoff messages, then call
 `new_connection(client.ready())` before the new connection's messages. That voids the old

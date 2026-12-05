@@ -107,6 +107,156 @@ fn cargo_resolves_the_locked_registry_source() {
 }
 
 #[test]
+fn cargo_project_root_selects_nested_lockfile() {
+    let (workspace, home, caches) = cargo_fixture();
+    let root = workspace.path();
+    fs::rename(root.join("Cargo.lock"), {
+        fs::create_dir_all(root.join("first")).unwrap();
+        root.join("first/Cargo.lock")
+    })
+    .unwrap();
+    let second_lock = LOCK.replace("1.2.0", "2.0.0");
+    write(&root.join("nested/second/Cargo.lock"), &second_lock);
+    let index = home
+        .path()
+        .join("registry/src/index.crates.io-0123456789abcdef");
+    write(&index.join("demo-crate-2.0.0/Cargo.toml"), "[package]\n");
+    write(
+        &index.join("demo-crate-2.0.0/src/lib.rs"),
+        "pub fn second() {}\n",
+    );
+
+    let ws = Workspace::new(root).unwrap();
+    let error = run(
+        &ws,
+        &json!({"name": "demo-crate", "ecosystem": "cargo"}),
+        &caches,
+    )
+    .unwrap_err();
+    assert!(error.contains("no Cargo.lock at"), "{error}");
+    for (project_root, ecosystem, version, symbol) in [
+        ("first", Some("cargo"), "1.2.0", "needle"),
+        ("nested/second", None, "2.0.0", "second"),
+    ] {
+        let out = run(
+            &ws,
+            &json!({"name": "demo-crate", "project_root": project_root, "ecosystem": ecosystem, "path": "src/lib.rs:1-1"}),
+            &caches,
+        )
+        .unwrap();
+        assert!(
+            out.starts_with(&format!("cargo demo-crate {version} ")),
+            "{out}"
+        );
+        assert!(out.contains(&format!("1:pub fn {symbol}() {{}}")), "{out}");
+    }
+    let error = run(
+        &ws,
+        &json!({"name": "demo-crate@2.0.0", "project_root": "first"}),
+        &caches,
+    )
+    .unwrap_err();
+    assert!(error.contains("demo-crate@2.0.0 is not locked"), "{error}");
+    assert!(!root.join("Cargo.lock").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("first/Cargo.lock")).unwrap(),
+        LOCK
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("nested/second/Cargo.lock")).unwrap(),
+        second_lock
+    );
+}
+
+#[test]
+fn cargo_project_root_enforces_directory_read_authority() {
+    let (external, _home, caches) = cargo_fixture();
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    write(&root.join("nested/Cargo.lock"), LOCK);
+    write(&root.join("protected/Cargo.lock"), LOCK);
+    fs::create_dir(root.join("empty")).unwrap();
+    let ws = dev(
+        Workspace::new(root)
+            .unwrap()
+            .with_protected_paths(&[root.join("protected")]),
+        vec![root.join("nested/Cargo.lock")],
+    );
+    let external_project = external.path().to_str().unwrap();
+    for (project, expected) in [
+        (json!(external_project), "outside the workspace"),
+        (json!(".."), "escapes the workspace"),
+        (json!("nested"), "sandbox denies reading"),
+        (json!("protected"), "protected Dial storage"),
+        (json!("missing"), "not an existing directory"),
+        (json!("nested/Cargo.lock"), "not an existing directory"),
+        (json!("empty"), "no Cargo.lock at"),
+        (json!(""), "must not be empty"),
+        (json!(42), "must be a string"),
+    ] {
+        let error = run(
+            &ws,
+            &json!({"name": "demo-crate", "project_root": project}),
+            &caches,
+        )
+        .unwrap_err();
+        assert!(error.contains(expected), "{project}: {error}");
+    }
+    let error = run(
+        &ws,
+        &json!({"name": "demo-crate", "project_root": "empty", "ecosystem": "npm"}),
+        &caches,
+    )
+    .unwrap_err();
+    assert!(error.contains("only supported for Cargo"), "{error}");
+
+    let attached = ws
+        .with_additional_roots(&[external.path().to_owned()])
+        .unwrap();
+    let out = run(
+        &attached,
+        &json!({"name": "demo-crate", "project_root": external_project}),
+        &caches,
+    )
+    .unwrap();
+    assert!(out.starts_with("cargo demo-crate 1.2.0 "), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cargo_project_root_rejects_symlink_escapes() {
+    use std::os::unix::fs::symlink;
+
+    let (external, _home, caches) = cargo_fixture();
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    symlink(external.path(), root.join("outside")).unwrap();
+    write(&root.join("first/Cargo.lock"), LOCK);
+    fs::create_dir(root.join("second")).unwrap();
+    symlink(
+        root.join("first/Cargo.lock"),
+        root.join("second/Cargo.lock"),
+    )
+    .unwrap();
+    let ws = Workspace::new(root).unwrap();
+    for (project, expected) in [
+        ("outside", "follows a symlink out of the workspace"),
+        (
+            "second",
+            "Cargo.lock resolves outside the selected `project_root`",
+        ),
+    ] {
+        let error = run(
+            &ws,
+            &json!({"name": "demo-crate", "project_root": project}),
+            &caches,
+        )
+        .unwrap_err();
+        assert!(error.contains(expected), "{project}: {error}");
+    }
+}
+
+#[test]
 fn package_paths_never_leave_the_package_root() {
     let (project, home, caches) = cargo_fixture();
     let ws = dev(Workspace::new(project.path()).unwrap(), Vec::new());
@@ -321,6 +471,27 @@ fn schema_is_read_only_and_needs_no_approval() {
     assert!(tool.read_only_hint());
     assert_eq!(tool.concurrency(&json!({})), Concurrency::Shared);
     assert_eq!(tool.schema()["function"]["name"], "dep_source");
+}
+
+#[test]
+fn history_before_cargo_project_root_remains_compatible() {
+    use crate::tools::integrations::ext::Registry;
+    use crate::tools::surface::contracts::{identities, validate_history};
+
+    let mut registry = Registry::new();
+    registry.register(Arc::new(DepSource));
+    let current = DepSource.schema();
+    let mut before = current.clone();
+    before["function"]["parameters"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("project_root")
+        .unwrap();
+    let old = identities(&[before], &registry)
+        .remove("dep_source")
+        .unwrap();
+    let history = [json!({"role": "assistant", "dial_tool_contracts": {"call": old}})];
+    validate_history(&history, &[current], &registry).unwrap();
 }
 
 #[test]

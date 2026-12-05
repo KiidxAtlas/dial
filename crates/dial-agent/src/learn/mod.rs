@@ -1,29 +1,19 @@
-//! The self-improvement loop: harvest trajectories, propose and mutate harnesses, build a
-//! curriculum, verify results, and admit changes only through the evaluation gate.
+//! Self-improvement and runtime task-policy modules.
+//!
+//! Separated cleanly into:
+//! - `runtime`: core task-policy, compute budget, process tracking, and verification primitives.
+//! - `training`: ML curriculum, harvesting, evaluation gate, self-play, and LoRA worker orchestration
+//!   (mirrored for external extraction in `KiidxAtlas/dial-learn`).
 
-pub mod auto;
-pub mod compute;
-pub mod compute_controls;
-pub mod curriculum;
-pub mod distill;
-#[deprecated(
-    since = "0.3.4",
-    note = "use llm::download; this compatibility path remains available"
-)]
-pub mod download;
-pub mod gate;
-pub mod harvest;
-pub mod improve;
-pub mod mutate;
-pub mod probe;
-pub mod processes;
-pub mod resources;
-pub mod session;
-pub mod signals;
-pub mod verify;
-pub mod worker;
-pub mod workflow;
+pub mod runtime;
+pub mod training;
 
-pub mod profiles;
-pub mod repository;
-pub mod task_policy;
+pub use runtime::{
+    compute, compute_controls, processes, profiles, resources, session, signals, task_policy,
+    verify,
+};
+#[allow(deprecated)]
+pub use training::{
+    auto, curriculum, distill, download, gate, harvest, improve, mutate, probe, repository, worker,
+    workflow,
+};

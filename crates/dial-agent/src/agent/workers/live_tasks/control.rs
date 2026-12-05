@@ -137,7 +137,7 @@ pub fn apply_settings(base: &Config, settings: &WorkerSettings) -> Result<Config
             match level.reasoning_effort() {
                 Some(effort) => Some(effort),
                 None => {
-                    bail!("`auto` thinking is judged per user turn; a worker needs a fixed level")
+                    bail!("`auto` thinking is a per-turn policy; a worker needs a fixed level")
                 }
             }
         }

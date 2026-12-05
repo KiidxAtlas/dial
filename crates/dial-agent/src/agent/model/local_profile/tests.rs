@@ -297,6 +297,75 @@ fn a_template_without_native_tools_starts_at_the_minimal_tool_set() {
     assert_eq!(studio(r#"["tool_use"]"#), 0);
 }
 
+#[test]
+fn external_residency_probe_only_marks_known_cold_models_loading() {
+    use crate::llm::{self, InferencePhase, StreamEvent, fake};
+    use serde_json::json;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    for (instances, expect_loading) in [(json!([]), true), (json!([{"id":"test"}]), false)] {
+        let models = json!({"models":[{"key":"test","type":"llm","loaded_instances":instances}]});
+        let server = fake::serve(vec![
+            fake::json(200, &models),
+            fake::json(200, &models),
+            fake::json(
+                200,
+                &json!({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}),
+            ),
+        ]);
+        with_agent(
+            &format!(
+                "provider='lm-studio'\n[endpoint]\nbase_url='{}/v1'",
+                server.url
+            ),
+            |agent| {
+                let mut backend = Backend::new(
+                    llm::provider::ProviderKind::Endpoint {
+                        base_url: format!("{}/v1", server.url),
+                        model: "test".into(),
+                        api_key: None,
+                    },
+                    Default::default(),
+                    2,
+                );
+                let mut profile = Some(ModelProfile::minimal("lm-studio", "test"));
+                agent.prepare_local_request(&mut backend, &mut profile);
+                backend.next_request_profile(profile);
+                let mut phases = Vec::new();
+                backend
+                    .chat_with_control_events(
+                        None,
+                        &llm::Chat {
+                            messages: vec![json!({"role":"user","content":"hi"})],
+                            tools: vec![],
+                            temperature: 0.0,
+                            max_tokens: 20,
+                            seed: None,
+                        },
+                        llm::Limits {
+                            timeout_secs: 2,
+                            interrupt: Arc::new(AtomicBool::new(false)),
+                        },
+                        None,
+                        &mut |_| {},
+                        &mut |event| {
+                            if let StreamEvent::Progress(progress) = event {
+                                phases.push(progress.phase);
+                            }
+                            true
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(phases.contains(&InferencePhase::Loading), expect_loading);
+            },
+        );
+        let requests = server.requests();
+        assert!(requests[0].starts_with(b"GET /api/v1/models "));
+        assert!(requests[1].starts_with(b"GET /api/v1/models "));
+        assert!(requests[2].starts_with(b"POST /v1/chat/completions "));
+    }
+}
+
 /// Repeated replies whose tool calls Dial read out of text produce one notice naming the fix for
 /// the detected server; a single lift, structured calls and hosted routes produce none.
 #[test]
@@ -924,7 +993,10 @@ fn llama_cpp_prompt_cache_is_enabled_by_default_and_respects_opt_out() {
         agent.local_session.probed = true;
         agent.local_session.server = Some(LocalServer::LlamaCpp);
         agent.local_session.facts.slots = Some(2);
-        assert_eq!(agent.local_base_hints(None).cache_slot, Some(MAIN_SLOT));
+        assert_eq!(
+            agent.local_base_hints(None, None).cache_slot,
+            Some(MAIN_SLOT)
+        );
         assert_eq!(side_slot(agent.local_session.facts.slots), Some(1));
     });
     with_agent(
@@ -932,13 +1004,13 @@ fn llama_cpp_prompt_cache_is_enabled_by_default_and_respects_opt_out() {
         |agent| {
             agent.local_session.probed = true;
             agent.local_session.server = Some(LocalServer::LlamaCpp);
-            assert_eq!(agent.local_base_hints(None).cache_slot, None);
+            assert_eq!(agent.local_base_hints(None, None).cache_slot, None);
         },
     );
     with_agent(LOCAL_HOST, |agent| {
         agent.local_session.probed = true;
         agent.local_session.server = Some(LocalServer::Ollama);
-        assert_eq!(agent.local_base_hints(None).cache_slot, None);
+        assert_eq!(agent.local_base_hints(None, None).cache_slot, None);
     });
 }
 
@@ -1014,7 +1086,7 @@ fn effort_capable_local_model_drives_phase_effort_and_llama_dry_hints() {
         let mut profile = None;
 
         // Baseline llama.cpp hints include gentle DRY sampling.
-        let base = agent.local_base_hints(None);
+        let base = agent.local_base_hints(None, None);
         assert_eq!(base.dry_multiplier, Some(BASELINE_DRY_MULTIPLIER));
         assert_eq!(base.dry_allowed_length, Some(BASELINE_DRY_ALLOWED_LENGTH));
         assert_eq!(base.dry_penalty_last_n, Some(BASELINE_DRY_PENALTY_LAST_N));
@@ -1061,5 +1133,241 @@ fn effort_capable_local_model_drives_phase_effort_and_llama_dry_hints() {
             .prepare_local_request(&mut backend, &mut pinned)
             .unwrap();
         assert!(r5["reasoning_effort"].is_null());
+    });
+}
+
+/// The shipped repetition penalty is a persistent baseline: loop recovery's penalty never drops
+/// below it, and an explicit profile pin or a `sampling = "harness"` route keeps Dial out of it.
+/// A checkpoint that ships nothing else selects no sampler value, so the sampling selection is
+/// still the server's own defaults.
+#[test]
+fn shipped_repetition_penalty_is_a_baseline_loop_recovery_never_weakens() {
+    let model = tempfile::tempdir().unwrap();
+    std::fs::write(
+        model.path().join("generation_config.json"),
+        r#"{"repetition_penalty": 1.25}"#,
+    )
+    .unwrap();
+    let model_path = toml::Value::String(model.path().to_str().unwrap().into());
+    let overlay = format!("model={model_path}");
+    with_agent(&overlay, |agent| {
+        assert_eq!(
+            agent.local_base_hints(None, None).repetition_penalty,
+            Some(1.25)
+        );
+        let mut request = None;
+        assert_eq!(
+            agent.apply_local_sampling(&mut request),
+            Some("local server defaults")
+        );
+        assert!(!request.unwrap().capabilities.temperature);
+
+        let mut pinned = Some(ModelProfile::minimal("mlx", "shipped"));
+        pinned
+            .as_mut()
+            .unwrap()
+            .local_sampling
+            .get_or_insert_with(Default::default)
+            .repetition_penalty = Some(1.4);
+        assert_eq!(
+            agent.shipped_repetition_penalty(pinned.as_ref(), None),
+            None
+        );
+    });
+    with_agent(
+        &format!("{overlay}\n[assistance.local]\nsampling='harness'"),
+        |agent| {
+            assert_eq!(agent.local_base_hints(None, None).repetition_penalty, None);
+        },
+    );
+    assert_eq!(loop_repetition_penalty(Some(1.25)), 1.25);
+    assert_eq!(loop_repetition_penalty(Some(1.0)), LOOP_REPETITION_PENALTY);
+    assert_eq!(loop_repetition_penalty(None), LOOP_REPETITION_PENALTY);
+}
+
+/// The shipped penalty answers to the same opt-outs as host-default sampling: an operator harness
+/// temperature, adaptive sampling or a profile temperature keeps Dial's own sampling, penalty
+/// included. The shipped temperature Dial itself writes into a request profile is not such a pin.
+#[test]
+fn shipped_repetition_penalty_shares_the_host_sampling_opt_outs() {
+    let model = tempfile::tempdir().unwrap();
+    std::fs::write(
+        model.path().join("generation_config.json"),
+        r#"{"temperature": 0.7, "repetition_penalty": 1.25}"#,
+    )
+    .unwrap();
+    let model_path = toml::Value::String(model.path().to_str().unwrap().into());
+    let overlay = format!("model={model_path}");
+    for opt_out in [
+        "[harness]\ntemperature=0.7",
+        "[adaptive]\nenabled=true\nsampling=true",
+        "[adaptive]\nenabled=true\npin_sampling=true",
+    ] {
+        with_agent(&format!("{overlay}\n{opt_out}"), |agent| {
+            assert_eq!(agent.apply_local_sampling(&mut None), None, "{opt_out}");
+            assert_eq!(
+                agent.local_base_hints(None, None).repetition_penalty,
+                None,
+                "{opt_out}"
+            );
+        });
+    }
+    with_agent(&overlay, |agent| {
+        let mut pinned = Some(ModelProfile::minimal("mlx", "shipped"));
+        pinned.as_mut().unwrap().temperature = Some(0.3);
+        assert_eq!(agent.apply_local_sampling(&mut pinned), None);
+        assert_eq!(
+            agent.shipped_repetition_penalty(pinned.as_ref(), pinned.as_ref()),
+            None
+        );
+
+        agent.local_session.probed = true;
+        agent.local_session.server = Some(LocalServer::MlxRuntime);
+        let mut backend = agent.backend.take().unwrap();
+        let mut request = backend.model_profile().cloned();
+        assert_eq!(
+            agent.apply_local_sampling(&mut request),
+            Some("generation_config.json")
+        );
+        assert_eq!(request.as_ref().unwrap().temperature, Some(0.7));
+        let record = agent
+            .prepare_local_request(&mut backend, &mut request)
+            .unwrap();
+        assert_eq!(record["repetition_penalty"].as_f64(), Some(1.25));
+        assert_eq!(record["repetition_penalty_source"], "model");
+    });
+}
+
+/// `takes_penalties` agrees with the wire writers for every server kind, and a server with no
+/// penalty field gets no loop-recovery penalty reported or counted as sent.
+#[test]
+fn penalties_are_reported_only_where_the_wire_carries_them() {
+    let hints = LocalHints {
+        presence_penalty: Some(LOOP_PRESENCE_PENALTY),
+        repetition_penalty: Some(LOOP_REPETITION_PENALTY),
+        ..Default::default()
+    };
+    for server in [
+        LocalServer::MlxRuntime,
+        LocalServer::MlxVlmRuntime,
+        LocalServer::LlamaCpp,
+        LocalServer::LmStudio,
+        LocalServer::Ollama,
+        LocalServer::Vllm,
+        LocalServer::Sglang,
+        LocalServer::Other,
+    ] {
+        let (mut body, mut options) = (json!({}), json!({}));
+        if server == LocalServer::Ollama {
+            hints.apply_ollama(&mut body, &mut options);
+        } else {
+            hints.apply_openai(server, &mut body);
+        }
+        let written = body != json!({}) || options != json!({});
+        assert_eq!(takes_penalties(Some(server)), written, "{server:?}");
+    }
+    assert!(!takes_penalties(None));
+
+    with_agent("[assistance.local]\nloop_penalty=true", |agent| {
+        agent.local_session.probed = true;
+        agent.local_session.server = Some(LocalServer::Other);
+        agent.local_session.penalty_next = true;
+        let mut backend = agent.backend.take().unwrap();
+        let record = agent
+            .prepare_local_request(&mut backend, &mut None)
+            .unwrap();
+        assert_eq!(record["loop_penalty"], json!(false), "{record}");
+        assert!(record["repetition_penalty"].is_null(), "{record}");
+        assert!(record["repetition_penalty_source"].is_null(), "{record}");
+        assert!(!agent.local_session.penalty_sent);
+    });
+}
+
+/// Every explicitly selected tool dialect expects its text calls, so none of them counts toward the
+/// server-parser notice; the plain layouts still do. The table walks every dialect, so a new one is
+/// covered without an edit here. An uncaptured dialect is also excluded.
+#[test]
+fn text_calls_under_a_selected_dialect_never_advise_the_server_parser() {
+    #[derive(Default)]
+    struct Notices(Vec<String>);
+    impl crate::agent::Ui for Notices {
+        fn notice(&mut self, message: &str) {
+            self.0.push(message.to_owned());
+        }
+    }
+    use crate::llm::messages::WireForm;
+    use crate::llm::tool_dialect::ToolDialect;
+    let plain = [WireForm::Canonical, WireForm::SingleSystemPrefix];
+    let dialected = ToolDialect::ALL
+        .iter()
+        .map(|dialect| WireForm::Dialect(*dialect))
+        .chain([WireForm::UncapturedDialect]);
+    let cases = plain
+        .into_iter()
+        .map(|form| (form, true))
+        .chain(dialected.map(|form| (form, false)));
+    for (form, advises) in cases {
+        with_agent("", |agent| {
+            agent.local_session.server = Some(LocalServer::Vllm);
+            let mut backend = agent.backend.take().unwrap();
+            for _ in 0..3 {
+                let reply = crate::llm::Reply {
+                    text_calls_lifted: true,
+                    wire_form: form,
+                    ..Default::default()
+                };
+                agent.observe_local_reply(&reply, &mut backend);
+            }
+            agent.backend = Some(backend);
+            let mut ui = Notices::default();
+            agent.observe_local_round(false, &mut ui);
+            assert_eq!(!ui.0.is_empty(), advises, "{form:?}: {:?}", ui.0);
+        });
+    }
+}
+
+/// The request record names the repetition penalty the request sends and its source: the shipped
+/// baseline, a loop-recovery retry's value (never below the shipped one), or nothing when a profile
+/// pin decides it (the pin is written first on the wire).
+#[test]
+fn request_record_names_the_repetition_penalty_it_sends() {
+    let model = tempfile::tempdir().unwrap();
+    std::fs::write(
+        model.path().join("generation_config.json"),
+        r#"{"repetition_penalty": 1.25}"#,
+    )
+    .unwrap();
+    let model_path = toml::Value::String(model.path().to_str().unwrap().into());
+    let overlay = format!("model={model_path}\n[assistance.local]\nloop_penalty=true");
+    with_agent(&overlay, |agent| {
+        agent.local_session.probed = true;
+        agent.local_session.server = Some(LocalServer::LlamaCpp);
+        let mut backend = agent.backend.take().unwrap();
+        let mut profile = None;
+        let record = agent
+            .prepare_local_request(&mut backend, &mut profile)
+            .unwrap();
+        assert_eq!(record["repetition_penalty"].as_f64(), Some(1.25));
+        assert_eq!(record["repetition_penalty_source"], "model");
+
+        agent.local_session.penalty_next = true;
+        let record = agent
+            .prepare_local_request(&mut backend, &mut profile)
+            .unwrap();
+        assert_eq!(record["repetition_penalty"].as_f64(), Some(1.25));
+        assert_eq!(record["repetition_penalty_source"], "loop recovery");
+
+        let mut pinned = Some(ModelProfile::minimal("mlx", "shipped"));
+        pinned
+            .as_mut()
+            .unwrap()
+            .local_sampling
+            .get_or_insert_with(Default::default)
+            .repetition_penalty = Some(1.4);
+        let record = agent
+            .prepare_local_request(&mut backend, &mut pinned)
+            .unwrap();
+        assert!(record["repetition_penalty"].is_null(), "{record}");
+        assert!(record["repetition_penalty_source"].is_null(), "{record}");
     });
 }

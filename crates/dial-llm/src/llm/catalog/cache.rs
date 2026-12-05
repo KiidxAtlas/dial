@@ -148,7 +148,7 @@ pub(super) fn same_model(a: &ModelSelection, b: &ModelSelection) -> bool {
     a.model == b.model && same_route(a, b)
 }
 /// Every model in the provider listings a `/models` refresh saved, across providers, plus the
-/// Antigravity and ChatGPT subscription listings when they belong to the active account. No
+/// ChatGPT subscription listing when it belongs to the active account. No
 /// network access; a model that was never listed (or a listing that was never refreshed) is
 /// absent. Persisted verified image-capability observations are applied before returning.
 pub fn saved_listing_models(user_dir: &Path) -> Vec<ModelEntry> {
@@ -160,7 +160,5 @@ pub fn saved_listing_models(user_dir: &Path) -> Vec<ModelEntry> {
 
 /// Only subscription catalogs bound to the currently active account and project.
 pub fn saved_subscription_models(user_dir: &Path) -> Vec<ModelEntry> {
-    let mut rows = super::subscription::saved_antigravity_models(user_dir);
-    rows.extend(crate::llm::chatgpt::saved_active_models(user_dir));
-    rows
+    crate::llm::chatgpt::saved_active_models(user_dir)
 }

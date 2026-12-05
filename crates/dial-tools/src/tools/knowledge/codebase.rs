@@ -830,6 +830,18 @@ fn migrate_outline_version(conn: &Connection) -> Result<()> {
 }
 
 impl Codebase {
+    pub fn open_read_only(layout: &Layout) -> Result<Self> {
+        let conn = crate::storage::sqlite::open_private_read_only(
+            &layout.state_dir.join("codebase.sqlite3"),
+            Duration::from_millis(200),
+        )?;
+        Ok(Self {
+            root: layout.project_root.clone(),
+            conn: Mutex::new(conn),
+            enrichment: Mutex::new(None),
+        })
+    }
+
     pub fn open(layout: &Layout) -> Result<Self> {
         let conn = crate::storage::sqlite::open_private_writable(
             layout,
@@ -1152,8 +1164,8 @@ impl Codebase {
         if scoped && terms.is_empty() {
             return Ok(String::new());
         }
-        // Explicit recall keeps one complete scan. Ambient retrieval observes only the sources it
-        // selects, and builds the whole-tree scope once, when a matched finding needs it.
+        // Explicit recall uses a whole-tree scan for claim provenance. Ambient retrieval observes
+        // only the sources it selects, and builds the whole-tree scope once if a matched finding needs it.
         let eager = if scoped {
             None
         } else {
@@ -1256,8 +1268,9 @@ impl Codebase {
                 };
                 let mut record = json!({"topic":topic,"summary":summary,"sources":sources,"session":session,"revision":revision});
                 if clipped {
-                    record["summary_clipped"] =
-                        json!("use codebase_memory recall for the complete finding");
+                    record["summary_clipped"] = json!(
+                        "use memory action=codebase operation=recall for the complete finding"
+                    );
                 }
                 findings.push((100 + rank * 10, format!("Finding {record}\n")));
             }
@@ -1267,6 +1280,19 @@ impl Codebase {
             findings.truncate(AMBIENT_FINDINGS);
         }
         candidates.extend(findings);
+        let mut outline_freshness = eager
+            .as_ref()
+            .map(|snapshot| architecture::OutlineFreshness::new(self, &ws, snapshot));
+        let mut fresh_outline = |path: &str, indexed: &str, query_match: bool| {
+            if let Some(observations) = &mut outline_freshness {
+                observations.digest(path, query_match) == Some(indexed)
+            } else {
+                fresh(&[Source {
+                    path: path.to_owned(),
+                    digest: indexed.to_owned(),
+                }])
+            }
+        };
         let mut groups = BTreeMap::<String, usize>::new();
         let rows = conn
             .prepare("SELECT path,digest,outline FROM codebase_files ORDER BY path")?
@@ -1308,21 +1334,18 @@ impl Codebase {
             }
             let root_doc = !path.contains('/') && document(Path::new(&path));
             if admitted {
-                ranked_files.push((rank * 10 + usize::from(root_doc) * 5, path, digest, outline));
+                ranked_files.push((rank, root_doc, path, digest, outline));
             }
         }
         // Reserve at most three small design records; task-local sources keep the remaining budget.
         architecture_files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let mut selected_architecture = BTreeSet::new();
         let mut architecture_bytes = 0;
-        for (_, path, digest, outline) in architecture_files.into_iter().take(12) {
+        for (rank, path, digest, outline) in architecture_files.into_iter().take(12) {
             if selected_architecture.len() == 3 {
                 break;
             }
-            if !fresh(&[Source {
-                path: path.clone(),
-                digest: digest.clone(),
-            }]) {
+            if !fresh_outline(&path, &digest, rank > 0) {
                 continue;
             }
             let outline = if scoped {
@@ -1357,16 +1380,17 @@ impl Codebase {
             ));
             selected_architecture.insert(path);
         }
-        ranked_files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        ranked_files.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
         // Check only the best bounded candidates; outlines were indexed once per changed digest.
-        for (rank, path, digest, outline) in ranked_files.into_iter().take(24) {
+        for (rank, root_doc, path, digest, outline) in ranked_files.into_iter().take(24) {
             if selected_architecture.contains(&path) {
                 continue;
             }
-            if !fresh(&[Source {
-                path: path.clone(),
-                digest: digest.clone(),
-            }]) {
+            if !fresh_outline(&path, &digest, rank > 0) {
                 continue;
             }
             // Ambient rows keep only the outline lines that match the task, as `path:line` links.
@@ -1381,7 +1405,7 @@ impl Codebase {
                 outline
             };
             candidates.push((
-                rank,
+                rank * 10 + usize::from(root_doc) * 5,
                 format!(
                     "Source {}\n",
                     json!({"path":path,"digest":digest,"outline":outline})

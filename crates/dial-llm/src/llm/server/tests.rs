@@ -650,7 +650,7 @@ fn real_python() -> PathBuf {
     std::env::var_os("DIAL_TEST_PYTHON")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/.venv/bin/python")
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtimes/python/.venv/bin/python")
         })
 }
 

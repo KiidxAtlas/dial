@@ -140,15 +140,15 @@ pairs and both source revisions. Null keys do not match; output columns use `lef
 Joins run before the query window; many-to-many results are never silently deduplicated/truncated.
 `data action="inspect"` delegates to the same isolated workbook inspector as `document`.
 
-## Cross-source retrieval (`evidence` `search`)
+## Cross-source retrieval (`read.evidence`, operation `search`)
 
-The retrieval, comparison, experiment and workbench actions below used to be the separate
-`evidence_search`, `investigate` and `workbench` tools. They are now actions of the one `evidence`
-tool with unchanged bounds; `investigate compare` became `diff` and `workbench inspect` became
-`audit`, so the names do not collide with the native byte-level `compare` and `inspect`.
+Pass `action: "evidence"` to `read` and select a specific `operation`. These retrieval,
+comparison and workbench operations keep their existing bounds; `diff` and `audit` are distinct
+from the byte-level `compare` and `inspect`. Research snapshots and benchmark controls use explicit
+`plan` actions, not `read.evidence`.
 
 ```json
-{"action":"search","references":["artifact://<document>","artifact://<transcript>","artifact://<calculation>"],"query":"request timeout","limit":10}
+{"action":"evidence","operation":"search","references":["artifact://<document>","artifact://<transcript>","artifact://<calculation>"],"query":"request timeout","limit":10}
 ```
 
 Only explicitly supplied citation manifests are searched; no global store scan, source reopening,
@@ -165,30 +165,30 @@ semantic retrieval**. It consumes a normal accounted model request; main and wor
 configured model policy, cancellation and request budgets. Local lexical mode makes no provider call.
 Search results are candidates to inspect, not evidence that a proposed conclusion is true.
 
-## Semantic comparison (`evidence` `diff` and `interpret`)
+## Semantic comparison (`read.evidence`, operations `diff` and `interpret`)
 
 This uses the current agent's interpretation, not a hidden second model or semantic oracle:
 
 1. Capture/read the relevant inputs and obtain citations.
-2. Call `evidence` with `action: "diff"`, `reference` and `other` to authenticate and expose
+2. Call `read` with `action: "evidence"`, `operation: "diff"`, `reference` and `other` to authenticate and expose
    retained text/JSON inputs and a textual change diff. The combined diff input is limited to
    48 KiB and 2,000 lines; capture narrower regions when needed.
 3. Interpret the functional/content changes, then retain findings:
 
 ```json
-{"action":"interpret","reference":"artifact://<left>","other":"artifact://<right>","findings":[{"claim":"The timeout doubled.","left_quote":"timeout = 5","right_quote":"timeout = 10"}]}
+{"action":"evidence","operation":"interpret","reference":"artifact://<left>","other":"artifact://<right>","findings":[{"claim":"The timeout doubled.","left_quote":"timeout = 5","right_quote":"timeout = 10"}]}
 ```
 
 Findings require exact input quotes (one side may be empty for an addition/deletion). Quote
 validation establishes attribution, **not entailment or truth**. Both parents remain linked.
-For screenshots/images, inspect both citations with `evidence inspect`, crop relevant regions,
-then use `evidence derive` with both parent citations and an explicitly interpreted summary.
-`evidence diff` itself is text/JSON only; it is not a general multimodal comparator.
+For screenshots/images, use `read.evidence` with `operation: "inspect"` on both citations. Crop
+relevant regions, then use `operation: "derive"` with both parents and an interpreted summary.
+`operation: "diff"` itself is text/JSON only; it is not a general multimodal comparator.
 
-## Hypothesis-driven experiments (`evidence` `plan` and `result`)
+## Hypothesis-driven evidence (`read.evidence`, operations `plan` and `result`)
 
 ```json
-{"action":"plan","question":"Why does the request time out?","hypotheses":[{"id":"cache","explanation":"The cache is stale.","test":"Disable the cache and rerun the focused request.","prediction":"The failure disappears.","falsifier":"The same failure occurs without the cache."},{"id":"input","explanation":"The input is invalid.","test":"Validate the captured input independently.","prediction":"The validator rejects it.","falsifier":"The validator accepts it."}],"parents":["artifact://<symptom>"]}
+{"action":"evidence","operation":"plan","question":"Why does the request time out?","hypotheses":[{"id":"cache","explanation":"The cache is stale.","test":"Disable the cache and rerun the focused request.","prediction":"The failure disappears.","falsifier":"The same failure occurs without the cache."},{"id":"input","explanation":"The input is invalid.","test":"Validate the captured input independently.","prediction":"The validator rejects it.","falsifier":"The validator accepts it."}],"parents":["artifact://<symptom>"]}
 ```
 
 A plan records 2–16 caller-proposed hypotheses, explicit predictions, falsifiers and proposed tests.
@@ -198,7 +198,7 @@ execution/browser/etc. tools to run an appropriate bounded experiment, retains t
 then attaches it:
 
 ```json
-{"action":"result","reference":"artifact://<plan>","hypothesis":"input","observation":"The independent validator accepted this input.","assessment":"contradicts","parents":["artifact://<observed-output>"]}
+{"action":"evidence","operation":"result","reference":"artifact://<plan>","hypothesis":"input","observation":"The independent validator accepted this input.","assessment":"contradicts","parents":["artifact://<observed-output>"]}
 ```
 
 The hypothesis must exist in the retained plan, and results need a separate observation citation.
@@ -218,7 +218,11 @@ graphical panel:
 /evidence correct artifact://<manifest> The event happened later than this annotation says.
 ```
 
-The model-facing `evidence` tool offers `audit`, `lineage`, and `correct` with `references`.
+These commands expect a manifest citation, not a plain artifact containing screenshot, log, or
+representation bytes. Use `read` on a plain artifact (`:bytes=0+N` for binary data); this does not
+turn it into a citation.
+
+The model-facing `read.evidence` action offers `audit`, `lineage`, and `correct` with `references`.
 It shows authenticated manifests, bounded text previews, producer/selection/coverage/limitations,
 parent links, storage lifecycle and missing/invalid representations. Different captured hashes of
 the same source are flagged as revisions, **not automatically contradictory claims**. Missing
@@ -228,7 +232,7 @@ are not guessed. Source freshness stays unknown: this viewer never reopens mutab
 Traversal is bounded to 64 nodes, depth 0–8 (default 3), and 1 MiB total representation read budget;
 previews are at most 4 KiB per node. Unvisited references are explicit. It follows parents and
 clock-alignment bases, not all descendants: supply correction/child citations as additional roots.
-Use existing `evidence inspect` for retained PNGs. Human corrections append a new citation without
+Use `read.evidence` with `operation: "inspect"` for retained PNGs. Human corrections append a new citation without
 rewriting the original. A model's `correct` call never impersonates a human correction; annotations
 remain unverified. Slash-command corrections/comparisons join the session so their citations remain
 reachable by normal export/relocation/GC.
@@ -259,4 +263,4 @@ Frames consume image tokens, with cost depending on provider, frame count and re
 video is not necessarily cheap, so this feature stays **off by default**, not conditionally enabled
 on a guessed token price. There is no automatic whole-video scan, scene detector, audio inference
 or cost estimate. Use `audio` for explicit speech intervals; link audio/log citations with `parents`
-and use existing `evidence align` with an explicit uncertain offset/basis for independent clocks.
+and use `read.evidence` with `operation: "align"` and an explicit uncertain offset/basis for independent clocks.

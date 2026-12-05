@@ -17,7 +17,7 @@ fn thinking(message: &Value) -> bool {
 /// A client-side summary on a preserved-thinking model: retained turns lose only their signed
 /// thinking (which the replaced history invalidated), and the files this turn edited are
 /// re-attached from the workspace.
-fn commit_soft_summary(model: &str) -> Vec<Value> {
+fn commit_soft_summary(model: &str, keep_user: bool) -> Vec<Value> {
     with_agent("", |agent| {
         agent.auth_config.provider = Some("anthropic".into());
         agent.auth_config.model = model.into();
@@ -33,7 +33,15 @@ fn commit_soft_summary(model: &str) -> Vec<Value> {
             json!({"role":"assistant","content":"done",
                 "dial_provider_content":signed("done", json!({"type":"text","text":"done"}))}),
         ] {
-            agent.push(message).unwrap();
+            let is_current = message["content"] == "edit a.rs";
+            let id = agent.push(message).unwrap();
+            if is_current {
+                use crate::agent::run::intent::{Kind, record};
+                let mut control =
+                    json!({"current_instruction":"edit a.rs","current_instruction_entry_id":id});
+                record(&mut control, "edit a.rs", json!(id), Kind::Steering);
+                agent.session.set_control_state(control).unwrap();
+            }
         }
         let snapshot = agent.compaction_snapshot(None).unwrap();
         let first_kept = snapshot
@@ -41,7 +49,8 @@ fn commit_soft_summary(model: &str) -> Vec<Value> {
             .messages
             .iter()
             .position(|m| m["content"] == "edit a.rs")
-            .unwrap();
+            .unwrap()
+            + usize::from(!keep_user);
         let prepared = PreparedCompaction {
             summary: "surveyed".into(),
             prefix: vec![Session::compaction_message("surveyed")],
@@ -75,13 +84,28 @@ fn commit_soft_summary(model: &str) -> Vec<Value> {
             )
             .unwrap();
         agent.backend = Some(backend);
-        agent.session.messages()
+        let history = agent.session.model_history();
+        assert!(
+            agent
+                .projected_request(&history, None)
+                .unwrap()
+                .messages
+                .iter()
+                .all(|message| {
+                    message["dial_task_context"] != true
+                        || !message["content"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .contains("latest_user_request")
+                })
+        );
+        history
     })
 }
 
 #[test]
 fn soft_compaction_unbinds_retained_thinking_only_on_preserved_thinking_models() {
-    let preserved = commit_soft_summary("claude-opus-5-5");
+    let preserved = commit_soft_summary("claude-opus-5-5", true);
     assert!(!preserved.iter().any(thinking), "{preserved:#?}");
     let write = preserved
         .iter()
@@ -91,13 +115,13 @@ fn soft_compaction_unbinds_retained_thinking_only_on_preserved_thinking_models()
         write["dial_provider_content"],
         json!([{"type":"tool_use","id":"w1","name":"write","input":{"path":"a.rs"}}])
     );
-    let other = commit_soft_summary("claude-opus-5");
+    let other = commit_soft_summary("claude-opus-5", true);
     assert_eq!(other.iter().filter(|m| thinking(m)).count(), 2);
 }
 
 #[test]
 fn compaction_reattaches_the_current_text_of_files_edited_this_turn() {
-    let messages = commit_soft_summary("claude-opus-5");
+    let messages = commit_soft_summary("claude-opus-5", true);
     let files: Vec<_> = messages
         .iter()
         .filter(|m| m["dial_compaction_files"] == true)
@@ -118,6 +142,19 @@ fn compaction_reattaches_the_current_text_of_files_edited_this_turn() {
         .position(|m| m["content"] == "edit a.rs")
         .unwrap();
     assert!(carry < retained);
+}
+
+#[test]
+fn portable_compaction_leads_with_the_request_when_its_message_is_folded() {
+    let messages = commit_soft_summary("claude-opus-5", false);
+    let content = messages[0]["content"].as_str().unwrap();
+    assert!(content.contains("edit a.rs"));
+    assert!(
+        messages
+            .iter()
+            .all(|message| message["content"] != "edit a.rs")
+    );
+    assert!(Session::compaction_summary_text(&messages[1]).is_some());
 }
 
 /// Mid-turn compaction must never split a tool loop: if the model's newest tool call has no
@@ -186,6 +223,160 @@ fn compaction_refuses_to_commit_inside_an_open_tool_call_group() {
             agent.session.messages(),
             before,
             "history must be unchanged"
+        );
+    });
+}
+
+#[test]
+fn rejected_opaque_responses_compaction_recovers_after_reopen() {
+    use crate::agent::{Agent, Backend, NullUi, ProviderKind, TurnOutcome, llm};
+    use crate::config::compaction::NativeCompactionCapability;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let server = llm::fake::serve(vec![
+        llm::fake::json(
+            200,
+            &json!({"output":[{"type":"compaction","encrypted_content":"fixture-opaque"}]}),
+        ),
+        llm::fake::json(
+            400,
+            &json!({"error":{"code":"invalid_encrypted_content","message":"The encrypted content could not be verified"}}),
+        ),
+        llm::fake::Script::Sse(format!(
+            "data: {}\n\ndata: {}\n\n",
+            json!({"type":"response.output_text.delta","delta":"The result was violet-731."}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The result was violet-731."}]}]}})
+        )),
+    ]);
+    let backend = || {
+        Backend::new(
+            ProviderKind::Endpoint {
+                base_url: format!("{}/v1", server.url),
+                model: "test".into(),
+                api_key: None,
+            },
+            Default::default(),
+            5,
+        )
+        .with_protocol(Some(llm::model_config::ApiProtocol::Responses))
+    };
+    crate::agent::run::tool_exposure::default_offer_tests::with_review_disabled("", |agent| {
+        let path = agent.session.path().unwrap().to_owned();
+        let mut native_backend = backend();
+        native_backend
+            .bind_session(agent.config, &mut agent.session)
+            .unwrap();
+        let original = [
+            json!({"role":"user","content":"Collect the value."}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"call_read","type":"function","function":{"name":"read","arguments":"{\"path\":\"value.txt\"}"}}]}),
+            json!({"role":"tool","tool_call_id":"call_read","content":"violet-731"}),
+            json!({"role":"assistant","content":"Recorded. ".repeat(2_000)}),
+        ];
+        for row in &original {
+            agent.push(row.clone()).unwrap();
+        }
+        let snapshot = agent.compaction_snapshot(None).unwrap();
+        let native = native_backend
+            .compact_native(
+                llm::provider::NativeCompactionRequest {
+                    request: &snapshot.native_request,
+                    capability: Some(NativeCompactionCapability::ResponsesV1),
+                    streaming_v2: false,
+                    retained_user_budget: 128,
+                    first_kept: 0,
+                    instructions: "compact",
+                },
+                5,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+        agent
+            .commit_compaction(
+                &mut NullUi,
+                &snapshot,
+                PreparedCompaction {
+                    summary: native.summary,
+                    prefix: native.prefix,
+                    first_kept: snapshot.source.messages.len(),
+                    method: CompactionMethod::Remote,
+                    outcome: CompactionOutcome {
+                        kind: CompactionOutcomeKind::Compaction,
+                        method: Some(CompactionMethod::Remote),
+                        tokens_before: 0,
+                        tokens_after: 0,
+                        retained_messages: 0,
+                        summarized_messages: 4,
+                        continue_allowed: false,
+                        native_usage: Some(json!({})),
+                        handoff_path: None,
+                        handoff_error: None,
+                        reset_entry_id: None,
+                        reset_digest: None,
+                        journal_warning: None,
+                    },
+                },
+                &CompactionOptions::default(),
+                None,
+                Some(&mut native_backend),
+            )
+            .unwrap();
+        let layout = agent.layout.clone().unwrap();
+        let config = agent.config;
+        drop(std::mem::replace(&mut agent.session, Session::ephemeral()));
+        let session = Session::open(&path).unwrap();
+        assert!(
+            session
+                .messages()
+                .iter()
+                .any(|m| m["dial_compaction_model"] == "test")
+        );
+        assert_eq!(session.archived_messages(), original);
+        let mut reopened = Agent::interactive(
+            config,
+            backend(),
+            layout,
+            session,
+            None,
+            None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let report = reopened.turn("What was the value?", &mut NullUi).unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+        assert_eq!(report.text, "The result was violet-731.");
+        let requests: Vec<_> = server
+            .requests()
+            .iter()
+            .filter(|raw| raw.starts_with(b"POST "))
+            .map(|raw| llm::fake::body(raw))
+            .collect();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[1]["input"].to_string().contains("fixture-opaque"));
+        assert!(!requests[2]["input"].to_string().contains("fixture-opaque"));
+        assert!(
+            requests[2]["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(
+                    |item| item["type"] == "function_call_output" && item["output"] == "violet-731"
+                )
+        );
+        drop(reopened);
+        let durable = Session::open(&path).unwrap();
+        assert!(
+            !durable
+                .messages()
+                .iter()
+                .any(|m| !m["dial_compaction_model"].is_null())
+        );
+        assert_eq!(
+            durable
+                .archived_messages()
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .count(),
+            1
         );
     });
 }

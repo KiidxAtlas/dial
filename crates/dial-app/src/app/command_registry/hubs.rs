@@ -8,8 +8,7 @@ pub(in crate::app) fn expand<'a>(name: &'a str, args: &'a str) -> (&'a str, &'a 
         .split_once(char::is_whitespace)
         .map_or((args, ""), |(sub, rest)| (sub, rest.trim()));
     match (name, sub) {
-        ("undo", "files") => ("rollback", rest),
-        ("mode", "plan" | "approval" | "vibe" | "skillful") => (sub, rest),
+        ("mode", "plan" | "approval") => (sub, rest),
         ("dirs", "add") => ("add-dir", rest),
         ("dirs", "remove") => ("remove-dir", rest),
         ("collab", "join") => ("join", rest),
@@ -35,7 +34,11 @@ pub(in crate::app) fn draft(name: &str, args: &str) -> Option<&'static str> {
 }
 
 pub(in crate::app) fn picker(name: &str, args: &str) -> Option<ChoiceSpec> {
-    if !args.trim().is_empty() {
+    let args = args.trim();
+    if name == "mode" && args == "read-only-tools" {
+        return Some(read_only_tools_picker());
+    }
+    if !args.is_empty() {
         return None;
     }
     let (title, rows): (&str, &[(&str, &str, &str)]) = match name {
@@ -75,14 +78,9 @@ pub(in crate::app) fn picker(name: &str, args: &str) -> Option<ChoiceSpec> {
                     "Choose ask, write, auto, readonly or yolo.",
                 ),
                 (
-                    "vibe on",
-                    "Read-only tools · on",
-                    "Offer only read-only tools for this session.",
-                ),
-                (
-                    "vibe off",
-                    "Read-only tools · off",
-                    "Restore the normal tool set.",
+                    "read-only-tools",
+                    "Read-only tools",
+                    "Inspect or change the session's tool offers without changing approval policy.",
                 ),
                 (
                     "skillful on",
@@ -253,6 +251,39 @@ pub(in crate::app) fn picker(name: &str, args: &str) -> Option<ChoiceSpec> {
         summary: "Choose an action; Esc returns without changing anything.".into(),
         ..Default::default()
     })
+}
+
+pub(in crate::app) fn read_only_tools_picker() -> ChoiceSpec {
+    ChoiceSpec {
+        title: "Read-only tools".into(),
+        command: "mode".into(),
+        verb: "read-only-tools",
+        summary:
+            "Session tool offers only. Does not change approval policy, tool limits, or plan mode."
+                .into(),
+        items: [
+            ("status", "Show status", "Inspect the current session mode."),
+            (
+                "on",
+                "Turn on read-only tools",
+                "Offer only the read-only tool set.",
+            ),
+            (
+                "off",
+                "Turn off read-only tools",
+                "Remove this restriction; existing approval and tool limits still apply.",
+            ),
+        ]
+        .into_iter()
+        .map(|(value, label, detail)| ChoiceItem {
+            value: value.into(),
+            label: label.into(),
+            detail: detail.into(),
+            current: false,
+        })
+        .collect(),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]

@@ -25,8 +25,7 @@ pub(in crate::agent::run::turn) struct RequestAdvisories {
 pub(in crate::agent::run::turn) fn evaluate_request_advisories(
     messages: &[Value],
     pace: &guard::PaceGuard,
-    planning_required: bool,
-    research_step: bool,
+    recovery_cue: bool,
     names: &[String],
     single_call: bool,
 ) -> RequestAdvisories {
@@ -43,10 +42,15 @@ pub(in crate::agent::run::turn) fn evaluate_request_advisories(
         repetition_event = Some(event);
         notes.push(guidance::note(Priority::Repetition, guidance));
     }
-    if !planning_required
-        && !research_step
+    if !recovery_cue
         && !names.is_empty()
         && let Some(advice) = pace.lookup_advice(single_call, names.iter().any(|n| n == "read"))
+    {
+        notes.push(guidance::note(Priority::Loop, advice));
+    }
+    if !recovery_cue
+        && !names.is_empty()
+        && let Some(advice) = pace.split_advice(single_call)
     {
         notes.push(guidance::note(Priority::Loop, advice));
     }
@@ -67,6 +71,8 @@ pub(in crate::agent::run::turn) struct RoundSignals<'a> {
     pub(in crate::agent::run::turn) repeat_streak: Option<&'a guard::RepeatedToolCall>,
     pub(in crate::agent::run::turn) form_kinds: &'a [String],
     pub(in crate::agent::run::turn) execution_failed: bool,
+    /// An `edit` or `write` in the round failed, so nothing from it landed.
+    pub(in crate::agent::run::turn) edit_failed: bool,
     pub(in crate::agent::run::turn) observed_check_failure: bool,
     pub(in crate::agent::run::turn) round_checked: bool,
     pub(in crate::agent::run::turn) mutations: u64,
@@ -92,6 +98,7 @@ pub(in crate::agent::run::turn) struct HardStop {
 pub(in crate::agent::run::turn) struct RoundEvaluation {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::agent::run::turn) effective_progress: RoundProgress,
+    pub(in crate::agent::run::turn) schema_contract_failed: bool,
     pub(in crate::agent::run::turn) tool_round_failed: bool,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::agent::run::turn) hard_stop: Option<HardStop>,
@@ -130,14 +137,10 @@ pub(in crate::agent::run::turn) fn repeated_call_hard_stop(
         return None;
     }
     let attempts = repeat.count + 1;
-    let result = if repeat.result_summary.is_empty() {
-        "(no text result)"
-    } else {
-        repeat.result_summary.as_str()
-    };
+    let result = crate::agent::prompts::recovery::prior_result(repeat.result_id.as_deref());
     let reason = format!(
-        "Blocked: the model sent the identical `{}` call {attempts} times in a row and kept repeating it after being told it would not run again.\nArguments: `{}`\nLast executed result: `{result}`\nCompleted effects and the conversation are kept; no completion was recorded. Send a direction (for example the corrected command) or say \"continue\" to resume.",
-        repeat.tool_name, repeat.arguments_summary
+        "Blocked after {attempts} identical `{}` call sets, including withheld repeats. {result} Completed effects are kept; the task is not complete. Send a correction or say \"continue\" to resume.",
+        repeat.tool_name
     );
     Some(HardStop {
         outcome: TurnOutcome::Blocked,
@@ -156,12 +159,19 @@ pub(in crate::agent::run::turn) fn evaluate_round(
     reliability: &mut crate::reliability::Stats,
     outcome_gradient: &mut crate::agent::run::outcome_gradient::Gradient,
 ) -> RoundEvaluation {
+    // When a leading read-only inspection ran and succeeded under the single-call contract,
+    // skipping trailing siblings (`batch_contract`) is not a schema failure and should not trap
+    // the session in a self-reinforcing single-call loop or trigger recovery/escalation.
+    let schema_contract_failed = signals
+        .form_kinds
+        .iter()
+        .any(|kind| !(signals.round_succeeded && kind == "batch_contract"));
     let effective_progress = normalize_round_progress(
         signals.raw_progress,
         signals.short_circuited,
         signals.execution_failed,
         signals.observed_check_failure,
-        !signals.form_kinds.is_empty(),
+        schema_contract_failed,
     );
     let hard_stop = repeated_call_hard_stop(signals.short_circuited, signals.repeat_streak);
     let mut advisories = Vec::new();
@@ -176,20 +186,23 @@ pub(in crate::agent::run::turn) fn evaluate_round(
         advisories.push((Priority::Failure, advice));
     }
     // A round in which work was withheld is not evidence of serial lookups.
-    pace.observe_round(if signals.short_circuited {
-        &[]
-    } else {
-        signals.tool_calls
-    });
+    pace.observe_round(
+        if signals.short_circuited {
+            &[]
+        } else {
+            signals.tool_calls
+        },
+        !signals.edit_failed,
+    );
     if signals.round_checked && signals.mutations > 0 {
         let score = signals.failed_checks + signals.failing_tests + signals.unnamed_failures;
         if let Some(advice) = outcome_gradient.observe(score, signals.gradient_rounds) {
             advisories.push((Priority::Loop, advice));
         }
     }
-    reliability.round(!signals.form_kinds.is_empty(), signals.round_succeeded);
+    reliability.round(schema_contract_failed, signals.round_succeeded);
     let tool_round_failed = effective_progress == RoundProgress::Stalled
-        || !signals.form_kinds.is_empty()
+        || schema_contract_failed
         || signals.execution_failed
         || signals.observed_check_failure;
     if !signals.hermetic {
@@ -210,6 +223,7 @@ pub(in crate::agent::run::turn) fn evaluate_round(
     }
     RoundEvaluation {
         effective_progress,
+        schema_contract_failed,
         tool_round_failed,
         hard_stop,
         narration_event,

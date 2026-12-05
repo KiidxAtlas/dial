@@ -124,7 +124,7 @@ fn coherent_runtime_coding_does_not_open_or_schedule_learning() {
 }
 
 #[test]
-fn print_mode_does_not_offer_ask_without_a_human_input_channel() {
+fn interactive_sessions_keep_human_questions_enabled() {
     let offers_ask = |config: crate::config::Config| {
         let (_home, _project, layout, _) = self::config();
         let app = App::new(
@@ -158,8 +158,6 @@ fn print_mode_does_not_offer_ask_without_a_human_input_channel() {
     saved.model = "test-model".into();
     saved.ask.enabled = true;
     assert!(offers_ask(saved.clone()), "interactive sessions keep ask");
-    assert!(!offers_ask(super::print_config(saved.clone())));
-    assert!(saved.ask.enabled, "Saved ask preference stays intact");
 }
 
 #[test]
@@ -517,7 +515,7 @@ fn action_palette_uses_registered_commands_and_real_turn_policies() {
 }
 
 #[test]
-fn undo_and_rollback_take_an_optional_positive_turn_count() {
+fn undo_takes_an_optional_positive_turn_count() {
     assert_eq!(turn_count(""), Some(1), "bare /undo keeps undoing one turn");
     assert_eq!(turn_count(" 3 "), Some(3));
     for bad in ["0", "-1", "two", "1 2"] {
@@ -540,7 +538,7 @@ fn only_commands_meant_to_end_the_turn_stop_it() {
         "/resume abc",
         "/fork",
         "/undo",
-        "/rollback 2",
+        "/undo files 2",
         "/compact",
         "/plan on",
     ] {
@@ -553,6 +551,8 @@ fn only_commands_meant_to_end_the_turn_stop_it() {
         "/theme nord",
         "/cost",
         "/jobs",
+        "/rollback 2",
+        "/review-file",
         "/my-custom",
         "/skill:review x",
         "/export",
@@ -832,57 +832,6 @@ fn chatgpt_reasoning_controls_create_and_persist_an_exact_model_profile() {
 }
 
 #[test]
-fn antigravity_picker_effort_survives_reload_and_uses_listed_levels() {
-    use crate::app::selection::assignment_thinking_changes;
-    use crate::llm::profiles::{ReasoningApi, ReasoningEffort};
-    let project = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
-    settings_store::write_private(
-        &layout.user_dir.join("oauth-google-antigravity.json"),
-        br#"{"access":"test","account_id":"fixture-user","project_id":"fixture","expires_at_ms":18446744073709551615}"#,
-    ).unwrap();
-    catalog::test_antigravity_listing(
-        &layout.user_dir,
-        &serde_json::json!({"models":{
-            "gemini-4-neon-low": {}, "gemini-4-neon-medium": {}, "gemini-4-neon-high": {}
-        }}),
-    )
-    .unwrap();
-    let entries = catalog::saved_listing_models(&layout.user_dir);
-    assert_eq!(entries.len(), 1);
-    let mut pick = entries[0].selection.clone();
-    assert_eq!(entries[0].label, "gemini-4-neon");
-    assert_eq!(pick.model, "gemini-4-neon-medium");
-    let config = Config::load(&layout, None).unwrap();
-    pick.thinking = Some("high".into());
-    let mut changes = selection_changes(&config, &pick, "main").unwrap();
-    changes.extend(assignment_thinking_changes(&config, "main", &pick).unwrap());
-    settings_store::save_config(&layout, Scope::Project, &changes).unwrap();
-    let saved = Config::load(&layout, None).unwrap();
-    let backend = crate::agent::make_backend(&saved).unwrap();
-    let profile = backend.model_profile().unwrap();
-    assert_eq!(
-        profile.capabilities.reasoning,
-        ReasoningApi::AntigravityModelVariant
-    );
-    assert_eq!(profile.reasoning_effort, Some(ReasoningEffort::High));
-    assert_eq!(reasoning_changes(&saved, "low").unwrap().1, "low");
-    assert!(reasoning_changes(&saved, "xhigh").is_err());
-    // A refresh can withdraw a variant without withdrawing the family. The saved choice must
-    // not authorize the old wire ID, and /effort must still let the user pick a listed one.
-    catalog::test_antigravity_listing(
-        &layout.user_dir,
-        &serde_json::json!({"models": {
-            "gemini-4-neon-low": {}, "gemini-4-neon-medium": {}
-        }}),
-    )
-    .unwrap();
-    assert!(reasoning_changes(&saved, "high").is_err());
-    assert!(reasoning_changes(&saved, "low").is_ok());
-}
-
-#[test]
 fn role_thinking_is_saved_per_role_and_applied_only_to_that_role() {
     use crate::app::selection::role_thinking_changes;
     use crate::llm::profiles::ReasoningEffort;
@@ -1061,6 +1010,31 @@ fn disabling_compute_locks_releases_an_existing_session_lease() {
 #[test]
 fn coding_model_catalog_ignores_learning_records_and_never_starts_python() {
     use std::os::unix::fs::PermissionsExt;
+    // Keep this local-only scan independent of host model caches and installed providers.
+    // Set environment overrides only in the child, not in parallel tests.
+    const CHILD: &str = "DIAL_TEST_LOCAL_CATALOG_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "app::tests::coding_model_catalog_ignores_learning_records_and_never_starts_python",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("DIAL_AGY_PATH", dir.path().join("no-agy"))
+            .env("HOME", dir.path())
+            .env("HF_HUB_CACHE", dir.path().join("hub"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let (_home, project, layout, mut config) = config();
     config.endpoint = None;
     config.provider = Some("mlx".into());
@@ -1074,6 +1048,8 @@ fn coding_model_catalog_ignores_learning_records_and_never_starts_python() {
             "llama-cpp",
             "docker-model-runner",
             "osaurus",
+            "koboldcpp",
+            "xinference",
         ])
     {
         config.providers.entry(id.to_owned()).or_default().enabled = false;

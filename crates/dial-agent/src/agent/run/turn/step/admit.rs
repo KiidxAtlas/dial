@@ -11,35 +11,110 @@ impl Agent<'_> {
             turn,
             engine,
             backend,
-            schemas,
             ui,
+            ..
         } = context;
         let turn = &mut **turn;
         let engine = &mut **engine;
         let backend = &mut **backend;
-        let schemas = &mut **schemas;
         let ui = &mut **ui;
         let ReceivedReply {
             mut reply,
             mut sent,
         } = received;
-        let mut compatibility_loaded = HashSet::new();
+        let mut deferred_calls = std::collections::HashMap::new();
         // Offered calls whose arguments belong to another catalog tool (`bash` with `pty`): the
         // call is still refused by schema validation; its owners load for the next round and the
-        // refusal names them. Keyed by call id: (rejected keys, owners).
+        // refusal names them. Keyed by reply position: (rejected keys, owners).
         let mut argument_routes = std::collections::HashMap::new();
+        let mut argument_errors = std::collections::HashMap::new();
         if !self.hermetic {
+            use crate::agent::run::public_tools;
             let catalog = self.catalog();
-            for call in &mut reply.tool_calls {
+            // A catalog lookup can fill a schema omission for discovery, not an intentional
+            // request restriction. In particular, the projected wire offer may be empty even
+            // when the native contract was not (e.g. a provider hook removed every tool).
+            let allow_deferred = !self.plan_mode
+                && !sent.single_call
+                && !self.minimal_tools()
+                && !sent.repairing
+                && !reply.text_calls_lifted
+                && sent
+                    .request_tools
+                    .iter()
+                    .any(|schema| crate::llm::tool_offer::mark_of(schema).callable)
+                && self.config.harness.tools == crate::config::tools::default_tools()
+                && !crate::agent::safety::hooks::wanted(
+                    self.tool_hooks(),
+                    "before_provider_request",
+                );
+            let standalone = reply.tool_calls.len() == 1;
+            let changes_offer = !standalone
+                && reply.tool_calls.iter().any(|raw| {
+                    let mut call = raw.clone();
+                    public_tools::decode_routed(&mut call, &sent.request_tools).is_ok()
+                        && matches!(call.name.as_str(), "tool_load" | "tool_search")
+                });
+            for (index, call) in reply.tool_calls.iter_mut().enumerate() {
+                let original = call.clone();
+                let decoded = public_tools::decode_routed(call, &sent.request_tools);
                 if call.malformed_arguments {
+                    if let Err(error) = decoded {
+                        argument_errors.insert(index, error);
+                    }
                     continue;
                 }
                 let canonical =
-                    crate::agent::run::tool_compat::canonical_name(&call.name, &catalog)
-                        .into_owned();
+                    crate::agent::run::tool_compat::canonical_name(&call.name, &catalog);
+                if decoded.is_err()
+                    || !sent
+                        .offer
+                        .iter()
+                        .any(|s| s["function"]["name"] == *canonical)
+                {
+                    // A batch must use the offer it actually received: discovery in one
+                    // sibling cannot authorize another. Legacy aliases may prepare a retry,
+                    // but the alias itself never executes against an omitted schema.
+                    if allow_deferred
+                        && standalone
+                        && !self.stable_tool_offer()
+                        && canonical != call.name
+                        && self.tool_eligible(&canonical)
+                        && !self.tool_routing.is_suppressed(&canonical)
+                        && !sent
+                            .offer
+                            .iter()
+                            .any(|s| s["function"]["name"] == *canonical)
+                    {
+                        self.activate_tools(&[canonical.to_string()])?;
+                        argument_errors.insert(index, format!("This call was not executed. Retry `{canonical}` with its schema on the next request.").into());
+                        continue;
+                    }
+                    if allow_deferred
+                        && !changes_offer
+                        && let Some((lowered, schema)) = public_tools::resolve_deferred_call(
+                            self,
+                            &original,
+                            context.schemas,
+                            &catalog,
+                        )
+                    {
+                        *call = lowered;
+                        deferred_calls.insert(index, schema);
+                        continue;
+                    }
+                    argument_errors.insert(
+                        index,
+                        decoded.err().unwrap_or_else(|| {
+                            format!("{} is not offered in this request", call.name).into()
+                        }),
+                    );
+                    continue;
+                }
                 if canonical != call.name {
                     ui.diagnostic(&format!("Tool compatibility: {} -> {canonical}", call.name));
-                    call.name = canonical;
+                    call.name = canonical.into_owned();
+                    turn.repaired_calls.insert(call.id.clone());
                 }
                 if let Some(parameters) = sent
                     .offer
@@ -47,28 +122,26 @@ impl Agent<'_> {
                     .find(|s| s["function"]["name"] == call.name)
                     .and_then(|s| s.pointer("/function/parameters"))
                 {
-                    crate::agent::run::tool_compat::normalize(
+                    if crate::agent::run::tool_compat::normalize(
                         &call.name,
                         parameters,
                         &mut call.arguments,
-                    );
+                    ) {
+                        turn.repaired_calls.insert(call.id.clone());
+                    }
+                    if let Err(reason) = crate::agent::run::public_tools::verify_native_offer(
+                        call,
+                        &sent.request_tools,
+                    ) {
+                        argument_errors.insert(index, reason.into());
+                        continue;
+                    }
                     if !self.stable_tool_offer()
-                        && !sent.planning_required
                         && !self.plan_mode
                         && let Some(route) = self.argument_owners(call, &sent.offer)
                     {
-                        argument_routes.insert(call.id.clone(), route);
+                        argument_routes.insert(index, route);
                     }
-                } else if !self.stable_tool_offer()
-                    && !sent.planning_required
-                    && !self.plan_mode
-                    && engine.rejection_at(&self.workspace, call).is_none()
-                    && catalog.contains(&call.name)
-                {
-                    // The model never saw this schema: enable the real tool, then validate the
-                    // call against the newly loaded schema below; only a valid call runs, through
-                    // normal approval, and an invalid one is refused with that schema.
-                    compatibility_loaded.insert(call.name.clone());
                 }
             }
             let mut owners: Vec<String> = argument_routes
@@ -87,72 +160,36 @@ impl Agent<'_> {
                     ),
                 ));
             }
-            if !compatibility_loaded.is_empty() {
-                let mut loaded: Vec<_> = compatibility_loaded.iter().cloned().collect();
-                loaded.sort();
-                self.activate_tools(&loaded)?;
-                // Add only the loaded tools: this request's narrowed offer (single-call
-                // simplification) must not widen to the full offer.
-                let offered = self.offered();
-                let fresh: Vec<String> = loaded
-                    .iter()
-                    .filter(|name| offered.contains(name))
-                    .cloned()
-                    .collect();
-                for (name, schema) in fresh.iter().zip(self.schemas(&fresh)?) {
-                    if !turn.names.contains(name) {
-                        turn.names.push(name.clone());
-                    }
-                    if !schemas
-                        .iter()
-                        .any(|s| s["function"]["name"] == name.as_str())
-                    {
-                        schemas.push(schema);
-                    }
-                }
-                for call in &mut reply.tool_calls {
-                    if !compatibility_loaded.contains(&call.name) || call.malformed_arguments {
-                        continue;
-                    }
-                    if let Some(parameters) = schemas
-                        .iter()
-                        .find(|s| s["function"]["name"] == call.name)
-                        .and_then(|s| s.pointer("/function/parameters"))
-                    {
-                        crate::agent::run::tool_compat::normalize(
-                            &call.name,
-                            parameters,
-                            &mut call.arguments,
-                        );
-                    }
-                }
-                ui.event(&crate::agent::ui::ui_event::UiEvent::new(
-                    crate::agent::ui::ui_event::EventKind::Tools,
-                    format!(
-                        "Loaded {} for this round; its calls are checked against the loaded schema",
-                        loaded.join(", ")
-                    ),
-                ));
-            }
         }
-        let mut file_handle_errors = std::collections::HashMap::new();
         if !self.hermetic {
-            for call in &mut reply.tool_calls {
+            for (index, call) in reply.tool_calls.iter_mut().enumerate() {
+                if argument_errors.contains_key(&index) {
+                    continue;
+                }
+                if !self.scope_allows_call(call) {
+                    argument_errors.insert(
+                        index,
+                        "action withheld by the configured tool selection"
+                            .to_owned()
+                            .into(),
+                    );
+                    continue;
+                }
                 if let Err(error) =
                     crate::agent::window::file_handles::expand(&self.workspace, call)
                 {
                     ui.notice(&format!("File reference refused: {error}"));
-                    file_handle_errors.insert(call.id.clone(), error);
+                    argument_errors
+                        .insert(index, format!("File reference refused: {error}").into());
                 }
             }
         }
-        // Hermetic turns disable repair; its live endpoint probe is not evaluated either.
         // Hermetic turns disable repair; its live endpoint probe is not evaluated either. A call
         // whose arguments were routed to another tool is corrected by naming that tool; forcing
         // it into some offered schema would pick an unrelated tool that tolerates the stray keys.
         if let Some(kind) = self.constrained_repair_kind(
             turn,
-            argument_routes.is_empty(),
+            deferred_calls.is_empty() && argument_routes.is_empty() && argument_errors.is_empty(),
             &reply,
             &sent.offer,
             sent.profile.as_ref(),
@@ -251,9 +288,9 @@ impl Agent<'_> {
             temperature: sent.temperature,
             max_tokens: sent.max_tokens,
             seed: sent.seed,
-            compatibility_loaded,
+            deferred_calls,
             argument_routes,
-            file_handle_errors,
+            argument_errors,
             repeat_streak: sent.repeat_streak,
             streamed: sent.streamed,
             outcome: ToolOutcome::default(),

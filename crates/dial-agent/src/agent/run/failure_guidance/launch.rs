@@ -26,6 +26,10 @@ pub(in crate::agent) struct LaunchCapabilities {
     pub launches_allowed: bool,
 }
 impl LaunchCapabilities {
+    pub(in crate::agent) fn launch_available(&self) -> bool {
+        self.launches_allowed && (self.bash.usable() || self.bg.usable())
+    }
+
     pub(in crate::agent) fn terminal_available(&self) -> bool {
         self.launches_allowed && !self.no_pty && self.bg.usable()
     }
@@ -288,14 +292,19 @@ pub(in crate::agent) fn shell_launch_recovery(
                 args["action"] = "output".into();
                 args
             });
-            let next = if candidate.arguments.is_some() {
+            let next = if let Some(args) = &candidate.arguments {
                 let load = candidate.load_guidance();
-                let actions = if durable { "kill" } else { "input/resize/kill" };
+                let control = if durable {
+                    "kill"
+                } else {
+                    "input, resize, or kill"
+                };
                 format!(
-                    "{load}Use permitted bg output/wait with {identity}; {actions} only when appropriate and authorized. A running job cannot acquire a terminal or reopen closed stdin by replaying its launch."
+                    "{load}Use permitted {} {} (or action=wait); {control} only when appropriate and authorized. A running job cannot acquire a terminal or reopen closed stdin by replaying its launch.",
+                    candidate.tool, args,
                 )
             } else {
-                "bg observation/control is not currently available under this tool surface. Report that limit; do not bypass the allowlist or launch a replacement.".to_owned()
+                "Job observation/control is not currently available under this tool surface. Report that limit; do not bypass the allowlist or launch a replacement.".to_owned()
             };
             let required = "Observe the existing job before deciding on any corrected launch.";
             let mut advisory = Advisory::new(
@@ -343,8 +352,8 @@ pub(in crate::agent) fn shell_launch_recovery(
             .push(Candidate::new("bg", Capability::Prohibited));
     } else if !capabilities.bg.usable() {
         next.push_str(match capabilities.bg {
-            Capability::Prohibited => "Managed bg is prohibited by the current tool allowlist or mode. Do not load or switch tools to bypass it; report that limit.",
-            _ => "Managed bg is unavailable or has an unmet prerequisite. Inspect the named capability prerequisite or report the gap; do not infer that all interaction is unsupported and do not install dependencies without approval.",
+            Capability::Prohibited => "Managed jobs are prohibited by the current tool allowlist or mode. Do not load or switch tools to bypass it; report that limit.",
+            _ => "Managed jobs are unavailable or have an unmet prerequisite. Inspect the named capability prerequisite or report the gap; do not infer that all interaction is unsupported and do not install dependencies without approval.",
         });
         advisory
             .candidates
@@ -369,11 +378,11 @@ pub(in crate::agent) fn shell_launch_recovery(
             };
         let candidate = Candidate::native(tool, availability, args);
         if let Some(args) = &candidate.arguments {
-            next.push_str(&candidate.load_guidance());
-            next.push_str(&format!("If the requested run is still needed, after inspecting prior effects and correcting the supported cause, a permitted {tool} launch would preserve the exact original command/cwd: {args}. "));
+            next.push_str(candidate.load_guidance());
+            next.push_str(&format!("If the requested run is still needed, after inspecting prior effects and correcting the supported cause, a permitted {} launch would preserve the exact original command/cwd: {args}. ", candidate.tool));
             next.push_str("The suggestion omits timeout and session because PTY/managed starts do not accept those foreground options; state from an embedded shell session cannot migrate to the new process. Re-establish required state explicitly, without assuming it transferred. ");
             if hint == Diagnostic::Input {
-                next.push_str("Use bg input/close_stdin for the pipe; stdin:true does not allocate a terminal. ");
+                next.push_str("Use jobs action=input or action=close_stdin for the pipe; stdin:true does not allocate a terminal. ");
             }
             next.push_str(
                 "Do not replay automatically or treat this suggestion as an execution grant.",

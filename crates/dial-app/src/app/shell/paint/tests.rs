@@ -327,7 +327,11 @@ fn plan_is_live_only_and_mode_remains_available() {
             for _ in 0..3 {
                 shell.paint(None).unwrap();
             }
-            let mut parser = vt100::Parser::new(rows, cols, 100);
+            let mut parser = vt100::Parser::new(
+                std::num::NonZeroU16::new(rows).unwrap(),
+                std::num::NonZeroU16::new(cols).unwrap(),
+                100,
+            );
             parser.process(&capture.0.lock().unwrap());
             let shown = parser.screen().contents();
             let expected = usize::from(tab == Tab::Plan || cols < 90);
@@ -404,7 +408,11 @@ fn the_full_main_screen_at_80x24_keeps_the_transcript_and_whole_rows() {
         for _ in 0..3 {
             shell.paint(None).unwrap();
         }
-        let mut parser = vt100::Parser::new(24, 80, 0);
+        let mut parser = vt100::Parser::new(
+            std::num::NonZeroU16::new(24).unwrap(),
+            std::num::NonZeroU16::new(80).unwrap(),
+            0,
+        );
         parser.process(&capture.0.lock().unwrap());
         let screen = parser.screen();
         let rows: Vec<String> = screen.rows(0, 80).collect();

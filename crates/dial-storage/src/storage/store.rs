@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
+mod project_path;
 mod session_training;
 pub use session_training::SessionTrainingExample;
 
@@ -233,9 +234,46 @@ impl Store {
             file.metadata()?.is_file(),
             "state database must be a regular file"
         );
-        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Self::observe(Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?)
+    }
+
+    /// Inspect an exact project learning target without creating any state.
+    pub fn open_project_read_only(
+        layout: &crate::config::paths::Layout,
+        config: &crate::config::types::Config,
+    ) -> Result<Option<Self>> {
+        project_path::connect(layout, &config.state_dir, project_path::Access::Observe)?
+            .map(Self::observe)
+            .transpose()
+    }
+
+    /// Open an exact project learning target. Existing-only operations such as rollback
+    /// pass `initialize: false` so missing history cannot produce a fresh database.
+    pub fn open_project(
+        layout: &crate::config::paths::Layout,
+        config: &crate::config::types::Config,
+        initialize: bool,
+    ) -> Result<Option<Self>> {
+        ensure!(
+            !config.model.trim().is_empty() && !config.use_case.trim().is_empty(),
+            "model and use_case must be nonempty"
+        );
+        let access = if initialize {
+            project_path::Access::Initialize
+        } else {
+            project_path::Access::Update
+        };
+        project_path::connect(layout, &config.state_dir, access)?
+            .map(|conn| Self::initialize(conn, &config.model, &config.use_case, &config.harness))
+            .transpose()
+    }
+
+    fn observe(conn: Connection) -> Result<Self> {
         conn.busy_timeout(Duration::from_millis(100))?;
-        super::sqlite::check_version(&conn, 1)?;
+        super::sqlite::check_version(&conn, 2)?;
         Ok(Self { conn })
     }
 
@@ -267,9 +305,17 @@ impl Store {
         let _file =
             platform_fs::open_owner_only(&options, &path).context("open state database file")?;
         platform_fs::set_owner_only(&path)?;
-        let conn = Connection::open(path)?;
+        Self::initialize(Connection::open(path)?, model, use_case, initial)
+    }
+
+    fn initialize(
+        conn: Connection,
+        model: &str,
+        use_case: &str,
+        initial: &Harness,
+    ) -> Result<Self> {
         conn.busy_timeout(Duration::from_secs(10))?;
-        super::sqlite::check_version(&conn, 1)?;
+        super::sqlite::check_version(&conn, 2)?;
         conn.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
         )?;
@@ -324,7 +370,10 @@ impl Store {
             CREATE TABLE IF NOT EXISTS session_examples(
                 id INTEGER PRIMARY KEY,source_session TEXT NOT NULL,source_turn TEXT NOT NULL,
                 source_model TEXT NOT NULL,payload TEXT NOT NULL,
-                UNIQUE(source_session,source_turn));"])?;
+                UNIQUE(source_session,source_turn));",
+            "CREATE TABLE trajectory_runs (
+                run_id TEXT PRIMARY KEY NOT NULL,
+                trajectory INTEGER NOT NULL UNIQUE REFERENCES trajectories(id));"])?;
         let store = Self { conn };
         let tx = store.transaction()?;
         let binding: Option<String> = tx
@@ -681,8 +730,8 @@ impl Store {
         Ok(())
     }
 
-    /// Record an implicit signal (a commit) unless a person already judged this trajectory with
-    /// `/outcome`, a rating key or `/undo`. Returns whether it was recorded.
+    /// Record an implicit signal (a commit) unless a person already judged this trajectory.
+    /// Returns whether it was recorded.
     pub fn implicit_outcome(&self, outcome: &Outcome) -> Result<bool> {
         let judged: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM outcomes WHERE trajectory=?1 AND source LIKE 'user%')",
@@ -976,8 +1025,8 @@ impl Store {
         Ok(n as usize)
     }
 
-    /// Finished live trajectories with a perfect outcome from a source other than internal checks
-    /// (`/outcome`, or passing behavioral checks). Session learning only uses these.
+    /// Finished live trajectories with a perfect outcome, excluding internal check scores.
+    /// Includes historical verdicts, ratings and verified behavioral checks.
     pub fn verified_live_turns(&self) -> Result<usize> {
         let n: i64 = self.conn.query_row(
             "SELECT count(DISTINCT t.id) FROM trajectories t JOIN outcomes o ON o.trajectory=t.id

@@ -1,0 +1,20 @@
+[package]
+name = "dial-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless local daemon (`diald`) SessionHub, writer-lease arbiter, warm pool manager, and lockfile lifecycle"
+publish = false
+
+# Pure headless daemon coordination: zero TUI or HTTP runtime dependencies.
+[dependencies]
+anyhow.workspace = true
+dial-config.workspace = true
+dial-protocol.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

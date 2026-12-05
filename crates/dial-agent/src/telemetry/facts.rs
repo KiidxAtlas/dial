@@ -23,6 +23,9 @@ pub struct ExecutionFacts {
     pub dispatch: Option<String>,
     pub settlement: Option<String>,
     pub failure: Option<String>,
+    /// The dispatcher repaired the call's tool name or arguments before validation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub arguments_repaired: bool,
 }
 
 fn label(value: &impl Serialize) -> String {

@@ -9,6 +9,7 @@ This index explains ownership; existing paths remain stable for suites, CI and i
 | --- | --- | --- |
 | Offline evaluator contracts | `make test-bench-offline` | Graders, fixture acceptance, report analysis and runner contracts; no model or built Dial required. |
 | Scripted real-binary recovery | `make test-smoke DIAL=target/debug/dial` | Runs the selected existing artifact against a scripted local provider and real tools; does not measure model quality. |
+| Scripted provider offers | `python3 examples/benchmarks/profile_offer_smoke.py --dial target/debug/dial` | Requires exact `read.file` offer and admitted call trace for the candidate as well as a checked answer. Measures compact UTF-8 JSON tools on lean and hosted requests; hosted policy runs through loopback, not a hosted model. Add `--before /path/to/previous/dial` to compare with a legacy artifact. |
 | Real terminal lifecycle | `interactive_smoke.py`, `interactive_surfaces.py`, `session_contention_smoke.py`, `side_lifecycle_smoke.py` | CI/preflight probes using an existing binary and terminal prerequisites such as tmux. Captures are text, not screenshot verification. |
 | Live-model evaluation | `dial benchmark <suite.toml> --profiles <profiles.toml> --report benchmarks/report.json` | Independently graded cases with supplied model/provider configuration; can consume quota. |
 
@@ -32,7 +33,15 @@ This index explains ownership; existing paths remain stable for suites, CI and i
 - **Cross-agent evaluation** uses `cross_agent.py` and `cross-agent.toml` with installed agent CLIs.
   [Registry discovery](registry-discovery.md) additionally checks ordered trace behavior;
   answer-only `dial benchmark` runs do not establish that behavior.
+- **First-turn cache probe:** `first_turn_cache.py` uses synthetic Git workspaces and a same-repo
+  control to measure Anthropic cache reads across fresh Dial sessions. Plan mode does not run Dial;
+  [live mode](../../docs/benchmarks.md#first-turn-cache-reuse-across-repositories) requires explicit quota opt-in.
 - **Codebase-memory A/B pilot:** `codebase_memory_ab.py` runs fresh-session `with`/`without` trials through the real CLI (`dial -p --output-format json`, `dial understanding --json`, `dial stats --json`). The `lexical` target (`--dial-engine <checkout>`) copies only `navigation.rs`, `workflow/investigation.rs` and `run/engine/evidence_tests.rs` into each trial and grades `progress_keys` and its proving test externally; `fixture` is synthetic and for stub tests. `run` makes paid model calls unless `--dial` is a stub; `test_codebase_memory_ab.py` uses a stub that proves plumbing, isolation and grading only, not a measurement.
+- **Role Lab:** `role_lab.py plan` previews synthetic scout/tester trials without a model;
+  `role_lab.py run --mode local` grades local candidates using a loopback API; the hosted modes
+  require explicit quota opt-in and can measure what changes when the fixed hosted main model
+  sees the candidates. `role_lab.py review` tests a local reviewer against checked-in minimized
+  diffs with independent checks. See [Role Lab](../../docs/benchmarks.md#role-lab-testing-local-helpers-with-a-hosted-main-model).
 - **Specialized probes:** `offline_compare.py` uses scripted loopback responses and synthetic
   token counts; `swe_bench.py` is an optional Docker/SWE-bench workflow with downloads and model
   calls; `retrieval_measurements.py` runs Rust retrieval measurements without a model.
@@ -48,4 +57,10 @@ Write reports, downloaded datasets, benchmark environments and terminal captures
 is ignored by Git and Docker (except its README); traces and derived metadata may be private.
 Compare matching suite/fixture revisions, model configuration and repetitions. Check correctness
 before latency, tokens or cost; retain failed and invalid runs. Unknown usage is not zero usage.
+
+`tool_invoked` is integration-path coverage, not a checked outcome. For grouped tools use
+`{kind="tool_invoked",tool="search",action="text"}` to require that exact admitted operation.
+A sibling operation, same-family schema, or unsuccessful trace lookup does not satisfy it.
+Reports with only legacy name counts remain readable; they cannot prove a qualified action.
+Dynamic MCP tool checks still use their exact `mcp__server__tool` owner names.
 See the owning measurement guide for exact invocation, dependencies and interpretation limits.

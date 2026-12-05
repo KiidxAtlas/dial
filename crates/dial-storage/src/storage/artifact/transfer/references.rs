@@ -18,25 +18,37 @@ impl ArtifactStore {
     /// Recognition covers the canonical v1 encoding written by retain_evidence. Ordinary root
     /// blobs get only a fixed-size prefix probe and do not consume evidence traversal budgets.
     pub fn expand_evidence_references(&self, references: &mut HashSet<String>) -> Result<()> {
+        Self::expand_evidence_references_with(references, |uri| {
+            let path = self.blob_path(uri)?;
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => Ok(Some(self.open(uri)?)),
+                Ok(_) => anyhow::bail!("referenced artifact {uri} is not a regular file"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        })
+    }
+
+    /// Expand using the owner's already-authorized file opens; never consult a path in a manifest.
+    pub(in crate::storage) fn expand_evidence_references_with(
+        references: &mut HashSet<String>,
+        mut open: impl FnMut(&str) -> Result<Option<std::fs::File>>,
+    ) -> Result<()> {
         let mut evidence_members = HashSet::new();
         let mut roots: Vec<_> = references.iter().cloned().collect();
         roots.sort();
         let mut pending: VecDeque<_> = roots.into_iter().map(|uri| (uri, 0)).collect();
         let mut scanned_bytes = 0u64;
         while let Some((uri, depth)) = pending.pop_front() {
-            let path = self.blob_path(&uri)?;
-            let metadata = match fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error.into()),
+            let Some(mut file) = open(&uri)? else {
+                continue;
             };
+            let metadata = file.metadata()?;
             ensure!(
                 metadata.is_file(),
                 "referenced artifact {uri} is not a regular file"
             );
-            // Legacy outputs get only a fixed-size recognition probe. Their count and full body
-            // size must not consume the new evidence graph budget or change pack/GC semantics.
-            let mut file = self.open(&uri)?;
+            // Ordinary output blobs get only a fixed-size recognition probe.
             let mut bytes = Vec::new();
             (&mut file)
                 .take(MANIFEST_PREFIX.len() as u64)
@@ -59,17 +71,14 @@ impl ArtifactStore {
                 bytes.len() as u64 <= MAX_MANIFEST_BYTES,
                 "evidence reference probe grew beyond limit"
             );
-            // Charge actual probe bytes, not metadata (a file may grow between stat and read).
-            // Reserve the same amount for evidence_record's authenticated reread; any mutation
-            // of that immutable blob makes authentication fail and ends the traversal.
-            scanned_bytes = scanned_bytes.saturating_add((bytes.len() as u64).saturating_mul(2));
+            scanned_bytes = scanned_bytes.saturating_add(bytes.len() as u64);
             ensure!(
                 scanned_bytes <= MAX_SCAN_BYTES,
                 "evidence reference byte limit exceeded"
             );
-            // A recognized but invalid manifest is an error, never a silently skipped graph.
-            let record = self
-                .evidence_record(&uri)
+            // Authenticate the actual probe bytes, and never reopen an attacker-swappable path.
+            Self::verify_evidence_hash(&uri, &bytes)?;
+            let record = Self::parse_evidence_record(&bytes)
                 .with_context(|| format!("expanding evidence manifest {uri}"))?;
             let context = record.evidence.context;
             let mut children = vec![record.representation_uri];

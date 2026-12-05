@@ -128,12 +128,23 @@ fn failed_reopen_keeps_source_artifacts_and_metadata() {
     let store = ArtifactStore::new(&artifact_root(session.path().unwrap()).unwrap()).unwrap();
     let uri = store.retain("still available").unwrap();
     session.append(user(&uri)).unwrap();
+    let key = RunSubmission::new("before-move", &json!({"text":"saved work"})).unwrap();
+    let run = session
+        .begin_run_with_submission(Some(&key))
+        .unwrap()
+        .unwrap();
+    session
+        .settle_run(json!({"run_id":run,"outcome":"completed",
+        "effects_unknown":false,"step_limit":false}))
+        .unwrap();
+    let path = session.path().unwrap().to_owned();
+    let bytes = fs::read(&path).unwrap();
     let before = store.info(&uri).unwrap();
     let project = tempfile::tempdir().unwrap();
     let target = target(&e, project.path());
     assert!(
         session
-            .relocate_with(&target, |_| anyhow::bail!("injected reopen failure"))
+            .relocate_with(&target, |_, _| anyhow::bail!("injected reopen failure"))
             .is_err()
     );
     assert!(session.path().unwrap().exists());
@@ -144,6 +155,16 @@ fn failed_reopen_keeps_source_artifacts_and_metadata() {
             .contains("still available")
     );
     assert_eq!(store.info(&uri).unwrap(), before);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        session
+            .submission_status("before-move")
+            .unwrap()
+            .unwrap()
+            .run_id,
+        run
+    );
+    assert_eq!(session.run_outbox(&run, 0).unwrap().len(), 2);
 }
 
 #[test]
@@ -212,6 +233,50 @@ fn corrupt_reference_aborts_without_retiring_source() {
             .join(session.path().unwrap().file_name().unwrap())
             .exists()
     );
+}
+
+#[test]
+fn the_moved_journal_stays_hidden_until_complete_and_is_published_locked() {
+    let e = env();
+    let mut session = new_session(&e);
+    session.append(user("move me")).unwrap();
+    let src = session.path().unwrap().to_owned();
+    let listed = |layout: &Layout| -> Vec<String> {
+        fs::read_dir(layout.sessions_dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+
+    // The reopen step runs right after publication: the journal is whole and listed, and the
+    // mover still holds its writer lock, so no other process can claim it.
+    let project = tempfile::tempdir().unwrap();
+    let published = target(&e, project.path());
+    let moved = session
+        .relocate_with(&published, |path, writer| {
+            assert_eq!(
+                contents(&Session::read(path).unwrap().messages()),
+                ["move me"]
+            );
+            assert_eq!(Session::list(&published, 10).unwrap().len(), 1);
+            assert!(Session::open_elsewhere(path));
+            Session::adopt_claimed(path, writer)
+        })
+        .unwrap();
+    assert!(Session::open_elsewhere(moved.path().unwrap()));
+    assert!(listed(&published).iter().all(|name| !name.starts_with('.')));
+
+    // A move refused after the journal copy was written leaves no file of any name behind.
+    session
+        .append(json!({"role":"tool","content":"retained output is absent",
+        "dial_evidence":{"artifact":format!("artifact://{}", "a".repeat(64))}}))
+        .unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let refused = target(&e, project.path());
+    assert!(session.relocate_to(&refused).is_err());
+    assert_eq!(listed(&refused), Vec::<String>::new());
+    assert!(Session::list(&refused, 10).unwrap().is_empty());
+    assert!(src.exists());
 }
 
 #[test]

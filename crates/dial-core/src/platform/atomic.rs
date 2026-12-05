@@ -171,6 +171,93 @@ pub fn write_private_volatile(path: &Path, bytes: &[u8]) -> Result<()> {
     write_private_with(path, bytes, false)
 }
 
+/// Open a trusted owner-private directory used to hold local IPC credentials.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn open_protected_dir(dir: &Path) -> Result<File> {
+    let file = dial_local_ipc::unix_path::open_trusted_dir(dir, false)?;
+    check_protected_dir(&file, false)?;
+    Ok(file)
+}
+
+/// Prepare an owner-private credential directory. Only tighten an already non-writable,
+/// owner-controlled directory, using the same pinned handle used for publication.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn prepare_protected_dir(dir: &Path) -> Result<File> {
+    let file = dial_local_ipc::unix_path::open_trusted_dir(dir, true)?;
+    check_protected_dir(&file, true)?;
+    Ok(file)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn check_protected_dir(file: &File, repair: bool) -> Result<()> {
+    let meta = file.metadata()?;
+    let mode = platform_fs::mode(&meta) & 0o777;
+    ensure!(
+        meta.is_dir() && platform_fs::owned_by_current_user(file)? && mode & 0o022 == 0,
+        "private credential directory has unsafe ownership or mode"
+    );
+    #[cfg(target_os = "macos")]
+    ensure!(
+        platform_fs::has_no_extended_acl(file).context("reading private directory ACL")?,
+        "private credential directory has an extended ACL"
+    );
+    if mode != 0o700 {
+        ensure!(repair, "private credential directory is not owner-only");
+        platform_fs::set_owner_only_file(file)?;
+    }
+    Ok(())
+}
+
+/// Check an opened local IPC credential without changing ownership, mode or ACL.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn check_protected_file(file: &File) -> Result<()> {
+    ensure!(
+        file.metadata()?.is_file()
+            && platform_fs::link_count(file)? == 1
+            && platform_fs::owned_by_current_user(file)?
+            && platform_fs::is_owner_only(file)?,
+        "private credential file is not an owner-only regular file"
+    );
+    #[cfg(target_os = "macos")]
+    ensure!(
+        platform_fs::has_no_extended_acl(file).context("reading private credential ACL")?,
+        "private credential file has an extended ACL"
+    );
+    Ok(())
+}
+
+/// Publish a volatile credential in an already pinned trusted parent directory. Validate
+/// the destination and staging inode; on Darwin never repair an inherited extended ACL.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn write_protected_private_volatile_at(parent: &File, name: &Path, bytes: &[u8]) -> Result<()> {
+    ensure!(
+        bytes.len() <= PRIVATE_LIMIT,
+        "private storage file exceeds size limit"
+    );
+    check_protected_dir(parent, false)?;
+    match platform_fs::open_beneath_handle(parent, name) {
+        Ok(target) => check_protected_file(&target)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("opening existing private credential file"),
+    }
+    let temp = temp_path(name);
+    let staging = Path::new(
+        temp.file_name()
+            .context("credential stage has no file name")?,
+    );
+    let mut file = platform_fs::create_new_beneath(parent, staging, true)?;
+    let result = (|| {
+        check_protected_file(&file)?;
+        file.write_all(bytes)?;
+        platform_fs::replace_beneath(parent, staging, name)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = platform_fs::remove_beneath(parent, staging);
+    }
+    result
+}
+
 fn write_private_with(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
     ensure!(
         bytes.len() <= PRIVATE_LIMIT,
@@ -281,7 +368,8 @@ pub fn private_dir(dir: &Path) -> Result<()> {
             );
             ensure!(
                 platform_fs::path_owned_by_current_user(dir)?,
-                "private storage directory has another owner"
+                "private storage directory has another owner: {}",
+                dir.display()
             );
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

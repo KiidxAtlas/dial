@@ -1,0 +1,1006 @@
+use super::{Chat, Host, Model, Tab, Tabs, binding_path};
+use dial_desktop_companion::mind::Delegation;
+use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
+
+const HANDOFF: &str = "On it.\n```collab\n{\"action\":\"delegate\",\"delegate\":[{\"goal\":\"Verify fixture\",\"prompt\":\"Check the fixture\"}]}\n```";
+
+#[test]
+fn rejected_handoff_is_explained_in_the_companion_chat_snapshot() {
+    use super::super::{Preview, Source, project_tests::test_shared, snapshot_of};
+    use crate::view::EntryView;
+
+    let dir = tempfile::tempdir().unwrap();
+    let shared = test_shared(Source::Preview(Preview::Empty));
+    shared.open(dir.path()).unwrap();
+    let mut inner = shared.lock();
+    let root = inner.sessions.workspace().unwrap().root.clone();
+    let reply = "On it.\n```collab\n{\"action\":\"delegate\",\"research\":[\"Read docs\"],\"delegate\":[{\"goal\":\"Run checks\"}]}\n```";
+    let chat = inner.collab_chats.entry(root).or_default();
+    chat.session = Some("companion".into());
+    chat.binding = Some(dir.path().join("binding.json"));
+    let visible = chat.record_plan(reply.into());
+    assert_eq!(
+        visible,
+        "Companion didn't act on this handoff: research and delegated jobs cannot be combined."
+    );
+    let board = chat.board();
+    assert!(board.delegations.is_empty() && board.tasks.is_empty());
+
+    inner
+        .sessions
+        .tabs_mut()
+        .active_mut()
+        .model
+        .conversation
+        .load_history(
+            Some("companion"),
+            &[serde_json::json!({"role":"assistant", "content":reply})],
+        );
+    let snapshot = snapshot_of(&mut inner);
+    assert_eq!(snapshot.title, "Companion chat");
+    assert!(snapshot.entries.iter().any(|entry| matches!(
+        entry.as_ref(), EntryView::Assistant { text, .. } if *text == visible
+    )));
+}
+
+#[test]
+fn delegation_with_no_row_notifies_even_when_storage_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let binding = binding_path(dir.path(), "/project/delegate");
+    std::fs::create_dir_all(binding.parent().unwrap()).unwrap();
+    std::fs::write(binding.with_extension("mind.sqlite"), "not sqlite").unwrap();
+    let mut chat = Chat {
+        binding: Some(binding),
+        companion_open: true,
+        ..Chat::default()
+    };
+    assert_eq!(chat.record_plan(HANDOFF.into()), "On it.");
+    let mut tabs = Tabs::new(Tab::new(Model::starting(), None));
+    let host = Host {
+        spawn: &|_| panic!("there is no delegation to spawn"),
+        wake_at: &|_| {},
+        allow_work: true,
+        identity_scope: None,
+    };
+    let update = chat.observe(&mut tabs, &host).unwrap().unwrap();
+    let reply = update.reply.expect("missing row must not be silent");
+    assert!(reply.contains("Verify fixture: failed."), "{reply}");
+    assert!(reply.contains("never started"), "{reply}");
+    assert!(reply.contains("delegation record"), "{reply}");
+    assert_eq!(update.mind.unwrap().delegation_notice, Some(reply));
+    assert!(chat.observe(&mut tabs, &host).unwrap().is_none());
+}
+
+#[test]
+fn delegation_that_never_acknowledges_its_prompt_fails_without_resending() {
+    let (delegation, requests) = run_delegation_with_fixture(0, false, true);
+    assert_eq!(delegation.state, "failed", "{delegation:?}");
+    assert_eq!(delegation.session_id.as_deref(), Some("d1"));
+    assert!(delegation.started_at.is_none());
+    assert!(delegation.summary.unwrap().contains("first turn"));
+    assert_eq!(requests.lines().collect::<Vec<_>>(), ["rename", "send"]);
+}
+
+#[test]
+fn delegation_reports_a_busy_startup_send_without_retrying() {
+    let (delegation, requests) = run_delegation(1, false);
+    assert_eq!(delegation.state, "failed", "{delegation:?}");
+    assert_eq!(delegation.session_id.as_deref(), Some("d1"));
+    assert_eq!(
+        delegation.summary.as_deref(),
+        Some("agent busy; use steer, abort or approve")
+    );
+    assert_eq!(
+        requests.lines().collect::<Vec<_>>(),
+        ["rename", "send-refused"]
+    );
+}
+
+#[test]
+fn accepted_delegation_without_a_reply_notifies_only_after_idling_and_when_chat_is_free() {
+    let (delegation, requests) = run_delegation(0, true);
+    assert_eq!(delegation.state, "idle");
+    assert_eq!(requests.lines().collect::<Vec<_>>(), ["rename", "send"]);
+}
+
+fn run_delegation(busy_sends: u8, stall: bool) -> (Delegation, String) {
+    run_delegation_with_fixture(busy_sends, stall, false)
+}
+
+fn run_delegation_with_fixture(busy_sends: u8, stall: bool, silent: bool) -> (Delegation, String) {
+    let (delegation, requests, _) = run_delegation_with_status(busy_sends, stall, silent);
+    (delegation, requests)
+}
+
+/// Also returns each status update the reply earned while the job launched.
+fn run_delegation_with_status(
+    busy_sends: u8,
+    stall: bool,
+    silent: bool,
+) -> (Delegation, String, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("busy-sends"), busy_sends.to_string()).unwrap();
+    if stall {
+        std::fs::write(dir.path().join("stall"), "").unwrap();
+    }
+    if silent {
+        std::fs::write(dir.path().join("silent"), "").unwrap();
+    }
+    let program = dir.path().join("dial");
+    std::fs::write(
+        &program,
+        r#"#!/usr/bin/env bash
+case "$*" in *--help*) exit 0;; esac
+cd "$(dirname "$0")"
+printf '%s\n' '{"event":"ready","session_id":"d1","model":"fixture","supported_protocol_versions":[1],"methods":["get_settings","list_models","list_sessions","state","rename","send","shutdown"]}'
+n=0
+attempt=0
+while IFS= read -r line; do
+  n=$((n+1))
+  case "$line" in
+    *'"method":"rename"'*)
+      case "$line" in *'"title":"Companion: Verify fixture"'*) ;; *) exit 1;; esac
+      echo rename >> requests
+      result='{"title":"Companion: Verify fixture"}' ;;
+    *'"method":"send"'*)
+      case "$line" in *'"text":"Check the fixture"'*) ;; *) exit 1;; esac
+      attempt=$((attempt+1))
+      if [ "$attempt" -le "$(cat busy-sends)" ]; then
+        echo send-refused >> requests
+        printf '{"id":%s,"error":{"code":"busy","message":"agent busy; use steer, abort or approve"}}\n' "$n"
+        continue
+      fi
+      echo send >> requests
+      if [ -f silent ]; then continue; fi
+      if [ -f stall ]; then result='{"outcome":"completed","text":""}'
+      else result='{"outcome":"completed","text":"Delegated work finished."}'; fi ;;
+    *'"method":"get_settings"'*) result='{"settings":[]}' ;;
+    *'"method":"list_models"'*) result='{"models":[]}' ;;
+    *'"method":"list_sessions"'*) result='{"sessions":[]}' ;;
+    *'"method":"shutdown"'*) printf '{"id":%s,"result":{}}\n' "$n"; exit 0 ;;
+    *) result='{}' ;;
+  esac
+  printf '{"id":%s,"result":%s}\n' "$n" "$result"
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let binding = binding_path(dir.path(), "/project/delegate");
+    std::fs::create_dir_all(binding.parent().unwrap()).unwrap();
+    let mut chat = Chat {
+        binding: Some(binding),
+        ..Chat::default()
+    };
+    assert_eq!(chat.record_reply(HANDOFF.into()), "On it.");
+    let mut statuses = Vec::new();
+    let (wake, woken) = std::sync::mpsc::channel();
+    let engine = std::cell::RefCell::new(Some(crate::engine::Engine::spawn(
+        dial_client::Launch::new(&program),
+        std::sync::Arc::new(move || {
+            let _ = wake.send(());
+        }),
+    )));
+    let host = Host {
+        spawn: &|_| engine.borrow_mut().take(),
+        wake_at: &|_| {},
+        allow_work: true,
+        identity_scope: None,
+    };
+    let mut tabs = Tabs::new(Tab::new(Model::starting(), None));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let delegation = loop {
+        for tab in tabs.iter_mut() {
+            let Some(engine) = &tab.engine else { continue };
+            for update in engine.drain() {
+                for command in tab.apply(update) {
+                    tab.engine.as_ref().unwrap().send(command);
+                }
+            }
+        }
+        chat.drive_delegations(&mut tabs, &host);
+        let delegation = chat.board().delegations.remove(0);
+        if let Some(status) = chat.advance_reply_status(None) {
+            if status.contains("Started:") {
+                // A finished runner is already gone; its record keeps the accepted first turn.
+                assert!(
+                    delegation.started_at.is_some()
+                        && chat.delegations.iter().all(|runner| runner.accepted()),
+                    "Started before the first turn was accepted: {delegation:?}"
+                );
+            }
+            statuses.push(status);
+        }
+        if silent
+            && std::fs::read_to_string(dir.path().join("requests"))
+                .is_ok_and(|requests| requests.lines().any(|line| line == "send"))
+        {
+            chat.delegations[0].since = Instant::now() - Duration::from_secs(11);
+            chat.companion_open = true;
+            let update = chat.observe(&mut tabs, &host).unwrap().unwrap();
+            let reply = update.reply.expect("startup failure must reach chat");
+            assert!(
+                reply.contains("never started") && reply.contains("first turn"),
+                "{reply}"
+            );
+            assert_eq!(update.mind.unwrap().delegation_notice, Some(reply));
+            break chat.board().delegations.remove(0);
+        }
+        if stall
+            && chat
+                .delegations
+                .first()
+                .is_some_and(|runner| runner.last_activity.is_some())
+            && tabs
+                .iter()
+                .any(|tab| tab.session() == Some("d1") && !tab.protects_work())
+        {
+            assert_eq!(
+                delegation.state, "running",
+                "do not report a stall immediately"
+            );
+            assert!(chat.follow_up(true, false, true, false).is_none());
+            chat.delegations[0].last_activity = Some(Instant::now() - super::DELEGATION_STALL);
+            chat.companion_open = true;
+            chat.pending = Some(super::text_command("A queued user message".into()));
+            let update = chat.observe(&mut tabs, &host).unwrap().unwrap();
+            assert!(update.reply.is_none());
+            assert!(update.mind.unwrap().delegation_notice.is_none());
+            assert!(chat.delegations.is_empty());
+
+            chat.pending = None;
+            let update = chat.observe(&mut tabs, &host).unwrap().unwrap();
+            let reply = update.reply.unwrap();
+            assert!(reply.starts_with("Verify fixture: stalled."), "{reply}");
+            assert_eq!(
+                update.mind.unwrap().delegation_notice.as_deref(),
+                Some(reply.as_str())
+            );
+            assert!(chat.observe(&mut tabs, &host).unwrap().is_none());
+            break chat.board().delegations.remove(0);
+        }
+        if matches!(delegation.state.as_str(), "done" | "failed") {
+            break delegation;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "delegation stalled: {delegation:?}");
+        let _ = woken.recv_timeout(left.min(Duration::from_millis(50)));
+    };
+    let requests = std::fs::read_to_string(dir.path().join("requests")).unwrap();
+    (delegation, requests, statuses)
+}
+
+#[test]
+fn a_delegate_reply_reports_started_after_the_first_turn_is_accepted() {
+    let (delegation, _, statuses) = run_delegation_with_status(0, false, false);
+    assert_eq!(delegation.state, "done");
+    assert_eq!(statuses, ["On it.\n\nStarted: Verify fixture"]);
+}
+
+#[test]
+fn a_refused_first_turn_reports_couldnt_start_with_the_reason() {
+    let (delegation, _, statuses) = run_delegation_with_status(1, false, false);
+    assert_eq!(delegation.state, "failed");
+    assert_eq!(
+        statuses,
+        ["On it.\n\nCouldn't start: Verify fixture (agent busy; use steer, abort or approve)"]
+    );
+}
+
+#[test]
+fn an_unsaved_handoff_reports_couldnt_start_and_speaks_only_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let binding = binding_path(dir.path(), "/project/unsaved");
+    std::fs::create_dir_all(binding.parent().unwrap()).unwrap();
+    std::fs::write(binding.with_extension("mind.sqlite"), "not sqlite").unwrap();
+    let mut chat = Chat {
+        binding: Some(binding),
+        ..Chat::default()
+    };
+    assert_eq!(chat.record_reply(HANDOFF.into()), "On it.");
+    let status = chat.advance_reply_status(Some("On it.")).unwrap();
+    assert_eq!(
+        status,
+        "On it.\n\nCouldn't start: Verify fixture (its delegation record could not be saved)"
+    );
+    assert_eq!(
+        chat.unspoken_status,
+        [status.trim_start_matches("On it.\n\n")]
+    );
+    assert_eq!(chat.shown_with_status(HANDOFF, "On it.".into()), status);
+    assert!(chat.advance_reply_status(None).is_none());
+}
+
+#[test]
+fn an_answer_gets_no_status_unless_it_claims_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut chat = Chat {
+        binding: Some(dir.path().join("binding.json")),
+        ..Chat::default()
+    };
+    let answer = "It's in the README.\n```collab\n{\"action\":\"answer\"}\n```";
+    assert_eq!(chat.record_reply(answer.into()), "It's in the README.");
+    assert!(chat.reply_status.is_none());
+    assert!(chat.advance_reply_status(None).is_none());
+    assert_eq!(
+        chat.shown_with_status(answer, "It's in the README.".into()),
+        "It's in the README."
+    );
+    let claim = "I'm on it.\n```collab\n{\"action\":\"answer\"}\n```";
+    assert_eq!(
+        chat.record_reply(claim.into()),
+        "I'm on it.\n\nNothing started"
+    );
+    assert!(chat.reply_status.is_none() && chat.unspoken_status.is_empty());
+}
+
+#[test]
+fn research_reports_started_once_its_worker_has_the_task_or_why_it_could_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut chat = Chat {
+        binding: Some(dir.path().join("binding.json")),
+        ..Chat::default()
+    };
+    let reply = "Looking.\n```collab\n{\"action\":\"delegate\",\"research\":[\"Read docs\",\"Check issues\"]}\n```";
+    assert_eq!(chat.record_reply(reply.into()), "Looking.");
+    assert!(
+        chat.advance_reply_status(None).is_none(),
+        "queued is not started"
+    );
+    let task = chat.mind().unwrap().start_task().unwrap().unwrap();
+    assert_eq!(task.goal, "Read docs");
+    chat.worker = Some(super::Worker {
+        tab: 0,
+        task: task.id,
+        prompt: String::new(),
+        stage: super::Stage::Arming,
+        since: Instant::now(),
+    });
+    assert!(
+        chat.advance_reply_status(None).is_none(),
+        "not yet given the task"
+    );
+    chat.worker.as_mut().unwrap().stage = super::Stage::Running;
+    assert_eq!(
+        chat.advance_reply_status(None).unwrap(),
+        "Looking.\n\nStarted: Read docs"
+    );
+    chat.worker = None;
+    let next = chat.mind().unwrap().start_task().unwrap().unwrap();
+    chat.mind()
+        .unwrap()
+        .finish_task(
+            next.id,
+            Err("the research worker could not start in read-only mode"),
+            1,
+        )
+        .unwrap();
+    assert_eq!(
+        chat.advance_reply_status(None).unwrap(),
+        "Looking.\n\nStarted: Read docs\nCouldn't start: Check issues (the research worker could not start in read-only mode)"
+    );
+    assert!(chat.reply_status.is_none());
+}
+
+#[test]
+fn finished_delegation_starts_one_wake_turn() {
+    let mut fixture = WakeFixture::new();
+    fixture.set_state("done");
+    fixture.expect_wake("done");
+}
+
+#[test]
+fn busy_companion_defers_the_delegation_wake_until_the_turn_ends() {
+    use dial_client::{Message, RequestId};
+    use serde_json::json;
+    let mut fixture = WakeFixture::new();
+    let request = RequestId::for_voice_turn(999).unwrap();
+    fixture
+        .tabs
+        .active_mut()
+        .model
+        .conversation
+        .push_turn("User turn", 0, request);
+    fixture.set_state("done");
+    assert!(fixture.tick().is_none());
+    assert!(fixture.chat.delegation_wake.is_none());
+    assert!(fixture.chat.has_delegation_follow_up());
+    assert_eq!(fixture.requests(), "");
+
+    fixture
+        .tabs
+        .active_mut()
+        .model
+        .conversation
+        .apply(&Message::Response {
+            id: request,
+            method: "send".into(),
+            result: Ok(json!({"text":"User turn finished"})),
+        });
+    assert_eq!(fixture.tick().as_deref(), Some("User turn finished"));
+    fixture.expect_wake("done");
+}
+
+#[test]
+fn a_running_delegation_without_activity_wakes_once_without_stopping_the_worker() {
+    use crate::engine::Update;
+    use dial_client::{Event, Message};
+    use serde_json::json;
+    let mut fixture = WakeFixture::new();
+    let mut worker = Tab::new(Model::starting(), None);
+    worker.apply(Update::Connected(Box::new(dial_client::Ready {
+        session_id: "worker".into(),
+        engine_version: None,
+        model: "fixture".into(),
+        supported_protocol_versions: vec![1],
+        methods: vec![],
+        capabilities: vec![],
+        raw: json!({}),
+    })));
+    worker.model.conversation.push_user("Delegated turn", 0);
+    assert!(worker.protects_work());
+    let tab_id = worker.id;
+    fixture.chat.delegations.push(super::DelegatedRunner {
+        tab: tab_id,
+        delegation_id: fixture.id,
+        goal: "Verify fixture".into(),
+        prompt: "Check the fixture".into(),
+        session_id: Some("worker".into()),
+        launch: super::DelegationLaunch::Accepted,
+        retry_at: None,
+        last_state: "running".into(),
+        since: Instant::now(),
+        last_activity: Some(Instant::now() - super::DELEGATION_STALL),
+        stall_check: None,
+        activity_at: None,
+        step: None,
+        journal_seen: None,
+        stalled_at: None,
+    });
+    fixture.chat.engine_update(
+        &worker,
+        &Update::Message(Message::Event(Event {
+            kind: "tool_progress".into(),
+            body: json!({"call_id":"fixture","text":"still working"}),
+        })),
+    );
+    fixture.tabs.add_background(worker);
+    assert!(fixture.tick().is_none());
+    assert_eq!(fixture.chat.board().delegations[0].state, "running");
+    fixture.chat.delegations[0].last_activity = Some(Instant::now() - super::DELEGATION_STALL);
+    fixture.expect_wake("stalled");
+    assert!(
+        fixture
+            .tabs
+            .iter()
+            .any(|tab| tab.id == tab_id && tab.protects_work())
+    );
+    assert_eq!(fixture.chat.delegations.len(), 1);
+    let index = fixture.tabs.position(|tab| tab.id == tab_id).unwrap();
+    fixture
+        .tabs
+        .get_mut(index)
+        .unwrap()
+        .model
+        .conversation
+        .apply(&Message::Response {
+            id: dial_client::RequestId::for_voice_turn(1).unwrap(),
+            method: "send".into(),
+            result: Ok(json!({"text":"Worker eventually finished"})),
+        });
+    assert_eq!(fixture.wait_for_reply(), "Here is the delegation status.");
+    assert_eq!(fixture.chat.board().delegations[0].state, "done");
+    assert!(fixture.chat.delegations.is_empty());
+    assert!(fixture.tick().is_none());
+    assert_eq!(fixture.requests().lines().count(), 2);
+}
+
+/// A mid-turn worker tracked as an accepted delegation whose last stream event was at `last`.
+fn track_worker(fixture: &mut WakeFixture, last: Instant) -> u64 {
+    use crate::engine::Update;
+    let mut worker = Tab::new(Model::starting(), None);
+    worker.apply(Update::Connected(Box::new(dial_client::Ready {
+        session_id: "worker".into(),
+        engine_version: None,
+        model: "fixture".into(),
+        supported_protocol_versions: vec![1],
+        methods: vec![],
+        capabilities: vec![],
+        raw: serde_json::json!({}),
+    })));
+    worker.model.conversation.push_user("Delegated turn", 0);
+    assert!(worker.protects_work());
+    let tab = worker.id;
+    fixture.chat.delegations.push(super::DelegatedRunner {
+        tab,
+        delegation_id: fixture.id,
+        goal: "Verify fixture".into(),
+        prompt: "Check the fixture".into(),
+        session_id: Some("worker".into()),
+        launch: super::DelegationLaunch::Accepted,
+        retry_at: None,
+        last_state: "running".into(),
+        since: last,
+        last_activity: Some(last),
+        activity_at: Some(super::now() - last.elapsed().as_secs()),
+        step: None,
+        journal_seen: None,
+        stall_check: None,
+        stalled_at: None,
+    });
+    fixture.tabs.add_background(worker);
+    tab
+}
+
+/// The worker's journal under a private Dial home, last written an hour ago.
+fn worker_journal(fixture: &mut WakeFixture) -> std::path::PathBuf {
+    let home = fixture.dir.path().join("dial-home");
+    let sessions = home.join("projects/project-0123abcd/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let path = sessions.join("20261205T035200000Z_worker.jsonl");
+    std::fs::write(&path, "{\"role\":\"user\"}\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    fixture.chat.journals = super::liveness::Journals::new(Some(home));
+    path
+}
+
+fn append_journal(path: &std::path::Path) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{{\"role\":\"assistant\"}}").unwrap();
+}
+
+fn delegation_state(fixture: &mut WakeFixture) -> String {
+    fixture.chat.board().delegations[0].state.clone()
+}
+
+#[test]
+fn journal_writes_without_stream_events_keep_a_delegation_running() {
+    let mut fixture = WakeFixture::new();
+    let path = worker_journal(&mut fixture);
+    track_worker(&mut fixture, Instant::now() - Duration::from_secs(5));
+    assert!(fixture.tick().is_none());
+    // The stream has been silent for the whole window, but the session keeps writing its journal.
+    fixture.chat.delegations[0].last_activity = Some(Instant::now() - super::DELEGATION_STALL);
+    append_journal(&path);
+    assert!(fixture.tick().is_none());
+    assert_eq!(delegation_state(&mut fixture), "running");
+    let runner = &fixture.chat.delegations[0];
+    assert!(runner.stalled_at.is_none());
+    assert!(runner.last_activity.unwrap().elapsed() < Duration::from_secs(60));
+    assert!(!fixture.chat.has_delegation_follow_up());
+
+    let row = fixture.chat.mind_view().delegations.remove(0);
+    let liveness = row.liveness.expect("the board carries liveness");
+    assert_eq!(liveness.journal_lines, Some(2));
+    assert_eq!(liveness.step.as_deref(), Some("Thinking…"));
+    assert!(
+        liveness
+            .last_activity_at
+            .is_some_and(|at| super::now().saturating_sub(at) < 60),
+        "{liveness:?}"
+    );
+}
+
+#[test]
+fn a_delegation_idle_past_the_window_is_flagged_and_its_notice_states_the_activity_age() {
+    let mut fixture = WakeFixture::new();
+    worker_journal(&mut fixture);
+    track_worker(&mut fixture, Instant::now() - super::DELEGATION_STALL);
+    fixture.expect_wake("stalled");
+    assert_eq!(delegation_state(&mut fixture), "idle");
+    assert!(fixture.chat.delegations[0].stalled_at.is_some());
+    let request: serde_json::Value = serde_json::from_str(fixture.requests().trim()).unwrap();
+    let text = request["params"]["text"].as_str().unwrap();
+    assert!(text.contains("[last activity: 3m "), "{text}");
+    assert!(text.contains("current step: Thinking…"), "{text}");
+    assert!(text.contains("journal lines: 1]"), "{text}");
+    assert!(text.contains("say it is unknown"), "{text}");
+}
+
+#[test]
+fn a_flagged_delegation_that_shows_activity_again_returns_to_running() {
+    use crate::engine::Update;
+    use dial_client::{Event, Message};
+    let mut fixture = WakeFixture::new();
+    let path = worker_journal(&mut fixture);
+    let tab = track_worker(&mut fixture, Instant::now() - super::DELEGATION_STALL);
+    fixture.expect_wake("stalled");
+    assert_eq!(delegation_state(&mut fixture), "idle");
+
+    // A journal write brings it back.
+    append_journal(&path);
+    assert!(fixture.tick().is_none());
+    assert_eq!(delegation_state(&mut fixture), "running");
+    assert_eq!(
+        fixture.chat.board().delegations[0].summary.as_deref(),
+        Some(super::DELEGATION_RESUMED)
+    );
+    assert!(fixture.chat.delegations[0].stalled_at.is_none());
+
+    // So does any engine message, not only stream events.
+    fixture.chat.delegations[0].last_activity = Some(Instant::now() - super::DELEGATION_STALL);
+    fixture.chat.delegations[0].stall_check = None;
+    fixture.tick();
+    assert_eq!(delegation_state(&mut fixture), "idle");
+    let index = fixture.tabs.position(|item| item.id == tab).unwrap();
+    let worker = fixture.tabs.get_mut(index).unwrap();
+    fixture.chat.engine_update(
+        worker,
+        &Update::Message(Message::Event(Event {
+            kind: "usage".into(),
+            body: serde_json::json!({}),
+        })),
+    );
+    fixture.tick();
+    assert_eq!(delegation_state(&mut fixture), "running");
+    assert!(fixture.chat.delegations[0].stalled_at.is_none());
+}
+
+#[test]
+fn a_reported_change_or_a_repeat_write_does_not_wake_companion() {
+    let mut fixture = WakeFixture::new();
+    fixture.set_state("failed");
+    fixture.chat.mark_delivered(&[fixture.id]);
+    assert!(fixture.tick().is_none());
+    fixture.set_state("failed");
+    assert!(fixture.tick().is_none());
+    assert_eq!(fixture.requests(), "");
+    fixture.set_state("cancelled");
+    fixture.expect_wake("cancelled");
+    fixture.set_state("cancelled");
+    assert!(fixture.tick().is_none());
+    assert_eq!(fixture.requests().lines().count(), 1);
+}
+
+#[test]
+fn a_refused_wake_turn_shows_the_raw_status_once() {
+    let mut fixture = WakeFixture::new();
+    std::fs::write(fixture.dir.path().join("refuse-notice"), "").unwrap();
+    fixture.set_state("done");
+    let reply = fixture.wait_for_reply();
+    assert!(
+        reply.contains("Verify fixture: done.") && reply.contains("Worker detail"),
+        "{reply}"
+    );
+    assert!(fixture.tick().is_none());
+    assert_eq!(fixture.requests().lines().count(), 1);
+}
+
+#[test]
+fn idle_hands_free_listening_speaks_a_finished_delegation_then_listens_once() {
+    let mut fixture = WakeFixture::new();
+    fixture.start_voice(false);
+    fixture.set_state("done");
+    assert_eq!(fixture.wait_for_reply(), "Here is the delegation status.");
+    fixture.wait_listening(2);
+    for _ in 0..3 {
+        assert!(fixture.tick().is_none());
+    }
+    assert_eq!(
+        fixture.live(),
+        ["live_listen", "abort", "live_speak", "live_listen"]
+    );
+    assert!(fixture.spoken().contains("Here is the delegation status."));
+    assert_eq!(fixture.requests().lines().count(), 1);
+    assert!(!fixture.chat.has_delegation_follow_up());
+}
+
+#[test]
+fn mid_speech_defers_the_delegation_update_then_speaks_it_after_the_turn() {
+    let mut fixture = WakeFixture::new();
+    fixture.start_voice(false);
+    fixture.tabs.active_mut().model.voice.heard_level(0.2, true);
+    fixture.set_state("done");
+    for _ in 0..3 {
+        assert!(fixture.tick().is_none());
+    }
+    assert_eq!(fixture.live(), ["live_listen"], "never cut the user off");
+    assert_eq!(fixture.requests(), "");
+    assert!(
+        fixture.chat.has_delegation_follow_up(),
+        "deferred, not dropped"
+    );
+
+    std::fs::write(fixture.dir.path().join("utterance"), "").unwrap();
+    fixture
+        .tabs
+        .active_mut()
+        .enqueue(crate::engine::Command::ListSessions)
+        .unwrap();
+    assert_eq!(fixture.wait_for_reply(), "Next steps.");
+    assert_eq!(fixture.wait_for_reply(), "Here is the delegation status.");
+    fixture.wait_listening(4);
+    for _ in 0..3 {
+        assert!(fixture.tick().is_none());
+    }
+    assert_eq!(
+        fixture.live(),
+        [
+            "live_listen",
+            // The microphone stays open while "What next?" runs.
+            "live_listen",
+            "live_listen",
+            "abort",
+            "live_speak",
+            "live_listen"
+        ]
+    );
+    assert!(fixture.spoken().contains("Here is the delegation status."));
+    assert_eq!(fixture.requests().lines().count(), 1);
+    assert!(!fixture.chat.has_delegation_follow_up());
+}
+
+#[test]
+fn muted_hands_free_voice_shows_the_delegation_update_as_text_only() {
+    let mut fixture = WakeFixture::new();
+    fixture.start_voice(true);
+    fixture.set_state("done");
+    let reply = fixture.wait_for_reply();
+    assert!(reply.contains("Verify fixture: done."), "{reply}");
+    for _ in 0..3 {
+        assert!(fixture.tick().is_none());
+    }
+    assert_eq!(fixture.live(), ["live_listen"], "the mic stays open");
+    assert_eq!(fixture.spoken(), "");
+    assert!(fixture.tabs.active().model.voice.listening_for_speech());
+    assert!(!fixture.chat.has_delegation_follow_up());
+}
+
+struct WakeFixture {
+    dir: tempfile::TempDir,
+    chat: Chat,
+    tabs: Tabs,
+    id: i64,
+    woken: std::sync::mpsc::Receiver<()>,
+}
+
+impl WakeFixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("dial");
+        std::fs::write(&program, r#"#!/usr/bin/env bash
+case "$*" in *--help*) exit 0;; esac
+cd "$(dirname "$0")"
+printf '%s\n' '{"event":"ready","session_id":"companion","model":"fixture","supported_protocol_versions":[1],"features":{"companion_notice":true},"methods":["send","abort","get_settings","list_models","list_sessions","state","shutdown","live_start","live_listen","live_mute","live_speak","live_stop"]}'
+n=0
+while IFS= read -r line; do
+  n=$((n+1))
+  case "$line" in
+    *'"method":"send"'*)
+      printf '%s\n' "$line" >> wake-requests
+      if [ -f refuse-notice ]; then
+        printf '{"id":%s,"error":{"message":"notice refused"}}\n' "$n"
+        continue
+      fi
+      result='{"outcome":"completed","text":"Here is the delegation status.\n```collab\n{\"action\":\"delegate\",\"delegate\":[{\"goal\":\"Unexpected\",\"prompt\":\"Do not run\"}]}\n```"}' ;;
+    *'"method":"get_settings"'*) result='{"settings":[]}' ;;
+    *'"method":"list_models"'*) result='{"models":[]}' ;;
+    *'"method":"list_sessions"'*)
+      # The user finishes an utterance: it becomes a turn whose reply is read aloud.
+      if [ -f utterance ] && [ -n "$listen" ]; then
+        rm utterance
+        printf '%s\n' '{"event":"live_transcript","text":"What next?"}'
+        printf '{"id":%s,"result":{"text":"Next steps.","playback_started":true}}\n' "$listen"
+        listen=
+        printf '%s\n' '{"event":"live_speech","speaking":true}' '{"event":"live_speech","speaking":false}'
+      fi
+      result='{"sessions":[]}' ;;
+    *'"method":"live_start"'*) result='{"muted":false}' ;;
+    *'"method":"live_listen"'*)
+      printf 'live_listen\n' >> live-requests
+      listen=$n
+      continue ;;
+    *'"method":"abort"'*)
+      printf 'abort\n' >> live-requests
+      if [ -n "$listen" ]; then
+        printf '{"id":%s,"error":{"code":"aborted","message":"aborted"}}\n' "$listen"
+        listen=
+      fi
+      result='{}' ;;
+    *'"method":"live_speak"'*)
+      printf 'live_speak %s\n' "$line" >> live-requests
+      printf '{"id":%s,"result":{}}\n' "$n"
+      printf '{"event":"live_speech","speaking":true,"speech_request_id":%s}\n' "$n"
+      printf '{"event":"live_speech","speaking":false,"speech_request_id":%s}\n' "$n"
+      continue ;;
+    *'"method":"shutdown"'*) printf '{"id":%s,"result":{}}\n' "$n"; exit 0 ;;
+    *) result='{}' ;;
+  esac
+  printf '{"id":%s,"result":%s}\n' "$n" "$result"
+done
+"#).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (wake, woken) = std::sync::mpsc::channel();
+        let engine = crate::engine::Engine::spawn(
+            dial_client::Launch::new(&program),
+            std::sync::Arc::new(move || {
+                let _ = wake.send(());
+            }),
+        );
+        let tab = Tab::new(Model::starting(), Some(engine));
+        let mut chat = Chat {
+            tab: tab.id,
+            session: Some("companion".into()),
+            binding: Some(dir.path().join("binding.json")),
+            ..Chat::default()
+        };
+        chat.record_plan(HANDOFF.into());
+        let id = chat.mind().unwrap().start_delegation().unwrap().unwrap().id;
+        let mut fixture = Self {
+            dir,
+            chat,
+            tabs: Tabs::new(tab),
+            id,
+            woken,
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            fixture.tick();
+            if fixture.tabs.active().model.can_send() && !fixture.tabs.active().protects_work() {
+                break;
+            }
+            fixture.wait(deadline);
+        }
+        fixture
+    }
+
+    fn tick(&mut self) -> Option<String> {
+        for tab in self.tabs.iter_mut() {
+            for update in tab
+                .engine
+                .as_ref()
+                .map(crate::engine::Engine::drain)
+                .unwrap_or_default()
+            {
+                self.chat.engine_update(tab, &update);
+                for command in tab.apply(update) {
+                    tab.engine.as_ref().unwrap().send(command);
+                }
+            }
+        }
+        self.chat
+            .observe(
+                &mut self.tabs,
+                &Host {
+                    spawn: &|_| panic!("the fixture already has a Companion conversation"),
+                    wake_at: &|_| {},
+                    allow_work: true,
+                    identity_scope: None,
+                },
+            )
+            .unwrap()
+            .and_then(|update| {
+                if update.reply.is_some() && !self.chat.has_delegation_follow_up() {
+                    assert!(
+                        update.voice_reads_reply,
+                        "do not invoke widget TTS for a wake-up"
+                    );
+                }
+                update.reply
+            })
+    }
+
+    fn wait(&self, deadline: Instant) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !left.is_zero(),
+            "fixture timed out; wake requests: {}",
+            self.requests()
+        );
+        let _ = self.woken.recv_timeout(left.min(Duration::from_millis(50)));
+    }
+
+    fn set_state(&mut self, state: &str) {
+        self.chat
+            .mind()
+            .unwrap()
+            .update_delegation(self.id, state, Some("Worker detail"), super::now())
+            .unwrap();
+    }
+
+    fn requests(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("wake-requests")).unwrap_or_default()
+    }
+
+    fn wait_for_reply(&mut self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(reply) = self.tick() {
+                return reply;
+            }
+            self.wait(deadline);
+        }
+    }
+
+    fn expect_wake(&mut self, state: &str) {
+        assert_eq!(self.wait_for_reply(), "Here is the delegation status.");
+        for _ in 0..3 {
+            assert!(self.tick().is_none());
+        }
+        assert!(self.chat.delegation_wake.is_none());
+        assert!(!self.chat.has_delegation_follow_up());
+        assert_eq!(
+            self.chat.board().delegations.len(),
+            1,
+            "wake reply cannot schedule another delegation"
+        );
+        let request = self.requests();
+        assert_eq!(request.lines().count(), 1);
+        let request: serde_json::Value = serde_json::from_str(request.trim()).unwrap();
+        assert_eq!(request["params"]["companion_notice"], true);
+        let text = request["params"]["text"].as_str().unwrap();
+        assert!(
+            text.contains(&format!("Verify fixture: {state}.")),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Check the fixture"),
+            "must not resend the delegated prompt"
+        );
+    }
+
+    fn live(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("live-requests"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.split(' ').next().unwrap().to_owned())
+            .collect()
+    }
+
+    fn wait_until(&mut self, done: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(self) {
+            assert!(self.tick().is_none(), "unexpected reply");
+            assert!(
+                Instant::now() < deadline,
+                "voice timed out: {:?}, live requests {:?}, toast {:?}",
+                self.tabs.active().model.voice,
+                self.live(),
+                self.tabs.active().model.toast
+            );
+            self.wait(deadline);
+        }
+    }
+
+    fn wait_listening(&mut self, listens: usize) {
+        self.wait_until(|fixture| {
+            fixture.tabs.active().model.voice.listening_for_speech()
+                && fixture
+                    .live()
+                    .iter()
+                    .filter(|m| *m == "live_listen")
+                    .count()
+                    == listens
+        });
+    }
+
+    /// Hands-free voice in the Companion chat, listening with nothing heard yet.
+    fn start_voice(&mut self, muted: bool) {
+        let tab = self.tabs.active_mut();
+        let start = tab.model.start_voice().unwrap().unwrap();
+        tab.enqueue(start).unwrap();
+        self.wait_listening(1);
+        if muted {
+            let tab = self.tabs.active_mut();
+            let mute = tab.model.voice.mute(true).unwrap();
+            tab.enqueue(mute).unwrap();
+        }
+    }
+
+    fn spoken(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("live-requests"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with("live_speak "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}

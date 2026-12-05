@@ -1,0 +1,381 @@
+//! Tauri UI commands for Identities. Every command is restricted to the main desktop webview.
+
+use super::{
+    DocPatch, IdentityDocFull, IdentityFile, IdentityFull, IdentityLinkFull, IdentitySummary,
+    LinkPatch, MetaPatch, Store, changed, fetch,
+};
+use std::collections::BTreeMap;
+use std::path::Path;
+use tauri::{AppHandle, Emitter, State};
+
+#[tauri::command]
+pub fn identities_list(
+    webview: tauri::Webview,
+    store: State<'_, Store>,
+) -> Result<Vec<IdentitySummary>, String> {
+    crate::app::main_only(&webview, "list identities")?;
+    store.list()
+}
+
+#[tauri::command]
+pub fn identities_preferences(
+    webview: tauri::Webview,
+    store: State<'_, Store>,
+    legacy: Option<BTreeMap<String, String>>,
+) -> Result<super::Preferences, String> {
+    crate::app::main_only(&webview, "read Identity preferences")?;
+    store.preferences(legacy)
+}
+
+#[tauri::command]
+pub fn identities_set_agent_lock(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    locked: bool,
+) -> Result<(), String> {
+    crate::app::main_only(&webview, "change the Identity agent lock")?;
+    store.set_agent_locked(locked)?;
+    let _ = app.emit(super::selection::CHANGED, ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn identities_select(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    root: String,
+    session: String,
+    id: Option<String>,
+    draft: bool,
+) -> Result<(), String> {
+    crate::app::main_only(&webview, "select a chat Identity")?;
+    store.select(&root, &session, id, draft)?;
+    let _ = app.emit(super::selection::CHANGED, ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn identities_get(
+    webview: tauri::Webview,
+    store: State<'_, Store>,
+    id: String,
+) -> Result<IdentityFull, String> {
+    crate::app::main_only(&webview, "open identity")?;
+    store.get(&id)
+}
+
+/// The Identity a turn is sent with and the resources it carries, for the answer's "Drew on" row.
+#[tauri::command]
+pub fn identities_turn_sources(
+    webview: tauri::Webview,
+    store: State<'_, Store>,
+    id: String,
+) -> Result<Option<super::TurnSources>, String> {
+    crate::app::main_only(&webview, "read identity sources")?;
+    Ok(store.turn_sources(&id))
+}
+
+/// Each link's text as the next turn sends it, for the link editor.
+#[tauri::command]
+pub fn identities_link_excerpts(
+    webview: tauri::Webview,
+    store: State<'_, Store>,
+    id: String,
+) -> Result<Vec<super::LinkExcerpt>, String> {
+    crate::app::main_only(&webview, "read identity link excerpts")?;
+    store.link_excerpts(&id)
+}
+
+#[tauri::command]
+pub fn identities_create(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    name: String,
+    description: Option<String>,
+    icon: Option<String>,
+    accent: Option<String>,
+) -> Result<IdentityFull, String> {
+    crate::app::main_only(&webview, "create identities")?;
+    let full = store.create(
+        &name,
+        description.as_deref(),
+        icon.as_deref(),
+        accent.as_deref(),
+    )?;
+    changed(&app, Some(&full.def.id));
+    Ok(full)
+}
+
+#[tauri::command]
+pub fn identities_duplicate(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+) -> Result<IdentityFull, String> {
+    crate::app::main_only(&webview, "duplicate identity")?;
+    let full = store.duplicate(&id)?;
+    changed(&app, Some(&full.def.id));
+    Ok(full)
+}
+
+#[tauri::command]
+pub fn identities_update(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    patch: MetaPatch,
+) -> Result<IdentityFull, String> {
+    crate::app::main_only(&webview, "update identity")?;
+    let full = store.update_meta(&id, patch)?;
+    changed(&app, Some(&id));
+    Ok(full)
+}
+
+#[tauri::command]
+pub fn identities_delete(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+) -> Result<(), String> {
+    crate::app::main_only(&webview, "delete identity")?;
+    store.delete_for_user(&id)?;
+    let _ = app.emit(super::selection::CHANGED, ());
+    changed(&app, None);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn identities_import_agents_md(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    path: String,
+) -> Result<IdentityFull, String> {
+    crate::app::main_only(&webview, "import AGENTS.md")?;
+    let full = store.import_agents_md(&id, Path::new(&path))?;
+    changed(&app, Some(&id));
+    Ok(full)
+}
+
+#[tauri::command]
+pub fn identities_add_file(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    path: String,
+    note: Option<String>,
+) -> Result<IdentityFile, String> {
+    crate::app::main_only(&webview, "add identity file")?;
+    let file = store.import_file(&id, Path::new(&path), note.as_deref())?;
+    changed(&app, Some(&id));
+    Ok(file)
+}
+
+#[tauri::command]
+pub fn identities_add_file_data(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    name: String,
+    data: String,
+    note: Option<String>,
+) -> Result<IdentityFile, String> {
+    crate::app::main_only(&webview, "add identity file")?;
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|_| "Could not decode uploaded file data".to_owned())?;
+    let file = store.import_file_bytes(&id, &name, &bytes, note.as_deref())?;
+    changed(&app, Some(&id));
+    Ok(file)
+}
+
+#[tauri::command]
+pub fn identities_update_file(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    file_id: String,
+    note: String,
+) -> Result<IdentityFile, String> {
+    crate::app::main_only(&webview, "update identity file")?;
+    let file = store.update_file_note(&id, &file_id, &note)?;
+    changed(&app, Some(&id));
+    Ok(file)
+}
+
+#[tauri::command]
+pub fn identities_remove_file(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    file_id: String,
+) -> Result<(), String> {
+    crate::app::main_only(&webview, "remove identity file")?;
+    store.remove_file(&id, &file_id)?;
+    changed(&app, Some(&id));
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn identities_open_file(
+    webview: tauri::Webview,
+    store: State<'_, Store>,
+    id: String,
+    file_id: String,
+) -> Result<(), String> {
+    crate::app::main_only(&webview, "open identity file")?;
+    let path = store.file_path(&id, &file_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        tauri_plugin_opener::open_path(&path, None::<&str>)
+            .map_err(|e| format!("Could not open file: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn identities_add_link(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    url: String,
+    title: Option<String>,
+    usage: Option<String>,
+    fetch_now: Option<bool>,
+) -> Result<IdentityLinkFull, String> {
+    crate::app::main_only(&webview, "add identity link")?;
+    let created = store.add_link(&id, &url, title.as_deref(), usage.as_deref())?;
+    changed(&app, Some(&id));
+    if fetch_now.unwrap_or(true) {
+        let link_id = created.meta.id.clone();
+        let target_url = created.meta.url.clone();
+        let fetched = tauri::async_runtime::spawn_blocking(move || fetch::fetch_url(&target_url))
+            .await
+            .map_err(|e| e.to_string())?;
+        let updated = store.save_link_fetch(&id, &link_id, fetched)?;
+        changed(&app, Some(&id));
+        return Ok(updated);
+    }
+    Ok(created)
+}
+
+#[tauri::command]
+pub async fn identities_fetch_link(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    link_id: String,
+) -> Result<IdentityLinkFull, String> {
+    crate::app::main_only(&webview, "fetch identity link")?;
+    let target_url = store.link_url(&id, &link_id)?;
+    let fetched = tauri::async_runtime::spawn_blocking(move || fetch::fetch_url(&target_url))
+        .await
+        .map_err(|e| e.to_string())?;
+    let updated = store.save_link_fetch(&id, &link_id, fetched)?;
+    changed(&app, Some(&id));
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn identities_update_link(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    link_id: String,
+    patch: LinkPatch,
+) -> Result<IdentityLinkFull, String> {
+    crate::app::main_only(&webview, "update identity link")?;
+    let updated = store.update_link(&id, &link_id, patch)?;
+    changed(&app, Some(&id));
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn identities_remove_link(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    link_id: String,
+) -> Result<(), String> {
+    crate::app::main_only(&webview, "remove identity link")?;
+    store.remove_link(&id, &link_id)?;
+    changed(&app, Some(&id));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn identities_add_doc(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    title: String,
+    topic: Option<String>,
+    content: String,
+) -> Result<IdentityDocFull, String> {
+    crate::app::main_only(&webview, "add identity documentation")?;
+    let doc = store.add_doc(&id, &title, topic.as_deref(), &content)?;
+    changed(&app, Some(&id));
+    Ok(doc)
+}
+
+#[tauri::command]
+pub fn identities_import_doc(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    path: String,
+    topic: Option<String>,
+) -> Result<IdentityDocFull, String> {
+    crate::app::main_only(&webview, "import identity documentation")?;
+    let doc = store.import_doc_file(&id, Path::new(&path), topic.as_deref())?;
+    changed(&app, Some(&id));
+    Ok(doc)
+}
+
+#[tauri::command]
+pub fn identities_update_doc(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    doc_id: String,
+    patch: DocPatch,
+) -> Result<IdentityDocFull, String> {
+    crate::app::main_only(&webview, "update identity documentation")?;
+    let doc = store.update_doc(&id, &doc_id, patch)?;
+    changed(&app, Some(&id));
+    Ok(doc)
+}
+
+#[tauri::command]
+pub fn identities_remove_doc(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    doc_id: String,
+) -> Result<(), String> {
+    crate::app::main_only(&webview, "remove identity documentation")?;
+    store.remove_doc(&id, &doc_id)?;
+    changed(&app, Some(&id));
+    Ok(())
+}

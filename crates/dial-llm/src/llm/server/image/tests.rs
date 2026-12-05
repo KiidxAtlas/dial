@@ -53,12 +53,18 @@ fn diffusers_unet_layout_loads_the_directory() {
         &dir.path().join("vae/diffusion_pytorch_model.safetensors"),
         &["decoder.x"],
     );
-    write(&dir.path().join("text_encoder/config.json"), b"{}");
+    safetensors(
+        &dir.path().join("text_encoder/model.safetensors"),
+        &["clip.x"],
+    );
     assert_eq!(
         components(dir.path()).unwrap(),
         vec![Component::new("--model", dir.path().to_path_buf())]
     );
     assert!(is_checkpoint_path(dir.path()));
+    fs::remove_file(dir.path().join("text_encoder/model.safetensors")).unwrap();
+    let error = components(dir.path()).unwrap_err();
+    assert!(format!("{error:#}").contains("text encoder (text_encoder/)"));
 }
 
 #[test]
@@ -212,6 +218,9 @@ fn a_transformer_folder_without_weights_reads_the_root_checkpoint() {
         &["d"],
     );
     assert_eq!(transformer_source(root), root);
+    let error = components(root).unwrap_err();
+    assert!(format!("{error:#}").contains("missing text encoder"));
+    safetensors(&root.join("text_encoder/model.safetensors"), &["clip.x"]);
     assert_eq!(
         components(root).unwrap()[0],
         Component::new("--diffusion-model", root.join("model.safetensors"))

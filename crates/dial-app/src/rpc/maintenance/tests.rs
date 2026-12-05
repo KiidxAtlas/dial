@@ -16,6 +16,52 @@ fn code(error: anyhow::Error) -> ErrorCode {
 }
 
 #[test]
+fn exact_move_requires_consent_and_an_idle_writer_and_preserves_history() {
+    let (_project, _home, source) = layout();
+    let destination = tempfile::tempdir().unwrap();
+    let target = Layout::with_user_dir(destination.path(), source.user_dir.clone()).unwrap();
+    let mut session = Session::create(
+        &source,
+        SessionMeta {
+            model: "test".into(),
+        },
+    )
+    .unwrap();
+    session
+        .append(json!({"role":"user","content":"Keep this transcript"}))
+        .unwrap();
+    session.rename("Move me").unwrap();
+    let id = session.id().to_owned();
+    let path = session.path().unwrap().to_owned();
+    let mut params = json!({"session_id": id, "path": destination.path()});
+    assert_eq!(
+        code(move_saved_session(&source, &params).unwrap_err()),
+        ErrorCode::InvalidParams
+    );
+    params["confirm"] = json!(true);
+    assert!(move_saved_session(&source, &params).is_err());
+    assert!(path.exists());
+    assert!(Session::find_exact(&target, &id).unwrap().is_none());
+    drop(session);
+    let result = move_saved_session(&source, &params).unwrap();
+    assert_eq!(
+        result,
+        json!({"moved": true, "path": target.project_root, "session_id": id})
+    );
+    assert!(!path.exists());
+    let moved = Session::find_exact(&target, &id).unwrap().unwrap();
+    assert_eq!(moved.title, "Move me");
+    assert_eq!(
+        Session::read(&moved.path).unwrap().messages()[0]["content"],
+        "Keep this transcript"
+    );
+    assert_eq!(
+        code(move_saved_session(&source, &params).unwrap_err()),
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
 fn schedules_require_consent_and_preserve_explicit_tool_access() {
     let (_project, _home, layout) = layout();
     for params in [
@@ -99,6 +145,91 @@ fn scheduler_status_tracks_the_real_lease_and_releases_its_probe() {
         .open(layout.state_dir.join("schedule.lock"))
         .unwrap();
     lease.try_lock().unwrap();
+}
+
+#[test]
+fn schedule_log_is_bounded_project_local_and_uses_the_exact_id() {
+    let (_project, _home, source) = layout();
+    let other = tempfile::tempdir().unwrap();
+    let target = Layout::with_user_dir(other.path(), source.user_dir.clone()).unwrap();
+    let id = json!({"id":"finished"});
+    let log = Store::new(&source).unwrap().log_path("finished");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let input = format!(
+        "older run\n{}\nlatest\r\nunsafe\x1b\x07\n",
+        "x".repeat(64 * 1024)
+    );
+    std::fs::write(&log, input).unwrap();
+    // The retained log is available even when its definition has been removed.
+    let result = schedule_log(&source, &id).unwrap();
+    assert_eq!(result["id"], "finished");
+    assert_eq!(result["found"], true);
+    assert_eq!(result["truncated"], true);
+    let text = result["text"].as_str().unwrap();
+    assert!(text.len() <= 32 * 1024 && !text.contains("older run"));
+    assert!(text.ends_with("\nlatest\nunsafe\n"));
+    assert_eq!(schedule_log(&target, &id).unwrap()["found"], false);
+    for bad in [
+        json!({}),
+        json!({"id":"../finished"}),
+        json!({"id":"finished.log"}),
+        json!({"id":"finished","path":source.project_root}),
+    ] {
+        assert_eq!(
+            code(schedule_log(&source, &bad).unwrap_err()),
+            ErrorCode::InvalidParams
+        );
+    }
+    let outside = other.path().join("outside.log");
+    std::fs::write(&outside, "private").unwrap();
+    std::fs::remove_file(&log).unwrap();
+    std::fs::hard_link(&outside, &log).unwrap();
+    assert_eq!(
+        code(schedule_log(&source, &id).unwrap_err()),
+        ErrorCode::Failed
+    );
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    assert_eq!(
+        code(schedule_log(&source, &id).unwrap_err()),
+        ErrorCode::Failed
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn schedule_log_never_follows_file_or_directory_symlinks() {
+    use std::os::unix::fs::symlink;
+    let (_project, _home, layout) = layout();
+    let outside = tempfile::tempdir().unwrap();
+    let data = outside.path().join("finished.log");
+    std::fs::write(&data, "private").unwrap();
+    let log = Store::new(&layout).unwrap().log_path("finished");
+    let dir = log.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    symlink(&data, &log).unwrap();
+    let params = json!({"id":"finished"});
+    assert_eq!(
+        code(schedule_log(&layout, &params).unwrap_err()),
+        ErrorCode::Failed
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    symlink(outside.path(), dir).unwrap();
+    assert_eq!(
+        code(schedule_log(&layout, &params).unwrap_err()),
+        ErrorCode::Failed
+    );
+    std::fs::remove_file(dir).unwrap();
+    std::fs::create_dir(dir).unwrap();
+    std::fs::write(log, "private").unwrap();
+    let projects = layout.user_dir.join("projects");
+    let elsewhere = outside.path().join("projects");
+    std::fs::rename(&projects, &elsewhere).unwrap();
+    symlink(&elsewhere, &projects).unwrap();
+    assert_eq!(
+        code(schedule_log(&layout, &params).unwrap_err()),
+        ErrorCode::Failed
+    );
 }
 
 #[test]

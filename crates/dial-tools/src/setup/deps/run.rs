@@ -331,6 +331,9 @@ pub fn install(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<PathBuf> {
+    if id == "kokoro" {
+        return super::kokoro::install(&env.user_dir, cancel, progress);
+    }
     let target: &Recipe = recipe(id).with_context(|| format!("unknown dependency {id}"))?;
     let planned = plan(target, env).map_err(|blocked| anyhow::anyhow!("{blocked}"))?;
     run_plan(&planned, cancel, progress)?;
@@ -441,6 +444,10 @@ pub(super) fn download_to(
         if n == 0 {
             break;
         }
+        ensure!(
+            expected == 0 || total + n as u64 <= expected,
+            "download exceeded its expected size: {url}"
+        );
         file.write_all(&buf[..n])?;
         total += n as u64;
         if total >= next_report {
@@ -564,6 +571,7 @@ pub fn setting_offers(
         TtsBackendChoice::Auto => &["piper", "espeak-ng"],
         TtsBackendChoice::Piper => &["piper"],
         TtsBackendChoice::Espeak => &["espeak-ng"],
+        TtsBackendChoice::Kokoro => &["kokoro"],
         TtsBackendChoice::Say | TtsBackendChoice::Openai => &[],
     };
     let stt_ids: &[&str] = match stt {
@@ -599,7 +607,7 @@ pub fn setting_offers(
 }
 
 /// Recipes that voice rows reach through their backend, not through a row of their own.
-const VOICE_RECIPES: &[&str] = &["piper", "espeak-ng", "whisper-cpp", "mlx-whisper"];
+const VOICE_RECIPES: &[&str] = &["piper", "espeak-ng", "kokoro", "whisper-cpp", "mlx-whisper"];
 
 fn offer(path: &str, recipe: &Recipe, env: &Env) -> SettingOffer {
     SettingOffer {
@@ -619,21 +627,26 @@ pub fn preview_text(id: &str, env: &Env) -> String {
         return format!("{} is already set up.", recipe.title);
     }
     let mut lines = vec![format!("{}:", recipe.title)];
+    if id == "kokoro" {
+        return super::kokoro::preview(&env.user_dir);
+    }
     if id == "mlx-runtime" && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         let dir = crate::config::paths::python_dir(&env.user_dir);
         if super::recipe("uv").is_some_and(|uv| locate(uv, env).is_none()) {
-            lines.push("Also sets up first: uv".to_owned());
+            lines.push(format!("Also sets up first: {}", preview_text("uv", env)));
         }
         lines.push("Method: uv sync --locked (Dial private Python MLX environment)".to_owned());
         lines.push(format!("Installs into: {}", dir.join(".venv").display()));
         lines.push("Confirm with: /setup mlx-runtime yes".to_owned());
         return lines.join("\n");
     }
-    let missing = super::plan::unmet_requirements(recipe, env);
-    if !missing.is_empty() {
-        lines.push(format!("Also sets up first: {}", missing.join(", ")));
+    for required in super::plan::unmet_requirements(recipe, env) {
+        lines.push(format!(
+            "Also sets up first: {}",
+            preview_text(required, env)
+        ));
     }
-    match plan(recipe, env) {
+    match super::plan::preview_plan(recipe, env) {
         Ok(planned) => {
             lines.push(format!("Method: {}", planned.method));
             lines.push(format!("Installs into: {}", planned.destination.display()));
@@ -670,6 +683,36 @@ pub fn install_and_save(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Vec<String>> {
     let env = Env::current(&layout.user_dir);
+    if id == "kokoro" {
+        use crate::config::settings_store::{self, Scope};
+        let project = settings_store::load_layer(layout, Scope::Project)?;
+        // Respect an existing project override instead of saving a global setting the active chat
+        // cannot see. Otherwise the one-click choice is available in every unoverridden project.
+        let scope = if project
+            .get("voice")
+            .and_then(|v| v.get("tts"))
+            .and_then(|v| v.get("backend"))
+            .is_some()
+        {
+            Scope::Project
+        } else {
+            Scope::Global
+        };
+        let location = install(id, &env, cancel, progress)?;
+        ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
+        settings_store::save_config(
+            layout,
+            scope,
+            &[crate::config::settings_store::Change::Set {
+                path: "voice.tts.backend".into(),
+                value: toml::Value::String("kokoro".into()),
+            }],
+        )?;
+        return Ok(vec![format!(
+            "Kokoro selected for read-aloud: {}",
+            location.display()
+        )]);
+    }
     if id == "mlx-runtime" {
         let mut done = Vec::new();
         let uv_recipe = recipe("uv").expect("registered uv");

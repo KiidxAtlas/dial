@@ -12,7 +12,7 @@ silently change permissions, budgets, tool contracts, or completion criteria.
 | [system.rs](system.rs) | Engineering, instruction trust tiers, tool policy, workflow, focused work, delivery and delegation, as short bullets with their reasons; lean and compact routes reuse the same sections | [window/prompt.rs](../window/prompt.rs) selects offered-tool/profile sections and assembles cacheable message bands; workers reuse focused-work policy |
 | [compaction.rs](compaction.rs) | Initial/update, handoff, turn-prefix and branch summary policy, plus file-target provenance wording | [compact/compaction.rs](../compact/compaction.rs) and [summary.rs](../compact/compaction/summary.rs) select, escape and fold inputs within budgets |
 | [recovery.rs](recovery.rs) | First/repeated failure advice, failure categories, stalled/empty/action-only replies, duplicate-call, research-synthesis and thinking-loop notices, initial visual guidance | [run/failure_guidance.rs](../run/failure_guidance.rs), [workflow/research.rs](../workflow/research.rs), [safety/stream_guards.rs](../safety/stream_guards.rs), [ui/chat.rs](../ui/chat.rs), [verify/visual.rs](../verify/visual.rs) |
-| [modes/](modes/) | Advisor, external-thinking, goal, prewalk and TAN instructions | Corresponding modules under [modes/](../modes/) retain state, activation, rendering and enforcement |
+| [modes/](modes/) | Advisor, external-thinking and goal instructions | Corresponding modules under [modes/](../modes/) retain state, activation, rendering and enforcement |
 | [turn_drafter.rs](turn_drafter.rs) | Experimental turn optimizer: restates a user message as a structured prompt (Mermaid diagrams only with `experimental.turn_drafter_diagrams`) and labels the `turn_draft` interpretation notice | [run/turn_draft.rs](../run/turn_draft.rs) decides when drafting runs (not for short or already structured messages), frames the message as data, fails closed and attaches the draft beneath the authoritative typed text |
 | [reasoning.rs](reasoning.rs) | Experimental selectable reasoning-strategy guidance; the default adds no text and presets never request private reasoning disclosure | Built-in [window/prompt.rs](../window/prompt.rs) policy assembly and [workers/child.rs](../workers/child.rs) initial/resumed prefix |
 
@@ -27,7 +27,7 @@ There are no built-in model-family prompt forks. `system.rs` owns shared plain-l
 priority order: active goal, hard boundaries (scope, git safety, no unrequested features), the
 instruction trust order, investigation before acting or asking, coherent edits, scoped checks and a
 short honest report. The base-policy byte test guards a 4 KiB ceiling; capability-specific sections
-and every sentence that names a tool (`todo`, `working_state`, `skill`, `tool_search`)
+and every sentence that names a tool (`plan`, `skill`, `tools`)
 remain conditional on the offer. Runtime owners enforce completion and permissions independently of
 wording.
 
@@ -52,8 +52,9 @@ zero-observation investigation recovery, explicit-only specialist loads, unchang
 bytes, check reuse and no default self-review. The live benchmark slice measures provider usage
 and behavior counters separately; passing fake tests does not establish improved model quality.
 
-Required deliverables belong in `working_state`, execution steps in `todo` (`kind=step`), and
-optional follow-ups in `kind=follow_up`. Open execution obligations cannot be bypassed with an
+Required deliverables belong in working state (`plan.update` with `op=state_update` or `state_patch`),
+execution steps in the plan (`kind=step`), and optional follow-ups in `kind=follow_up`.
+Open execution obligations cannot be bypassed with an
 answer or automatically closed by final prose. Configured/user gates and sandbox/approval
 boundaries remain authoritative. Operator replacement prompts and appended guidance are retained.
 
@@ -65,11 +66,11 @@ the common policy into model code.
 | --- | --- | --- |
 | Lean guidance (`lean`) | `base/lifecycle.rs::rebuild_system`: `lean_tools` (context-overflow fallback), `lean_local()` or `local_escalated()`; local tier/escalation decisions stay in `model/local_profile.rs` | `window/prompt.rs::full_guidance`: the shared sections, without visual verification unless a browser or computer tool is offered, plus the compact helper and delegation clauses. There is no separate lean wording; a shorter lean prompt would need its own outcome evidence |
 | One-call operation (`one_call`) | `model/local_profile.rs::local_one_call`: small local tier with reliability enabled and no passing saved batch fixture | `window/prompt.rs::full_guidance`: `LEAN_ONE_CALL` plus `CALL_CONTRACT_PRECEDENCE` replace `LEAN_BATCHING`; the precedence line appears only while this presentation limits calls. Request-scoped limits from reliability recovery carry their own transient tool contract |
-| Worked loop (`worked_example`) | `base/lifecycle.rs::rebuild_system`: `local_one_call()` | `window/prompt.rs::worked_example` / `example_edit`: active edit grammar, labelled as an illustration without invented check output; requires `grep`, `read`, `edit` and either `verify` (preferred, shown as an edit `verify` list) or `bash`; built-in guidance only |
-| Compact guidance (`concise_guidance`) | `base/lifecycle.rs::rebuild_system`: efficiency enabled, non-hermetic run | `window/prompt.rs::full_guidance` / `scoped_guidance`: shared execution, verification and delegation policy with capability-gated rules. Discovery/loading uses `tool_search` (`names`/`unload`, or `load:true`); `task` question actions provide tool-free reasoning; `skill` actions manage procedures; `checkpoint` action=rewind completes investigations. Schemas and runtime refusals retain operation mechanics and permissions. Byte-budget tests guard prompt size |
+| Worked loop (`worked_example`) | `base/lifecycle.rs::rebuild_system`: `local_one_call()` | `window/prompt.rs::worked_example` / `example_edit`: active edit grammar, labelled as an illustration without invented check output; requires `search.text`, `read.file`, `edit.modify` and either `verify` (preferred, shown as an edit `verify` list) or `shell.run`; built-in guidance only |
+| Compact guidance (`concise_guidance`) | `base/lifecycle.rs::rebuild_system`: efficiency enabled, non-hermetic run | `window/prompt.rs::full_guidance` / `scoped_guidance`: shared execution, verification and delegation policy with capability-gated rules. `tools` discovers, loads, and unloads actions; `agent` question actions provide tool-free reasoning; `skill` actions manage procedures; `plan` action=checkpoint with operation=rewind completes investigations. Schemas and runtime refusals retain operation mechanics and permissions. Byte-budget tests guard prompt size |
 | Cross-tool habits | Configured tool offer; a rule appears only when every tool it names is offered | `system.rs` `READ_BATCH_RULE`, `SEARCH_SCOPE_RULE`, `VERIFY_REPRO_RULE`, `EVAL_SHELL_RULE`, assembled with the other optional tool-policy bullets in `window/prompt.rs::full_guidance`. They say when to use a feature; the tool description keeps its mechanics, so do not restate a description here |
 | Capability scoping | Configured tool offer, not transient tool loading | `window/prompt.rs::full_guidance` / `scoped_guidance`: tool-specific rules, visual/preview sections and delegation sections |
-| Delegation preference (`prefer_subagents`) | `base/lifecycle.rs::rebuild_system`: `task.prefer_subagents` | `window/prompt.rs::scoped_guidance`: shared selective/specialist policy, only when `task` is offered |
+| Delegation preference (`prefer_subagents`) | `base/lifecycle.rs::rebuild_system`: `task.prefer_subagents` | `window/prompt.rs::scoped_guidance`: shared selective/specialist policy, only when worker delegation is offered |
 
 Request settings (thinking, sampling, context, edit mode and tool allow-lists) remain in
 `dial-llm` model profiles and configuration, not in new family prompt files. Preserve

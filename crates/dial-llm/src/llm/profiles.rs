@@ -43,7 +43,7 @@ pub(super) fn anthropic_reasoning_api(mode: super::catalog::ThinkingMode) -> Opt
         ThinkingMode::AnthropicBudgetEffort | ThinkingMode::Budget => {
             Some(ReasoningApi::AnthropicBudget)
         }
-        ThinkingMode::Effort | ThinkingMode::GoogleLevel | ThinkingMode::ModelVariant => None,
+        ThinkingMode::Effort | ThinkingMode::GoogleLevel => None,
     }
 }
 
@@ -66,8 +66,6 @@ pub enum ReasoningApi {
     GeminiBudget,
     GeminiLevel,
     OllamaThink,
-    /// Antigravity account rows that list one wire model per effort; the effort selects the model.
-    AntigravityModelVariant,
 }
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -330,6 +328,9 @@ pub struct ModelProfile {
     pub edit_mode: Option<crate::config::types::EditMode>,
     /// An explicit allow-list of existing harness/integration tools.
     pub tools: Option<Vec<String>>,
+    /// Text tool protocol on a local Chat Completions route. Unset uses native tools.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_dialect: Option<super::tool_dialect::ToolDialect>,
     /// Declared native caching: Anthropic cache anchors or Responses session routing key.
     pub prompt_cache: Option<bool>,
     pub cache_retention: CacheRetention,
@@ -390,11 +391,31 @@ impl ModelProfile {
             .clone()
             .without_explicit(thinking_decided, self.keep_alive.is_some())
     }
+    /// Built-in local provider ids that speak Chat Completions. The id is all a profile knows, so
+    /// a custom `[providers.<id>]` entry is refused even when its URL is private; such a server is
+    /// reached through a built-in id's base-URL override. Check the actual route again at send.
+    pub fn supports_tool_dialect(&self) -> bool {
+        super::catalog::is_local_provider(&self.provider)
+            && super::model_config::ApiProtocol::builtin(&self.provider)
+                == super::model_config::ApiProtocol::ChatCompletions
+            && self.provider != "apple"
+    }
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.provider.trim().is_empty() && !self.model.trim().is_empty(),
             "model profile requires exact provider and model identifiers"
         );
+        if self.tool_dialect.is_some() {
+            ensure!(
+                self.supports_tool_dialect(),
+                "tool_dialect requires a built-in local Chat Completions provider; {:?} is not one",
+                self.provider
+            );
+            ensure!(
+                self.capabilities.tools != Some(false) && !self.capabilities.strict_tools,
+                "tool_dialect requires tools and cannot enforce native strict tools"
+            );
+        }
         if let Some(cache) = &self.gemini_cache {
             ensure!(
                 self.provider == "gemini",
@@ -646,10 +667,6 @@ impl ModelProfile {
                     );
                 }
             }
-            ReasoningApi::AntigravityModelVariant => ensure!(
-                self.thinking.is_none() && self.thinking_budget.is_none(),
-                "Antigravity model variants select thinking through the model ID; thinking controls are not accepted"
-            ),
         }
         Ok(())
     }

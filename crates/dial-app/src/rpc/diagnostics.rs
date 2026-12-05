@@ -1,12 +1,12 @@
-//! Agent-session diagnostics over plain RPC: `evidence` (the `/evidence` read workbench),
-//! `evidence_correct` (the one write, a human correction), `policy` (`/policy`) and `reliability`
-//! (`/reliability`). They run on the agent actor because they read the session's recorded checks,
-//! retained citations and control state. The engine owners are the same ones the terminal calls
-//! (`tools::knowledge::{workbench, investigate}`, `adaptive::report`, `reliability::live_report`).
+//! Agent-session diagnostics over plain RPC: the evidence workbench, comparison and correction,
+//! `policy` (`/policy`) and `reliability` (`/reliability`). They run on the agent actor, which
+//! owns the session and calls the same services as the private terminal (`workbench`,
+//! `investigate`, `adaptive::report`, and `reliability::live_report`).
 //! Text results are redacted as `/evidence` shows them.
 use super::coded;
 use crate::agent::Agent;
 use crate::storage::redact::redact_text;
+use crate::storage::session::Session;
 use crate::tools::knowledge::{investigate, workbench};
 use anyhow::Result;
 use dial_protocol::ErrorCode;
@@ -31,6 +31,42 @@ pub(super) fn snapshot(agent: &Agent<'_>) -> EvidenceProjection {
     }
 }
 
+fn check_pin(params: &Value) -> Option<(&str, &str)> {
+    Some((
+        params["session_id"].as_str().filter(|id| !id.is_empty())?,
+        params["run_id"].as_str().filter(|id| !id.is_empty())?,
+    ))
+}
+
+fn validate_check_pin(
+    params: &Value,
+    session_id: Option<&str>,
+    run_id: Option<&str>,
+) -> Result<()> {
+    if params.get("session_id").is_none() && params.get("run_id").is_none() {
+        return Ok(()); // Private stdio also serves the existing unpinned views.
+    }
+    let (owner, run) = check_pin(params).ok_or_else(|| {
+        coded(
+            ErrorCode::InvalidParams,
+            "recorded check lookup requires session_id and run_id",
+        )
+    })?;
+    if session_id != Some(owner) || run_id != Some(run) {
+        return Err(coded(
+            ErrorCode::NotFound,
+            "recorded check run is not active",
+        ));
+    }
+    Ok(())
+}
+
+/// A restored/legacy summary or copied fork history is not a receipt for this session.
+fn recorded_run_id(session: &Session, summary: &Value) -> Option<String> {
+    let id = summary["run_id"].as_str()?;
+    let run = session.latest_run()?;
+    (run.terminal.is_some() && run.run_id == id).then_some(run.run_id)
+}
 /// Whether `params` asks for a read-only `evidence` action served from `EvidenceProjection`.
 pub(super) fn is_cached_action(params: &Value) -> bool {
     matches!(
@@ -44,7 +80,14 @@ pub(super) fn cached(projection: &EvidenceProjection, params: &Value) -> Result<
     let value = match required_text(params, "action")?.as_str() {
         "model_request" => &projection.model_request,
         "turns" => &projection.turns,
-        "checks" => &projection.checks,
+        "checks" => {
+            validate_check_pin(
+                params,
+                projection.checks["session_id"].as_str(),
+                projection.checks["run_id"].as_str(),
+            )?;
+            &projection.checks
+        }
         other => {
             return Err(coded(
                 ErrorCode::InvalidParams,
@@ -78,8 +121,11 @@ fn turns_snapshot(agent: &Agent<'_>) -> Value {
 }
 
 fn checks_snapshot(agent: &Agent<'_>) -> Value {
-    let summary = &agent.session().control_state()["turn_summary"];
+    let session = agent.session();
+    let summary = &session.control_state()["turn_summary"];
     json!({
+        "session_id": session.id(),
+        "run_id": recorded_run_id(session, summary),
         "checks_current": summary["checks_current"] == true,
         "recorded_checks": redact_value(Value::Array(
             summary["recorded_checks"].as_array().cloned().unwrap_or_default(),
@@ -96,13 +142,27 @@ pub(super) fn evidence(agent: &Agent<'_>, params: &Value) -> Result<Value> {
     match action.as_str() {
         "model_request" => Ok(model_request_snapshot(agent)),
         "turns" => Ok(turns_snapshot(agent)),
-        "checks" => Ok(checks_snapshot(agent)),
+        "checks" => {
+            let checks = checks_snapshot(agent);
+            validate_check_pin(
+                params,
+                checks["session_id"].as_str(),
+                checks["run_id"].as_str(),
+            )?;
+            Ok(checks)
+        }
         "check" => {
-            let name = required_word(params, "name")?;
-            let summary = agent.session().control_state()["turn_summary"].clone();
-            let request = workbench::check_inspect_request(&summary, &name)
+            let name = required_text(params, "name")?;
+            let session = agent.session();
+            let summary = &session.control_state()["turn_summary"];
+            let run_id = recorded_run_id(session, summary);
+            validate_check_pin(params, Some(session.id()), run_id.as_deref())?;
+            let request = workbench::check_inspect_request(summary, &name)
                 .map_err(|error| coded(ErrorCode::NotFound, format!("{error:#}")))?;
-            run_workbench(agent, &action, &request)
+            let mut result = run_workbench(agent, &action, &request)?;
+            result["session_id"] = json!(session.id());
+            result["run_id"] = json!(run_id);
+            Ok(result)
         }
         "inspect" => {
             let reference = required_word(params, "reference")?;
@@ -129,10 +189,8 @@ pub(super) fn evidence(agent: &Agent<'_>, params: &Value) -> Result<Value> {
     }
 }
 
-/// `evidence_compare`: a semantic comparison of two citations through the investigator. It stores
-/// a new investigation record, so it is a write: repeating it after a lost response may store
-/// another. Unlike `/evidence compare`, the result is not added to the conversation; a client
-/// sends it as a message if the agent should see it. Text is redacted.
+/// Publishes a comparison record, without appending anything to the conversation or calling a
+/// model.
 pub(super) fn evidence_compare(agent: &Agent<'_>, params: &Value) -> Result<Value> {
     let reference = required_word(params, "reference")?;
     let other = required_word(params, "other")?;
@@ -177,7 +235,7 @@ fn run_workbench(agent: &Agent<'_>, action: &str, request: &Value) -> Result<Val
     Ok(json!({"action": action, "text": redact_text(&output.text)}))
 }
 
-/// A required, non-empty string with no whitespace: a citation, check name or action word.
+/// A required, non-empty string with no whitespace, for citations.
 fn required_word(params: &Value, key: &str) -> Result<String> {
     let value = required_text(params, key)?;
     if value.chars().any(char::is_whitespace) {

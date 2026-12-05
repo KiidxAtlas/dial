@@ -50,7 +50,7 @@ pub(in crate::agent) struct ModelRoute {
 
 impl ModelRoute {
     pub fn metadata(&self) -> Value {
-        json!({"role":self.role,"model":self.config.selection().display_name(),"model_source":self.source,"model_explanation":self.explanation})
+        json!({"role":self.role,"model":self.config.selection().display_name(),"model_source":self.source,"model_explanation":self.explanation,"model_fallback":false})
     }
 }
 

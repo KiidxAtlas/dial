@@ -51,23 +51,32 @@ fn the_goal_header_and_count_use_ascii_separators_when_requested() {
 }
 
 #[test]
-fn consistent_ux_advanced_commands_stay_searchable_outside_the_everyday_menu() {
+fn expert_workflow_stays_searchable_without_replacing_goal_on_the_first_screen() {
     let mut entries = entries();
     entries.push(PaletteEntry {
         command: CommandEntry {
-            name: "ratchet".into(),
-            description: "Advanced verification loop".into(),
+            name: "advisor".into(),
+            description: "Coach reviews each tool round".into(),
             kind: CommandKind::Builtin,
             args_hint: None,
         },
         during_turn: "Runs after this turn.",
     });
+    entries.push(PaletteEntry {
+        command: CommandEntry {
+            name: "goal".into(),
+            description: "Set an ongoing objective".into(),
+            kind: CommandKind::Builtin,
+            args_hint: Some("[set <objective>]".into()),
+        },
+        during_turn: "Runs after this turn.",
+    });
     let keys = Keymap::defaults();
-    let mut palette = PaletteOverlay::new(entries, false);
-    // Advanced commands never appear on the first screen, only through search.
-    assert!(!names(&palette).contains(&"ratchet"));
-    palette.handle(&Event::Paste("ratchet".into()), &keys);
-    assert_eq!(names(&palette).first(), Some(&"ratchet"));
+    let mut palette = PaletteOverlay::new(entries, false).with_recent(&["/advisor status".into()]);
+    assert!(names(&palette).contains(&"goal"));
+    assert!(!names(&palette).contains(&"advisor"));
+    palette.handle(&Event::Paste("advisor".into()), &keys);
+    assert_eq!(names(&palette).first(), Some(&"advisor"));
 }
 
 fn entries() -> Vec<PaletteEntry> {
@@ -221,8 +230,8 @@ fn goal_search_covers_every_registered_command() {
     let mut source = entries();
     source.push(PaletteEntry {
         command: CommandEntry {
-            name: "ratchet".into(),
-            description: "Advanced verification loop".into(),
+            name: "advisor".into(),
+            description: "Coach reviews each tool round".into(),
             kind: CommandKind::Builtin,
             args_hint: None,
         },
@@ -231,14 +240,14 @@ fn goal_search_covers_every_registered_command() {
     let mut palette = PaletteOverlay::new(source, false);
     palette.handle(&plain(KeyCode::Enter), &keys);
     assert_eq!(palette.view, View::Goal(0));
-    // "undo" belongs to another goal, and "ratchet" to none; both are found from here.
+    // "undo" belongs to another goal, and "advisor" to none; both are found from here.
     palette.handle(&Event::Paste("undo".into()), &keys);
     assert_eq!(names(&palette).first(), Some(&"undo"));
     palette.handle(&plain(KeyCode::Esc), &keys);
-    palette.handle(&Event::Paste("ratchet".into()), &keys);
-    assert_eq!(names(&palette).first(), Some(&"ratchet"));
+    palette.handle(&Event::Paste("advisor".into()), &keys);
+    assert_eq!(names(&palette).first(), Some(&"advisor"));
     assert!(
-        matches!(palette.handle(&plain(KeyCode::Enter), &keys), OverlayEvent::Action(action) if action == "command:/ratchet")
+        matches!(palette.handle(&plain(KeyCode::Enter), &keys), OverlayEvent::Action(action) if action == "command:/advisor")
     );
 }
 

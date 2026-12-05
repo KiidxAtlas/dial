@@ -1,4 +1,63 @@
 use super::*;
+
+#[test]
+fn tool_dialect_requires_a_private_chat_route_and_compatible_profile() {
+    use crate::llm::{Chat, profiled_chat_body, tool_dialect::ToolDialect};
+    let mut p = ModelProfile::minimal("llama-cpp", "model");
+    assert!(!toml::to_string(&p).unwrap().contains("tool_dialect"));
+    p.tool_dialect = Some(ToolDialect::Qwen3Coder);
+    let saved = toml::to_string(&p).unwrap();
+    assert!(saved.contains("tool_dialect = \"qwen3-coder\""));
+    assert_eq!(
+        toml::from_str::<ModelProfile>(&saved).unwrap().tool_dialect,
+        p.tool_dialect
+    );
+    let req = Chat {
+        messages: vec![],
+        tools: vec![],
+        temperature: 0.0,
+        seed: None,
+        max_tokens: 64,
+    };
+    assert!(
+        profiled_chat_body(
+            "https://example.com/v1",
+            "model",
+            &req,
+            5,
+            false,
+            Some(&p),
+            None
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("private")
+    );
+    p.capabilities.strict_tools = true;
+    assert!(p.validate().is_err());
+    p.capabilities.strict_tools = false;
+    // Only the built-in local Chat Completions ids qualify: a profile carries no URL, so a custom
+    // provider id cannot be shown to be private here.
+    for provider in ["openai", "apple", "ollama", "lan-vllm"] {
+        p.provider = provider.into();
+        let error = p.validate().unwrap_err().to_string();
+        assert!(error.contains(provider), "{error}");
+    }
+    for provider in [
+        "mlx",
+        "lm-studio",
+        "mlx-serve",
+        "llama-cpp",
+        "docker-model-runner",
+        "osaurus",
+        "koboldcpp",
+        "xinference",
+    ] {
+        p.provider = provider.into();
+        p.validate()
+            .unwrap_or_else(|error| panic!("{provider}: {error:#}"));
+    }
+}
 #[test]
 fn structured_output_defaults_by_provider_and_explicit_none_disables() {
     let caps = ModelCapabilities::default();

@@ -2,12 +2,14 @@
 use super::coded;
 use crate::agent::Agent;
 use crate::agent::modes::btw::SideSnapshot;
+use crate::agent::modes::goal::{Edit, PreparedEdit};
 use crate::config::paths::Layout;
 use crate::side::SideThreadState;
 use anyhow::Result;
 use dial_protocol::ErrorCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::num::NonZeroU64;
 
 fn parse<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T> {
     serde_json::from_value(params.clone()).map_err(|error| coded(ErrorCode::InvalidParams, error))
@@ -24,61 +26,58 @@ fn nonempty<'a>(text: &'a str, field: &str) -> Result<&'a str> {
     Ok(text)
 }
 
-/// Session modes, including the persistent goal and handoff coordinators.
+pub(super) fn nonempty_param<'a>(params: &'a Value, field: &str) -> Result<&'a str> {
+    nonempty(params[field].as_str().unwrap_or_default(), field)
+}
+
+/// Session modes, including the persistent goal coordinator.
 pub(super) fn modes(agent: &Agent<'_>) -> Value {
     let config = agent.effective_config();
     json!({"plan":agent.plan_mode(), "modes":agent.modes(),
         "advisor":{"enabled":agent.advisor_enabled(),"completion_only":agent.advisor_completion_only(),"model":agent.advisor_model()},
-        "external_thinking":agent.external_thinking_enabled(), "plan_yolo_target":agent.plan_yolo_target(),
+        "external_thinking":agent.external_thinking_enabled(),
         "settings":{"turn_optimizer":config.experimental.turn_optimizer,"fast_mode":config.fast_mode,
-            "slow_mode":config.slow_mode,"service_tier":config.service_tier,"extended_context":config.extended_context}})
+            "slow_mode":config.slow_mode,"service_tier":config.service_tier,"extended_context":config.extended_context,
+            "laya":config.laya.enabled,"model_profile":config.model_profile},
+        "profiles":config.model_profiles.iter().map(|(name, profile)| json!({"name":name,"provider":profile.provider,"model":profile.model})).collect::<Vec<_>>()})
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 enum ModeRequest {
-    Vibe {
-        enabled: bool,
-    },
-    Skillful {
-        enabled: Option<bool>,
-    },
-    Plan {
-        enabled: bool,
-    },
-    Prewalk {
-        action: PrewalkAction,
-    },
-    Advisor {
-        state: AdvisorState,
-    },
-    ExternalThinking {
-        enabled: bool,
-    },
-    PlanYolo {
-        enabled: bool,
-        target: Option<String>,
-    },
-    Drafter {
-        enabled: bool,
-    },
-    Fast {
-        state: FastState,
-    },
-    Slow {
-        enabled: bool,
-    },
-    ExtendedContext {
-        enabled: bool,
-    },
+    Vibe { enabled: Toggle },
+    Skillful { enabled: Option<Toggle> },
+    Plan { enabled: bool },
+    Advisor { state: AdvisorState },
+    ExternalThinking { enabled: bool },
+    Drafter { enabled: Toggle },
+    Fast { state: FastState },
+    Slow { enabled: Toggle },
+    ExtendedContext { enabled: Toggle },
+    Profile { name: String },
+    Laya { enabled: bool },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Toggle {
+    Explicit(bool),
+    Flip(Flip),
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum PrewalkAction {
-    Arm,
-    Restart,
-    Off,
+enum Flip {
+    Toggle,
+}
+
+impl Toggle {
+    fn resolve(&self, current: bool) -> bool {
+        match self {
+            Self::Explicit(enabled) => *enabled,
+            Self::Flip(Flip::Toggle) => !current,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,6 +94,7 @@ enum FastState {
     On,
     Ultra,
     Off,
+    Toggle,
 }
 
 /// Plan persistent preferences without publishing them. The actor must refuse active workers,
@@ -119,25 +119,43 @@ pub(super) fn mode_settings(
     Ok(match parse::<ModeRequest>(params)? {
         ModeRequest::Drafter { enabled } => Some((
             Scope::Project,
-            boolean("experimental.turn_optimizer", enabled),
+            boolean(
+                "experimental.turn_optimizer",
+                enabled.resolve(config.experimental.turn_optimizer),
+            ),
         )),
-        ModeRequest::ExtendedContext { enabled } => {
-            Some((Scope::Global, boolean("extended_context", enabled)))
-        }
+        ModeRequest::ExtendedContext { enabled } => Some((
+            Scope::Global,
+            boolean("extended_context", enabled.resolve(config.extended_context)),
+        )),
+        ModeRequest::Profile { name } => Some((
+            Scope::Project,
+            vec![
+                crate::config::working_modes::profile_change(config, &name)
+                    .map_err(|error| coded(ErrorCode::InvalidParams, error))?,
+            ],
+        )),
+        ModeRequest::Laya { enabled } => Some((Scope::Project, boolean("laya.enabled", enabled))),
         ModeRequest::Fast { state } => {
             let action = match state {
                 FastState::On => "on",
                 FastState::Ultra => "ultra",
                 FastState::Off => "off",
+                FastState::Toggle => "toggle",
             };
             let provider = config.selection().provider;
             let plan = fast_plan(config, &provider, action)?;
-            if plan.changes.is_empty() && !matches!(state, FastState::Off) {
+            let off = matches!(state, FastState::Off)
+                || matches!(state, FastState::Toggle)
+                    && (config.fast_mode
+                        || matches!(config.service_tier.as_str(), "priority" | "ultrafast"));
+            if plan.changes.is_empty() && !off {
                 return Err(coded(ErrorCode::Refused, plan.note));
             }
             Some((Scope::Global, plan.changes))
         }
         ModeRequest::Slow { enabled } => {
+            let enabled = enabled.resolve(config.slow_mode);
             let provider = config.selection().provider;
             let plan = slow_plan(config, &provider, if enabled { "on" } else { "off" })?;
             if enabled && plan.changes.is_empty() {
@@ -151,77 +169,39 @@ pub(super) fn mode_settings(
 
 /// Idle-only mode transition; no persistent settings or approval policy are changed.
 pub(super) fn set_mode(agent: &mut Agent<'_>, params: &Value) -> Result<Value> {
-    let notices = match parse::<ModeRequest>(params)? {
-        ModeRequest::Advisor { state } => {
-            match state {
-                AdvisorState::On => agent.set_advisor(true),
-                AdvisorState::Off => agent.set_advisor(false),
-                AdvisorState::Completion => agent.set_advisor_completion_only(),
-            }
-            Vec::new()
-        }
+    match parse::<ModeRequest>(params)? {
+        ModeRequest::Advisor { state } => match state {
+            AdvisorState::On => agent.set_advisor(true),
+            AdvisorState::Off => agent.set_advisor(false),
+            AdvisorState::Completion => agent.set_advisor_completion_only(),
+        },
         ModeRequest::ExternalThinking { enabled } => {
             agent.set_external_thinking(enabled);
-            Vec::new()
-        }
-        ModeRequest::PlanYolo { enabled, target } => {
-            if enabled {
-                let default = if agent.prewalk_resolve("@small").is_ok() {
-                    "@small"
-                } else {
-                    "@main"
-                };
-                let target = target
-                    .as_deref()
-                    .map(|value| nonempty(value, "target"))
-                    .transpose()?;
-                agent
-                    .plan_yolo_arm(target.unwrap_or(default))
-                    .map_err(|error| coded(ErrorCode::Refused, error))?;
-            } else {
-                if target.is_some() {
-                    return Err(coded(
-                        ErrorCode::InvalidParams,
-                        "target requires enabled=true",
-                    ));
-                }
-                agent
-                    .plan_yolo_disarm()
-                    .map_err(|error| coded(ErrorCode::Refused, error))?;
-            }
-            Vec::new()
         }
         ModeRequest::Drafter { .. }
         | ModeRequest::Fast { .. }
         | ModeRequest::Slow { .. }
-        | ModeRequest::ExtendedContext { .. } => {
+        | ModeRequest::ExtendedContext { .. }
+        | ModeRequest::Profile { .. }
+        | ModeRequest::Laya { .. } => {
             return Err(coded(
                 ErrorCode::Refused,
                 "persistent modes require settings adoption",
             ));
         }
         ModeRequest::Vibe { enabled } => {
-            agent.set_vibe(enabled)?;
-            Vec::new()
+            agent.set_vibe(enabled.resolve(agent.modes().vibe))?;
         }
         ModeRequest::Skillful { enabled } => {
-            agent.set_skillful(enabled)?;
-            Vec::new()
+            agent.set_skillful(
+                enabled.map(|value| value.resolve(agent.modes().skillful != Some(false))),
+            )?;
         }
         ModeRequest::Plan { enabled } => {
             agent.set_plan_mode(enabled);
-            Vec::new()
         }
-        ModeRequest::Prewalk { action } => match action {
-            PrewalkAction::Arm => {
-                let target = agent.prewalk_resolve("@small")?;
-                agent.prewalk_arm(target)?.1
-            }
-            PrewalkAction::Restart => agent.prewalk_restart("@small")?.notices,
-            PrewalkAction::Off => agent.prewalk_disarm()?,
-        },
-    };
-    Ok(json!({"state":modes(agent), "notices":notices}))
+    }
+    Ok(json!({"state":modes(agent), "notices":[]}))
 }
 
 #[derive(Debug, Deserialize)]
@@ -243,20 +223,6 @@ enum GoalRequest {
     },
 }
 
-/// Changes the persistent goal. The actor must execute any returned prompt through its normal
-/// turn lifecycle before replying, including compute admission, cancellation and projections.
-pub(super) fn goal(agent: &mut Agent<'_>, params: &Value) -> Result<(Value, Option<String>)> {
-    let request = parse::<GoalRequest>(params)?;
-    if matches!(request, GoalRequest::Get {}) {
-        return Ok((json!({"goal":agent.modes().goal}), None));
-    }
-    let mut next = agent.modes().goal.clone();
-    let prompt = apply_goal(&mut next, &request)?;
-    // Validate against a copy first: refusals must not persist partial state.
-    agent.goal_mutate(|state| *state = next)?;
-    Ok((json!({"goal":agent.modes().goal}), prompt))
-}
-
 /// Whether `params` is a valid read-only `goal { action: "get" }` query.
 pub(super) fn is_goal_get(params: &Value) -> bool {
     matches!(
@@ -265,78 +231,45 @@ pub(super) fn is_goal_get(params: &Value) -> bool {
     )
 }
 
-/// Validate and preview goal admission without publishing a transition. Read-only and paused
-/// goal edits need no model lease; prompt-producing edits must acquire it before persistence.
-pub(super) fn goal_has_prompt(agent: &Agent<'_>, params: &Value) -> Result<bool> {
+/// Prepare the transition once. The actor uses the result for admission, then commits it.
+pub(super) fn prepare_goal(agent: &Agent<'_>, params: &Value) -> Result<Option<PreparedEdit>> {
     let request = parse::<GoalRequest>(params)?;
-    let mut next = agent.modes().goal.clone();
-    Ok(apply_goal(&mut next, &request)?.is_some())
+    goal_edit(&request)?
+        .map(|edit| {
+            edit.prepare(&agent.modes().goal)
+                .map_err(|e| coded(ErrorCode::Refused, e))
+        })
+        .transpose()
 }
 
-fn apply_goal(
-    state: &mut crate::agent::modes::goal::State,
-    request: &GoalRequest,
-) -> Result<Option<String>> {
-    use crate::agent::modes::goal::Status;
-    let refused = |error: &str| coded(ErrorCode::Refused, error);
-    let budget = |value: Option<u64>| -> Result<Option<u64>> {
-        if value == Some(0) {
-            return Err(coded(
-                ErrorCode::InvalidParams,
-                "token_budget must be positive or null",
-            ));
-        }
-        Ok(value)
+fn goal_edit(request: &GoalRequest) -> Result<Option<Edit<'_>>> {
+    let budget = |value: Option<u64>| {
+        value
+            .map(|tokens| {
+                NonZeroU64::new(tokens).ok_or_else(|| {
+                    coded(
+                        ErrorCode::InvalidParams,
+                        "token_budget must be positive or null",
+                    )
+                })
+            })
+            .transpose()
     };
-    Ok(match request {
-        GoalRequest::Get {} => None,
+    Ok(Some(match request {
+        GoalRequest::Get {} => return Ok(None),
         GoalRequest::Set {
             objective,
             token_budget,
-        } => {
-            let objective = nonempty(objective, "objective")?;
-            state.start(objective, budget(*token_budget)?);
-            Some(objective.to_owned())
-        }
-        GoalRequest::Guided { idea } => {
-            let idea = nonempty(idea, "idea")?;
-            if state.goal.as_ref().is_some_and(|goal| {
-                matches!(
-                    goal.status,
-                    Status::Active | Status::Paused | Status::BudgetLimited
-                )
-            }) {
-                return Err(refused("a goal already exists; drop it first"));
-            }
-            state.interview = true;
-            Some(idea.to_owned())
-        }
-        GoalRequest::Pause {} => {
-            state.pause().map_err(refused)?;
-            None
-        }
-        GoalRequest::Resume {} => {
-            state.resume().map_err(refused)?;
-            Some("/goal resume".into())
-        }
-        GoalRequest::Drop {} => {
-            state.tool(&json!({"op":"drop"})).map_err(refused)?;
-            None
-        }
-        GoalRequest::Budget { token_budget } => {
-            let value = budget(*token_budget)?;
-            match state.goal.as_ref().map(|goal| goal.status) {
-                None | Some(Status::Dropped) => return Err(refused("no active goal")),
-                Some(Status::Complete) => return Err(refused("goal is already complete")),
-                Some(_) => {}
-            }
-            state.set_budget(value);
-            state.running().then(|| match value {
-                Some(tokens) => format!("/goal budget {tokens}"),
-                None => "/goal budget off".into(),
-            })
-        }
-    })
+        } => Edit::Set {
+            objective: nonempty(objective, "objective")?,
+            token_budget: budget(*token_budget)?,
+        },
+        GoalRequest::Guided { idea } => Edit::Guided(nonempty(idea, "idea")?),
+        GoalRequest::Pause {} => Edit::Pause,
+        GoalRequest::Resume {} => Edit::Resume,
+        GoalRequest::Drop {} => Edit::Drop,
+        GoalRequest::Budget { token_budget } => Edit::Budget(budget(*token_budget)?),
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -352,7 +285,10 @@ enum SideRequest {
         thread_id: String,
     },
     Answer {},
-    Cancel {},
+    Cancel {
+        instance: Option<String>,
+        session_id: Option<String>,
+    },
 }
 
 /// Side operations may run while the main agent is busy, but only with its frozen snapshot.
@@ -393,12 +329,27 @@ pub(super) fn side(
         SideRequest::Answer {} => Ok(
             json!({"answer":state.last_answer().map_err(|error| coded(ErrorCode::NotFound, error))?}),
         ),
-        SideRequest::Cancel {} => Ok(json!({"cancelled":state.cancel()})),
+        SideRequest::Cancel {
+            instance,
+            session_id,
+        } => {
+            match (session_id.as_deref(), instance.as_deref()) {
+                (None, None) => {}
+                (Some(session), Some(instance)) if state.matches_stream(session, instance) => {}
+                _ => {
+                    return Err(coded(
+                        ErrorCode::Refused,
+                        "the reviewed side answer is no longer running",
+                    ));
+                }
+            }
+            Ok(json!({"cancelled":state.cancel()}))
+        }
     }
 }
 
 pub(super) fn side_projection(state: &SideThreadState) -> Value {
-    json!({"open_thread_id":state.open_thread(), "threads":state.threads(), "streaming":state.streaming().map(|(thread,question,answer)| json!({"thread_id":thread,"question":question,"answer":answer}))})
+    json!({"open_thread_id":state.open_thread(), "threads":state.threads(), "streaming":state.streaming().map(|(thread,question,answer)| json!({"thread_id":thread,"question":question,"answer":answer,"instance":state.streaming_instance().map(|id| id.to_string())}))})
 }
 
 #[derive(Deserialize)]

@@ -1,12 +1,15 @@
 version: 2
 # Minor and patch updates are grouped into one PR per ecosystem so a weekly update wave starts
 # a few CI runs instead of one per dependency; each CI run holds three macOS jobs, which delays
-# release-bound main runs. Major updates and security updates still open individual PRs.
+# release-bound main runs. Version updates wait seven days after publication; major and
+# security updates still open individual PRs, and security updates are not delayed.
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       cargo:
@@ -15,6 +18,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         update-types: [minor, patch]
@@ -22,6 +27,8 @@ updates:
     directory: /scripts
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       pip:
         update-types: [minor, patch]
@@ -29,6 +36,8 @@ updates:
     directory: /python
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       mlx-runtime:
         update-types: [minor, patch]
@@ -36,6 +45,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       docker:
         update-types: [minor, patch]

@@ -128,6 +128,7 @@ pub(super) fn pack(agent: &Agent<'_>, params: &Value) -> Result<Value> {
 #[serde(deny_unknown_fields)]
 struct BranchRequest {
     turns: usize,
+    entry_id: Option<String>,
     #[serde(default)]
     confirm: bool,
 }
@@ -141,9 +142,22 @@ pub(super) fn branch(
 ) -> Result<Value> {
     let params: BranchRequest = request(params)?;
     consent(params.confirm)?;
-    let available = agent.session().branchable_user_messages().len();
-    if params.turns == 0 || params.turns > available {
-        return Err(invalid(format!("turns must be between 1 and {available}")));
+    let turns = agent.session().branchable_user_messages();
+    if params.turns == 0 || params.turns > turns.len() {
+        return Err(invalid(format!(
+            "turns must be between 1 and {}",
+            turns.len()
+        )));
+    }
+    if params
+        .entry_id
+        .as_ref()
+        .is_some_and(|entry| entry != &turns[turns.len() - params.turns].0)
+    {
+        return Err(coded(
+            ErrorCode::Conflict,
+            "branch target changed; preview and confirm again",
+        ));
     }
     let approval = crate::rewind::preflight_rewind(agent, params.turns)
         .map_err(|error| coded(ErrorCode::Refused, error))?;
@@ -180,6 +194,7 @@ pub(super) fn label(agent: &mut Agent<'_>, params: &Value) -> Result<Value> {
 #[serde(deny_unknown_fields)]
 struct MoveRequest {
     path: String,
+    session_id: Option<String>,
     #[serde(default)]
     confirm: bool,
 }
@@ -191,11 +206,7 @@ pub(super) fn move_session(
     overlay: &toml::Table,
     params: &Value,
 ) -> Result<Config> {
-    let params: MoveRequest = request(params)?;
-    consent(params.confirm)?;
-    if params.path.trim().is_empty() {
-        return Err(invalid("path must not be empty"));
-    }
+    let params = move_request(params)?;
     let mut config = None;
     let outcome = crate::app::move_session_checked(agent, &params.path, |target| {
         let next = crate::config::settings_store::load_session_config(target, overlay, None)
@@ -218,6 +229,34 @@ pub(super) fn move_session(
     }
 }
 
+fn move_request(params: &Value) -> Result<MoveRequest> {
+    let params: MoveRequest = request(params)?;
+    consent(params.confirm)?;
+    if params.path.trim().is_empty() {
+        return Err(invalid("path must not be empty"));
+    }
+    Ok(params)
+}
+
+/// Explicit-id moves keep this RPC connection in its source project. Only an unowned
+/// journal can be claimed here, and contention must never create a fork.
+pub(super) fn move_saved_session(layout: &Layout, params: &Value) -> Result<Value> {
+    let params = move_request(params)?;
+    let id = params
+        .session_id
+        .as_deref()
+        .ok_or_else(|| invalid("session_id is required"))?;
+    let info = super::sessions::find(layout, id)?;
+    let target = crate::app::relocation_target(layout, &params.path)
+        .map_err(owner_error)?
+        .map_err(invalid)?;
+    let source =
+        crate::storage::session::Session::open_exact(layout, &info.path).map_err(owner_error)?;
+    let moved = source.relocate_to(&target).map_err(owner_error)?;
+    crate::app::finish_relocation(layout, &target, source, true);
+    Ok(json!({"session_id": moved.id(), "path": target.project_root, "moved": true}))
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct EmptyRequest {}
@@ -231,6 +270,27 @@ pub(super) fn schedule_list(layout: &Layout, params: &Value) -> Result<Value> {
         json!({"last_run":runs.get(&entry.id),"access":entry.access_description(),"entry":entry})
     }).collect();
     Ok(json!({"schedules":entries}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleLogRequest {
+    id: String,
+}
+
+/// Read only the bounded retained log from the attached project, never an arbitrary path.
+pub(super) fn schedule_log(layout: &Layout, params: &Value) -> Result<Value> {
+    let params: ScheduleLogRequest = request(params)?;
+    if !Entry::valid_id(&params.id) {
+        return Err(invalid("invalid schedule id"));
+    }
+    let log = Store::log_tail(layout, &params.id).map_err(owner_error)?;
+    Ok(match log {
+        Some((text, truncated)) => {
+            json!({"id":params.id,"found":true,"text":text,"truncated":truncated})
+        }
+        None => json!({"id":params.id,"found":false,"text":"","truncated":false}),
+    })
 }
 
 #[derive(Deserialize)]

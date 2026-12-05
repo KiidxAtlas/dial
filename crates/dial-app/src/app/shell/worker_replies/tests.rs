@@ -1,6 +1,10 @@
 use super::*;
 use serde_json::json;
 
+fn text(value: &Value) -> String {
+    super::text(value, true)
+}
+
 #[test]
 fn cancellation_states_what_was_requested_and_what_continues() {
     let text = text(&json!({"id":"task-3","cancellation_requested":true}));
@@ -48,10 +52,35 @@ fn running_status_shows_identity_progress_and_acceptance_without_the_raw_record(
     assert_eq!(lines[2], "Acceptance: pending");
     assert_eq!(lines[3], "Task: review the parser");
     assert!(lines[4].contains("/workers"), "{text}");
+    assert!(!super::text(&json!({"id":"task-1","status":"running"}), false).contains("/workers"));
     assert!(
         !text.contains("long private prompt") && !text.contains('{'),
         "{text}"
     );
+}
+
+#[test]
+fn worker_status_shows_collaboration_refs_but_not_draft_payloads() {
+    let queued = text(&json!({
+        "id":"task-2", "status":"running", "phase":"waiting for task-1/repro",
+        "collaboration":{"queued":true,"waiting":["task-1/repro"]},
+    }));
+    assert!(queued.starts_with("task-2 · queued · waiting for task-1/repro"));
+    assert!(queued.contains("Waiting for drafts: task-1/repro"));
+    let finished = text(&json!({
+        "id":"task-2", "status":"done", "result":"Reviewed the repro",
+        "collaboration":{
+            "stale":["task-1/repro"], "blocked":["task-1/windows"],
+            "unconsumed":["task-1/linux"], "outputs":["task-2/review@1"],
+            "data":"raw draft body",
+        },
+    }));
+    assert!(finished.contains("Stale inputs: task-1/repro"));
+    assert!(finished.contains("Blocked inputs: task-1/windows"));
+    assert!(finished.contains("Unconsumed inputs: task-1/linux"));
+    assert!(finished.contains("Draft outputs: task-2/review@1"));
+    assert!(finished.contains("Result: Reviewed the repro"));
+    assert!(!finished.contains("raw draft body"));
 }
 
 #[test]

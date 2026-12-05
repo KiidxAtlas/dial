@@ -53,7 +53,7 @@ impl Agent<'_> {
         };
         match ui.approve("exit_plan", &plan) {
             Decision::Allow | Decision::AllowAlways | Decision::AllowProject => {
-                self.plan_yolo_approve(&plan, ui)?
+                self.accept_plan(&plan, ui);
             }
             Decision::Deny => ui.event(&crate::agent::ui::ui_event::UiEvent::new(
                 crate::agent::ui::ui_event::EventKind::Plan,

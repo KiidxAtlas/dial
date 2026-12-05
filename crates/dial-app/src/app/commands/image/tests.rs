@@ -1,4 +1,4 @@
-use super::{ImageRequest, output_name, parse};
+use crate::app::direct_image::{ImageRequest, output_name, parse};
 use std::path::Path;
 
 #[test]

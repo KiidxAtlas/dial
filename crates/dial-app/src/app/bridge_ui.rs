@@ -228,35 +228,6 @@ fn policy_notice(
     })
 }
 
-/// Decisions `/permissions why` keeps; older ones are dropped.
-const POLICY_LOG_ROWS: usize = 20;
-
-/// One `/permissions why` row: the deciding rule, then the control that would change it.
-fn policy_log_row(tool: &str, explanation: &agent::safety::approval::PolicyExplanation) -> String {
-    use agent::safety::approval::PolicyReason;
-    let change = match explanation.reason {
-        PolicyReason::DenyRule | PolicyReason::AllowRule => {
-            "remove the rule with /permissions remove <number>"
-        }
-        PolicyReason::ReadOnly => "leave read-only mode with /approval",
-        PolicyReason::PlanMode => "approve a plan, or leave plan mode with /plan",
-        PolicyReason::Cancelled => "nothing; the request was cancelled before it ran",
-        PolicyReason::AutomaticMode => "choose /approval ask or /approval write to be prompted",
-        PolicyReason::WorkspaceWrite => "choose /approval ask to be prompted for edits",
-        PolicyReason::SafeCall => "a deny rule (/permissions deny <tool>) is checked first",
-        PolicyReason::GeneratedCheck => "checks the harness generates run without a prompt",
-        PolicyReason::PromptRequired => {
-            "allow it for the session or project in the prompt, or add /permissions allow <tool>"
-        }
-        PolicyReason::OperatorAllow | PolicyReason::OperatorDeny => {
-            "your answer to the approval prompt"
-        }
-        PolicyReason::HookVeto => "edit or disable the pre-tool hook in /hooks",
-    };
-    let text = format!("{tool}: {explanation}. To change: {change}.");
-    crate::storage::redact::redact_text(&text).into_owned()
-}
-
 impl Bridge<'_> {
     /// Inline preview of `reference`; an attached watch pane takes screenshots instead unless
     /// `keep_inline` (generated images always stay in the chat).
@@ -548,6 +519,10 @@ impl Ui for Bridge<'_> {
     }
 
     fn defer_pending_messages(&mut self, messages: Vec<String>) {
+        self.shell.note(
+            "Worker",
+            "Independent work that could not start is queued for after this turn.",
+        );
         self.shell.composer.defer_messages(messages);
         self.repaint(true);
     }
@@ -1010,12 +985,7 @@ impl Ui for Bridge<'_> {
         tool: &str,
         explanation: &crate::agent::safety::approval::PolicyExplanation,
     ) {
-        if self.shell.policy_log.len() == POLICY_LOG_ROWS {
-            self.shell.policy_log.pop_front();
-        }
-        self.shell
-            .policy_log
-            .push_back(policy_log_row(tool, explanation));
+        self.shell.policy_log.record(tool, explanation);
         match policy_notice(tool, explanation) {
             Some(notice) => self.notice(&notice),
             None => self.diagnostic(&format!("{tool}: {explanation}")),
@@ -1185,124 +1155,14 @@ impl Ui for Bridge<'_> {
         request: &agent::workflow::questions::QuestionRequest,
         cancel: &AtomicBool,
     ) -> agent::workflow::questions::QuestionOutcome {
-        use crate::app::shell::prompts::{DraftStep, Focus};
-        use agent::workflow::questions::QuestionOutcome;
+        let was_stopping = self.interrupt.load(Ordering::SeqCst);
         let mut dialog = crate::ui::questions::Dialog::new(request, &self.app.layout.project_root)
             .with_keys(&self.shell.keys);
-        if request.notify && self.shell.ui.notify {
-            crate::ui::termcaps::notify(
-                crate::ui::termcaps::NotifyKind::Question,
-                "Dial",
-                "A response is needed",
-                &self.shell.session_id,
-            );
-        }
-        let was_stopping = self.interrupt.load(Ordering::SeqCst);
-        if self.shell.park_pending_input() {
-            // The stop key arrived before the dialog: stop, never answer.
-            self.show_stopping(None);
-            return QuestionOutcome::Cancelled;
-        }
-        let was_waiting = self.shell.awaiting_user.replace(Prompt::Question);
-        let mut focus = self.shell.initial_focus();
-        let mut guard = TypeAhead::default();
-        let outcome = loop {
-            if cancel.load(Ordering::SeqCst) || self.interrupt.load(Ordering::SeqCst) {
-                break QuestionOutcome::Cancelled;
-            }
-            let (width, height) = self.shell.term.size();
-            let draft_note = self.shell.draft_note(focus);
-            let rows = question_panel(
-                &dialog,
-                usize::from(width),
-                usize::from(height).saturating_sub(1),
-                draft_note.as_deref(),
-                focus,
-                self.shell.themes.current(),
-            );
-            if self.shell.paint(Some(rows)).is_err() {
-                break QuestionOutcome::Disconnected;
-            }
-            guard.painted(Instant::now());
-            if let Err(error) = dialog.presented() {
-                break QuestionOutcome::Unsupported(error);
-            }
-            match poll(Duration::from_millis(50)) {
-                Ok(false) => {
-                    if let Some(outcome) = dialog.expired() {
-                        break outcome;
-                    }
-                    continue;
-                }
-                Err(_) => break QuestionOutcome::Disconnected,
-                Ok(true) => {}
-            }
-            match read() {
-                Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                    if attention_key(&key) {
-                        dialog.pause_timeout(Instant::now());
-                        let pending = dialog
-                            .rows(usize::from(width), usize::from(height).saturating_sub(1))
-                            .join("\n");
-                        let exit =
-                            self.shell
-                                .inspect_modal_attention("Main question", &pending, || {
-                                    cancel.load(Ordering::SeqCst)
-                                        || self.interrupt.load(Ordering::SeqCst)
-                                });
-                        match exit {
-                            AttentionExit::Cancelled => break QuestionOutcome::Cancelled,
-                            AttentionExit::Disconnected => break QuestionOutcome::Disconnected,
-                            AttentionExit::Returned => {
-                                if let Err(error) = dialog.resume_timeout(Instant::now()) {
-                                    break QuestionOutcome::Unsupported(error);
-                                }
-                                continue;
-                            }
-                        }
-                    }
-                    if focus == Focus::Draft {
-                        match self.shell.draft_step(key) {
-                            DraftStep::Stay => {}
-                            DraftStep::Choices => focus = Focus::Choices,
-                            DraftStep::Cancel => {
-                                self.interrupt.store(true, Ordering::SeqCst);
-                                break QuestionOutcome::Cancelled;
-                            }
-                        }
-                        continue;
-                    }
-                    if stop_key(&self.shell.keys, &key) {
-                        self.interrupt.store(true, Ordering::SeqCst);
-                        break QuestionOutcome::Cancelled;
-                    }
-                    if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-                        focus = Focus::Draft;
-                        continue;
-                    }
-                    if guard.blocks(&key, Instant::now()) {
-                        continue;
-                    }
-                    if let Some(outcome) = dialog.key(key, &self.shell.keys) {
-                        break outcome;
-                    }
-                }
-                Ok(Event::Paste(value)) => match focus {
-                    Focus::Draft => self.shell.composer_paste(&value),
-                    Focus::Choices => dialog.paste(&value),
-                },
-                Ok(Event::Resize(..)) => self.shell.term.on_resize(),
-                Ok(_) => {}
-                Err(_) => break QuestionOutcome::Disconnected,
-            }
-        };
-        self.shell.awaiting_user = was_waiting;
-        // A timeout that picked an answer is said in the transcript, not only to the model.
-        if matches!(outcome, QuestionOutcome::Answered(_)) {
-            for note in dialog.timeout_notes() {
-                self.shell.note("Question", note);
-            }
-        }
+        let outcome = self
+            .shell
+            .present_question(&mut dialog, &self.interrupt, |_| {
+                !cancel.load(Ordering::SeqCst)
+            });
         self.settle_prompt(was_stopping);
         outcome
     }
@@ -1352,6 +1212,145 @@ impl Ui for Bridge<'_> {
         self.shell.awaiting_user = was_waiting;
         self.settle_prompt(was_stopping);
         reason
+    }
+}
+
+impl crate::app::Shell {
+    /// Reuse the modal, input guard and draft focus for both terminal transports.
+    pub(super) fn present_question(
+        &mut self,
+        dialog: &mut crate::ui::questions::Dialog<'_>,
+        interrupt: &AtomicBool,
+        mut live: impl FnMut(bool) -> bool,
+    ) -> agent::workflow::questions::QuestionOutcome {
+        use crate::app::shell::prompts::{DraftStep, Focus};
+        use agent::workflow::questions::QuestionOutcome;
+        let remote = dialog.is_remote();
+        if dialog.should_notify() && self.ui.notify {
+            crate::ui::termcaps::notify(
+                crate::ui::termcaps::NotifyKind::Question,
+                "Dial",
+                "A response is needed",
+                &self.session_id,
+            );
+        }
+        if self.park_pending_input() {
+            // The stop key arrived before the dialog: stop, never answer.
+            interrupt.store(true, Ordering::SeqCst);
+            return QuestionOutcome::Cancelled;
+        }
+        let was_waiting = self.awaiting_user.replace(Prompt::Question);
+        let mut focus = self.initial_focus();
+        let mut guard = TypeAhead::default();
+        let mut acknowledged = false;
+        let outcome = loop {
+            if !live(false) || interrupt.load(Ordering::SeqCst) {
+                break QuestionOutcome::Cancelled;
+            }
+            let (width, height) = self.term.size();
+            let draft_note = self.draft_note(focus);
+            let rows = question_panel(
+                dialog,
+                usize::from(width),
+                usize::from(height).saturating_sub(1),
+                draft_note.as_deref(),
+                focus,
+                self.themes.current(),
+            );
+            if remote
+                && !acknowledged
+                && self.term.output_backlogged()
+                && self.term.flush_output().is_err()
+            {
+                break QuestionOutcome::Disconnected;
+            }
+            if self.paint(Some(rows)).is_err() {
+                break QuestionOutcome::Disconnected;
+            }
+            guard.painted(Instant::now());
+            if remote && !acknowledged {
+                if self.term.flush_output().is_err() || !live(true) {
+                    break QuestionOutcome::Disconnected;
+                }
+                acknowledged = true;
+            }
+            if let Err(error) = dialog.presented() {
+                break QuestionOutcome::Unsupported(error);
+            }
+            match poll(Duration::from_millis(50)) {
+                Ok(false) => {
+                    if let Some(outcome) = dialog.expired() {
+                        break outcome;
+                    }
+                    continue;
+                }
+                Err(_) => break QuestionOutcome::Disconnected,
+                Ok(true) => {}
+            }
+            match read() {
+                Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => {
+                    if attention_key(&key) {
+                        dialog.pause_timeout(Instant::now());
+                        let pending = dialog
+                            .rows(usize::from(width), usize::from(height).saturating_sub(1))
+                            .join("\n");
+                        let exit = self.inspect_modal_attention("Main question", &pending, || {
+                            !live(false) || interrupt.load(Ordering::SeqCst)
+                        });
+                        match exit {
+                            AttentionExit::Cancelled => break QuestionOutcome::Cancelled,
+                            AttentionExit::Disconnected => break QuestionOutcome::Disconnected,
+                            AttentionExit::Returned => {
+                                if let Err(error) = dialog.resume_timeout(Instant::now()) {
+                                    break QuestionOutcome::Unsupported(error);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    if focus == Focus::Draft {
+                        match self.draft_step(key) {
+                            DraftStep::Stay => {}
+                            DraftStep::Choices => focus = Focus::Choices,
+                            DraftStep::Cancel => {
+                                interrupt.store(true, Ordering::SeqCst);
+                                break QuestionOutcome::Cancelled;
+                            }
+                        }
+                        continue;
+                    }
+                    if stop_key(&self.keys, &key) {
+                        interrupt.store(true, Ordering::SeqCst);
+                        break QuestionOutcome::Cancelled;
+                    }
+                    if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+                        focus = Focus::Draft;
+                        continue;
+                    }
+                    if guard.blocks(&key, Instant::now()) {
+                        continue;
+                    }
+                    if let Some(outcome) = dialog.key(key, &self.keys) {
+                        break outcome;
+                    }
+                }
+                Ok(Event::Paste(value)) => match focus {
+                    Focus::Draft => self.composer_paste(&value),
+                    Focus::Choices => dialog.paste(&value),
+                },
+                Ok(Event::Resize(..)) => self.term.on_resize(),
+                Ok(_) => {}
+                Err(_) => break QuestionOutcome::Disconnected,
+            }
+        };
+        self.awaiting_user = was_waiting;
+        // A timeout that picked an answer is said in the transcript, not only to the model.
+        if matches!(outcome, QuestionOutcome::Answered(_)) {
+            for note in dialog.timeout_notes() {
+                self.note("Question", note);
+            }
+        }
+        outcome
     }
 }
 

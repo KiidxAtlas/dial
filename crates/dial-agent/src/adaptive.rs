@@ -397,6 +397,21 @@ pub fn local_request_settings(
     } else {
         json!(request.max_tokens)
     };
+    // A profile pin is written first on the wire and wins; otherwise the local profile's record
+    // names the penalty this request sends and where it came from.
+    let repetition = sampling
+        .and_then(|s| s.repetition_penalty)
+        .map(|value| (value, "profile"))
+        .or_else(|| {
+            local["repetition_penalty"].as_f64().map(|value| {
+                (
+                    value,
+                    local["repetition_penalty_source"]
+                        .as_str()
+                        .unwrap_or("model"),
+                )
+            })
+        });
     json!({
         "temperature": temperature,
         "top_p": profile.and_then(|p| p.top_p),
@@ -409,6 +424,8 @@ pub fn local_request_settings(
         "loop_penalty": local["loop_penalty"],
         "context_window": profile.and_then(|p| p.context_window),
         "sampling_source": source,
+        "repetition_penalty": repetition.map(|(value, _)| value),
+        "repetition_penalty_source": repetition.map(|(_, source)| source),
         // Server-reported values for fields this request omits; null entries were not reported.
         "provider_defaults": local["server_defaults"],
     })
@@ -459,8 +476,17 @@ pub fn render_request_settings(settings: &Value, compact: bool) -> Option<String
         delegated("temperature", "provider"),
         delegated("max_tokens", "provider")
     );
+    // The repetition penalty Dial sends: a profile pin, else the shipped baseline or loop-recovery
+    // value the local profile reports for this request. Named by where it came from.
+    let repeat = match (
+        &settings["repetition_penalty"],
+        settings["repetition_penalty_source"].as_str(),
+    ) {
+        (Value::Number(value), Some(source)) => format!("{value} ({source})"),
+        _ => "unset".into(),
+    };
     Some(format!(
-        "{short}\nTop-p {} · top-k {} · min-p {}\nSampling selection: {}; server enforcement unconfirmed\nReasoning effort {} · thinking budget {} · loop penalty {}\nReasoning guard: {} bytes · pre-action {}s (0 = unlimited)\nDial-side requested controls, not confirmed backend behavior. Unset fields may be provider defaults, not confirmed unsent. /policy shows the last request.",
+        "{short}\nTop-p {} · top-k {} · min-p {} · repeat penalty {repeat}\nSampling selection: {}; server enforcement unconfirmed\nReasoning effort {} · thinking budget {} · loop penalty {}\nReasoning guard: {} bytes · pre-action {}s (0 = unlimited)\nDial-side requested controls, not confirmed backend behavior. Unset fields may be provider defaults, not confirmed unsent. /policy shows the last request.",
         delegated("top_p", "unset"),
         delegated("top_k", "unset"),
         delegated("min_p", "unset"),

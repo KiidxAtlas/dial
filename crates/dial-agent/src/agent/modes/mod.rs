@@ -9,13 +9,11 @@ pub mod goal;
 pub(super) mod lifecycle;
 pub mod loop_runner;
 pub mod plan_review;
-pub mod plan_yolo;
-pub mod prewalk;
 pub mod relaunch;
 pub mod rule_author;
 pub mod switch;
-pub mod tan;
 pub use cli::Launch;
+pub(in crate::agent) use cli::restricts_owner;
 
 use super::Agent;
 use anyhow::Result;
@@ -27,16 +25,12 @@ const KEY: &str = "modes";
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
-    /// `/vibe`: restrict the offered tools to the read-only set.
+    /// Restrict the offered tools to the read-only set.
     pub vibe: bool,
-    /// `/skillful`: `Some(false)` hides the skill catalog for this session; `None` keeps the default.
+    /// `Some(false)` hides the skill catalog for this session; `None` keeps the default.
     pub skillful: Option<bool>,
-    /// `/goal`, `/guided-goal`: the session's persistent objective and its budget state.
+    /// The session's persistent objective and its budget state.
     pub goal: goal::State,
-    /// `--prewalk` / `/prewalk`: the todo-gated handoff to a cheaper model. Persisted.
-    pub prewalk: prewalk::Coordinator,
-    /// `--plan-yolo` / `--plan-yolo-into`: arms plan approval and the execution handoff. Persisted.
-    pub plan_yolo: plan_yolo::State,
     /// `/switch`: the session's model selection, reapplied after an agent rebuild or session swap. Persisted.
     pub switch: Option<switch::Saved>,
     /// CLI launch overrides for this process only. Never persisted.
@@ -64,8 +58,12 @@ impl State {
 
 impl Agent<'_> {
     pub fn set_vibe(&mut self, on: bool) -> Result<()> {
-        self.modes.vibe = on;
-        self.save_modes()
+        let mut next = self.modes.clone();
+        next.vibe = on;
+        let control = next.persisted(&self.session.control_state());
+        self.session.set_control_state(control)?;
+        self.modes = next;
+        Ok(())
     }
 
     /// Takes effect at the next turn's skill catalog refresh.
@@ -135,6 +133,7 @@ impl Agent<'_> {
         self.workspace = workspace;
         self.layout = Some(target.clone());
         self.checkpoints = checkpoints;
+        self.context_rule_catalog = None;
         self.rebuild_system();
         Ok(())
     }
@@ -147,7 +146,6 @@ impl Agent<'_> {
 
 pub mod btw;
 pub mod fresh;
-pub mod ratchet;
 
 #[cfg(test)]
 mod tests;

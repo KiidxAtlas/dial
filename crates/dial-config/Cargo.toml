@@ -1,0 +1,17 @@
+[package]
+name = "dial-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core configuration paths, daemon settings, and plugin discovery config with zero HTTP/AWS/LLM dependencies"
+publish = false
+
+# Strictly zero HTTP/AWS/tokenizer/LLM crates so storage, tools, and UI can read config cheaply.
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

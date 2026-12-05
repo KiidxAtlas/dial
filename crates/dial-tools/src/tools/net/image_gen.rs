@@ -41,6 +41,8 @@ mod google;
 #[cfg(test)]
 mod loopback;
 mod native;
+mod readiness;
+pub use readiness::{image_role_readiness, verify_image_role};
 mod queued;
 mod selected;
 pub use selected::clear_refusals;
@@ -614,7 +616,8 @@ impl ImageGen {
         args: &Value,
         cancel: Arc<std::sync::atomic::AtomicBool>,
     ) -> ToolOutput {
-        match generate(ctx, args, cancel) {
+        let mut submitted = false;
+        match generate(ctx, args, cancel, &mut submitted) {
             Ok(written) => {
                 let similarity = crate::tools::vision::search::prompt_similarity_line(
                     ctx.config,
@@ -670,7 +673,14 @@ impl ImageGen {
                 ))
                 .with_changes(written.files.into_iter().map(|file| file.path))
             }
-            Err(error) => ToolOutput::err(format!("{error:#}")),
+            Err(error) => {
+                use crate::runtime::execution::Effects;
+                ToolOutput::err(format!("{error:#}")).with_effects(if submitted {
+                    Effects::Unknown
+                } else {
+                    Effects::None
+                })
+            }
         }
     }
 }
@@ -1025,10 +1035,34 @@ fn ensure_mlx_serve(ctx: &ToolContext, cancel: &std::sync::atomic::AtomicBool) -
     Ok(())
 }
 
+/// Launch the already-resolved local route. Installation is a separate tool-only operation.
+fn start_local_route(
+    target: &mut Target,
+    timeout: u64,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Option<crate::llm::server::image::ImageServer>> {
+    use crate::llm::server::image::ImageServer;
+    if !launched_by_dial(target) {
+        return Ok(None);
+    }
+    let model = std::path::Path::new(&target.model);
+    let server = if target.wire == Wire::MlxServe {
+        ImageServer::start_mlx_serve(model, timeout, cancel)?
+    } else {
+        ImageServer::start(model, timeout, cancel)?
+    };
+    target.base_url = server.base_url().to_owned();
+    if let Some(id) = server.model() {
+        target.model = id.to_owned();
+    }
+    Ok(Some(server))
+}
+
 fn generate(
     ctx: &ToolContext,
     args: &Value,
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    submitted: &mut bool,
 ) -> Result<Written> {
     ensure!(
         !cancel.load(std::sync::atomic::Ordering::SeqCst),
@@ -1080,29 +1114,14 @@ fn generate(
             request.size = "auto";
         }
     }
-    // A downloaded model runs on a server started for this call; dropping it stops the server.
-    let _server = if launched_by_dial(&target) {
-        let model = std::path::Path::new(&target.model);
-        let timeout = ctx.config.image.timeout_secs;
-        let server = if target.wire == Wire::MlxServe {
+    if launched_by_dial(&target) {
+        if target.wire == Wire::MlxServe {
             ensure_mlx_serve(ctx, &cancel)?;
-            crate::llm::server::image::ImageServer::start_mlx_serve(
-                model,
-                timeout,
-                Arc::clone(&cancel),
-            )?
         } else {
             ensure_sd_server(ctx, &cancel)?;
-            crate::llm::server::image::ImageServer::start(model, timeout, Arc::clone(&cancel))?
-        };
-        target.base_url = server.base_url().to_owned();
-        if let Some(id) = server.model() {
-            target.model = id.to_owned();
         }
-        Some(server)
-    } else {
-        None
-    };
+    }
+    let _server = start_local_route(&mut target, ctx.config.image.timeout_secs, cancel.clone())?;
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("output has no parent directory"))?
@@ -1114,6 +1133,9 @@ fn generate(
     );
     let client = native::Client::new(&target, ctx.config, cancel);
     client.check()?;
+    // A failed response or local publish cannot establish that the provider did not generate,
+    // charge for the request, or leave remote work running.
+    *submitted = true;
     let images = request_image(&target, ctx.config, &request, &client)
         .map_err(|error| client.redact(error))?;
     ensure!(!images.is_empty(), "image API returned no image");
@@ -1122,19 +1144,6 @@ fn generate(
         "image API returned {} images; image_gen writes at most {MAX_IMAGES}",
         images.len()
     );
-    if let Some(api) = target.wire.image_api() {
-        let mut selection = ctx.config.for_role("image").selection();
-        if selection.model == target.model {
-            if selection.account_id.is_none() {
-                selection.account_id = target.account_id.clone();
-            }
-            let _ = crate::llm::catalog::image_capabilities::record_verified(
-                &ctx.config.user_dir,
-                &selection,
-                api,
-            );
-        }
-    }
     let extras = extra_outputs(ctx, request.output, &path, images.len() - 1)?;
     if !extras.is_empty() {
         let paths: Vec<PathBuf> = extras.iter().map(|(_, path)| path.clone()).collect();
@@ -1174,6 +1183,23 @@ fn generate(
         file.persist_noclobber(&written.path)
             .with_context(|| format!("publishing {} without overwriting", written.relative))?;
         files.push(written);
+    }
+    // A base64 payload alone (or a successful edit) does not establish text-to-image capability.
+    if request.source.is_none()
+        && !customized(&ctx.config.image)
+        && let Some(api) = target.wire.image_api()
+    {
+        let mut selection = ctx.config.for_role("image").selection();
+        if selection.model == target.model {
+            if selection.account_id.is_none() {
+                selection.account_id = target.account_id.clone();
+            }
+            let _ = crate::llm::catalog::image_capabilities::record_verified(
+                &ctx.config.user_dir,
+                &selection,
+                api,
+            );
+        }
     }
     Ok(Written {
         files,
@@ -1351,7 +1377,7 @@ fn request_image(
         _ => {}
     }
     if target.wire == Wire::Responses {
-        return selected::responses(target, config, request);
+        return selected::responses(target, config, request, client.cancel_flag());
     }
     let base = target.base_url.trim_end_matches('/');
     let edit = match (target.wire, &request.source) {

@@ -10,6 +10,7 @@
 //! that a server returned as plain text (`<tool_call>…</tool_call>`) into structured
 //! [`ToolCall`]s when the request offered tools.
 
+pub mod agy;
 pub mod anthropic;
 mod anthropic_cache;
 pub mod anthropic_oauth;
@@ -23,7 +24,6 @@ pub mod cache_warmer;
 mod cancel;
 pub mod catalog;
 pub mod chatgpt;
-mod cloud_code_assist;
 pub mod codex_ws;
 mod connect;
 mod copilot;
@@ -72,6 +72,7 @@ pub mod steering;
 mod stream;
 pub mod template_options;
 mod text_tool_calls;
+pub mod tool_dialect;
 pub use text_tool_calls::mentions_call_markup;
 pub mod thinking_loop;
 pub mod tool_offer;
@@ -176,6 +177,7 @@ pub struct HttpError {
     /// `x-should-retry: false`: the provider says resending this exact request cannot succeed.
     /// The class is kept, so key/account rotation and model fallback still apply.
     pub retry_refused: bool,
+    invalid_encrypted_content: bool,
 }
 
 impl fmt::Display for HttpError {
@@ -189,6 +191,16 @@ impl fmt::Display for HttpError {
 }
 
 impl std::error::Error for HttpError {}
+
+/// The provider explicitly rejected encrypted Responses input, not an unrelated bad request.
+pub fn rejects_encrypted_responses_input(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<HttpError>()
+        .is_some_and(|error| error.invalid_encrypted_content)
+        || error
+            .downcast_ref::<responses::TerminalFailure>()
+            .is_some_and(|error| error.invalid_encrypted_content())
+}
 
 /// The request could not be sent or no response head arrived.
 #[derive(Debug)]
@@ -485,9 +497,13 @@ pub enum StreamEvent {
         waiting: bool,
     },
     Progress(ModelProgress),
+    /// The model is ready, but the server has not acknowledged the real request.
+    WaitingForResponse,
     /// Validated provider activity without displayable content (e.g. signed thinking or block
     /// transitions). Not a keepalive, token estimate, or evidence that generation has started.
     Activity,
+    /// Displayable provider workflow activity, not generated answer or thought text.
+    ProviderStatus(String),
     /// Generated text withheld from the visible callback while tool syntax is being collected.
     /// Counts as output and liveness, but is neither prose nor an executable tool call.
     HiddenText(String),
@@ -810,14 +826,15 @@ fn chat_at_controlled(
         model: model_label,
         headers,
     } = endpoint;
-    let mut body = request_body(model_label, req, timeout_secs, false)?;
-    apply_local_reasoning(&mut body, reasoning_guard);
-    if let Some(profile) = profile {
-        profile.validate_request(req, false)?;
-        profile.apply_openai(&mut body);
-        openrouter::apply(&mut body, profile)?;
-    }
-    apply_openai_reasoning_limit(&mut body, url, model_label);
+    let (body, dialect) = profiled_chat_body(
+        url,
+        model_label,
+        req,
+        timeout_secs,
+        false,
+        profile,
+        reasoning_guard,
+    )?;
     let mut response = send_with_headers(url, auth, &body, timeout_secs, None, interrupt, headers)?;
     let status = response.status().as_u16();
     let retry_after = retry::server_delay(response.headers());
@@ -841,15 +858,14 @@ fn chat_at_controlled(
     let mut reply = parse_reply(&bytes.data).map_err(|error| response_error(error, auth))?;
     // The streamed path heals leaked `<think>` blocks the same way: they become reasoning, never
     // visible text that a later request would replay as the assistant's answer.
-    let (visible_text, leaked_reasoning) = markup::rewrite(&reply.text);
+    let (visible_text, leaked_reasoning) =
+        markup::Healer::for_dialect(lifting_dialect(dialect, req, profile)).rewrite(&reply.text);
     reply.text = visible_text;
     reply.reasoning.push_str(&leaked_reasoning);
     if !reply.reasoning.is_empty() && !on_event(&StreamEvent::Reasoning(reply.reasoning.clone())) {
         return Err(Interrupted.into());
     }
-    if !req.tools.is_empty() {
-        lift_text_calls(&mut reply, url, &req.tools);
-    }
+    finish_chat_tools(&mut reply, url, req, profile, dialect)?;
     Ok(reply)
 }
 
@@ -899,18 +915,19 @@ fn chat_stream_at_controlled(
         model: model_label,
         headers,
     } = endpoint;
-    let mut body = request_body(model_label, req, timeout_secs, true)?;
-    apply_local_reasoning(&mut body, reasoning_guard);
+    let (body, dialect) = profiled_chat_body(
+        url,
+        model_label,
+        req,
+        timeout_secs,
+        true,
+        profile,
+        reasoning_guard,
+    )?;
     let patience = Patience::for_stream(
         timeout_secs,
         host_of(url).is_some_and(|host| is_local_host(&host)),
     );
-    if let Some(profile) = profile {
-        profile.validate_request(req, false)?;
-        profile.apply_openai(&mut body);
-        openrouter::apply(&mut body, profile)?;
-    }
-    apply_openai_reasoning_limit(&mut body, url, model_label);
     let mut response = send_with_headers(
         url,
         auth,
@@ -933,16 +950,22 @@ fn chat_stream_at_controlled(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
     let callback = std::cell::RefCell::new(on_event);
-    let mut markup = markup::Healer::default();
+    let mut markup = markup::Healer::for_dialect(lifting_dialect(dialect, req, profile));
     let mut hidden =
         |text: &str| (callback.borrow_mut())(&StreamEvent::HiddenText(text.to_owned()));
     let mut hider = text_tool_calls::Hider::new(
         on_text,
         &mut hidden,
-        !req.tools.is_empty() && host_of(url).is_some_and(|host| is_local_host(&host)),
-    );
+        !req.tools.is_empty()
+            && is_local_url(url)
+            && !(dialect.is_some() && profile.is_some_and(|p| p.force_tool_choice_none)),
+    )
+    .for_dialect(lifting_dialect(dialect, req, profile));
     let mut reply = if is_sse {
         let mut accumulator = stream::Accumulator::with_patience(patience.clone());
+        if is_local_url(url) {
+            accumulator.report_first_response();
+        }
         let mut forward = |piece: &str| {
             markup.push(piece, &mut |text| hider.push(text), &mut |text| {
                 (callback.borrow_mut())(&StreamEvent::Reasoning(text.to_owned()))
@@ -958,6 +981,17 @@ fn chat_stream_at_controlled(
             |_| false,
             |data| {
                 accumulator.feed_with_events(data, &mut forward, &mut |event| {
+                    // No native tools were offered. Never publish a speculative execution event
+                    // from a server that unexpectedly inferred a native call from ordinary text.
+                    if dialect.is_some()
+                        && matches!(
+                            event,
+                            StreamEvent::ToolArguments { .. }
+                                | StreamEvent::ToolCallComplete { .. }
+                        )
+                    {
+                        return true;
+                    }
                     (callback.borrow_mut())(event)
                 })
             },
@@ -1003,16 +1037,91 @@ fn chat_stream_at_controlled(
     if !markup.finish(&mut visible, &mut reasoning) {
         return Err(Interrupted.into());
     }
-    let (visible_text, leaked_reasoning) = markup::rewrite(&reply.text);
+    let (visible_text, leaked_reasoning) =
+        markup::Healer::for_dialect(lifting_dialect(dialect, req, profile)).rewrite(&reply.text);
     reply.text = visible_text;
     reply.reasoning.push_str(&leaked_reasoning);
     if !hider.finish() {
         return Err(Interrupted.into());
     }
-    if !req.tools.is_empty() {
-        lift_text_calls(&mut reply, url, &req.tools);
+    finish_chat_tools(&mut reply, url, req, profile, dialect)?;
+    if reply.tool_calls.is_empty() && !hider.reveal_rejected(&reply.text) {
+        return Err(Interrupted.into());
     }
     Ok(reply)
+}
+
+/// Streaming and ordinary requests use the same wire projection. Only an explicit exact-model
+/// profile selects a text dialect, and even then the resolved URL must still be private.
+fn profiled_chat_body(
+    url: &str,
+    model: &str,
+    req: &Chat,
+    timeout_secs: u64,
+    streaming: bool,
+    profile: Option<&profiles::ModelProfile>,
+    guard: Option<&crate::config::types::ReasoningGuardConfig>,
+) -> Result<(Value, Option<tool_dialect::ToolDialect>)> {
+    let mut body = request_body(model, req, timeout_secs, streaming)?;
+    apply_local_reasoning(&mut body, guard);
+    let dialect = profile.and_then(|p| p.tool_dialect);
+    if let Some(p) = profile {
+        p.validate_request(req, false)?;
+        p.apply_openai(&mut body);
+        openrouter::apply(&mut body, p)?;
+        if let Some(dialect) = dialect {
+            ensure!(
+                is_local_url(url),
+                "tool_dialect requires a loopback or private Chat Completions endpoint"
+            );
+            ensure!(
+                !p.tool_repair,
+                "native structured repair is incompatible with tool_dialect"
+            );
+            if p.force_tool_choice_none {
+                body["tools"] = json!([]);
+            }
+            dialect.project(&mut body)?;
+        }
+    }
+    apply_openai_reasoning_limit(&mut body, url, model);
+    Ok((body, dialect))
+}
+
+/// The dialect when this request offers tools and may lift calls from its reply. Without offered
+/// tools, or with `force_tool_choice_none`, the reply is ordinary text: no dialect frame is hidden
+/// and reasoning tags still route to reasoning.
+fn lifting_dialect(
+    dialect: Option<tool_dialect::ToolDialect>,
+    req: &Chat,
+    profile: Option<&profiles::ModelProfile>,
+) -> Option<tool_dialect::ToolDialect> {
+    dialect.filter(|_| !req.tools.is_empty() && !profile.is_some_and(|p| p.force_tool_choice_none))
+}
+
+/// Reads the reply's tool calls. A text dialect lifts them from the answer text; otherwise a
+/// local server's unparsed text calls are lifted. Calls beyond a single-call request are kept, as
+/// they are for native calls: the agent's one-call contract decides which of them run, so a
+/// surplus call costs a correction round and never the whole reply.
+fn finish_chat_tools(
+    reply: &mut Reply,
+    url: &str,
+    req: &Chat,
+    profile: Option<&profiles::ModelProfile>,
+    dialect: Option<tool_dialect::ToolDialect>,
+) -> Result<()> {
+    if let Some(dialect) = dialect {
+        ensure!(
+            reply.tool_calls.is_empty(),
+            "server returned a native tool call despite an empty native tool offer; reset Tool call format to use native calls"
+        );
+        if !req.tools.is_empty() && !profile.is_some_and(|p| p.force_tool_choice_none) {
+            dialect.lift(reply, &req.tools);
+        }
+    } else if !req.tools.is_empty() {
+        lift_text_calls(reply, url, &req.tools);
+    }
+    Ok(())
 }
 
 /// Lifts tool calls the server returned as text. On loopback/private endpoints only, a call that
@@ -1104,6 +1213,9 @@ fn request_body(
         "max_tokens": req.max_tokens,
         "stream": streaming,
     });
+    for tool in body["tools"].as_array_mut().into_iter().flatten() {
+        tool_offer::strip_bookkeeping(tool);
+    }
     for message in body["messages"].as_array_mut().into_iter().flatten() {
         messages::canonicalize(message);
         if let Some(object) = message.as_object_mut() {
@@ -1539,6 +1651,7 @@ fn http_error(
         retry_after,
         class,
         retry_refused: hints.should_retry == Some(false),
+        invalid_encrypted_content: status == 400 && code == "invalid_encrypted_content",
     })
 }
 

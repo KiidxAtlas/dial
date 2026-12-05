@@ -41,8 +41,7 @@ fn normalize_arguments(name: &str, arguments: &serde_json::Value) -> serde_json:
 pub(in crate::agent) struct RepeatedToolCall {
     pub tool_name: String,
     pub count: usize,
-    pub arguments_summary: String,
-    pub result_summary: String,
+    pub result_id: Option<String>,
     /// Identity of the streak's call set. A reply whose calls produce the same key repeats it.
     key: String,
     /// One entry per call of the streak's newest turn, each paired with the newest result in the
@@ -62,11 +61,8 @@ pub(in crate::agent) struct DuplicateAnswer {
 struct EarlierCall {
     name: String,
     arguments: serde_json::Value,
-    /// The executed call whose result is quoted. `None` when no executed result is recoverable;
-    /// the repeat is still observed, but it is never answered from a synthetic reference.
+    /// The executed call whose result is referenced. Without one, the repeat cannot be withheld.
     id: Option<String>,
-    /// Quoted executed result, or the newest recorded text as a diagnostic when `id` is `None`.
-    result: String,
 }
 
 /// Sorted canonical `[name, arguments]` pairs: the identity of one assistant turn's call set.
@@ -103,16 +99,13 @@ fn unexecuted_reference_prose(text: &str) -> bool {
             .starts_with(crate::agent::run::engine::RETRY_BARRIER_LEAD)
 }
 
-/// The `(id, result)` to quote for one repeated call: the newest result in the streak that came
-/// from actually running it, else the newest result. `turns` is newest first.
+/// The newest executed result ID for this call in the streak. `turns` is newest first.
 fn executed_result(
     messages: &[serde_json::Value],
     turns: &[Vec<(String, String, serde_json::Value)>],
     name: &str,
     canonical: &serde_json::Value,
-) -> (Option<String>, String) {
-    // The newest recorded text, kept only as a diagnostic. It never names an executed call.
-    let mut diagnostic = None;
+) -> Option<String> {
     for turn in turns {
         let Some((id, _, _)) = turn.iter().find(|(_, other, args)| {
             other == name && identity_arguments(other, args) == *canonical
@@ -127,12 +120,10 @@ fn executed_result(
                 .map(|_| id.clone()),
         };
         if let Some(executed) = resolved {
-            let text = result_text_for(messages, &executed);
-            return (Some(executed), text);
+            return Some(executed);
         }
-        diagnostic.get_or_insert_with(|| result_text_for(messages, id));
     }
-    (None, diagnostic.unwrap_or_default())
+    None
 }
 
 /// The call a typed duplicate answer names, when it is a `duplicate` origin.
@@ -196,22 +187,6 @@ fn result_message<'a>(
     })
 }
 
-/// Summarized text of the tool result that answers `id`, or empty when none is in `messages`.
-fn result_text_for(messages: &[serde_json::Value], id: &str) -> String {
-    summarize_text(&result_content_for(messages, id), 200)
-}
-
-/// Full text of the tool result that answers `id`, or empty when none is in `messages`.
-fn result_content_for(messages: &[serde_json::Value], id: &str) -> String {
-    result_message(messages, id)
-        .map(|message| match &message["content"] {
-            serde_json::Value::String(text) => text.clone(),
-            serde_json::Value::Null => String::new(),
-            other => other.to_string(),
-        })
-        .unwrap_or_default()
-}
-
 /// Canonical identity of a call's arguments: the top-level normalizer, then object keys sorted at
 /// every depth so key order never changes identity. Sorting never removes a field.
 fn identity_arguments(name: &str, arguments: &serde_json::Value) -> serde_json::Value {
@@ -240,16 +215,6 @@ fn call_arguments(function: &serde_json::Value) -> serde_json::Value {
             serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.to_owned()))
         }
         None => function["arguments"].clone(),
-    }
-}
-
-/// Collapses whitespace and truncates on a char boundary.
-fn summarize_text(text: &str, limit: usize) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() > limit {
-        format!("{}…", collapsed.chars().take(limit).collect::<String>())
-    } else {
-        collapsed
     }
 }
 
@@ -297,12 +262,11 @@ impl RepeatedToolCall {
             .iter()
             .map(|(_, name, args)| {
                 let arguments = identity_arguments(name, args);
-                let (id, result) = executed_result(messages, &turns, name, &arguments);
+                let id = executed_result(messages, &turns, name, &arguments);
                 EarlierCall {
                     name: name.clone(),
                     arguments,
                     id,
-                    result,
                 }
             })
             .collect();
@@ -313,8 +277,7 @@ impl RepeatedToolCall {
         Some(Self {
             tool_name: lead.name.clone(),
             count,
-            arguments_summary: summarize_text(&lead.arguments.to_string(), 400),
-            result_summary: lead.result.clone(),
+            result_id: lead.id.clone(),
             key: streak_key.unwrap_or_default(),
             earlier,
         })
@@ -349,11 +312,7 @@ impl RepeatedToolCall {
                 // No recoverable executed result: refuse the whole short circuit so the call runs.
                 let id = earlier.id.as_ref()?;
                 Some(DuplicateAnswer {
-                    text: crate::agent::safety::stream_guards::render_duplicate_call_result(
-                        name,
-                        id,
-                        &earlier.result,
-                    ),
+                    text: crate::agent::prompts::recovery::duplicate_call_result(name, id),
                     call_id: id.clone(),
                 })
             })
@@ -443,7 +402,7 @@ impl CallCycle {
 
     pub(in crate::agent) fn guidance(&self) -> String {
         format!(
-            "<dial-notice kind=\"tool_call_cycle\">\nYour last {} tool rounds cycled through the same {} call sets ({}) with identical arguments. Repeating the cycle will not produce new information: use the results you already have, change the approach, or answer with what is known and what remains unresolved.\n</dial-notice>",
+            "<dial-notice kind=\"tool_call_cycle\">\n{} rounds cycled through {} identical call sets ({}). Use the results, choose a different justified step, or answer with limits.\n</dial-notice>",
             self.turns,
             self.period,
             self.tools.join(" → ")
@@ -461,7 +420,7 @@ pub(in crate::agent) struct RecurringCall {
     pub tool_name: String,
     pub count: usize,
     pub turns: usize,
-    pub arguments_summary: String,
+    result_id: String,
 }
 
 impl RecurringCall {
@@ -479,8 +438,7 @@ impl RecurringCall {
         let mut turns = 0;
         // Borrow result bodies: do not copy large outputs or rescan history for every call.
         let mut results = std::collections::HashMap::new();
-        let mut counts: Vec<(String, &serde_json::Value, String, serde_json::Value, usize)> =
-            Vec::new();
+        let mut counts: Vec<(String, &serde_json::Value, String, String, usize)> = Vec::new();
         for message in messages.iter().rev() {
             if turns == Self::WINDOW {
                 break;
@@ -533,7 +491,7 @@ impl RecurringCall {
                     .find(|entry| entry.0 == key && entry.1 == result)
                 {
                     Some(entry) => entry.4 += 1,
-                    None => counts.push((key.clone(), result, name.clone(), arguments, 1)),
+                    None => counts.push((key.clone(), result, name.clone(), id.clone(), 1)),
                 }
                 seen.push(key);
             }
@@ -542,18 +500,21 @@ impl RecurringCall {
             .into_iter()
             .filter(|entry| entry.4 >= Self::MIN_REPEATS)
             .max_by_key(|entry| entry.4)
-            .map(|(_, _, tool_name, arguments, count)| Self {
+            .map(|(_, _, tool_name, result_id, count)| Self {
                 tool_name,
                 count,
                 turns,
-                arguments_summary: summarize_text(&arguments.to_string(), 400),
+                result_id,
             })
     }
 
     pub(in crate::agent) fn guidance(&self) -> String {
         format!(
-            "<dial-notice kind=\"recurring_tool_call\">\n`{}` with the same arguments ({}) returned the same result {} times in your last {} tool rounds. Running it again will not produce new information: use the result you already have, change the approach, or answer with what is known and what remains unresolved.\n</dial-notice>",
-            self.tool_name, self.arguments_summary, self.count, self.turns
+            "<dial-notice kind=\"recurring_tool_call\">\n`{}` returned the same result for an identical call {} times in {} rounds. {} Use it, change approach, or answer with limits.\n</dial-notice>",
+            crate::agent::prompts::recovery::quoted(&self.tool_name),
+            self.count,
+            self.turns,
+            crate::agent::prompts::recovery::prior_result(Some(&self.result_id)),
         )
     }
 
@@ -612,7 +573,7 @@ impl NarrationGuard {
                 *count = count.saturating_add(1);
                 if *count >= 3 && (*count).is_multiple_of(3) {
                     return Some(format!(
-                        "<dial-notice kind=\"repeated_promise\">\nYou have announced {category} {count} times without doing it. Make that call now with the evidence you have, or report the blocker.\n</dial-notice>"
+                        "<dial-notice kind=\"repeated_promise\">\nAnnounced {category} {count} times without doing it. Make that call or name the blocker.\n</dial-notice>"
                     ));
                 }
             }
@@ -627,7 +588,7 @@ impl NarrationGuard {
         let key = hash.finish();
         if let Some((_, count)) = self.seen.iter_mut().find(|(seen, _)| *seen == key) {
             *count = count.saturating_add(1);
-            return (*count >= 3 && (*count).is_multiple_of(3)).then(|| format!("<dial-notice kind=\"repeated_explanation\">\nYou have repeated the same explanation {count} times this turn, even if the tool arguments differ. Reuse current evidence and choose a different concrete action or report the blocker. If the repeated action is necessary, say what changed state or uncertainty it checks.\n</dial-notice>"));
+            return (*count >= 3 && (*count).is_multiple_of(3)).then(|| format!("<dial-notice kind=\"repeated_explanation\">\nSame explanation {count} times. Use prior evidence, take a different step or name the blocker. If repeating a call, say what changed or what it tests.\n</dial-notice>"));
         }
         if self.seen.len() == 32 {
             self.seen.pop_front();
@@ -670,18 +631,33 @@ const CONTEXT_MARGIN: u64 = 1024;
 /// Keep the beginning and the end of an oversized tool result and say how much was dropped. The end
 /// matters: build and test verdicts, exit codes and "continue with ..." footers are printed last.
 pub fn clip_middle(text: &str, max: usize) -> String {
+    clip_middle_with_source_len(text, max, text.len())
+}
+
+/// Clip to a smaller budget after an upstream middle clip. The upstream budget must be at
+/// least `max` so the head and tail are still present. Omission counts describe the source.
+pub fn clip_middle_with_source_len(text: &str, max: usize, source_len: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }
-    let head_end = text.floor_char_boundary(max / 3);
+    let head_end = middle_clip_prefix_len(text, max);
     let tail_start = text.ceil_char_boundary(text.len() - (max - max / 3));
     format!(
         "{}\n[... {} of {} bytes omitted from the middle; fetch what you need with a narrower call (read a line range, grep, or pipe through head/tail) ...]\n{}",
         &text[..head_end],
-        tail_start - head_end,
-        text.len(),
+        source_len.saturating_sub(head_end + (text.len() - tail_start)),
+        source_len,
         &text[tail_start..]
     )
+}
+
+/// Length of the unchanged text prefix when the middle is clipped to a byte budget.
+pub fn middle_clip_prefix_len(text: &str, max: usize) -> usize {
+    if text.len() <= max {
+        text.len()
+    } else {
+        text.floor_char_boundary(max / 3)
+    }
 }
 
 /// Clip a tool result for the model. Like [`clip_middle`], but diagnostic lines (errors, panics,
@@ -923,8 +899,6 @@ pub enum Stall {
 pub struct StallGuard {
     streaks: std::collections::HashMap<String, u32>,
     failed_rounds: u32,
-    /// Last failure cause per tool, recorded by `note_error`; named in the stop text.
-    causes: std::collections::HashMap<String, String>,
 }
 
 impl StallGuard {
@@ -932,36 +906,25 @@ impl StallGuard {
     pub fn streak(&self, tool: &str) -> u32 {
         self.streaks.get(tool).copied().unwrap_or(0)
     }
-    /// Record why the latest failing call of `tool` failed. The first non-empty line is kept
-    /// and clipped, so the stop text can say what went wrong without repeating the whole output.
-    pub fn note_error(&mut self, tool: &str, error: &str) {
-        if let Some(line) = error.lines().map(str::trim).find(|line| !line.is_empty()) {
-            self.causes.insert(tool.to_owned(), clip_middle(line, 160));
-        }
-    }
     pub fn call(&mut self, call: &ToolCall, failed: bool) -> Stall {
         if !CALL_TOOLS.contains(&call.name.as_str()) {
             return Stall::None;
         }
         if !failed {
             self.streaks.remove(&call.name);
-            self.causes.remove(&call.name);
             return Stall::None;
         }
         let count = self.streaks.entry(call.name.clone()).or_default();
         *count += 1;
         let (count, name) = (*count, &call.name);
-        let cause = self
-            .causes
-            .get(name)
-            .map_or(String::new(), |cause| format!(" Last error: {cause}."));
         if count == STREAK_WARN {
             Stall::Warn(format!(
-                "[`{name}` has now failed {count} times in a row, with different arguments each time. Guessing again will not help: each error says what is wrong or what the file really contains. Re-read the file and quote it exactly, take a different approach, or report the blocker in your answer.]"
+                "[`{name}` failed {count} times in a row. Inspect the diagnostic and current target; correct the call, change approach, or report the blocker.]"
             ))
         } else if count > STREAK_WARN && count % STREAK_WARN == 0 {
             Stall::Warn(format!(
-                "[Escalation: `{name}` has failed {count} times in a row without one success.{cause} Repeating the same kind of guess is not working. Before the next `{name}` call, read the exact current state it targets and make one call that copies it exactly, or switch to a different tool. The turn continues.]"
+                "[Escalation: `{name}` failed {count} times in a row. {} Inspect the exact target before one corrected call, or take a different supported step.]",
+                crate::agent::prompts::recovery::prior_result(Some(&call.id)),
             ))
         } else {
             Stall::None
@@ -978,11 +941,11 @@ impl StallGuard {
         let rounds = self.failed_rounds;
         if rounds == ROUND_WARN {
             Stall::Warn(format!(
-                "{rounds} rounds of tool calls in a row have failed completely. Stop and reconsider: read the errors, check the current state of the files, and change your approach, or report the blocker in your answer."
+                "{rounds} rounds failed completely. Inspect the errors and current state; change approach or report the blocker."
             ))
         } else if rounds > ROUND_WARN && rounds.is_multiple_of(ROUND_WARN) {
             Stall::Warn(format!(
-                "[Escalation: every tool call has failed for {rounds} rounds in a row. Retrying the same kind of call is not making progress. Run one small call known to work, confirm the project and tools respond, then change approach. The turn continues.]"
+                "[Escalation: all calls failed for {rounds} rounds. Run one small known-good probe before changing approach, or report the blocker.]"
             ))
         } else {
             Stall::None
@@ -993,6 +956,10 @@ impl StallGuard {
 /// Single lookups in a row, each its own model round, before the model is told to batch them.
 /// Read/search alternation is the common waste, so the advice comes early and repeats per streak.
 const SERIAL_WARN: u32 = 3;
+/// Lone edits that were each followed by a lone edit or check in the next round before the model
+/// is told to send them together. After an edit lands, its receipt is the only new evidence, so
+/// the follow-on was usually decided already; two occurrences separate a habit from one fix.
+const SPLIT_WARN: u32 = 2;
 /// Session-state calls that ride along with real work; they do not make a lone lookup a batch.
 const BOOKKEEPING_TOOLS: &[&str] = &["todo"];
 /// Tools that only observe the project: they neither change what a command would print nor
@@ -1052,6 +1019,12 @@ pub struct PaceGuard {
     /// Complete shell call identities that finished since the project last (possibly) changed.
     current: std::collections::HashSet<String>,
     serial: u32,
+    /// The previous round's only work call was an edit that landed.
+    after_edit: bool,
+    /// Rounds since the last batch whose only work call was an edit or check sent right after
+    /// such an edit, and whether the latest round reached the advice interval.
+    split: u32,
+    split_due: bool,
 }
 
 impl PaceGuard {
@@ -1111,31 +1084,57 @@ impl PaceGuard {
 
     /// Observe one round and return the default batch-capable caller's advisory, if due.
     pub fn round(&mut self, calls: &[ToolCall]) -> Option<String> {
-        self.observe_round(calls);
+        self.observe_round(calls, true);
         self.lookup_advice(false, true)
     }
 
     /// Track the evidence requested, not just the number of tool envelopes. Selector identity
     /// is literal: two ranges of one file are useful independent requests, as are two files.
-    pub(in crate::agent) fn observe_round(&mut self, calls: &[ToolCall]) {
+    /// `edits_landed` is false when an `edit`/`write` in the round failed: its follow-on is a
+    /// recovery that needed the failure, not a call that could have shared the response.
+    pub(in crate::agent) fn observe_round(&mut self, calls: &[ToolCall], edits_landed: bool) {
         let mut work = calls
             .iter()
             .filter(|call| !BOOKKEEPING_TOOLS.contains(&call.name.as_str()));
-        let lookup = match (work.next(), work.next()) {
-            (Some(only), None) => {
-                (!batched_or_paged_lookup(only) && observing(only))
-                    || (only.name == "bash"
-                        && only.arguments["command"]
-                            .as_str()
-                            .is_some_and(crate::agent::safety::approval::safe_bash))
-            }
-            _ => false,
+        let (only, batch) = match (work.next(), work.next()) {
+            (Some(only), None) => (Some(only), false),
+            (first, _) => (None, first.is_some()),
         };
+        let lookup = only.is_some_and(|only| {
+            (!batched_or_paged_lookup(only) && observing(only))
+                || (only.name == "bash"
+                    && only.arguments["command"]
+                        .as_str()
+                        .is_some_and(crate::agent::safety::approval::safe_bash))
+        });
         self.serial = if lookup {
             self.serial.saturating_add(1)
         } else {
             0
         };
+        let edit = only.is_some_and(|only| matches!(only.name.as_str(), "edit" | "write"));
+        let check = only.is_some_and(|only| matches!(only.name.as_str(), "bash" | "verify"));
+        let follows = self.after_edit && (edit || check);
+        if follows {
+            self.split = self.split.saturating_add(1);
+        } else if batch || calls.is_empty() {
+            // A batch shows the habit is not fixed; an empty round starts a new task.
+            self.split = 0;
+        }
+        self.split_due = follows && self.split.is_multiple_of(SPLIT_WARN);
+        self.after_edit = edit && edits_landed;
+    }
+
+    /// Advice for the request after a lone edit was again followed by a lone edit or check.
+    /// Advisory only: the follow-on may have needed the edit's receipt.
+    pub(in crate::agent) fn split_advice(&self, single_call: bool) -> Option<String> {
+        (self.split_due && !single_call).then(|| {
+            format!(
+                "[{} single edits were each followed by a lone edit or check in the next response.{}]",
+                self.split,
+                crate::agent::prompts::recovery::SPLIT_EDITS
+            )
+        })
     }
 
     /// Render for the request that will receive the advice, not the one that produced the
@@ -1237,7 +1236,7 @@ impl EditChurnGuard {
         }
         self.large_unchecked_noted = true;
         Some(format!(
-            "<dial-notice kind=\"large_unchecked_generation\">A {bytes}-byte write to {path:?} is being admitted before any executed check was observed this turn. Before another large generation, prove the smallest independent known-answer/round-trip case in eval or a foreground check. Keep reasoning out of script comments and repair localized differences with edit.</dial-notice>"
+            "<dial-notice kind=\"large_unchecked_generation\">Admitted {bytes}-byte write to {path:?} before any executed check. Before another large write, run a small independent known-answer or round-trip check; repair localized failures with edit.</dial-notice>"
         ))
     }
     /// Only the explicitly checked paths lose rewrite pressure; a passing unrelated check

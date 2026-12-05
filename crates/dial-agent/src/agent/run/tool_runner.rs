@@ -40,7 +40,7 @@ impl Agent<'_> {
         }
         use sha2::Digest as _;
         let authority = json!({"name":name,"session":self.session.id(),"step":self.cur_step,"root":self.workspace.root(),
-            "approval":self.approval,"plan":self.plan_mode,"rules":self.always,
+            "approval":self.approval(),"plan":self.plan_mode,"rules":self.always,
             "sandbox":format!("{:?}",self.workspace.sandbox_policy()),"revision":tool.map(|tool| tool.contract_revision()),"schema":tool.map(|tool| tool.schema()),"builtin_schema":crate::tools::schemas(&[name], self.workspace.edit_mode()).ok()});
         Some(format!(
             "{:x}",
@@ -73,16 +73,16 @@ impl Agent<'_> {
     /// plan-mode and mutation authority a model call gets. `output` must be a new
     /// workspace-relative file; `source`, when given, is the workspace image to edit.
     ///
-    /// # Errors
-    /// Returns an unavailable image route or a refused approval; generation failures are the
-    /// returned error output.
+    /// Returns the saved intent ID (if journaled) and settled tool output. Failures before
+    /// admission do not leave an intent; a failed journal flush is not a successful receipt.
+    /// Generation failures are reported by the tool output.
     pub fn generate_image(
         &mut self,
         prompt: &str,
         output: &str,
         source: Option<&str>,
         ui: &mut dyn Ui,
-    ) -> Result<ToolOutput> {
+    ) -> Result<(Option<String>, ToolOutput)> {
         let name = crate::tools::net::image_gen::TOOL;
         ensure!(
             !self.hermetic,
@@ -103,14 +103,48 @@ impl Agent<'_> {
             arguments,
             malformed_arguments: false,
         };
-        if let Err(denial) = self.authorize_call(&call, ui) {
-            bail!("{}", denial.message());
-        }
-        ui.tool_call(name, output);
-        let result = self
+        self.authorize_call(&call, ui)?;
+        ensure!(
+            !self.interrupt.load(Ordering::Acquire),
+            "image generation cancelled before starting"
+        );
+        let intent = self
+            .session
+            .begin_nested_tool("user_image", name)
+            .context("Image generation not started: recording durable intent")?;
+        let call_id = intent.as_deref().unwrap_or("user-image");
+        ui.tool_call_with_id(call_id, name, output);
+        let mut result = self
             .run_background_tool(name, &call.arguments, ui, None)
-            .context("image_gen is not registered")?;
-        ui.tool_result(name, &result);
+            .unwrap_or_else(|| {
+                ToolOutput::err("Image execution did not return an outcome")
+                    .with_effects(crate::runtime::execution::Effects::Unknown)
+            });
+        let settlement = (|| -> Result<()> {
+            // Include the result like a direct shell command, without making a model turn or
+            // adding an unmatched provider tool message. The settlement flushes this append.
+            let ran = match source {
+                Some(source) => format!("`/image edit` on {source:?}"),
+                None if output.ends_with(".gif") => "`/image gif`".to_owned(),
+                None => "`/image generate`".to_owned(),
+            };
+            self.session_mut()
+                .append(json!({"role":"user", "content":format!(
+                    "I ran {ran} myself with the prompt {prompt:?}:\n{}",
+                    crate::agent::safety::guard::clip_middle(&result.text, 8000),
+                )}))?;
+            self.session.settle_nested_tool(
+                intent.clone(),
+                tools::ToolStatus::from_output(&result),
+                result.execution.effects,
+            )
+        })()
+        .context("Image result not durably recorded; inspect state before retrying");
+        if settlement.is_err() {
+            result = result.with_effects(crate::runtime::execution::Effects::Unknown);
+        }
+        ui.tool_result_with_id(call_id, name, &result);
+        settlement?;
         // The same preview a model-called `image_gen` gets: every written image, in order.
         if !result.is_error {
             for path in self.written_images(&result, Some(output)) {
@@ -129,7 +163,7 @@ impl Agent<'_> {
                 }
             }
         }
-        Ok(result)
+        Ok((intent, result))
     }
 
     /// Workspace-relative files `image_gen` reported writing, in order; `requested` when the
@@ -271,9 +305,9 @@ impl Agent<'_> {
         // A tool-backed launch needs the live controller for the nested call's admission.
         // Its admitted owned operation, not the approval callback, enters the job table.
         if self.hermetic
-            || calls
-                .iter()
-                .any(|call| call.name == "bg" && call.arguments.get("call").is_some())
+            || calls.iter().any(|call| {
+                call.name == "bg" && call.arguments.get("call").is_some_and(|v| !v.is_null())
+            })
         {
             return None;
         }
@@ -366,6 +400,15 @@ impl Agent<'_> {
         let read_reuse = read_reuse
             .filter(|reuse| !reuse.is_empty())
             .map(|reuse| Arc::new(reuse.clone()));
+        let mut base_config = self.effective_config().clone();
+        if foreground {
+            base_config.shell.auto_background_secs = 0;
+        } else if self.modes.launch.unattended && base_config.shell.auto_background_secs == 0 {
+            // Nobody can rerun a long command an unattended run killed at the default bash
+            // timeout, so it moves to `bg` then instead; an explicit shorter `timeout` still
+            // kills. Ending such a run is left to `--max-time`.
+            base_config.shell.auto_background_secs = base_config.shell.bash_timeout_secs;
+        }
         for (index, call) in calls.iter().enumerate() {
             let name = call.name.clone();
             let arguments = call.arguments.clone();
@@ -389,15 +432,7 @@ impl Agent<'_> {
             #[cfg(test)]
             let effect_probe = super::dependency_dispatch::tests::effect_probe();
             let workspace = self.workspace.clone();
-            let mut config = self.effective_config().clone();
-            if foreground {
-                config.shell.auto_background_secs = 0;
-            } else if self.modes.launch.unattended && config.shell.auto_background_secs == 0 {
-                // Nobody can rerun a long command an unattended run killed at the default bash
-                // timeout, so it moves to `bg` then instead; an explicit shorter `timeout` still
-                // kills. Ending such a run is left to `--max-time`.
-                config.shell.auto_background_secs = config.shell.bash_timeout_secs;
-            }
+            let config = base_config.clone();
             let registry = self.ext.clone();
             let mutation_cancel = turn_cancel.mutation();
             let cancel = mutation_cancel.interrupt.flag();
@@ -561,22 +596,36 @@ impl Agent<'_> {
         let native_authority = calls.iter().any(|call| {
             self.ext.contains(&call.name) || matches!(call.name.as_str(), "edit" | "write")
         });
-        let callback_catalog = if native_authority && self.config.portable_rules.enabled {
-            self.layout
-                .as_ref()
-                .map(|layout| {
-                    crate::agent::safety::rules::Catalog::discover(
-                        layout,
-                        self.workspace.root(),
-                        &self.config.portable_rules,
-                    )
-                })
-                .unwrap_or_default()
-        } else {
-            crate::agent::safety::rules::Catalog::default()
-        };
-        for warning in &callback_catalog.warnings {
-            ui.notice(warning);
+        let (callback_catalog, discovered_fresh) =
+            if native_authority && self.config.portable_rules.enabled {
+                if let Some(cached) = self.context_rule_catalog.clone() {
+                    (cached, false)
+                } else {
+                    let catalog = Arc::new(
+                        self.layout
+                            .as_ref()
+                            .map(|layout| {
+                                crate::agent::safety::rules::Catalog::discover(
+                                    layout,
+                                    self.workspace.root(),
+                                    &self.config.portable_rules,
+                                )
+                            })
+                            .unwrap_or_default(),
+                    );
+                    self.context_rule_catalog = Some(catalog.clone());
+                    (catalog, true)
+                }
+            } else {
+                (
+                    Arc::new(crate::agent::safety::rules::Catalog::default()),
+                    false,
+                )
+            };
+        if discovered_fresh {
+            for warning in &callback_catalog.warnings {
+                ui.notice(warning);
+            }
         }
         let mut callback_state = native_authority
             .then(|| crate::agent::safety::rules::State::restore(&self.session.control_state()));
@@ -778,13 +827,18 @@ impl Agent<'_> {
                                         root: self.workspace.root(),
                                         extra_roots: self.workspace.additional_roots(),
                                         read_only: self.plan_mode
-                                            || self.approval
+                                            || self.approval()
                                                 == crate::config::types::Approval::Readonly,
                                     },
                                     original,
                                     &tool,
                                     &paths,
                                     unbounded,
+                                )?;
+                                crate::agent::safety::approval::authorize_contract_mutation_paths(
+                                    &self.config.contract,
+                                    &paths,
+                                    self.workspace.root(),
                                 )?;
                                 let observed = crate::agent::safety::rules::mutation_call(
                                     self.workspace.root(),
@@ -801,7 +855,7 @@ impl Agent<'_> {
                             let allowed = match original_call.as_ref() {
                                 Some(original) => {
                                     crate::agent::safety::approval::authorize_with_cancel(
-                                        self.approval,
+                                        self.approval(),
                                         &mut self.always,
                                         self.workspace.root(),
                                         original,

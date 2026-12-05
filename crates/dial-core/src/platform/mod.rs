@@ -22,6 +22,10 @@ use unix as imp;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
+pub use imp::pipe::{
+    PrivatePipeListener, WindowsPipeStream, reserve_private_pipe, same_user_pipe_client_pid,
+};
+#[cfg(windows)]
 pub use imp::pty::{NativePtyChild, spawn_conpty};
 #[cfg(windows)]
 use windows as imp;
@@ -43,6 +47,8 @@ pub mod process;
 /// Blanking free-text arguments so commands matching the process list do not match Dial itself.
 pub mod argv;
 pub mod atomic;
+/// Unified host capability probing (`PlatformCapabilities`).
+pub mod capabilities;
 /// Environment variables a child needs when it starts with a cleared environment.
 pub mod env;
 pub mod interrupt;

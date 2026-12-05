@@ -130,3 +130,19 @@ fn joined_guest_refuses_local_turn_mutations_before_goal_or_attachment_work() {
         },
     );
 }
+
+#[test]
+fn native_learning_status_disallows_the_retired_panel() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let panel = json!({"method":"learning_status", "params":{"view":"panel"}});
+            let error = runtime.handle_request(&panel).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<RequestError>().unwrap().code,
+                ErrorCode::Refused
+            );
+        },
+    );
+}

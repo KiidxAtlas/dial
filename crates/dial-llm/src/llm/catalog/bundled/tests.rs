@@ -113,8 +113,11 @@ fn bundled_data_parses_and_registers_legacy_and_new_providers() {
     assert!(builtin_provider("chatgpt").is_none() && builtin_provider("mlx").is_none());
     for provider in builtin_providers() {
         assert!(provider.base_url.starts_with("https://"), "{}", provider.id);
+        // The Antigravity CLI signs in itself; Dial never holds its credentials.
         assert!(
-            provider.env_keys().next().is_some() || crate::llm::oauth::flow(&provider.id).is_some(),
+            provider.env_keys().next().is_some()
+                || crate::llm::oauth::flow(&provider.id).is_some()
+                || provider.protocol == ApiProtocol::AgyAcp,
             "{}",
             provider.id
         );

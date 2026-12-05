@@ -70,14 +70,10 @@ impl DocumentLease {
                 _thread: PhantomData,
             });
         }
-        // SAFETY: geteuid takes no pointers and only reads this process's effective user ID.
-        #[cfg(unix)]
-        let owner = unsafe { libc::geteuid() }.to_string();
-        #[cfg(not(unix))]
-        let owner = format!(
-            "{:x}",
-            Sha256::digest(std::env::temp_dir().as_os_str().as_encoded_bytes())
-        );
+        // Key the shared lock directory by the owner this process gives new objects: an elevated
+        // Windows token creates Administrators-owned directories that a normal token rejects.
+        let owner = crate::platform::fs::default_owner_key().map_err(|e| e.to_string())?;
+        let owner = format!("{:x}", Sha256::digest(owner.as_bytes()));
         let directory = std::env::temp_dir().join(format!("dial-document-locks-{owner}"));
         crate::platform::atomic::private_dir(&directory).map_err(|e| e.to_string())?;
         let key = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
@@ -129,6 +125,10 @@ impl Drop for DocumentLease {
 pub(crate) fn rebase(ws: &Workspace, changes: &mut [Change]) -> Result<Vec<String>, String> {
     let mut notes = Vec::new();
     for change in changes {
+        if change.require_exact_before {
+            super::edit_transaction::ensure_current(ws, change)?;
+            continue;
+        }
         let (Some(before), Some(after)) = (&change.before, &change.after) else {
             continue;
         };

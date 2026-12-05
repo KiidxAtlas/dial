@@ -53,6 +53,8 @@ fn preview_only_returns_an_intact_raster_from_the_project_store() {
         read(&uri).unwrap(),
         json!({"media_type":"image/png","data":png})
     );
+    let other_project = tempfile::tempdir().unwrap();
+    assert!(artifact(other_project.path(), &json!({"uri":uri})).is_err());
     assert!(read("artifact://../other").is_err());
     assert!(read(&store.retain("not an image").unwrap()).is_err());
 }

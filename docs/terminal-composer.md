@@ -23,7 +23,7 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   files, then `+N more`) and any recorded handoff. Follow-up actions carry their keys: **rerun
   check** first when the turn's last test or build failed (puts `!<command>` in the draft; Enter
   runs it), **retry** (`/retry`) after a failed turn, **plan** (`/todo`) when a blocked,
-  needs-input or incomplete turn left open tasks, **review** (`/review-file`) and **undo**
+  needs-input or incomplete turn left open tasks, **review** (`/review files`) and **undo**
   (`/undo`) when files changed, and **plan steps** when the answer lists three or more numbered
   steps (drafts a request to turn them into a plan; nothing runs until Enter).
   With an empty, idle composer, use `Shift+F1`…`Shift+F9` on macOS or `Alt+1`…`Alt+9` on Linux and Windows. Both sets work wherever the terminal forwards them. On a Mac keyboard you may need `Fn` for the function keys. A plain digit always types into the composer.
@@ -242,12 +242,18 @@ an existing draft.
 
 ## Recovering unsent input
 
-Dial periodically checkpoints the draft, collapsed paste payloads, queued messages and their
-routes/order in private project/session-bound recovery state. Clipboard image payloads use
-integrity-checked private sidecar files; ordinary project attachments remain file references.
+Dial periodically checkpoints changes to the draft, collapsed paste payloads, queued messages and
+their routes/order in private project/session-bound recovery state. Idle checkpoints do not reread
+unchanged clipboard images. Their saved payloads use integrity-checked private sidecar files;
+ordinary project attachments remain file references.
 This is crash recovery, not a secure vault or a guarantee that the very latest keystroke survived
 a sudden crash. Sensitive pasted material is stored locally until removed; no secure-erasure claim
-is made, and unreferenced image sidecars may remain after a saved record is discarded.
+is made, and unreferenced image sidecars may remain after a saved record is discarded. Deleting a
+session (`/delete`, the session picker, or `delete_session` over `dial rpc`) removes its saved
+records and image sidecars with it; a session that is kept keeps them. Moving a session to
+another project (`/move`, `/wt create|switch`, `move_session`) moves its saved records there and
+leaves the editor and queue as they are. If the records cannot be moved, a note names the project
+they stayed in.
 
 When saved input is found, Dial offers `/draft restore` and `/draft discard`. `/draft` (also in
 the palette) opens explicit **Keep working**, **Restore**, **Discard saved** and **Release held
@@ -261,3 +267,12 @@ switch. Recovery is bounded (four retained records, 2 MiB text per snapshot and 
 record cap, with bounded image sidecars). Capacity, corrupt-record and concurrent-writer errors
 are shown rather than silently dropping saved input. Use the explicit saved-record discard action
 or reduce input to resolve capacity errors.
+
+While recovery is unavailable, sending is blocked and Dial retries on its own, first after a
+second and then at doubling intervals up to 32 seconds; any `/draft` command retries at once.
+When all four slots are full and the recovered draft cannot enter an occupied editor, clear the
+editor and queue and run `/draft` to receive it, or run `/draft discard`: that removes the four
+saved records and keeps the waiting draft as the only saved one. An image sidecar that was damaged
+on disk is rewritten from the editor's copy at the next save. `/search back` restores the newest
+saved record, which is the input that conversation held when you left it; older records stay
+available through `/draft`.

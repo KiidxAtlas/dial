@@ -72,7 +72,7 @@ fn pipefail_must_apply_to_the_checked_foreground_pipeline() {
         "set -o pipefail; ! false | true",
         "set -o pipefail; false | true; true",
         "set -o pipefail; false | true || true",
-        "set -o pipefail; (false | true) && true",
+        "set -o pipefail; (false | true) || true",
         "set -o pipefail; false | true | true || true",
         "set -o pipefail; false | true | true && echo ok; true",
         "set -o pipefail | true | true && echo ok",
@@ -80,10 +80,22 @@ fn pipefail_must_apply_to_the_checked_foreground_pipeline() {
         assert!(exit_status_masked(command), "{command}");
     }
     for command in [
+        "make test || echo failed",
+        "pytest -q; ls",
+        "set -e; pytest -q || true; echo done",
+        "pytest -q > log; cargo build",
+        "for t in a b; do pytest $t; done",
+        "set -e; make && pytest -q; echo done",
+        "cd /app && set -e; pytest -q; echo ok",
+        "pytest -q &\nwait",
+    ] {
+        assert!(exit_status_masked(command), "{command}");
+    }
+    for command in [
         "set -o pipefail; pytest -q | tail -20",
         "# run a check\nset -euo pipefail\npytest -q 2>&1 |& tee log",
         "set -o pipefail && make test | tail -5 > summary",
-        "make test || echo failed",
+        "set -o pipefail; (false | true) && true",
         "python3 - <<'PY'\nflags = a | b\nPY",
         "cd /app && pytest -q > log 2>&1 && tail -5 log",
         "cat notes.txt; pytest -q",
@@ -112,6 +124,29 @@ fn a_trailing_display_command_masks_the_check_status() {
     ] {
         assert!(exit_status_masked(command), "{command}");
         assert!(masked_check_note(command).contains("ends with a display command"));
+    }
+}
+
+/// Scripts whose zero exit does prove every check in them passed, under bash's own failure rules:
+/// `set -e`, `|| exit 1` guards, conditions, and filters that empty the stream on failure.
+#[test]
+fn guarded_and_errexit_checks_count_despite_pipes_and_a_trailing_display() {
+    // The log-summary-date-ranges check Dial refused, while Harbor's verifier passed it.
+    let log_summary = "set -e\n# Verify structure: 16 lines\nactual=$(wc -l < /app/summary.csv)\n[ \"$actual\" -eq 16 ] || { echo \"Line count $actual != 16\"; exit 1; }\nhead -1 /app/summary.csv | grep -qx \"period,severity,count\" || { echo \"Bad header\"; exit 1; }\nfor row in \"today,ERROR\" \"total,INFO\"; do\n  grep -q \"^${row},\" /app/summary.csv || { echo \"Missing row: $row\"; exit 1; }\ndone\ngrep -qx \"today,ERROR,370\" /app/summary.csv || { echo \"mismatch\"; exit 1; }\necho \"All checks passed.\"\n";
+    for command in [
+        log_summary,
+        "set -e\npytest -q\necho done",
+        "pytest -q || exit 1; echo done",
+        "grep -q ok out.txt || { echo missing >&2; exit 2; }\ncat out.txt",
+        "cat out.csv | grep -qx 'a,b'",
+        "if ! grep -q ERROR log; then :; else exit 1; fi; echo clean",
+        "for f in a b; do cmp $f $f.expected || exit 1; done; echo same",
+        "set -euo pipefail\nmake 2>&1 | tail -3\n./run_tests.sh\necho finished",
+        "rm -f out || true\npython3 solve.py\ndiff out expected",
+        "test -f a || test -f b",
+        "pytest -q; exit",
+    ] {
+        assert!(!exit_status_masked(command), "{command}");
     }
 }
 
@@ -310,7 +345,8 @@ fn masked_check_note_names_the_accepted_pipefail_shape() {
     let or_note = masked_check_note(or_masked);
     assert!(or_note.contains("`||` can mask"), "{or_note}");
     let plain = masked_check_note("python3 run.py | tail -5");
-    assert!(plain.contains("Rerun without the pipe"), "{plain}");
+    assert!(plain.contains("run the check alone"), "{plain}");
+    assert!(plain.contains("lead with `set -o pipefail;`"), "{plain}");
     assert!(!plain.contains("very first statement"), "{plain}");
 }
 
@@ -367,7 +403,8 @@ fn pipefail_check_credit_uses_the_observed_exit_without_promoting_masked_zeroes(
 fn an_unlaunched_validation_helper_cannot_be_settled_by_a_write() {
     use crate::agent::verify::completion::Decision;
     let root = tempfile::tempdir().unwrap();
-    let config = Config::default();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     let call = ToolCall {
@@ -415,7 +452,8 @@ fn an_unlaunched_validation_helper_cannot_be_settled_by_a_write() {
 #[test]
 fn unrelated_eval_receipt_cannot_clear_a_validation_launch_gap() {
     let root = tempfile::tempdir().unwrap();
-    let config = Config::default();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     agent.step_checks.validation_launch_gap = true;
@@ -472,6 +510,237 @@ fn unrelated_eval_receipt_cannot_clear_a_validation_launch_gap() {
     assert!(agent.artifact_check_reminder().is_some());
     observe(&mut agent, "out.csv", true);
     assert!(agent.artifact_check_reminder().is_none());
+}
+
+#[test]
+fn docs_read_back_and_environment_probes_satisfy_unattended_verification() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
+    let off = Config::default();
+    assert!(!off.verification.completion_evidence, "off by default");
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.modes.launch.unattended = true;
+    let state = tempfile::tempdir().unwrap();
+    let checkpoints = Arc::new(
+        Checkpoints::new(state.path().join("session"), agent.workspace.root().into()).unwrap(),
+    );
+    agent.step_checks.turn = Some(checkpoints.begin_turn("docs").unwrap());
+    agent.checkpoints = Some(checkpoints.clone());
+    // Environment-only effects: no file changed, so an assertion on the environment counts.
+    agent.step_checks.uncheckpointed_shell_commands = 1;
+    assert!(agent.unattended_verification_gap().is_some());
+    assert_eq!(
+        agent.implicit_shell_check("command -v jq && test \"$(jq --version)\" = jq-1.7"),
+        Some(Vec::new())
+    );
+    assert_eq!(agent.implicit_shell_check("jq --version"), None);
+    // A documentation-only edit is verified by reading it back on the final state.
+    let readme = agent.workspace.root().join("README.md");
+    checkpoints.before_write(&readme).unwrap();
+    std::fs::write(&readme, "# Title\n").unwrap();
+    agent.step_checks.mutations = 1;
+    assert_eq!(agent.implicit_shell_check("test -s other.txt"), None);
+    assert!(agent.implicit_shell_check("pytest -q").is_some());
+    assert!(agent.unattended_verification_gap().is_some());
+    agent.step_checks.output_examined = Some(agent.step_checks.revision());
+    assert!(agent.unattended_verification_gap().is_none());
+    // Code beside the prose still needs a check.
+    let code = agent.workspace.root().join("main.py");
+    checkpoints.before_write(&code).unwrap();
+    std::fs::write(&code, "print(1)\n").unwrap();
+    assert!(agent.unattended_verification_gap().is_some());
+    // The setting turns the evidence requirement off without disabling verification.
+    agent.config = &off;
+    assert!(agent.unattended_verification_gap().is_none());
+    assert!(agent.artifact_check_reminder().is_none());
+}
+
+#[test]
+fn assertions_that_fail_on_mismatch_name_whole_paths() {
+    use super::{asserts_on_mismatch, names_path, runs_tests};
+    for source in [
+        "grep -q '^total,15$' out.csv",
+        "grep -c x f | grep -qx 3",
+        "test -s out.csv && echo ok",
+        "[ \"$(wc -l < out.csv)\" -eq 4 ]",
+        "curl -fsS http://localhost:8080/health",
+        "curl --fail http://localhost:8080/",
+    ] {
+        assert!(asserts_on_mismatch(source), "{source}");
+    }
+    for source in [
+        "grep -n x out.csv",
+        "curl -s http://localhost:8080/",
+        "latest_test_run.sh",
+        "echo 'assert'",
+        "printf 'value\\n5\\n' > result.csv; echo 'exit 1'",
+    ] {
+        assert!(!asserts_on_mismatch(source), "{source}");
+    }
+    for command in [
+        "pytest -q tests/",
+        "cd app && npm test",
+        "python3 test_regex.py",
+        "./check_output.sh",
+        "go test ./...",
+        "npx vitest run",
+    ] {
+        assert!(runs_tests(command), "{command}");
+    }
+    for command in [
+        "cargo test --no-run",
+        "pytest --collect-only",
+        "cargo build",
+        "python3 solve.py",
+        "cat tests/test_x.py",
+    ] {
+        assert!(!runs_tests(command), "{command}");
+    }
+    for source in [
+        "python3 -c \"import csv; assert len(list(csv.reader(open('summary.csv')))) == 4\"",
+        "test \"$(wc -l < out.csv)\" = 4 || exit 1",
+        "diff <(sort out.csv) expected.csv",
+        "perl -ne 'die \"bad\" unless /ok/' out.txt",
+        "if (rows !== 4) throw new Error('rows')",
+        "if n != 4:\n    raise SystemExit(n)",
+    ] {
+        assert!(asserts_on_mismatch(source), "{source}");
+    }
+    for source in [
+        "cat out.csv",
+        "console.assert(rows === 4)",
+        "python3 test_regex.py; exit 0",
+        "wc -l out.csv",
+    ] {
+        assert!(!asserts_on_mismatch(source), "{source}");
+    }
+    assert!(names_path("cat /app/summary.csv", "summary.csv"));
+    assert!(names_path("open('summary.csv').", "summary.csv"));
+    assert!(!names_path("cat my_summary.csv", "summary.csv"));
+    assert!(!names_path("cat summary.csv.bak", "summary.csv"));
+    assert!(!names_path("cat sub.summary.csv", "summary.csv"));
+    assert!(!names_path("printf 'v\\n5\\n' > result.csv", "result.csv"));
+    assert!(!names_path(
+        "python3 gen.py >>/app/result.csv",
+        "result.csv"
+    ));
+    assert!(!names_path("cmd | tee result.csv", "result.csv"));
+    assert!(!names_path("curl -o result.csv http://x", "result.csv"));
+    assert!(names_path(
+        "python3 gen.py > result.csv && head result.csv",
+        "result.csv"
+    ));
+}
+
+#[test]
+fn an_eval_recompute_naming_the_output_clears_a_validation_launch_gap() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.step_checks.validation_launch_gap = true;
+    agent.step_checks.mutations = 1;
+    let state = tempfile::tempdir().unwrap();
+    let checkpoints = Arc::new(
+        Checkpoints::new(state.path().join("session"), agent.workspace.root().into()).unwrap(),
+    );
+    agent.step_checks.turn = Some(checkpoints.begin_turn("standalone").unwrap());
+    let output = agent.workspace.root().join("out.csv");
+    checkpoints.before_write(&output).unwrap();
+    std::fs::write(&output, "a,b").unwrap();
+    agent.checkpoints = Some(checkpoints);
+    assert!(agent.artifact_check_reminder().is_some());
+    let code = "const rows = (await dial.readText('out.csv')).split(',');\nif (rows.length !== 2) throw new Error('rows');";
+    assert_eq!(
+        agent.implicit_check_paths("console.log(await dial.readText('out.csv'))"),
+        Vec::<String>::new()
+    );
+    let paths = agent.implicit_check_paths(code);
+    assert_eq!(paths, vec!["out.csv".to_owned()]);
+    let done = ToolOutput::structured(json!({}))
+        .with_observation(crate::runtime::execution::ObservationKind::Wait, true);
+    // A cell that raised did not establish anything.
+    let mut raised = done.clone();
+    raised.is_error = true;
+    let args = json!({"code": code});
+    assert_eq!(
+        agent.step_checks.eval_checks.observe_implicit(
+            &agent.workspace,
+            &args,
+            &raised,
+            false,
+            &paths
+        ),
+        0
+    );
+    assert_eq!(
+        agent.step_checks.eval_checks.observe_implicit(
+            &agent.workspace,
+            &args,
+            &done,
+            false,
+            &paths
+        ),
+        1
+    );
+    agent.step_checks.validation_launch_gap = false;
+    assert!(agent.artifact_check_reminder().is_none());
+    std::fs::write(&output, "x,y").unwrap();
+    assert!(
+        agent.artifact_check_reminder().is_some(),
+        "a later rewrite stales the implicit receipt"
+    );
+}
+
+#[test]
+fn an_examined_output_is_accepted_with_a_disclosed_gap_after_one_reminder() {
+    use crate::agent::verify::completion::Decision;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    let call = ToolCall {
+        id: "helper".into(),
+        name: "bash".into(),
+        malformed_arguments: false,
+        arguments: json!({"command":"python3 test_regex.py"}),
+    };
+    agent.note_verification(
+        &call,
+        &ToolOutput::err("command not found").with_process(completed_process(127)),
+        &mut NullUi,
+    );
+    std::fs::write(root.path().join("result.txt"), "value").unwrap();
+    agent.step_checks.mutations += 1;
+    let decide = |agent: &mut Agent<'_>| {
+        agent.completion_decision(
+            TurnOutcome::Completed,
+            crate::agent::verify::completion::ReplyChannel::Explicit,
+            &mut NullUi,
+        )
+    };
+    // Examined before the final edit: stale, so the gap stays incomplete after the reminder.
+    agent.step_checks.output_examined = Some(agent.step_checks.revision());
+    agent.step_checks.mutations += 1;
+    assert!(matches!(decide(&mut agent), Decision::Continue(_)));
+    assert!(matches!(decide(&mut agent), Decision::Incomplete(_)));
+    assert!(agent.step_checks.accepted_evidence_gap.is_none());
+    // Examined on the final state: accepted, and the gap is disclosed rather than hidden.
+    agent.step_checks.output_examined = Some(agent.step_checks.revision());
+    assert!(matches!(
+        decide(&mut agent),
+        Decision::Accept(TurnOutcome::Completed)
+    ));
+    let gaps = agent.disclosed_gaps();
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.starts_with("- verification:") && gap.contains("no recognized check")),
+        "{gaps:?}"
+    );
 }
 
 #[test]
@@ -1023,6 +1292,7 @@ fn strict_completion_requires_observed_current_evidence_and_respects_no_auto_mod
         agent
             .validate_completion(&mut NullUi)
             .unwrap_err()
+            .into_reason()
             .contains("boundary")
     );
     assert!(
@@ -1320,6 +1590,50 @@ fn subset_checks_preserve_unrelated_obligations_across_pass_reuse_and_cancellati
 }
 
 #[test]
+fn automatic_check_batch_runs_reproductions_before_recording_ordinary_passes() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
+    let ordinary = verify::verification::FocusedCheck {
+        name: "ordinary".into(),
+        command: "printf checked".into(),
+        timeout_secs: 5,
+    };
+    let repro = verify::verification::FocusedCheck {
+        name: "repro: fixture".into(),
+        command: "printf ready > fixture".into(),
+        timeout_secs: 5,
+    };
+    agent
+        .step_checks
+        .evidence
+        .register_repro(repro.clone())
+        .unwrap();
+    let before = agent.step_checks.revision();
+    let run = agent.run_checks(&[ordinary.clone(), repro.clone()], &mut NullUi);
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    let settled = agent.step_checks.revision();
+    assert_ne!(
+        before, settled,
+        "an opaque reproduction advances the revision"
+    );
+    assert_eq!(
+        agent
+            .step_checks
+            .evidence
+            .current_status(&repro.command, settled),
+        "passed"
+    );
+    assert_eq!(
+        agent
+            .step_checks
+            .evidence
+            .current_status(&ordinary.command, settled),
+        "passed"
+    );
+}
+
+#[test]
 fn real_shell_incomplete_check_hidden_in_clipped_output_is_unverified() {
     for diagnostic in [
         "Ran 0 tests",
@@ -1401,7 +1715,10 @@ fn strict_required_subset_cannot_discharge_an_unrelated_failed_check() {
     };
     agent.run_checks(std::slice::from_ref(&unrelated), &mut NullUi);
     agent.hermetic = false;
-    let refusal = agent.validate_completion(&mut NullUi).unwrap_err();
+    let refusal = agent
+        .validate_completion(&mut NullUi)
+        .unwrap_err()
+        .into_reason();
     assert!(refusal.contains("focused checks failed"), "{refusal}");
     assert_eq!(
         agent.step_checks.evidence.latest_status("printf checked"),
@@ -1500,7 +1817,7 @@ fn finite_approval_choices_are_exact_consumed_and_never_reusable() {
     let root = tempfile::tempdir().unwrap();
     let config = Config::default();
     let mut agent = hermetic_agent(&config, root.path());
-    agent.approval = crate::config::types::Approval::Ask;
+    agent.set_approval(crate::config::types::Approval::Ask);
     let call = ToolCall {
         id: "edit-1".into(),
         name: "write".into(),
@@ -1524,7 +1841,7 @@ fn finite_approval_choices_are_exact_consumed_and_never_reusable() {
         "batch approval must not create rules"
     );
     agent.pending_batch_approvals.push((call.clone(), false));
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     assert!(
         agent.authorize_call(&call, &mut NullUi).is_err(),
         "a declined exact call remains declined even if policy changes"
@@ -1542,7 +1859,7 @@ fn background_check_overlaps_reads_and_settles_stale_inputs_without_credit() {
     config.experimental.fault_witness = false;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     agent.start_background_check(&mut NullUi);
     assert!(
         agent.pending_check.is_some(),
@@ -1617,7 +1934,7 @@ fn foreground_inspections_overlap_but_an_opaque_check_is_a_barrier() {
     }
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     agent.always.push(PermissionRule {
         effect: Effect::Deny,
         tool: "bash".into(),
@@ -1677,7 +1994,7 @@ fn background_check_slots_run_configured_checks_side_by_side() {
     config.experimental.fault_witness = false;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     agent.start_background_check(&mut NullUi);
     assert_eq!(
         agent
@@ -1718,7 +2035,7 @@ fn background_check_denial_never_starts_a_process() {
     config.verification.automatic_checks = true;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
-    agent.approval = crate::config::types::Approval::Ask;
+    agent.set_approval(crate::config::types::Approval::Ask);
     agent.start_background_check(&mut NullUi);
     assert!(agent.pending_check.is_none());
     assert!(!root.path().join("unauthorized").exists());
@@ -2178,7 +2495,7 @@ fn closing_a_reminded_task_still_runs_its_unobserved_check() {
     config.verification.commands = vec![command("result exists", check)];
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
-    agent.approval = crate::config::types::Approval::Auto;
+    agent.set_approval(crate::config::types::Approval::Auto);
     let decide = |agent: &mut Agent<'_>| {
         agent.completion_decision(TurnOutcome::Completed, ReplyChannel::Explicit, &mut NullUi)
     };
@@ -2198,6 +2515,86 @@ fn closing_a_reminded_task_still_runs_its_unobserved_check() {
         Some(CheckStatus::Passed)
     );
     assert!(matches!(decision, Decision::Accept(TurnOutcome::Completed)));
+}
+
+#[test]
+fn shrinking_the_pending_check_set_earns_one_more_completion_attempt() {
+    use crate::agent::verify::completion::{Decision, ReplyChannel};
+    use crate::agent::verify::verification::CheckStatus;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.verification.enabled = true;
+    config.verification.automatic_checks = false;
+    config.verification.commands = vec![
+        command("first", "echo first"),
+        command("second", "echo second"),
+    ];
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.step_checks.mutations += 1;
+    observe_at(&mut agent, "echo first", CheckStatus::Passed);
+    observe_at(&mut agent, "echo second", CheckStatus::CodeFailed);
+    let mut control = agent.session.control_state();
+    control["completion_gate"] = json!({
+        "instruction": control["current_instruction_entry_id"],
+        "nudged": true,
+        "nudges": 1,
+        "remaining_work": 0,
+        "outstanding_checks": ["first", "second"],
+    });
+    agent.session.set_control_state(control).unwrap();
+    let decide = |agent: &mut Agent<'_>| {
+        agent.completion_decision(TurnOutcome::Completed, ReplyChannel::Explicit, &mut NullUi)
+    };
+    let before_retry = agent.session.control_state();
+    let mut exhausted = before_retry.clone();
+    exhausted["completion_gate"]["nudges"] = json!(8);
+    agent.session.set_control_state(exhausted).unwrap();
+    assert!(matches!(decide(&mut agent), Decision::Incomplete(_)));
+    agent.session.set_control_state(before_retry).unwrap();
+    let Decision::Continue(note) = decide(&mut agent) else {
+        panic!("the first check passing should allow work on the second");
+    };
+    assert!(note.contains("second"), "{note}");
+    assert!(matches!(decide(&mut agent), Decision::Incomplete(_)));
+    observe_at(&mut agent, "echo second", CheckStatus::Passed);
+    assert!(matches!(
+        decide(&mut agent),
+        Decision::Accept(TurnOutcome::Completed)
+    ));
+}
+
+#[test]
+fn current_check_blocker_does_not_repeat_a_resolved_failure() {
+    use crate::agent::verify::completion::{Decision, ReplyChannel};
+    use crate::agent::verify::verification::CheckStatus;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.verification.enabled = true;
+    config.verification.automatic_checks = false;
+    config.verification.commands = vec![
+        command("resolved fixture", "echo first"),
+        command("outstanding fixture", "echo second"),
+    ];
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.step_checks.mutations += 1;
+    observe_at(&mut agent, "echo first", CheckStatus::Passed);
+    observe_at(&mut agent, "echo second", CheckStatus::CodeFailed);
+    let mut control = agent.session.control_state();
+    control["completion_gate"] = json!({
+        "instruction": control["current_instruction_entry_id"],
+        "nudged": true,
+        "reason": "resolved fixture failed: outdated diagnostic",
+    });
+    agent.session.set_control_state(control).unwrap();
+    let decision =
+        agent.completion_decision(TurnOutcome::Completed, ReplyChannel::Explicit, &mut NullUi);
+    let Decision::Incomplete(reason) = decision else {
+        panic!("the outstanding check must block completion");
+    };
+    assert!(reason.contains("outstanding fixture"), "{reason}");
+    assert!(!reason.contains("resolved fixture"), "{reason}");
 }
 
 #[test]
@@ -2412,7 +2809,8 @@ fn a_deliverable_that_failed_to_parse_blocks_completion_until_that_consumer_pass
 #[test]
 fn unattended_eval_evidence_must_be_bound_to_a_file_this_turn_changed() {
     let root = tempfile::tempdir().unwrap();
-    let config = Config::default();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
     let mut agent = hermetic_agent(&config, root.path());
     agent.hermetic = false;
     agent.modes.launch.unattended = true;
@@ -2441,4 +2839,74 @@ fn unattended_eval_evidence_must_be_bound_to_a_file_this_turn_changed() {
     );
     observe(&mut agent, "solve.py");
     assert!(agent.unattended_verification_gap().is_none());
+}
+
+#[test]
+fn unattended_visual_evidence_requires_the_declared_target_at_the_current_revision() {
+    use crate::config::types::VerificationRequirement;
+    use base64::Engine;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.verification.completion_evidence = true;
+    let target = "url:http://localhost:3000/preview";
+    config.verification.requirements.insert(
+        "appearance".into(),
+        VerificationRequirement {
+            visual: true,
+            visual_target: Some(target.into()),
+            ..Default::default()
+        },
+    );
+    let mut with_missing_check = config.clone();
+    with_missing_check.verification.commands.push(
+        crate::config::types::VerificationCommand::new(
+            "interaction",
+            "check-interaction",
+            vec![],
+            30,
+        )
+        .unwrap(),
+    );
+    with_missing_check
+        .verification
+        .requirements
+        .get_mut("appearance")
+        .unwrap()
+        .checks
+        .push("interaction".into());
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.modes.launch.unattended = true;
+    agent.step_checks.mutations = 1;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY4cAAAAASUVORK5CYII=")
+        .unwrap();
+    let images = json!([crate::llm::images::inline_attachment(&bytes).unwrap()]);
+    let capture = |agent: &mut Agent<'_>, locator: &str| {
+        let output = ToolOutput::ok("captured".into()).with_captures(vec![
+            crate::runtime::execution::NativeCapture::new(
+                &bytes,
+                "image/png",
+                Some(locator.into()),
+            ),
+        ]);
+        let revision = agent.step_checks.revision();
+        agent
+            .step_checks
+            .visual
+            .capture_output(&output, revision, &images);
+    };
+    capture(&mut agent, "url:http://localhost:3000/unrelated");
+    agent.step_checks.visual.delivered();
+    assert!(agent.unattended_verification_gap().is_some());
+    capture(&mut agent, target);
+    assert!(agent.unattended_verification_gap().is_some());
+    agent.step_checks.visual.delivered();
+    assert!(agent.unattended_verification_gap().is_none());
+    agent.config = &with_missing_check;
+    assert!(agent.unattended_verification_gap().is_some());
+    agent.config = &config;
+    agent.step_checks.mutations += 1;
+    assert!(agent.unattended_verification_gap().is_some());
 }

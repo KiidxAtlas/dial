@@ -17,8 +17,6 @@ fn extended_protocols_are_exactly_the_new_transports() {
         ApiProtocol::VertexAnthropic,
         ApiProtocol::AzureResponses,
         ApiProtocol::Copilot,
-        ApiProtocol::CloudCodeAssist,
-        ApiProtocol::Antigravity,
         ApiProtocol::GitlabDuo,
         ApiProtocol::FactoryDroid,
         ApiProtocol::DevinAgent,

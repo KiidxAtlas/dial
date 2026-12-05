@@ -1,9 +1,35 @@
 //! Real shell state with an in-memory terminal and isolated settings; no model or TTY required.
 use super::Shell;
+use crate::agent::Agent;
 use crate::app::core::App;
+use crate::llm::provider::{Backend, ProviderKind};
+use crate::storage::session::Session;
 use crate::ui::term;
 
-pub(super) fn shell() -> (tempfile::TempDir, tempfile::TempDir, App, Shell) {
+/// An agent on `session` whose endpoint is never contacted.
+pub(super) fn agent(app: &App, session: Session) -> Agent<'_> {
+    let backend = Backend::new(
+        ProviderKind::Endpoint {
+            base_url: "http://127.0.0.1:9/v1".into(),
+            model: "fixture".into(),
+            api_key: None,
+        },
+        "unused-python".into(),
+        1,
+    );
+    Agent::interactive(
+        &app.config,
+        backend,
+        app.layout.clone(),
+        session,
+        None,
+        None,
+        app.interrupt.clone(),
+    )
+    .unwrap()
+}
+
+pub(in crate::app) fn shell() -> (tempfile::TempDir, tempfile::TempDir, App, Shell) {
     let (home, project, layout, _) = crate::app::tests::config();
     crate::config::settings_store::save_config(
         &layout,

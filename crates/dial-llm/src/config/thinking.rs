@@ -30,7 +30,7 @@ pub enum CliThinking {
 }
 
 impl CliThinking {
-    /// The reasoning effort a fixed level selects; `None` for `auto`, which is judged per user turn.
+    /// The reasoning effort a fixed level selects; `None` for cache-only `auto`.
     pub fn reasoning_effort(self) -> Option<ReasoningEffort> {
         Some(match self {
             Self::Off => ReasoningEffort::None,
@@ -132,7 +132,7 @@ pub fn apply_output_effort(config: Config, effort: ReasoningEffort) -> Result<Co
 
 pub fn apply_thinking(mut config: Config, level: CliThinking) -> Result<Config> {
     let Some(effort) = level.reasoning_effort() else {
-        // `auto` is stored, not applied: each user turn's effort is judged from its prompt.
+        // `auto` is stored without setting a fixed profile level.
         config.thinking_auto = true;
         return Ok(config);
     };
@@ -192,7 +192,6 @@ pub fn apply_thinking(mut config: Config, level: CliThinking) -> Result<Config> 
                 | ReasoningApi::OpenaiResponses
                 | ReasoningApi::GeminiLevel
                 | ReasoningApi::OllamaThink
-                | ReasoningApi::AntigravityModelVariant
         ) {
             profile.thinking = None;
         }
@@ -201,33 +200,20 @@ pub fn apply_thinking(mut config: Config, level: CliThinking) -> Result<Config> 
     // (such as a saved Anthropic effort) without mutating the operator's named profile.
     install_thinking_profile(config, profile)
 }
-/// A saved Antigravity model-variant profile keeps its own fields, but its declared levels come from
-/// the current scoped listing: a saved list can name levels the account no longer offers. Without a
-/// current listing nothing can be validated, so the refresh is refused rather than reused.
-fn refresh_variant_efforts(config: &Config, profile: &ModelProfile) -> Result<ModelProfile> {
-    let mut profile = profile.clone();
-    if profile.capabilities.reasoning == ReasoningApi::AntigravityModelVariant {
-        let selection = config.selection();
-        let declared = crate::llm::catalog::declared_reasoning(&config.user_dir, &selection)
-            .filter(|declared| declared.mode == crate::llm::catalog::ThinkingMode::ModelVariant)
-            .ok_or_else(|| {
-                anyhow!(
-                    "no current listing of reasoning levels for {}; refresh /models and select it again",
-                    selection.model
-                )
-            })?;
-        profile.capabilities.reasoning_efforts = declared.efforts();
-    }
-    Ok(profile)
-}
-
 /// The reasoning profile for the selected model: the active model profile, a ChatGPT account
 /// profile, one built from the bundled catalog's thinking metadata, or, for a model the bundle
 /// does not describe, one built from what the provider's saved live listing declares. `None` when
 /// nothing declares the model's reasoning controls.
 pub fn reasoning_profile(config: &Config) -> Result<Option<ModelProfile>> {
+    reasoning_profile_with_local_probe(config, true)
+}
+
+fn reasoning_profile_with_local_probe(
+    config: &Config,
+    probe_local: bool,
+) -> Result<Option<ModelProfile>> {
     if let Some(profile) = config.active_model_profile() {
-        return refresh_variant_efforts(config, profile).map(Some);
+        return Ok(Some(profile.clone()));
     }
     if config.provider.as_deref() == Some(crate::llm::chatgpt::PROVIDER)
         && let Some(profile) = crate::llm::chatgpt::model_profile(&config.user_dir, &config.model)?
@@ -239,22 +225,19 @@ pub fn reasoning_profile(config: &Config) -> Result<Option<ModelProfile>> {
     use crate::llm::catalog::ThinkingMode;
     use crate::llm::model_config::ApiProtocol;
     let declared = crate::llm::catalog::declared_reasoning(&config.user_dir, &selection);
-    // The live listing's model-variant rows outrank the bundle: the account names each wire model.
-    let variant = declared.filter(|declared| declared.mode == ThinkingMode::ModelVariant);
     let bundled = crate::llm::catalog::model_capabilities(&identity)
         .and_then(|model| Some((model.thinking?, model)));
-    let (mode, efforts, effort_wire, default_effort) = match (variant, bundled) {
-        (Some(declared), _) => (declared.mode, declared.efforts(), Default::default(), None),
-        (None, Some((mode, model))) => (
+    let (mode, efforts, effort_wire, default_effort) = match bundled {
+        Some((mode, model)) => (
             mode,
             model.thinking_efforts,
             model.effort_wire,
             model.default_effort,
         ),
-        (None, None) => {
+        None => {
             if let Some(declared) = declared {
                 (declared.mode, declared.efforts(), Default::default(), None)
-            } else if config.local_main_model() {
+            } else if probe_local && config.local_main_model() {
                 let base_url = config.endpoint.as_ref().map(|e| e.base_url.as_str());
                 let token = config.endpoint.as_ref().and_then(|endpoint| {
                     crate::llm::catalog::resolve_credential(
@@ -298,19 +281,14 @@ pub fn reasoning_profile(config: &Config) -> Result<Option<ModelProfile>> {
             .unwrap_or_else(|| ApiProtocol::builtin(&selection.provider))
         {
             ApiProtocol::Anthropic => ReasoningApi::AnthropicBudget,
-            ApiProtocol::Gemini | ApiProtocol::Antigravity | ApiProtocol::CloudCodeAssist => {
-                ReasoningApi::GeminiBudget
-            }
+            ApiProtocol::Gemini => ReasoningApi::GeminiBudget,
             _ => ReasoningApi::OpenaiEffort,
         },
         ThinkingMode::AnthropicAdaptive => ReasoningApi::AnthropicAdaptive,
         ThinkingMode::AnthropicBudgetEffort => ReasoningApi::AnthropicBudget,
         ThinkingMode::GoogleLevel => ReasoningApi::GeminiLevel,
-        ThinkingMode::ModelVariant => ReasoningApi::AntigravityModelVariant,
     };
-    // A model-variant family selects its thinking through the wire ID, so no thinking switch
-    // accompanies it; every other family starts enabled at the model's documented effort.
-    let is_variant = reasoning == ReasoningApi::AntigravityModelVariant;
+    // Thinking starts enabled at the model's documented effort.
     Ok(Some(ModelProfile {
         provider: selection.provider,
         model: selection.model,
@@ -321,15 +299,28 @@ pub fn reasoning_profile(config: &Config) -> Result<Option<ModelProfile>> {
             ..Default::default()
         },
         reasoning_effort: default_effort,
-        thinking: (!is_variant).then_some(true),
+        thinking: Some(true),
         ..Default::default()
     }))
 }
 
 /// Applies a model role's saved `thinking` level (`model_roles.<role>.thinking`) to the role's
 /// resolved configuration. Unlike `--thinking`, the catalog's reasoning metadata is enough: a role
-/// model needs no hand-written profile. `auto` is judged per user turn and is not a role level.
-pub fn apply_role_thinking(mut config: Config, level: &str) -> Result<Config> {
+/// model needs no hand-written profile. Cache-only `auto` applies only to the main model.
+pub fn apply_role_thinking(config: Config, level: &str) -> Result<Config> {
+    apply_role_thinking_with_local_probe(config, level, true)
+}
+
+/// Validate a saved role preference without contacting a local model server.
+pub fn apply_role_thinking_cached(config: Config, level: &str) -> Result<Config> {
+    apply_role_thinking_with_local_probe(config, level, false)
+}
+
+fn apply_role_thinking_with_local_probe(
+    mut config: Config,
+    level: &str,
+    probe_local: bool,
+) -> Result<Config> {
     let level = parse_thinking(level)
         .map_err(|error| anyhow!(error.replace("--thinking", "role thinking")))?;
     anyhow::ensure!(
@@ -337,7 +328,7 @@ pub fn apply_role_thinking(mut config: Config, level: &str) -> Result<Config> {
         "role thinking must be a fixed level; auto applies only to the main model"
     );
     if config.active_model_profile().is_none()
-        && let Some(profile) = reasoning_profile(&config)?
+        && let Some(profile) = reasoning_profile_with_local_probe(&config, probe_local)?
     {
         config = install_thinking_profile(config, profile)?;
     }
@@ -374,6 +365,3 @@ pub fn main_level(config: &Config) -> Option<String> {
 pub fn catalog_levels(provider: &str, model: &str, role: bool) -> Vec<&'static str> {
     crate::llm::catalog::documented_thinking_levels(provider, model, role)
 }
-
-#[cfg(test)]
-mod tests;

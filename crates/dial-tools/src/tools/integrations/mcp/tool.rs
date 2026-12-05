@@ -29,7 +29,7 @@ const MAX_INPUT_SCHEMA: usize = 16 * 1024;
 const ATTACHABLE_IMAGES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 /// What `tools/list` says about one tool.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct RemoteTool {
     pub name: String,
     pub description: String,
@@ -161,7 +161,8 @@ impl McpTool {
                         Some(progress),
                     ) {
                         Ok(result) => {
-                            let mut output = retain_result(ctx, render_result(&result), &result);
+                            let mut output =
+                                retain_result(ctx, render_result(&result), &result, true);
                             output.execution.integration = Some(IntegrationExecution {
                                 dispatch: DispatchState::Dispatched,
                                 settlement: Settlement::Reply,
@@ -222,7 +223,12 @@ fn integration_error(error: anyhow::Error, fallback: IntegrationFailure) -> Tool
 }
 
 /// Retain the protocol representation with explicit bounded-storage integrity.
-fn retain_result(ctx: &ToolContext, mut output: ToolOutput, result: &Value) -> ToolOutput {
+fn retain_result(
+    ctx: &ToolContext,
+    mut output: ToolOutput,
+    result: &Value,
+    summarize_rows: bool,
+) -> ToolOutput {
     if let Some(store) = ctx.workspace.artifacts() {
         let presentation = output
             .execution
@@ -233,6 +239,14 @@ fn retain_result(ctx: &ToolContext, mut output: ToolOutput, result: &Value) -> T
             Ok((uri, mut facts)) => {
                 facts.capture = Completeness::Complete;
                 facts.presentation = presentation;
+                if facts.retention == Completeness::Complete
+                    && summarize_rows
+                    && !output.is_error
+                    && let Some(summary) = row_summary(result)
+                {
+                    output.text = summary;
+                    facts.presentation = Completeness::Partial;
+                }
                 let label = if facts.retention == Completeness::Complete {
                     "Complete"
                 } else {
@@ -457,7 +471,7 @@ impl McpSurface {
         })();
         let output = match output {
             Ok((output, result)) => {
-                let mut output = retain_result(ctx, output, &result);
+                let mut output = retain_result(ctx, output, &result, false);
                 output.execution.integration = Some(IntegrationExecution {
                     // Listings may have been served from a validated cache.
                     dispatch: DispatchState::Unknown,
@@ -585,7 +599,9 @@ fn forward_lifecycle(session: &Session, hooks: &[String], event: &LifecycleEvent
     let Some(params) = lifecycle_payload(hooks, event) else {
         return;
     };
-    let _ = session.current().notify("notifications/dial/event", params);
+    if let Some(client) = session.current() {
+        let _ = client.notify("notifications/dial/event", params);
+    }
 }
 
 fn lifecycle_payload(hooks: &[String], event: &LifecycleEvent) -> Option<Value> {
@@ -724,6 +740,82 @@ fn attachable_image(block: &Value) -> Option<&'static str> {
         .decode(head)
         .ok()?;
     (crate::llm::images::sniff_mime(&bytes) == Some(declared)).then_some(declared)
+}
+
+/// Prefer an exact count over a large JSON prefix. Only replace unambiguous row payloads:
+/// additional prose, pagination metadata, and media keep their ordinary presentation.
+fn row_summary(result: &Value) -> Option<String> {
+    const MIN_BYTES: usize = 8 * 1024;
+    const SAMPLE_ROWS: usize = 3;
+    const MAX_FIELDS: usize = 12;
+    let blocks = result.get("content").and_then(Value::as_array);
+    let mut text_blocks = blocks.into_iter().flatten();
+    let text = match text_blocks.next() {
+        None => None,
+        Some(block) if text_blocks.next().is_none() && block["type"] == "text" => {
+            Some(block["text"].as_str()?)
+        }
+        Some(_) => return None,
+    };
+    let parsed;
+    let payload = match result.get("structuredContent") {
+        Some(payload) => {
+            if payload.to_string().len() < MIN_BYTES
+                || text.is_some_and(|text| {
+                    serde_json::from_str::<Value>(text).as_ref().ok() != Some(payload)
+                })
+            {
+                return None;
+            }
+            payload
+        }
+        None => {
+            parsed = serde_json::from_str::<Value>(text.filter(|t| t.len() >= MIN_BYTES)?).ok()?;
+            &parsed
+        }
+    };
+    let (field, rows) = if let Some(rows) = payload.as_array() {
+        (String::new(), rows)
+    } else {
+        let object = payload.as_object().filter(|object| object.len() == 1)?;
+        let (key, value) = object.iter().next()?;
+        (format!(" in {}", field_label(key)), value.as_array()?)
+    };
+    let sample = &rows[..rows.len().min(SAMPLE_ROWS)];
+    let mut fields = std::collections::BTreeSet::new();
+    for row in sample {
+        if let Some(object) = row.as_object() {
+            fields.extend(object.keys().take(MAX_FIELDS).map(String::as_str));
+        }
+    }
+    let mut summary = format!(
+        "[MCP JSON array{field}: {} entries in this reply",
+        rows.len()
+    );
+    if !fields.is_empty() {
+        let names: Vec<_> = fields
+            .into_iter()
+            .take(MAX_FIELDS)
+            .map(field_label)
+            .collect();
+        summary.push_str(&format!(
+            "; example fields in first {}: {}",
+            sample.len(),
+            names.join(", ")
+        ));
+    }
+    summary.push_str(". Values are in the retained result.]");
+    Some(summary)
+}
+
+fn field_label(key: &str) -> String {
+    let end = key.floor_char_boundary(64);
+    let label = &key[..end];
+    if end == key.len() {
+        json!(label).to_string()
+    } else {
+        format!("{}…", json!(label))
+    }
 }
 
 /// Flattens a `tools/call` result: text blocks verbatim, other block kinds noted by type. The text

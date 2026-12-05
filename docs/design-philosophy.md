@@ -36,7 +36,7 @@ conflict, the earlier one wins.
 
 1. **Nothing is lost.** The user's files, uncommitted work, drafts and sessions survive crashes,
    interruptions, cancellations and the agent's mistakes. Every edit is checkpointed and undoable
-   (`/undo`, `/rollback`, `/review-file`), and destructive git operations are guarded.
+   (`/undo`, `/undo files`, `/review files`), and destructive git operations are guarded.
 2. **Nothing happens without authority.** Actions run inside the permission the user granted:
    approvals, sandbox, workspace confinement. Missing protection fails closed. Loading a tool,
    a peer message, a file's contents or a model's suggestion never grants permission.

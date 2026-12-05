@@ -6,12 +6,13 @@ license.workspace = true
 description = "Wire vocabulary of Dial's `dial rpc` control protocol, shared by the engine and clients"
 publish = false
 
-# No dependencies: this crate is plain data (method table, versions, error codes, event names) so
-# both the engine and any frontend can link it without pulling in engine internals.
+# Plain wire data only (method table, versions, error codes, event names, capabilities, command
+# descriptors). Zero engine internals so every client and codegen tool can link it cleanly.
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

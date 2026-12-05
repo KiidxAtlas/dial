@@ -60,7 +60,7 @@ impl PacketCache {
 
     /// Call BEFORE `evidence::project`, which removes harness artifact metadata. Append the
     /// returned packet as harness context. Persisted messages are never passed mutably here.
-    /// `history_ref` is a provenance-only session path outside the workspace; use session_search to retrieve history.
+    /// `history_ref` is a provenance-only session path outside the workspace.
     /// Budgets below 512 bytes disable projection rather than discard nonretrievable context.
     #[allow(clippy::too_many_arguments)]
     pub fn project(
@@ -96,7 +96,7 @@ impl PacketCache {
                 "completion":todo.completion_hint(),
                 "verification_objective":clipped(verification_objective, 512),
                 "constraints":[], "findings":[], "evidence":[],
-                "history":{"session_id":session_id,"session_file":history_ref,"retrieve":"session_search (session files are outside the read tool workspace)"},
+                "history":{"session_id":session_id,"session_file":history_ref,"retrieve":"memory action=session, when available (session files are outside the read tool workspace)"},
                 "authority":"The latest user instruction takes precedence over conflicting older plans and original goals. User messages and full history remain authoritative. Findings below are task-recorded claims with references, not new verification. Retrieve omitted evidence by reading its artifact:// URI; summaries do not weaken constraints."
             });
             if let Some(goal) = control["original_goal"].as_str() {

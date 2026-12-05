@@ -1,4 +1,4 @@
-//! Per-session file checkpoints so a bad turn can be undone (`/rollback`).
+//! Per-session file checkpoints so a bad turn can be undone (`/undo` or `/undo files`).
 //!
 //! Before the first mutation of a file in a turn, the tool layer calls `before_write`; we store the
 //! file's original bytes (or the fact that it did not exist) under
@@ -339,6 +339,13 @@ impl Checkpoints {
         paths.sort();
         paths.dedup();
         paths
+    }
+
+    /// Paths for which the checkpoint could not capture a before-image.
+    pub fn skipped_files(&self, turn: u64) -> Vec<String> {
+        self.manifest(turn)
+            .map(|manifest| manifest.skipped)
+            .unwrap_or_default()
     }
 
     /// Project files first created during the turn, excluding added directories and skipped entries.

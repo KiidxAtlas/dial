@@ -27,9 +27,10 @@ use windows_sys::{
             Input::KeyboardAndMouse::IsWindowEnabled,
             WindowsAndMessaging::{
                 CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx,
-                EnumChildWindows, GA_PARENT, GA_ROOT, GA_ROOTOWNER, GUITHREADINFO, GetAncestor,
-                GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
-                IsChild, IsWindowVisible, SetForegroundWindow,
+                EnumChildWindows, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GA_PARENT, GA_ROOT,
+                GA_ROOTOWNER, GUITHREADINFO, GetAncestor, GetClassNameW, GetForegroundWindow,
+                GetGUIThreadInfo, GetWindowThreadProcessId, IsChild, IsWindowVisible,
+                SetForegroundWindow,
             },
         },
     },
@@ -475,6 +476,33 @@ pub(super) fn activate(target: HWND) -> CoreResult<bool> {
     unsafe {
         SetForegroundWindow(target);
         Ok(GetForegroundWindow() == target)
+    }
+}
+
+/// First try normal activation. If Windows keeps focus elsewhere, signal the
+/// taskbar and allow the user to select the exact window during this call.
+/// `true` means focus arrived during the assisted wait: do not take it back.
+pub(super) fn request_foreground(target: HWND, id: &str) -> CoreResult<bool> {
+    if activate(target)? || wait_for_foreground(target, Duration::from_millis(500))? {
+        return Ok(false);
+    }
+    control::check()?;
+    let flash = FLASHWINFO {
+        cbSize: size_of::<FLASHWINFO>() as u32,
+        hwnd: target,
+        dwFlags: FLASHW_TRAY,
+        uCount: 3,
+        dwTimeout: 0,
+    };
+    // SAFETY: the structure lives through the call. Flashing requests
+    // attention only; it neither activates the window nor delivers input.
+    unsafe { FlashWindowEx(&flash) };
+    if wait_for_foreground(target, Duration::from_secs(8))? {
+        Ok(true)
+    } else {
+        Err(DesktopError::input_failed(format!(
+            "Windows kept window {id} in the background (foreground lock); no input was sent. On retry, select its flashing taskbar button within 8 seconds."
+        )))
     }
 }
 

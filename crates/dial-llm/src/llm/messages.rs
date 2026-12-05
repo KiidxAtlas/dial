@@ -1,5 +1,5 @@
 //! Remove bookkeeping without silently accepting unsupported model-message fields.
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Evidence pointers belong to the harness, not the chat template. Keep all other fields:
 /// validation must still reject malformed messages and unsupported image-bearing examples.
@@ -48,18 +48,52 @@ pub enum WireForm {
     Canonical,
     /// Strict local chat templates: one initial system message (see [`local`]).
     SingleSystemPrefix,
+    /// An exact-model text tool dialect. Its messages use the same single-system prefix as
+    /// [`WireForm::SingleSystemPrefix`]; the dialect's body projection is applied after
+    /// serialization, so [`WireForm::training_example`] runs the identical projection.
+    Dialect(super::tool_dialect::ToolDialect),
+    /// A tool dialect whose inference body training cannot reproduce from messages and tools
+    /// alone (see [`local_wire_form`]). It sends the messages of [`WireForm::SingleSystemPrefix`]
+    /// and never produces a training example.
+    UncapturedDialect,
 }
 
 impl WireForm {
+    /// Whether text-lifted calls on this layout are evidence that the server's native tool parser
+    /// needs fixing. An explicitly selected dialect expects its text calls, so only the plain
+    /// layouts count. The match is exhaustive: a new form must decide.
+    pub fn signals_parser_fault(self) -> bool {
+        match self {
+            Self::Canonical | Self::SingleSystemPrefix => true,
+            Self::Dialect(_) | Self::UncapturedDialect => false,
+        }
+    }
+
+    /// Whether this form also rewrites the serialized request body, so [`WireForm::apply`] alone
+    /// is not what the model saw: a tool dialect sends the tool catalog, earlier calls and their
+    /// results as text. A capture that stores `apply`'s messages next to the native `tools` (a
+    /// tool-recovery sample, for one) must skip these forms or build its record with
+    /// [`WireForm::training_example`]. The match is exhaustive: a new form must decide.
+    pub fn projects_body(self) -> bool {
+        match self {
+            Self::Canonical | Self::SingleSystemPrefix => false,
+            Self::Dialect(_) | Self::UncapturedDialect => true,
+        }
+    }
+
     /// The messages this form sends. Harness bookkeeping is still stripped later, at
     /// serialization; `local` needs the `dial_transient` marker to place request-local guidance.
     pub fn apply<'a>(self, messages: &'a [Value]) -> anyhow::Result<std::borrow::Cow<'a, [Value]>> {
         Ok(match self {
             Self::Canonical => std::borrow::Cow::Borrowed(messages),
-            Self::SingleSystemPrefix if already_local(messages) => {
+            Self::SingleSystemPrefix | Self::Dialect(_) | Self::UncapturedDialect
+                if already_local(messages) =>
+            {
                 std::borrow::Cow::Borrowed(messages)
             }
-            Self::SingleSystemPrefix => std::borrow::Cow::Owned(local(messages)?),
+            Self::SingleSystemPrefix | Self::Dialect(_) | Self::UncapturedDialect => {
+                std::borrow::Cow::Owned(local(messages)?)
+            }
         })
     }
 
@@ -78,6 +112,108 @@ impl WireForm {
             }),
         })
     }
+
+    /// The exact learnable example for `target` generated under this form, or an error when the
+    /// example cannot be trained faithfully (the caller then skips it).
+    ///
+    /// Canonical and single-prefix forms keep the messages they sent plus the target. A tool
+    /// dialect builds the same body inference builds (`messages` + `tools`, canonicalized, then
+    /// `ToolDialect::project`) for both the context and the context-plus-target. The target is
+    /// only accepted when the projected context is an exact prefix of the projected example and
+    /// the projected target is an assistant turn; otherwise the wire the model saw and the
+    /// trained wire would disagree.
+    pub fn training_example(
+        self,
+        context: &[Value],
+        tools: &[Value],
+        target: Value,
+    ) -> anyhow::Result<Value> {
+        // The provider serializers omit engine-only offer and action routing metadata. A
+        // retained tool set must not expose it or deduplicate on bytes the model never saw.
+        let mut tools = tools.to_vec();
+        tools
+            .iter_mut()
+            .for_each(super::tool_offer::strip_bookkeeping);
+        let dialect = match self {
+            Self::Dialect(dialect) => dialect,
+            Self::UncapturedDialect => anyhow::bail!(
+                "tool dialect request is not reproducible for training; skipping the example"
+            ),
+            Self::Canonical | Self::SingleSystemPrefix => {
+                let sent = self.apply(context)?;
+                let mut messages: Vec<Value> = sent.iter().map(canonical).collect();
+                messages.push(canonical(&target));
+                return Ok(json!({"messages": messages, "tools": tools}));
+            }
+        };
+        let sent = self.apply(context)?;
+        let mut messages: Vec<Value> = sent.iter().map(canonical).collect();
+        let inference = dialect_body(dialect, messages.clone(), &tools)?;
+        messages.push(canonical(&target));
+        let example = dialect_body(dialect, messages, &tools)?;
+        let sent_messages = inference["messages"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let example_messages = example["messages"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        anyhow::ensure!(
+            example_messages.len() > sent_messages.len()
+                && example_messages[..sent_messages.len()] == *sent_messages
+                && inference["tools"] == example["tools"],
+            "tool dialect projection of the target does not extend the projected request"
+        );
+        anyhow::ensure!(
+            example_messages
+                .last()
+                .is_some_and(|message| message["role"] == "assistant"),
+            "tool dialect projection of the target is not an assistant turn"
+        );
+        Ok(json!({"messages": example["messages"], "tools": example["tools"]}))
+    }
+}
+
+/// The wire form a local route reports for training. `ToolDialect::project` reads only the
+/// messages, the offered `tools` and `parallel_tool_calls == false` (one-call instruction). An
+/// exact-model tool dialect is therefore captured only when the profile leaves the projected
+/// inputs as the plain request has them: forced tool choice empties the tools before projection,
+/// serial calls add the one-call instruction, strict or docker schema rewrites change the offered
+/// schemas, and native repair replaces the text protocol. Such routes report
+/// [`WireForm::UncapturedDialect`], so their captures are skipped instead of mis-trained.
+/// Keep in step with `profiled_chat_body` and `ModelProfile::apply_openai`.
+pub fn local_wire_form(profile: Option<&crate::llm::profiles::ModelProfile>) -> WireForm {
+    let Some(dialect) = profile.and_then(|p| p.tool_dialect) else {
+        return WireForm::SingleSystemPrefix;
+    };
+    let plain = profile.is_some_and(|p| {
+        !p.force_tool_choice_none
+            && p.capabilities.parallel_tool_calls != Some(false)
+            && !p.capabilities.strict_tools
+            && !p.tool_repair
+            && p.provider != "docker-model-runner"
+    });
+    if plain {
+        WireForm::Dialect(dialect)
+    } else {
+        WireForm::UncapturedDialect
+    }
+}
+
+/// The body a tool dialect sends: the request's messages (bookkeeping stripped, as serialization
+/// does) and tools, projected exactly as `profiled_chat_body` projects them.
+fn dialect_body(
+    dialect: super::tool_dialect::ToolDialect,
+    mut messages: Vec<Value>,
+    tools: &[Value],
+) -> anyhow::Result<Value> {
+    for message in &mut messages {
+        if let Some(object) = message.as_object_mut() {
+            object.remove("dial_provider_content");
+        }
+    }
+    let mut body = json!({"messages": messages, "tools": tools});
+    dialect.project(&mut body)?;
+    Ok(body)
 }
 
 fn already_local(messages: &[Value]) -> bool {

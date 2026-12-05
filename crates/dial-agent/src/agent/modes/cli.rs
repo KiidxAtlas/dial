@@ -9,6 +9,7 @@ use std::time::Instant;
 use anyhow::Result;
 
 use crate::agent::Agent;
+use crate::config::tools::selectors;
 
 /// Name of the turn-completion tool. A `--tools` allowlist never removes it,
 /// because a turn cannot end cleanly without it.
@@ -19,6 +20,8 @@ const FINISH: &str = "finish";
 pub struct Launch {
     /// `--tools`: hard allowlist of tool names. `None` leaves tools unrestricted.
     pub tools: Option<BTreeSet<String>>,
+    /// Plain text is the only reply format, including for turn completion.
+    pub text_only: bool,
     /// Candidate provider names to validate against the actual startup registry.
     pub deferred_tools: BTreeSet<String>,
     /// `--read-only-dir`: process-local native read/search grants, never shell write grants.
@@ -44,9 +47,17 @@ pub struct Launch {
     /// run, so `Agent::offered` keeps the interactive-session helpers loadable instead of sending
     /// their schemas with every request. Never persisted.
     pub unattended: bool,
+    /// An unattended request on a service whose jobs outlive this one client.
+    pub shared_unattended: bool,
 }
 
 impl Agent<'_> {
+    /// Scope the unattended offer and completion policy to the active RPC turn only.
+    pub fn set_shared_unattended(&mut self, active: bool) {
+        self.modes.launch.unattended = active;
+        self.modes.launch.shared_unattended = active;
+    }
+
     /// Stores the per-process `--advisor` and `--external-thinking` overrides. Never persisted.
     pub fn set_launch_modes(&mut self, advisor: bool, external_thinking: bool) {
         self.modes.launch.advisor = advisor;
@@ -57,12 +68,19 @@ impl Agent<'_> {
 impl Launch {
     /// Whether a tool may be offered to the model under these overrides.
     pub fn allows_tool(&self, name: &str) -> bool {
+        if self.text_only {
+            return false;
+        }
         if matches!(name, "skill" | "skill_manage") && !self.any_skill_visible() {
             return false;
         }
         match &self.tools {
             None => true,
-            Some(allowed) => name == FINISH || allowed.contains(name),
+            Some(allowed) => {
+                allowed.contains(name)
+                    || (name == FINISH
+                        && !restricts_owner(allowed.iter().map(String::as_str), FINISH))
+            }
         }
     }
 
@@ -87,7 +105,91 @@ impl Launch {
     }
 }
 
+pub(in crate::agent) fn restricts_owner<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    owner: &str,
+) -> bool {
+    let controller = crate::agent::run::tool_exposure::controller_name(owner);
+    let successor = crate::tools::surface::facade::successor_of(controller);
+    !names
+        .clone()
+        .any(|name| name == owner || name == controller || Some(name) == successor)
+        && names.filter_map(selectors::scoped).any(|scope| {
+            crate::agent::run::public_tools::routes().any(|route| {
+                route.public == scope.public
+                    && (route.owner == controller || Some(route.owner) == successor)
+            })
+        })
+}
+
+fn select_action<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    owner: &str,
+    accepts: &impl Fn(selectors::ScopedAction) -> bool,
+) -> bool {
+    !restricts_owner(names.clone(), owner)
+        || names
+            .filter_map(selectors::scoped)
+            .any(|scope| scope.owner == owner && accepts(scope))
+}
+
 impl Agent<'_> {
+    pub(in crate::agent) fn has_scoped_selection(&self) -> bool {
+        self.config
+            .harness
+            .tools
+            .iter()
+            .chain(&self.version.harness.tools)
+            .chain(self.modes.launch.tools.iter().flatten())
+            .any(|name| selectors::scoped(name).is_some())
+    }
+
+    pub(in crate::agent) fn scoped_owner(&self, owner: &str) -> bool {
+        [&self.config.harness.tools, &self.version.harness.tools]
+            .into_iter()
+            .any(|tools| restricts_owner(tools.iter().map(String::as_str), owner))
+            || self
+                .modes
+                .launch
+                .tools
+                .as_ref()
+                .is_some_and(|tools| restricts_owner(tools.iter().map(String::as_str), owner))
+    }
+
+    fn selection_allows(
+        &self,
+        owner: &str,
+        accepts: impl Fn(selectors::ScopedAction) -> bool,
+    ) -> bool {
+        [&self.config.harness.tools, &self.version.harness.tools]
+            .into_iter()
+            .all(|tools| select_action(tools.iter().map(String::as_str), owner, &accepts))
+            && self.modes.launch.tools.as_ref().is_none_or(|tools| {
+                select_action(tools.iter().map(String::as_str), owner, &accepts)
+            })
+    }
+
+    pub(in crate::agent) fn scoped_offer_candidate(&self, owner: &str) -> bool {
+        self.selection_allows(owner, |_| !self.hermetic)
+    }
+
+    pub(in crate::agent) fn scope_allows_route(
+        &self,
+        route: &crate::agent::run::public_tools::Route,
+    ) -> bool {
+        self.selection_allows(route.owner, |scope| {
+            (scope.public, scope.action, scope.argument.tag())
+                == (route.public, route.action, route.owner_action)
+        })
+    }
+
+    /// Check the actual executable selector, never the model-facing name or prior offer alone.
+    pub(in crate::agent) fn scope_allows_call(&self, call: &crate::llm::ToolCall) -> bool {
+        self.selection_allows(&call.name, |scope| {
+            !call.malformed_arguments && scope.argument.matches(&call.arguments)
+        })
+    }
+
     /// Apply launch overrides and rebuild the system prompt so they take effect
     /// before the next model request. Explicit prompt text replaces the discovered
     /// override; an absent value keeps whatever discovery found.

@@ -135,7 +135,7 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         MO,
         "Configuration",
         "Model profiles",
-        "Exact-model capabilities, sampling and reasoning profiles keyed by profile name, including optional OpenRouter routing preferences and billed Gemini explicit-cache settings."
+        "Exact-model capabilities, sampling and reasoning profiles keyed by profile name, including local tool dialects, OpenRouter routing preferences and billed Gemini explicit-cache settings."
     ),
     structured!(
         "model_presets",
@@ -192,6 +192,13 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         "Configuration",
         "Evaluation gate",
         "Optional suites array (name, path, primary), max_regression and min_improvement."
+    ),
+    structured!(
+        "contract",
+        "Tools",
+        "Configuration",
+        "Repository contract",
+        "Revision regression blocking and path-scoped rules for approval and required checks."
     ),
     structured!(
         "training",

@@ -18,6 +18,8 @@ pub struct Discovery {
     pub name: String,
     pub status: &'static str,
     pub lifetime_secs: Option<u64>,
+    /// Live instance selector for explicit administrative stop; never an access token.
+    pub pin: Option<String>,
 }
 
 pub fn discover(home: &std::path::Path, root: &std::path::Path) -> anyhow::Result<Vec<Discovery>> {
@@ -32,6 +34,56 @@ pub fn discover(home: &std::path::Path, root: &std::path::Path) -> anyhow::Resul
     }
 }
 
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        && name != "."
+        && name != ".."
+}
+
+pub fn valid_pin(pin: &str) -> bool {
+    pin.len() == 32
+        && pin
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Read bounded output from the existing owner or its retained final observation.
+pub fn log(home: &std::path::Path, root: &std::path::Path, name: &str) -> anyhow::Result<JobLog> {
+    #[cfg(any(unix, windows))]
+    return owner::admin_log(home, root, name);
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (home, root, name);
+        anyhow::bail!("durable job administration is unavailable on this platform")
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct JobLog {
+    pub text: String,
+    pub final_observation: bool,
+    pub is_error: bool,
+}
+
+/// Ask only the pinned live owner to stop the child it already owns. Never forget a record.
+pub fn stop(
+    home: &std::path::Path,
+    root: &std::path::Path,
+    name: &str,
+    pin: &str,
+) -> anyhow::Result<bool> {
+    #[cfg(any(unix, windows))]
+    return owner::admin_stop(home, root, name, pin);
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (home, root, name, pin);
+        anyhow::bail!("durable job administration is unavailable on this platform")
+    }
+}
 pub(super) fn dispatch(
     ws: &Workspace,
     args: &Value,

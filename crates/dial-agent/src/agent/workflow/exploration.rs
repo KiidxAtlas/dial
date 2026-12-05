@@ -18,15 +18,10 @@ const MAX_REPORT_BYTES: usize = 64 * 1024;
 pub(in crate::agent) fn schema(name: &str) -> Option<Value> {
     if name == "checkpoint" {
         return Some(
-            json!({"type":"function","function":{"name":"checkpoint","description":"Begin an investigation checkpoint with goal (action=start, default), then complete it with action=rewind and concise report. Intermediate messages leave active context only after durable paired tool results. The immutable archive, actual effects and usage remain. Never restores files or undoes effects; no nested checkpoints.","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["start","rewind"]},"goal":{"type":"string","minLength":1,"maxLength":MAX_GOAL_BYTES},"report":{"type":"string","minLength":1,"maxLength":MAX_REPORT_BYTES}},"additionalProperties":false}}}),
+            json!({"type":"function","function":{"name":"checkpoint","description":"Begin an investigation with a goal; complete it with a concise report via plan.checkpoint operation=rewind. Intermediate messages leave active context only after durable paired tool results. The immutable archive, actual effects and usage remain. Never restores files or undoes effects; no nested checkpoints.","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["start","rewind"]},"goal":{"type":"string","minLength":1,"maxLength":MAX_GOAL_BYTES},"report":{"type":"string","minLength":1,"maxLength":MAX_REPORT_BYTES}},"additionalProperties":false}}}),
         );
     }
     let (key, description, limit) = match name {
-        "checkpoint" => (
-            "goal",
-            "Begin an investigation checkpoint. Later call rewind with concise findings before finishing. Intermediate messages leave active context, but the immutable archive, actual effects and usage remain. Nested checkpoints are not permitted.",
-            MAX_GOAL_BYTES,
-        ),
         "rewind" => (
             "report",
             "Request completion of the active investigation checkpoint with nonempty findings. The owning lifecycle commits an anchored report only after all accepted tool calls have paired results. This does not restore files or undo effects.",
@@ -163,7 +158,7 @@ impl Lifecycle {
                 Ok(ToolOutput {
                     execution: Default::default(),
                     text: format!(
-                        "Checkpoint: {text}\nFinish exploration and call checkpoint action=rewind with report. Activation follows the durable paired tool-group boundary."
+                        "Checkpoint: {text}\nFinish exploration and call plan with action=checkpoint, operation=rewind, and report. Activation follows the durable paired tool-group boundary."
                     ),
                     is_error: false,
                     data: Some(
@@ -172,8 +167,8 @@ impl Lifecycle {
                 })
             } else {
                 let checkpoint = self.active.as_ref().with_context(|| if self.completed {
-                    "Checkpoint already completed; continue from the retained report instead of calling rewind again"
-                } else { "No active checkpoint; call checkpoint before rewind" })?;
+                    "Checkpoint already completed; continue from the retained report instead of rewinding again"
+                } else { "No active checkpoint; start one with plan.checkpoint operation=start before attempting a rewind" })?;
                 ensure!(
                     checkpoint.owner_id == owner_id,
                     "checkpoint belongs to a different conversation owner"
@@ -281,7 +276,7 @@ impl Agent<'_> {
             Sha256::digest(serde_json::to_vec(&json!([
                 self.compaction_configuration_signature()?,
                 self.plan_mode,
-                self.approval,
+                self.approval(),
                 self.always,
                 self.catalog(),
                 control["portable_rules"],

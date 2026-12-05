@@ -1,6 +1,94 @@
 use super::*;
 
 #[test]
+fn local_waiting_warns_once_without_cancelling_and_accepts_the_reply() {
+    #[derive(Default)]
+    struct RecordingUi {
+        notices: Vec<String>,
+        phases: Vec<RequestPhase>,
+    }
+    impl Ui for RecordingUi {
+        fn notice(&mut self, message: &str) {
+            self.notices.push(message.into());
+        }
+        fn request_phase(&mut self, phase: RequestPhase) {
+            self.phases.push(phase);
+        }
+    }
+    let (send, receive) = mpsc::channel();
+    let server = llm::fake::serve(vec![llm::fake::Script::SseControlled(receive)]);
+    let mut backend = Backend::new(
+        ProviderKind::Endpoint {
+            base_url: format!("{}/v1", server.url),
+            model: "test".into(),
+            api_key: None,
+        },
+        PathBuf::new(),
+        5,
+    );
+    let request = Chat {
+        messages: vec![json!({"role":"user","content":"hello"})],
+        tools: vec![],
+        temperature: 0.0,
+        max_tokens: 64,
+        seed: None,
+    };
+    let mut recording = RecordingUi::default();
+    // Drive the logical clock independently of wall time; the server does not send a frame
+    // until we have checked both the threshold and a later tick with no second notice.
+    let ticks = std::cell::Cell::new(0);
+    let interrupt = Arc::new(AtomicBool::new(false));
+    let mut send = Some(send);
+    TEST_STALL_ELAPSED.set(Some(Duration::from_secs(119)));
+    let reply = chat_with_ui(
+        &mut backend,
+        None,
+        &request,
+        ChatOptions {
+            timeout: 2,
+            render_text: true,
+            context_tokens: None,
+            policy: None,
+            recovery: None,
+        },
+        Arc::clone(&interrupt),
+        &mut recording,
+        &mut |_| {
+            ticks.set(ticks.get() + 1);
+            match ticks.get() {
+                2 => TEST_STALL_ELAPSED.set(Some(Duration::from_secs(120))),
+                4 => {
+                    let sender = send.take().unwrap();
+                    sender.send(concat!(
+                        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
+                        "data: {\"prompt_progress\":{\"processed\":99,\"total\":100}}\n\n",
+                        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n",
+                    ).into()).unwrap();
+                }
+                20 => interrupt.store(true, Ordering::SeqCst),
+                _ => {}
+            }
+        },
+    );
+    TEST_STALL_ELAPSED.set(None);
+    assert_eq!(reply.unwrap().text, "hello");
+    assert_eq!(recording.notices.len(), 1);
+    assert!(recording.notices[0].contains("120 seconds"));
+    assert!(recording.notices[0].contains("cancel or keep waiting"));
+    assert_eq!(recording.phases.first(), Some(&RequestPhase::Waiting));
+    assert_eq!(
+        recording.phases,
+        [
+            RequestPhase::Waiting,
+            RequestPhase::Processing,
+            RequestPhase::Generating
+        ]
+    );
+}
+
+#[test]
 fn hidden_tool_text_keeps_live_generation_counts() {
     #[derive(Default)]
     struct RecordingUi {

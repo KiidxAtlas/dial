@@ -236,10 +236,18 @@ const SEPARATOR: EnumValues = &[
     ("ascii", "ASCII"),
 ];
 const SHAPE: EnumValues = &[("band", "Band"), ("box", "Box"), ("line", "Line")];
+/// Shared model-role setting for the tool-free Companion conversation engine.
+pub const COMPANION_ROLE: &str = "companion";
+pub(crate) const COMPANION_MODEL: (&str, &str) = (
+    COMPANION_ROLE,
+    "Companion conversation and routing; delegated work uses Task workers",
+);
+
 const MODEL_ROLES: EnumValues = &[
     ("main", "Main"),
     ("small", "Small"),
     ("task", "Task"),
+    (COMPANION_ROLE, "Companion conversation"),
     ("coach", "Coach"),
     ("tester", "Tester"),
     ("memory", "Memory"),
@@ -396,6 +404,7 @@ const TTS_BACKENDS: EnumValues = &[
     ("auto", "Auto"),
     ("say", "macOS say"),
     ("piper", "Piper"),
+    ("kokoro", "Kokoro (local)"),
     ("espeak", "espeak-ng"),
     ("openai", "OpenAI"),
 ];
@@ -1107,7 +1116,10 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "Configuration",
         ],
     ),
-    (VO, &["Read-aloud", "Dictation", "Configuration"]),
+    (
+        VO,
+        &["Read-aloud", "Dictation", "Live voice", "Configuration"],
+    ),
     (
         EX,
         &[

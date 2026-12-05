@@ -1,4 +1,5 @@
-//! Admission for optional automatic recall; explicit search keeps its broader vocabulary.
+//! User subjects and admission for optional automatic recall; explicit search stays broader.
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 pub fn is_term(term: &str) -> bool {
@@ -147,9 +148,9 @@ pub(super) fn user_message(message: &serde_json::Value) -> bool {
 
 /// Conversational continuations may inherit the most recent real user subject, not arbitrary
 /// assistant prose or tool logs. A new substantive user message always replaces that subject.
-pub fn query<'a>(latest: &'a str, history: &'a [serde_json::Value]) -> &'a str {
+pub fn query<'a>(latest: &'a str, history: &'a [serde_json::Value]) -> Cow<'a, str> {
     if !terms(latest).is_empty() {
-        return latest;
+        return Cow::Borrowed(latest);
     }
     history
         .iter()
@@ -158,9 +159,12 @@ pub fn query<'a>(latest: &'a str, history: &'a [serde_json::Value]) -> &'a str {
             if !user_message(message) {
                 return None;
             }
-            message["content"]
-                .as_str()
-                .filter(|text| !terms(text).is_empty())
+            let text = if let Some(text) = message["content"].as_str() {
+                Cow::Borrowed(text)
+            } else {
+                Cow::Owned(super::visible_text(message))
+            };
+            (!terms(&text).is_empty()).then_some(text)
         })
-        .unwrap_or(latest)
+        .unwrap_or(Cow::Borrowed(latest))
 }

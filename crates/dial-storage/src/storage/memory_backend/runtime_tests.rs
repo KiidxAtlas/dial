@@ -8,6 +8,14 @@ fn semantic_runtime(
     dir: &std::path::Path,
     retain_role: Option<&'static str>,
 ) -> (Arc<MemoryRuntime>, MemoryAuthority) {
+    semantic_runtime_configured(dir, retain_role, |_| {})
+}
+
+fn semantic_runtime_configured(
+    dir: &std::path::Path,
+    retain_role: Option<&'static str>,
+    configure: impl FnOnce(&mut MemoryConfig),
+) -> (Arc<MemoryRuntime>, MemoryAuthority) {
     let project = dir.join("project");
     std::fs::create_dir_all(&project).unwrap();
     let layout = Layout::with_user_dir(&project, dir.join("home")).unwrap();
@@ -16,6 +24,7 @@ fn semantic_runtime(
         ..MemoryConfig::default()
     };
     config.semantic.embedding = crate::config::memory_backend::EmbeddingMode::Off;
+    configure(&mut config);
     let scope = bank_scope(&layout, &config);
     let authority = authority("session-a");
     let runtime = MemoryRuntime::with_scope(
@@ -197,6 +206,51 @@ fn clear_resets_shown_facts_and_keeps_the_user_bank() {
     assert!(
         runtime
             .command(&auth, "clear everything", &mut runner)
+            .is_err()
+    );
+}
+
+#[test]
+fn project_search_is_scoped_bounded_and_authority_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, auth) = semantic_runtime(dir.path(), None);
+    let mut runner = FakeRunner::new("{}");
+    runtime
+        .execute_tool(
+            &auth,
+            &json!({"action":"retain","items":[
+                {"content":"project parser pins a lexer"},
+                {"content":"global parser runtime preference","scope":"global"}
+            ]}),
+            &mut runner,
+        )
+        .unwrap();
+    let root = &runtime.layout.project_root;
+    let project = runtime
+        .search_project(&auth, root, "parser", 8, 4096)
+        .unwrap();
+    assert_eq!(project["mode"], "lexical");
+    assert_eq!(project["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        project["items"][0]["content"],
+        "project parser pins a lexer"
+    );
+    assert_eq!(project["items"][0]["scope"], "project");
+    let bounded = runtime
+        .search_project(&auth, root, "parser", 8, 65)
+        .unwrap();
+    assert_eq!(bounded["truncated"], true);
+    assert_eq!(bounded["items"], json!([]));
+    assert!(
+        runtime
+            .search_project(&auth, dir.path(), "parser", 8, 4096)
+            .is_err()
+    );
+    let mut stale = auth;
+    stale.revision = "stale".into();
+    assert!(
+        runtime
+            .search_project(&stale, root, "parser", 8, 4096)
             .is_err()
     );
 }
@@ -538,6 +592,116 @@ fn identical_raw_prompt_requeries_only_when_its_effective_context_changes() {
             .unwrap()
             .is_some()
     );
+}
+
+#[test]
+fn later_semantic_continuation_can_recall_new_facts_about_the_same_subject() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, auth) = semantic_runtime(dir.path(), None);
+    let mut runner = FakeRunner::new("{}");
+    runtime
+        .command(&auth, "save Router deadline reserves 80ms.", &mut runner)
+        .unwrap();
+    let mut history = pair("router deadline", "I'll inspect the timeout.").to_vec();
+    runtime.observe_owned(&auth, history.clone()).unwrap();
+    let first = runtime
+        .prepare_prompt(&auth, "continue", &mut runner)
+        .unwrap()
+        .unwrap();
+    assert!(first.context.as_deref().unwrap().contains("reserves 80ms"));
+    assert!(first.commit(&auth));
+
+    runtime
+        .command(
+            &auth,
+            "save Router deadline excludes DNS resolution.",
+            &mut runner,
+        )
+        .unwrap();
+    assert!(
+        runtime
+            .prepare_prompt(&auth, "continue", &mut runner)
+            .unwrap()
+            .is_none()
+    );
+
+    history.extend(pair("continue", "I checked the resolver."));
+    runtime.observe_owned(&auth, history).unwrap();
+    let second = runtime
+        .prepare_prompt(&auth, "continue", &mut runner)
+        .unwrap()
+        .unwrap();
+    let context = second.context.as_deref().unwrap();
+    assert!(context.contains("excludes DNS resolution"), "{context}");
+    assert!(!context.contains("reserves 80ms"), "{context}");
+    assert!(second.commit(&auth));
+}
+
+#[test]
+fn semantic_automatic_recall_ranks_the_user_subject_at_the_candidate_limit() {
+    let mut missed = Vec::new();
+    let assistant =
+        "The telemetry exporter sampler uses a queue, jitter, batches and a flush interval.";
+    let oversized = "I reviewed the call graph and traced the error boundary. ".repeat(64);
+    for (name, prior_subject, latest, answer) in [
+        (
+            "new subject",
+            "telemetry exporter",
+            "router deadline",
+            assistant,
+        ),
+        (
+            "inherited subject",
+            "router deadline",
+            "continue",
+            assistant,
+        ),
+        (
+            "oversized answer",
+            "router deadline",
+            "continue",
+            oversized.as_str(),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, auth) = semantic_runtime_configured(dir.path(), None, |config| {
+            config.semantic.recall_limit = 1;
+        });
+        let mut runner = FakeRunner::new("{}");
+        for fact in [
+            "save The router deadline includes an 80ms connection reserve.",
+            "save The telemetry exporter sampler uses a queue, jitter, batches and a flush interval.",
+        ] {
+            runtime.command(&auth, fact, &mut runner).unwrap();
+        }
+        let mut history = pair(prior_subject, answer).to_vec();
+        if name == "inherited subject" {
+            history[0]["content"] = json!([
+                {"type": "text", "text": prior_subject},
+                {"type": "image", "source": {"type": "url", "url": "https://example.invalid/router.png"}}
+            ]);
+            history.push(
+                json!({"role": "user", "content": assistant, "dial_worker_result": "worker-1"}),
+            );
+        }
+        runtime.observe_owned(&auth, history.clone()).unwrap();
+        let prompt = runtime
+            .prepare_prompt(&auth, latest, &mut runner)
+            .unwrap()
+            .and_then(|prepared| prepared.context);
+        history.push(turn("user", latest));
+        let compacted = runtime
+            .compaction_context(&auth, &history, &mut runner)
+            .unwrap();
+        for (surface, context) in [("prompt", prompt), ("compaction", compacted)] {
+            if !context.as_deref().is_some_and(|text| {
+                text.contains("80ms connection reserve") && !text.contains("telemetry exporter")
+            }) {
+                missed.push(format!("{name}, {surface}: {context:?}"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
 #[test]

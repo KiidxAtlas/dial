@@ -54,6 +54,10 @@ impl Session {
     }
 
     /// Active conversation nodes and mutable result children, with resolvable parent ids.
+    ///
+    /// Message nodes carry the role and text, not a second copy of the provider message: the
+    /// `state` reply that holds this tree must stay under clients' frame limit, and a long session
+    /// would otherwise send its whole history twice (once more than `messages_page` already does).
     pub fn execution_tree(&self) -> Vec<crate::runtime::Node> {
         use crate::runtime::{Node, Phase, ResultBody};
         let mut nodes = vec![Node {
@@ -85,7 +89,7 @@ impl Session {
                     result: ResultBody {
                         execution: None,
                         text: content_text(message),
-                        data: Some(message.clone()),
+                        data: None,
                         phase: Phase::Completed,
                         revision: 0,
                     },

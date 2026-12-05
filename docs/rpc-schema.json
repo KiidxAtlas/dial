@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/dial/dial/docs/rpc-schema.json",
   "title": "Dial RPC protocol, version 1",
-  "description": "Newline-delimited JSON frames of `dial rpc`. Client -> server: `request`. Server -> client: `response` (correlated by id) and `event` (unsolicited). Hand-maintained; tests in crates/dial-app/src/rpc/tests.rs keep its method and event names equal to the implementation. ACP (`dial acp`) uses JSON-RPC 2.0 and is not described here.",
+  "description": "Newline-delimited JSON frames of `dial rpc`. Client -> server: `request`. Server -> client: `response` (correlated by id) and `event` (unsolicited). Only methods in the current connection's ready.methods are served on that connection. Hand-maintained; tests in crates/dial-app/src/rpc/tests.rs check its method and event names. ACP (`dial acp`) uses JSON-RPC 2.0 and is not described here.",
   "oneOf": [
     {
       "$ref": "#/$defs/request"
@@ -15,14 +15,63 @@
     }
   ],
   "$defs": {
+    "manual_compaction_params": {
+      "type": "object",
+      "properties": {
+        "instructions": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "enum": [
+            "remote",
+            "snapcompact",
+            "handoff",
+            "shake",
+            "soft",
+            null
+          ]
+        },
+        "strategy": {
+          "enum": [
+            "context-full",
+            "handoff",
+            "shake",
+            "snapcompact",
+            "off",
+            null
+          ]
+        },
+        "keep_recent_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "suppress_continuation": {
+          "type": "boolean"
+        },
+        "require_method": {
+          "type": "boolean"
+        },
+        "reason": {
+          "const": "manual"
+        }
+      },
+      "additionalProperties": false
+    },
     "clientContext": {
-      "description": "Transient UI state from a client (such as Dial Desktop) for this turn only: voice mode, active panel, focused file/diff, and active browser tab. Display metadata is framed as untrusted data and never grants authority. Clients send this field only when ready.features.client_context is true.",
+      "description": "Transient client state for this turn only: voice and Collab behavior hints and UI focus. Display metadata is framed as untrusted data and never grants authority. Clients send this field only when ready.features.client_context is true.",
       "oneOf": [
         {"type": "null"},
         {
           "type": "object",
           "properties": {
             "voice_mode": {"type": "boolean"},
+            "collab_mode": {"type": "boolean", "description": "Encourage proactive leads and focused questions without changing permissions."},
             "active_panel": {"type": ["string", "null"], "maxLength": 64},
             "active_file": {
               "oneOf": [
@@ -161,13 +210,13 @@
         },
         {
           "type": "object",
-          "description": "Diagnose the exact named session without resuming it. Dumps return {session_id,path,message}; trace returns {session_id,url}.",
+          "description": "Diagnose the exact named session without resuming it. Dumps and anonymize return {session_id,path,message}; native stdio trace returns {session_id,url}. The shared controller only serves local exports for its active session.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "session_diagnostic"},
             "params": {
               "type": "object",
-              "properties": {"session_id": {"type":"string","minLength":1}, "action": {"enum":["dump","dump_all","dump_anon","trace"]}},
+              "properties": {"session_id": {"type":"string","minLength":1}, "action": {"enum":["dump","dump_all","dump_anon","anonymize","trace"]}},
               "required": ["session_id", "action"], "additionalProperties": false
             }
           },
@@ -202,7 +251,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Host the active session archive after explicit consent. Defaults to a read-only room; writable rooms retain configured guest-steering gates. Returns {hosting:true,read_only,session_id}, never a room link or signing key. Setup is cancellable. The connection owns the host: disconnect or replacing its session closes the room.",
+          "description": "Host the active session archive after explicit consent. Defaults to a read-only room; native writable rooms retain configured guest-steering gates. Shared protocol 2 requires exact session_id, read-only mode and interactive input. The connection or shared controller owns the room; disconnect closes it. Returns {hosting:true,read_only,session_id}, never a room link or signing key.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -213,6 +262,7 @@
             "params": {
               "type": "object",
               "properties": {
+                "session_id": {"type":"string","minLength":1,"description":"Required for shared RPC only; exact active session."},
                 "confirm": {
                   "const": true,
                   "description": "Explicit user consent is required; ask before sending true."
@@ -222,6 +272,8 @@
                   "default": true
                 }
               },
+              "if": {"required":["session_id"]},
+              "then": {"properties":{"read_only":{"const":true}}},
               "required": [
                 "confirm"
               ],
@@ -236,7 +288,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Stop this connection's hosted room or pending host setup; never stops a guest or a host owned elsewhere. Returns {stopped:true}; no owned host or pending setup returns not_pending.",
+          "description": "Stop this connection's hosted room; never stops a guest or a room owned elsewhere. Exact session_id is required on shared protocol 2. Returns {stopped:true} or not_pending.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -246,7 +298,7 @@
             },
             "params": {
               "type": "object",
-              "properties": {},
+              "properties": {"session_id":{"type":"string","minLength":1}},
               "required": [],
               "additionalProperties": false
             }
@@ -258,7 +310,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Disclose this connection's hosted-room bearer link only after explicit consent. Returns {link,read_only}; treat link as a secret. A writable link grants admission and steering only under the host owner's configured gates. Start and status remain metadata-only. No owned host returns not_pending.",
+          "description": "Disclose this connection's hosted-room bearer link only after explicit consent. Returns {link,read_only}; treat link as a secret. Exact session_id is required on shared protocol 2; only the requesting controller receives the link. Start and status remain metadata-only. No owned host returns not_pending.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -269,6 +321,7 @@
             "params": {
               "type": "object",
               "properties": {
+                "session_id": {"type":"string","minLength":1,"description":"Required for shared RPC only; exact active session."},
                 "confirm": {
                   "const": true,
                   "description": "Explicit user consent is required; ask before sending true."
@@ -288,7 +341,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Read session mode coordinators and plan state; returns {plan, modes, advisor, external_thinking, plan_yolo_target}.",
+          "description": "Native RPC only. Read session mode coordinators and plan state; returns {plan, modes, advisor, external_thinking}.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -309,7 +362,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Idle-only mode transition through the engine owner; returns {state, notices}. Advisor, external_thinking and plan_yolo are session controls; plan_yolo target requires enabled=true. Drafter saves project turn-optimizer settings; fast, slow and extended_context save global preferences through the actor settings-adoption boundary. Never changes approval policy.",
+          "description": "Native RPC only. Idle-only mode transition through the engine owner; returns {state, notices}. Advisor and external_thinking are session controls. Drafter saves project turn-optimizer settings; fast, slow and extended_context save global preferences through the actor settings-adoption boundary. Never changes approval policy.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -374,26 +427,6 @@
                   "type": "object",
                   "properties": {
                     "mode": {
-                      "const": "prewalk"
-                    },
-                    "action": {
-                      "enum": [
-                        "arm",
-                        "restart",
-                        "off"
-                      ]
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "mode",
-                    "action"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "mode": {
                       "const": "advisor"
                     },
                     "state": {
@@ -418,48 +451,6 @@
                     },
                     "enabled": {
                       "type": "boolean"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "mode",
-                    "enabled"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "mode": {
-                      "const": "plan_yolo"
-                    },
-                    "enabled": {
-                      "const": true
-                    },
-                    "target": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "pattern": "\\S"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "mode",
-                    "enabled"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "mode": {
-                      "const": "plan_yolo"
-                    },
-                    "enabled": {
-                      "const": false
-                    },
-                    "target": {
-                      "type": "null"
                     }
                   },
                   "additionalProperties": false,
@@ -680,7 +671,53 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Idle-only coherent recovery view containing the live event projection, messages, busy=false and todo. Refuses with busy while workers are running. Sequence values describe this connection only; this is not replay or an exactly-once acknowledgement.",
+          "description": "Native RPC only. Run a task contract through the normal turn and working-plan owner. Requires a local interactive controller on shared RPC.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "contract"},
+            "params": {
+              "type": "object",
+              "properties": {"task": {"type": "string", "pattern": "\\S"}},
+              "required": ["task"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Native RPC only. Consult a project-local session or current-session worker record without appending to the main transcript. Requires interactive hello; the selected consultant provider receives the record.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "seance"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "source": {"type": "string", "pattern": "\\S"},
+                "question": {"type": "string", "pattern": "\\S"}
+              },
+              "required": ["source", "question"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Native RPC only. Read {busy, background_paused} for the shared compute lease. Does not enumerate jobs, process metadata, or other projects.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "compute_status"},
+            "params": {"type": "object", "additionalProperties": false}
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Native RPC only. Idle-only coherent recovery view containing the live event projection, messages, busy=false, todo, and optional latest_run (run_id with terminal outcome/effects_unknown/step_limit, or terminal=null when unknown). Refuses with busy while workers are running. Sequence values describe this connection only; this is not replay or an exactly-once acknowledgement.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -697,6 +734,46 @@
           "required": [
             "method"
           ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Native RPC only. Look up an exact durable run in the active session, including archived branches. Returns session_id, run_id, and a bounded terminal receipt or terminal=null when its disposition is unknown. Never resumes or retries the run.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "run_status"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": {"type": "string", "minLength": 1},
+                "run_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+                "after_event": {"type":"integer", "minimum":0, "maximum":2}
+              },
+              "required": ["session_id", "run_id"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Native RPC only. Read durable receipt by client submission ID in the active session without the original payload or another dispatch. Unknown disposition has terminal=null.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "submission_status"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": {"type": "string", "minLength": 1},
+                "submission_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+                "after_event": {"type": "integer", "minimum": 0, "maximum": 2}
+              },
+              "required": ["session_id", "submission_id"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
           "additionalProperties": false
         },
         {
@@ -851,6 +928,7 @@
             "params": {
               "type": "object",
               "properties": {
+                "entry_id": {"type": "string", "description": "Optional previewed target ID; refuses if the requested turn count now points elsewhere."},
                 "turns": {
                   "type": "integer",
                   "minimum": 1
@@ -906,7 +984,7 @@
 {"type": "object", "description": "Native RPC only. Continue the open session from a session_tree node, as /tree does: the move appends a branch marker, so nothing is deleted and the branch being left stays in the tree. A user message is entered from just before it and its text returns as prefill for the client's composer; it is not sent. A node not in the tree is refused with not_found. Result: {session_id, moved, prefill?}; moved is false when the conversation already stands there.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "tree_navigate"}, "params": {"type": "object", "properties": {"entry_id": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["entry_id"]}}, "required": ["method", "params"], "additionalProperties": false},
         {
           "type": "object",
-          "description": "Native RPC only. Transactionally relocate the active session to a project using the shared relocation owner. Target configuration is validated before mutation; the actor adopts the new layout and rebuilds runtime owners. A session-change gate can refuse the operation.",
+          "description": "Native RPC only. Transactionally relocate the active session and rebuild the actor in the destination.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -939,6 +1017,7 @@
           ],
           "additionalProperties": false
         },
+        {"type": "object", "description": "Native RPC only. Relocate an exact saved session with no live writer, without switching the connection's project. Result: {moved, path, session_id}.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "move_saved_session"}, "params": {"type": "object", "properties": {"path": {"type": "string", "pattern": "\\S"}, "session_id": {"type": "string", "minLength": 1}, "confirm": {"const": true, "description": "Ask the user before sending true."}}, "required": ["path", "session_id", "confirm"], "additionalProperties": false}}, "required": ["method", "params"], "additionalProperties": false},
         {
           "type": "object",
           "description": "Native RPC only. Manage connection-owned side conversations even during a main turn, using its frozen snapshot. List/open return the side state, ask returns {message,state}, answer returns {answer}, cancel returns {cancelled}. Ask is refused with busy without a usable snapshot or while a side answer streams. Changes publish side_state events.",
@@ -1254,6 +1333,36 @@
         },
         {
           "type": "object",
+          "description": "Native RPC only. Read up to the latest 32 KiB of retained output for an exact schedule ID in the attached project, including removed definitions. Returns {id,found,text,truncated}; a missing log returns found:false. Does not launch or control a scheduler.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "schedule_log" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[A-Za-z0-9_-]+$" }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Check installed runtime versions, review an update, or explicitly apply the reviewed plan using its single-use receipt.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" }, "method": { "const": "runtime_update" },
+            "params": { "oneOf": [
+              { "type": "object", "properties": { "action": { "const": "check" } }, "required": ["action"], "additionalProperties": false },
+              { "type": "object", "properties": { "action": { "const": "review" }, "id": { "type": "string" } }, "required": ["action", "id"], "additionalProperties": false },
+              { "type": "object", "properties": { "action": { "const": "apply" }, "id": { "type": "string" }, "receipt": { "type": "string", "minLength": 1 } }, "required": ["action", "id", "receipt"], "additionalProperties": false }
+            ] }
+          }, "required": ["method", "params"], "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Inspect a local training base without switching models, importing examples or loading weights. Returns the format, compatibility guidance, settings, verified turn count, stored version and live job state.",
           "properties": {
             "id": { "$ref": "#/$defs/id" }, "method": { "const": "training_status" },
@@ -1373,7 +1482,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Read room metadata and admitted peer state; returns {room,local_hosts}. Never returns room links, signing keys or proofs.",
+          "description": "Read room metadata and admitted peer state. Native RPC returns {room,local_hosts}; shared protocol 2 requires exact session_id and returns only {room}. Never returns room links, signing keys or proofs.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -1383,7 +1492,7 @@
             },
             "params": {
               "type": "object",
-              "properties": {},
+              "properties": {"session_id":{"type":"string","minLength":1}},
               "additionalProperties": false
             }
           },
@@ -1394,7 +1503,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Join as a guest after explicit consent to contacting the relay and sharing the chosen name. Returns {joining:true,admission_pending:true}, not write admission. Setup is bounded and cancellable; leave invalidates an in-flight join.",
+          "description": "Join as a guest after explicit consent to contacting the relay and sharing the chosen name. Returns {joining:true,admission_pending:true}, not write admission. Shared protocol 2 requires interactive input and exact session_id; detach closes the room after setup settles.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -1405,6 +1514,7 @@
             "params": {
               "type": "object",
               "properties": {
+                "session_id": {"type":"string","minLength":1,"description":"Required for shared RPC only; exact active session."},
                 "link": {
                   "type": "string",
                   "description": "Collaboration link, at most 8192 UTF-8 bytes; parsed before network access. Treat as a secret."
@@ -1436,7 +1546,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Leave only a joined guest or pending join, never a hosted room. Returns {left:true}; no guest returns not_pending.",
+          "description": "Leave only this connection's joined guest, never a hosted room. Exact session_id is required on shared protocol 2. Returns {left:true} or not_pending.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -1446,7 +1556,7 @@
             },
             "params": {
               "type": "object",
-              "properties": {},
+              "properties": {"session_id":{"type":"string","minLength":1}},
               "additionalProperties": false
             }
           },
@@ -1457,7 +1567,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. As a joined, writable guest, answer the host's open question with a 1-based option number from collaboration_status room.question.options. The host offers only question prompts, never tool approvals, and only with [collab].allow_guest_answers. Returns {routed:\"collaboration_host\",option}; no guest returns not_pending; a read-only link, closed question or unknown option returns refused.",
+          "description": "As a writable guest, answer the host's open question with the 1-based option number. Shared protocol 2 additionally requires exact session_id, question_id from collaboration_status and explicit confirmation; stale questions are refused. The host offers questions, never approval decisions, and only if configured to accept guest answers.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -1468,6 +1578,9 @@
             "params": {
               "type": "object",
               "properties": {
+                "session_id": {"type":"string","minLength":1},
+                "question_id": {"type":"integer","minimum":1},
+                "confirm": {"const":true},
                 "option": {
                   "type": "integer",
                   "minimum": 1
@@ -1476,6 +1589,9 @@
               "required": [
                 "option"
               ],
+              "if": {"required":["session_id"]},
+              "then": {"required":["question_id","confirm"]},
+              "else": {"not":{"anyOf":[{"required":["question_id"]},{"required":["confirm"]}]}},
               "additionalProperties": false
             }
           },
@@ -1502,6 +1618,27 @@
         },
         {
           "type": "object",
+          "description": "Native-only explicit keyed send. Same prompt and optional input fields as send, plus expected owner and durable caller submission ID. Identical requests return prior run evidence without re-dispatch; changed parameters conflict.",
+          "properties": {
+            "id": {"$ref":"#/$defs/id"},
+            "method": {"const":"send_once"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "text": {"type":"string"},
+                "session_id": {"type":"string","minLength":1},
+                "submission_id": {"type":"string","pattern":"^[A-Za-z0-9_-]{1,128}$"},
+                "literal": {"type":"boolean","description":"Bypass slash expansion. Requires ready.features.keyed_send_options."},
+                "require_slash_command": {"type":"boolean","description":"Requires ready.features.keyed_send_options. Resolve a current custom command or enabled skill before turning; incompatible with literal and unattended mode."}
+              },
+              "required": ["text","session_id","submission_id"]
+            }
+          },
+          "required": ["method","params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -1515,6 +1652,18 @@
                 "text": {
                   "type": "string"
                 },
+                "companion_notice": {
+                  "const": true,
+                  "description": "Native Desktop Companion status turn: one text-only step with no attachments, tools, automatic voice playback, or slash expansion. Requires ready.features.companion_notice."
+                },
+                "literal": {
+                  "type": "boolean",
+                  "description": "Send the text without interactive slash expansion. For shared clients, require current loop_condition support before using this option."
+                },
+                "require_slash_command": {
+                  "type": "boolean",
+                  "description": "Require the authority to resolve this slash invocation to a custom command or enabled skill before starting a turn. Send only when ready.features.require_slash_command is true. Incompatible with literal or unattended sends."
+                },
                 "images": {
                   "type": "array",
                   "description": "Image files to attach (native dial rpc only): absolute, `~`, or relative to the workspace root. The active model must accept image input (ready.image_input).",
@@ -1522,6 +1671,14 @@
                     "type": "string",
                     "minLength": 1
                   }
+                },
+                "unattended": {
+                  "type": "boolean",
+                  "description": "Request unattended turn semantics. Send only when ready.features.unattended_send is true. This does not grant permission to execute tools."
+                },
+                "output_schema": {
+                  "type": ["object", "boolean"],
+                  "description": "Final-answer schema for an unattended send. The engine validates the schema and owns any bounded correction turns."
                 },
                 "inline_images": {
                   "type": "array",
@@ -1653,6 +1810,27 @@
         {
           "type": "object",
           "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "lsp"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "action": {"enum": ["status", "definition", "references", "hover", "implementation", "type_definition", "document_symbols", "workspace_symbols", "diagnostics", "completion", "signature_help"]},
+                "path": {"type": ["string", "null"], "minLength": 1},
+                "line": {"type": ["integer", "null"], "minimum": 1, "maximum": 4294967295},
+                "column": {"type": ["integer", "null"], "minimum": 1, "maximum": 4294967295},
+                "query": {"type": ["string", "null"], "minLength": 1}
+              },
+              "required": ["action"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "id": {
               "$ref": "#/$defs/id"
             },
@@ -1676,6 +1854,53 @@
             "method",
             "params"
           ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Re-present the stored plan for approval by an interactive controller, like /plan-review. Returns {approved:boolean, plan_mode:boolean}. Denial leaves plan mode active; approval saves the plan for the next turn.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "review_plan" },
+            "params": { "type": ["object", "null"], "properties": {}, "additionalProperties": false }
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Review a bounded Git target in the active workspace. Requires an interactive controller at the Git root and returns {text:string}. Shared protocol 2 also accepts PR selectors, with fresh consent and the Git/network policy. May run inference; never retry automatically.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "review" },
+            "params": {
+              "type": "object",
+              "properties": { "target": { "type": "string" } },
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Run /cleanse: resolve a checker suite from request (or every discovered checker with all:true, otherwise the controller picks through a question), then run the checkers and repair findings with up to max_agents workers under the session's approval policy. include_tests also checks tests. Requires an interactive controller; shared calls must name the exact active session_id. abort_request cancels it. Returns {text:string}. Never retry automatically.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "cleanse" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": { "type": "string", "minLength": 1 },
+                "request": { "type": ["string", "null"], "minLength": 1, "maxLength": 4096 },
+                "all": { "type": "boolean" },
+                "include_tests": { "type": "boolean" },
+                "max_agents": { "type": "integer", "minimum": 1, "maximum": 256 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
           "additionalProperties": false
         },
         {
@@ -1763,54 +1988,24 @@
             "method": {
               "const": "compact"
             },
-            "params": {
-              "type": "object",
-              "properties": {
-                "instructions": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "method": {
-                  "enum": [
-                    "remote",
-                    "snapcompact",
-                    "handoff",
-                    "shake",
-                    "soft",
-                    null
-                  ]
-                },
-                "strategy": {
-                  "enum": [
-                    "context-full",
-                    "handoff",
-                    "shake",
-                    "snapcompact",
-                    "off",
-                    null
-                  ]
-                },
-                "keep_recent_tokens": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ],
-                  "minimum": 0
-                },
-                "suppress_continuation": {
-                  "type": "boolean"
-                },
-                "require_method": {
-                  "type": "boolean"
-                },
-                "reason": {
-                  "const": "manual"
-                }
-              },
-              "additionalProperties": false
-            }
+            "params": { "$ref": "#/$defs/manual_compaction_params" }
+          },
+          "required": [
+            "method"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Preview and confirm compaction on an interactive controller before inference or history mutation. Refusal returns approved=false. Explicit methods cannot fall back.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "compact_reviewed"
+            },
+            "params": { "$ref": "#/$defs/manual_compaction_params" }
           },
           "required": [
             "method"
@@ -1879,6 +2074,7 @@
           "additionalProperties": false
         },
         {
+          "description": "Start a live worker. Optional inputs opt a single non-contracted work item into session-local draft collaboration: use [] to enable publication without prerequisites, or list output keys (task-N/name) from earlier collaborating workers to queue until the drafts are current.",
           "type": "object",
           "properties": {
             "id": {
@@ -1889,7 +2085,14 @@
             },
             "params": {
               "type": "object",
-              "properties": {},
+              "properties": {
+                "inputs": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "uniqueItems": true,
+                  "items": {"type": "string", "pattern": "^task-[1-9][0-9]*/[A-Za-z0-9_-]{1,32}$"}
+                }
+              },
               "additionalProperties": true
             }
           },
@@ -1899,6 +2102,7 @@
           "additionalProperties": false
         },
         {
+          "description": "Inspect a worker by id or list workers. While the actor is busy, returns the live worker roster (not pool reports). Collaboration metadata contains current draft state, not draft values or verification evidence.",
           "type": "object",
           "properties": {
             "id": {
@@ -1920,6 +2124,17 @@
           "required": [
             "method"
           ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Inspect the worker roster and recent public conversation previews from current worker incarnations. Bounded and scoped to the active session; no caller-selected paths or sessions.",
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "task_activity" },
+            "params": { "type": "object", "additionalProperties": false }
+          },
+          "required": ["method"],
           "additionalProperties": false
         },
         {
@@ -1981,6 +2196,35 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Queue a model or thinking change for one live worker in the current session. A queued revision is not confirmation of application.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "task_configure" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string" },
+                "axis": { "enum": ["model", "thinking"] },
+                "value": { "type": "string" }
+              },
+              "required": ["id", "axis", "value"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Read a bounded page of a current-session worker's redacted public conversation. Start at offset 0, then use page.next. page is null for non-persisted workers. Never accepts a file path.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "task_transcript" },
+            "params": { "type": "object", "properties": { "id": { "type": "string" }, "node": { "type": ["string", "null"], "description": "Node returned with the previous page, required at nonzero offset. A resumed worker returns a new node and restarts at offset zero." }, "offset": { "type": "integer", "minimum": 0 } }, "required": ["id", "offset"], "additionalProperties": false }
+          }, "required": ["method", "params"], "additionalProperties": false
         },
         {
           "type": "object",
@@ -2120,6 +2364,10 @@
                 "voice": {
                   "type": "string"
                 },
+                "barge_in_events": {
+                  "type": "boolean",
+                  "description": "Opt into engine-owned listens when Talk over replies is enabled."
+                },
                 "instructions": {
                   "type": "string"
                 }
@@ -2162,6 +2410,7 @@
         },
         {
           "type": "object",
+          "description": "Stop live audio (capture, progress, and final playback). A recognized turn and other sessions continue.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -2217,6 +2466,9 @@
             "params": {
               "type": "object",
               "properties": {
+                "images": {"type":"array","items":{"type":"string"},"description":"Image paths for this utterance; when omitted, use staged live_images, if any."},
+                "inline_images": {"type":"array","items":{"type":"string"}},
+                "media": {"type":"array","items":{"type":"string"}},
                 "client_context": {
                   "$ref": "#/$defs/clientContext"
                 },
@@ -2236,12 +2488,30 @@
           "type": "object",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "live_images"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "images": {"type":"array","maxItems":10,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"path":{"type":"string","minLength":1}},"required":["id","path"],"additionalProperties":false}}
+              },
+              "required": ["images"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
             "method": {"const": "set_model"},
             "params": {
               "type": "object",
               "properties": {
                 "session_id": {"type": "string", "minLength": 1},
                 "prepare_local_model": {"type": "boolean", "description": "When ready.features.prepare_local_model is true, wait for the managed local server to be ready before switching. A successful preparation returns local_ready: true."},
+                "inventory": {"type": "boolean", "description": "Require a ready route from the model inventory."},
                 "provider": {"type": "string", "minLength": 1},
                 "model_id": {"type": "string", "minLength": 1}
               },
@@ -2254,6 +2524,30 @@
         },
         {
           "type": "object",
+          "description": "Native RPC only. Change the named active session's chat model and reasoning level together. Returns state.current_model, plus local_ready when prepared.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "set_model_selection"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": {"type": "string", "minLength": 1},
+                "prepare_local_model": {"type": "boolean"},
+                "inventory": {"type": "boolean"},
+                "provider": {"type": "string", "minLength": 1},
+                "model_id": {"type": "string", "minLength": 1},
+                "level": {"type": "string", "minLength": 1, "description": "A supported reasoning effort, or default for the chosen model's configured or catalog default."}
+              },
+              "additionalProperties": false,
+              "required": ["session_id", "provider", "model_id", "level"]
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Set the current model's reasoning level for this session (default clears the override). Independent-chat controllers require protocol 2 and the exact session_id.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "set_thinking"},
@@ -2282,12 +2576,32 @@
         },
         {
           "type": "object",
+          "description": "Read-only text of the terminal `/cost`, `/context`, `/tools`, `/session` (`/session info`) and `/status` panels, rendered by the authority from the active session. Result: {session_id, view, text}; the status view also returns `state`, the state projection it was rendered from. `pending` (context only) adds the caller's unsent queued or draft prompts to the next-request estimate without consuming them. A wrong or missing session_id is refused. During a turn on a shared authority only the status view answers (from the published state, without tool or session details); other views return busy.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "session_panel"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": {"type": "string", "minLength": 1},
+                "view": {"enum": ["cost", "context", "tools", "session", "status"]},
+                "pending": {"type": "array", "maxItems": 64, "items": {"type": "string"}, "description": "At most 1 MiB in total; context view only."}
+              },
+              "required": ["session_id", "view"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "hello"},
             "params": {
               "type": "object",
-              "properties": {"protocol_version": {"type": "integer", "minimum": 1}, "interactive": {"type": "boolean", "default": false, "description": "A person answers this client (native dial rpc only): the engine may then ask interactive questions such as directory-access grants. Scripts leave it false."}, "tree_events": {"type": "boolean", "default": true, "description": "Send the execution-tree events (state_reset, state_node, state_delta). A client that renders the legacy text and tool events sets it to false and receives inference_done at each successful top-level model request instead. Echoed in the reply; engines that omit it from the reply still send tree events."}},
+              "properties": {"protocol_version": {"type": "integer", "minimum": 1}, "interactive": {"type": "boolean", "default": false, "description": "A person answers this client (native dial rpc only): the engine may then ask interactive questions such as directory-access grants. Scripts leave it false."}, "draft_review": {"type": "boolean", "default": false, "description": "Protocol 2 interactive controller can present the full draft and collect per-draft consent. Requires ready.features.draft_review and interactive:true; true in the hello reply confirms opt-in."}, "tree_events": {"type": "boolean", "default": true, "description": "Send the execution-tree events (state_reset, state_node, state_delta). A client that renders the legacy text and tool events sets it to false and receives inference_done at each successful top-level model request instead. Echoed in the reply; engines that omit it from the reply still send tree events."}},
               "required": ["protocol_version"],
               "additionalProperties": false
             }
@@ -2307,6 +2621,17 @@
         },
         {
           "type": "object",
+          "description": "Structured cross-platform host capability probe (sandbox, pty, local_inference, webview_capture, vm_hypervisor, service_manager, notifications, learn). Read-only; runs off the agent.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "platform_capabilities"},
+            "params": {"type": "object", "properties": {}, "additionalProperties": false}
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "export"},
@@ -2314,7 +2639,8 @@
               "type": "object",
               "properties": {
                 "format": {"enum": ["html", "markdown"]},
-                "path": {"type": "string", "minLength": 1}
+                "path": {"type": "string", "minLength": 1},
+                "session_id": {"type": "string", "minLength": 1, "description": "Optional active-session binding on the shared service."}
               },
               "additionalProperties": false
             }
@@ -2548,7 +2874,7 @@
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "list_sessions"},
-            "params": {"type": "object", "properties": {"offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50}, "include_empty": {"type": "boolean", "default": false}}, "additionalProperties": false}
+            "params": {"type": "object", "properties": {"offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50}, "include_empty": {"type": "boolean", "default": false}, "query": {"type": "string", "maxLength": 4096}, "tree": {"type": "boolean", "default": false}}, "additionalProperties": false}
           },
           "required": ["method"],
           "additionalProperties": false
@@ -2576,10 +2902,32 @@
         },
         {
           "type": "object",
+          "description": "Copy the active journal prefix before a prompt without activating the copy. Requires the exact workspace and session plus the one-based occurrence and total count of the prompt text among persisted active user messages.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "fork_before"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "workspace_root": {"type": "string", "minLength": 1},
+                "session_id": {"type": "string", "minLength": 1},
+                "prompt": {"type": "string"},
+                "occurrence": {"type": "integer", "minimum": 1},
+                "matches": {"type": "integer", "minimum": 1}
+              },
+              "required": ["workspace_root", "session_id", "prompt", "occurrence", "matches"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "delete_session"},
-            "params": {"type": "object", "properties": {"session_id": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["session_id"]}
+            "params": {"type": "object", "properties": {"session_id": {"type": "string", "minLength": 1}, "missing_ok": {"type": "boolean", "default": false}}, "additionalProperties": false, "required": ["session_id"]}
           },
           "required": ["method", "params"],
           "additionalProperties": false
@@ -2611,9 +2959,31 @@
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "list_models"},
-            "params": {"type": "object", "properties": {"provider": {"type": "string", "minLength": 1}, "purpose": {"enum": ["chat", "image", "embedding"]}, "refresh": {"type": "boolean"}}, "additionalProperties": false}
+            "params": {"type": "object", "properties": {"provider": {"type": "string", "minLength": 1}, "purpose": {"enum": ["chat", "image", "embedding", "decision"]}, "refresh": {"type": "boolean"}, "inventory": {"type": "boolean", "description": "Opt into inventory_version: 1 and per-row role_readiness. Without a purpose, return the full inventory."}}, "additionalProperties": false}
           },
           "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Explicitly run a bounded probe on the engine-resolved model route. May use provider quota or local compute. Returns {role, readiness}; never assigns the model. Connection closure cancels the probe. Native RPC only.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "verify_model_role"},
+            "params": {"type": "object", "properties": {"role": {"enum": ["chat", "image", "embedding", "decision"]}, "provider": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["role", "provider", "model_id"]}
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Save a selectable image, embedding or decision model from its list_models role catalog. Saves globally unless the embedding role already has a project override. Only the identity and optional decision-chat thinking level are accepted; the engine resolves the route. Result: {key, scope, saved, restart_required}. Does not apply settings to a session. Native RPC only.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "set_role_model"},
+            "params": {"type": "object", "properties": {"role": {"enum": ["image", "embedding", "decision", "small", "task", "coach", "tester", "memory"]}, "provider": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}, "thinking": {"type": ["string", "null"]}, "inventory": {"type": "boolean", "description": "Require a ready inventory route. Required for chat helper roles."}}, "additionalProperties": false, "required": ["role", "provider", "model_id"]}
+          },
+          "required": ["method", "params"],
           "additionalProperties": false
         },
         {
@@ -2690,6 +3060,17 @@
         },
         {
           "type": "object",
+          "description": "Save related settings atomically in one layer. Values are not echoed. Reload the running session separately with apply_settings.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "set_settings"},
+            "params": {"type": "object", "properties": {"values": {"type": "object", "minProperties": 1, "propertyNames": {"minLength": 1}, "additionalProperties": {"not": {"type": "null"}}}, "scope": {"enum": ["global", "project"], "default": "global"}}, "additionalProperties": false, "required": ["values"]}
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "reset_setting"},
@@ -2744,6 +3125,17 @@
         },
         {
           "type": "object",
+          "description": "Restores a single unified-diff hunk (0-based hunk_index with 3 lines of context) of one reviewed file from a checkpoint turn without rewinding chat. Token must still match (else code conflict); overlapping files need overlap_confirmed. The hunk revert gets its own checkpoint. Result: {turn,path,hunk_index}.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "restore_checkpoint_hunk"},
+            "params": {"type": "object", "properties": {"session_id": {"type": "string", "minLength": 1}, "turn": {"type": "integer", "minimum": 1}, "path": {"type": "string", "minLength": 1}, "token": {"type": "string", "minLength": 1}, "hunk_index": {"type": "integer", "minimum": 0}, "overlap_confirmed": {"type": "boolean", "default": false}}, "additionalProperties": false, "required": ["turn", "path", "token", "hunk_index"]}
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Undoes the last user turns like /undo: restores their checkpointed files, then rewinds the conversation keeping the abandoned branch as a summary. Result: {turns,files,rollback_error,dropped,note,rewind_error,cleanup_error,conversation_kept,outcome}; outcome is complete (everything was done), partial (something changed but a file was not restored, a file was too large to restore, or the rewind or its cleanup failed) or no_change (no file was restored or removed and no turn was rewound). files is {restored,removed,warnings,unrestorable}, where unrestorable names files too large to checkpoint that keep the turn's content without stopping the undo.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
@@ -2760,6 +3152,17 @@
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "list_extensions"},
             "params": {"type": "object", "properties": {}, "additionalProperties": false}
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Read redacted MCP definition metadata without running, connecting to, or testing any server. Result: {servers:[{name, scope:global|project|launch, enabled, transport:stdio|http|sse|unconfigured, sandbox, trust_read_only_hint}], truncated}. At most 200 rows. An exact name never needs pagination. Not live connection state.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "list_mcp_servers"},
+            "params": {"type": "object", "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}}, "additionalProperties": false}
           },
           "required": ["method"],
           "additionalProperties": false
@@ -2909,7 +3312,7 @@
         },
         {
           "type": "object",
-          "description": "Set the session's approval mode, as /approval does. yolo also runs tool calls recovered from model text without asking; it is explicit only (Shift+Tab never selects it). Result: {approval, description}.",
+          "description": "Set the session's approval mode, even during a turn. Applies to subsequent decisions without resolving open prompts. yolo also runs tool calls recovered from model text without asking; it is explicit only (Shift+Tab never selects it). Result: {approval, description}.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -2944,7 +3347,7 @@
         },
         {
           "type": "object",
-          "description": "The session's permission rules, as /permissions lists them, in evaluation order. Result: {rules:[{index, effect, tool, command_prefix, paths, scope}]}. `index` is zero-based and is what remove_permission_rule takes. Not served over ACP.",
+          "description": "The session's permission rules in evaluation order. Result: {rules:[{index, effect, tool, command_prefix, paths, scope}]}. With review_session, the result also echoes session_id and adds saved to each row. index is zero-based. Not served over ACP.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -2954,7 +3357,12 @@
             },
             "params": {
               "type": "object",
-              "properties": {},
+              "properties": {
+                "review_session": {
+                  "type": ["string", "null"],
+                  "description": "If supplied, verify the exact active session before listing project save status."
+                }
+              },
               "additionalProperties": false
             }
           },
@@ -3025,7 +3433,7 @@
         },
         {
           "type": "object",
-          "description": "Remove the session permission rule at a zero-based index from /permissions list, and from the saved project store when `persist: true`. An index outside the list is refused (not_found). Result: {removed, persisted, count}.",
+          "description": "Remove the session permission rule at a zero-based index, and revoke the saved project rule when persist is true. An index outside the list is not_found without expected. A stale expected review is conflict. Result: {removed, persisted, count}.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -3043,6 +3451,26 @@
                 "persist": {
                   "type": "boolean",
                   "default": false
+                },
+                "expected": {
+                  "type": ["object", "null"],
+                  "description": "If supplied, require the exact session, rule and saved scope still to match the reviewed index. Reviewed persist requires the rule to still exist in the project store.",
+                  "properties": {
+                    "session_id": { "type": "string" },
+                    "saved": { "type": "boolean" },
+                    "rule": {
+                      "type": "object",
+                      "properties": {
+                        "effect": { "enum": ["allow", "ask", "deny"] },
+                        "tool": { "type": "string" },
+                        "command_prefix": { "type": "array", "items": { "type": "string" } },
+                        "paths": { "type": "array", "items": { "type": "string" } }
+                      },
+                      "required": ["effect", "tool"]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": ["session_id", "saved", "rule"]
                 }
               },
               "additionalProperties": false,
@@ -3189,6 +3617,52 @@
         },
         {
           "type": "object",
+          "description": "Forget the active provider stream chain, like /fresh, without changing the local transcript or restarting the model. Answered on the idle session actor; returns busy during a turn. Result: {reset:boolean}; false means no backend is active.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "reset_provider_stream" },
+            "params": { "type": "object", "properties": {}, "additionalProperties": false }
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Run a user shell escape (!cmd / !!cmd) under the engine's approval policy and configured sandbox. Streams tool_call, tool_output, and tool_result events; when include_in_context is true (default), appends the bounded command output to the active session journal. Result: {approved:boolean, included:boolean, text:string, is_error:boolean, interrupted:boolean}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "run_shell" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "command": { "type": "string", "minLength": 1 },
+                "include_in_context": { "type": "boolean", "default": true }
+              },
+              "required": ["command"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Evaluate one operator-supplied loop predicate in the active project's configured shell and sandbox. Requires interactive tool policy and fresh consent; does not append to conversation context. Result: {approved:boolean, exit_code?:0|1|null, interrupted:boolean}. Only an observed complete execution returns a usable status.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "loop_condition" },
+            "params": {
+              "type": "object",
+              "properties": { "command": { "type": "string", "minLength": 1 } },
+              "required": ["command"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Pre-warm this session's Dial-managed local model server ahead of Turn 1. No-op ({warmed:false}) for hosted routes. Result: {warmed:boolean, resident:boolean}.",
           "properties": {
             "id": {
@@ -3305,7 +3779,46 @@
         },
         {
           "type": "object",
-          "description": "The session's background (`bg`) jobs. Result: {jobs:[{name, command, status, running, stop_requested, terminal}]}. Answered by the controller, also during a turn.",
+          "description": "Replace only the exact active session's advisory path claims. Idle actor only; no locks, model request, or room operation. Result includes {session_id,id,scopes,advisory:true,overlaps}.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "claim_peer_paths"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": {"type": "string", "minLength": 1},
+                "scopes": {
+                  "type": "array", "minItems": 1, "maxItems": 32,
+                  "items": {"type": "string", "minLength": 1, "maxLength": 512},
+                  "description": "Portable workspace-relative paths; each at most 512 UTF-8 bytes."
+                }
+              },
+              "required": ["session_id", "scopes"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Clear only the exact active session's advisory path claims. Idle actor only. Result includes {session_id,id,scopes:[],advisory:true,overlaps:[]}.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "clear_peer_claims"},
+            "params": {
+              "type": "object",
+              "properties": {"session_id": {"type": "string", "minLength": 1}},
+              "required": ["session_id"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "The session's background (`bg`) jobs. Result: {jobs:[{name, instance, command, status, running, stop_requested, terminal, output?}]}. With `output:true` each session row also carries `output`: its newest plain output rows, newest last (at most 200 rows of 2 KiB and 64 KiB per job; PTY jobs may be empty), read without consuming them. Answered by the controller, also during a turn.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -3315,7 +3828,7 @@
             },
             "params": {
               "type": "object",
-              "properties": {"include_persistent": {"type": "boolean", "default": false}},
+              "properties": {"include_persistent": {"type": "boolean", "default": false}, "output": {"type": "boolean", "default": false}},
               "additionalProperties": false
             }
           },
@@ -3373,6 +3886,42 @@
             "method",
             "params"
           ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Read the bounded live or final observation of one retained durable job in the current project. Result: {name, text, final_observation, is_error}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "persistent_job_log" },
+            "params": {
+              "type": "object",
+              "properties": { "name": { "type": "string", "pattern": "^[a-zA-Z0-9_.-]{1,32}$", "not": { "enum": [".", ".."] } } },
+              "required": ["name"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Request stop of one pinned, still-live durable job in the current project; never remove its record or restart a job. Result: {name, stop_requested}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "stop_persistent_job" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string", "pattern": "^[a-zA-Z0-9_.-]{1,32}$", "not": { "enum": [".", ".."] } },
+                "pin": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+                "confirm": { "const": true }
+              },
+              "required": ["name", "pin", "confirm"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
           "additionalProperties": false
         },
         {
@@ -3498,7 +4047,7 @@
         },
         {
           "type": "object",
-          "description": "Read-only evidence workbench. turns returns retained active-branch turn summaries. model_request returns {session_id,last_request}, the last main-route request observed in this engine session (provider, model, succeeded), or null; never sends a request. checks lists checks recorded at turn completion (checks_current is relative to the final edits); check inspects one retained check by name; inspect shows one citation; lineage walks up to sixteen citations. Text is redacted. Answered on the agent actor.",
+          "description": "Read-only evidence workbench. turns returns retained active-branch turn summaries. model_request returns {session_id,last_request}, the last main-route request observed in this engine session (provider, model, succeeded), or null; never sends a request. checks lists checks recorded at turn completion (checks_current is relative to the final edits); check inspects one retained check by name. Shared controllers can use only checks and check, pinned with session_id and run_id to the latest run on the active branch, which must have settled. inspect shows one citation; lineage walks up to sixteen citations. Text is redacted.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "evidence" },
@@ -3506,6 +4055,8 @@
               "type": "object",
               "properties": {
                 "action": { "enum": ["model_request", "turns", "checks", "check", "inspect", "lineage"] },
+                "session_id": { "type": "string", "minLength": 1 },
+                "run_id": { "type": "string", "minLength": 1 },
                 "name": { "type": "string", "minLength": 1 },
                 "reference": { "type": "string", "minLength": 1 },
                 "references": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "string", "minLength": 1 } },
@@ -3520,7 +4071,7 @@
         },
         {
           "type": "object",
-          "description": "Record a human correction for one citation, as /evidence correct does. Evidence is append-only: the correction is stored beside it and never rewrites it. The workbench result is also added to the conversation as unverified evidence data (not an instruction). Answered on the agent actor. Result: {action:'correct', text}.",
+          "description": "Record a human correction for one citation, as /evidence correct does. Evidence is append-only: the correction is stored beside it and never rewrites it. The workbench result is also added to the conversation as unverified evidence data (not an instruction). Shared controllers must supply the exact active session_id, one exact artifact:// citation and confirm:true after review, and are refused during a turn. Answered on the agent actor. Result: {action:'correct', text}, with session_id on shared connections.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "evidence_correct" },
@@ -3528,9 +4079,12 @@
               "type": "object",
               "properties": {
                 "reference": { "type": "string", "minLength": 1 },
-                "correction": { "type": "string", "minLength": 1, "maxLength": 8192 }
+                "correction": { "type": "string", "minLength": 1, "maxLength": 8192 },
+                "session_id": { "type": "string", "minLength": 1 },
+                "confirm": { "const": true }
               },
               "required": ["reference", "correction"],
+              "dependentRequired": { "session_id": ["confirm"], "confirm": ["session_id"] },
               "additionalProperties": false
             }
           },
@@ -3539,7 +4093,40 @@
         },
         {
           "type": "object",
-          "description": "Compare two citations through the semantic investigator, as /evidence compare does, with one difference: the result is not added to the conversation. It stores a new investigation record, so it is a write: repeating it after a lost response may store another record. Answered on the agent actor. Result: {action:'compare', text} (text is redacted and marked untrusted).",
+          "description": "Author one stream rule from a complaint, as /rule does. action:'draft' runs up to three tool-free model turns over the session (nothing is appended to the conversation) and returns the exact rule file with whether it matches this session's assistant output, its project and global targets, and a single-use review token; an optional amend {token, text} regenerates the same complaint with the user's amendment. action:'save' writes only the reviewed draft to scope 'project' (.dial/rules) or 'global' (user rules) after confirm:true; an existing file needs overwrite:true. Shared calls require an idle interactive protocol-2 controller and the exact active session_id; drafts are bound to the controller visit and expire after 10 minutes. Result: {session_id, drafted, token, name, markdown, matched, project, global} or {session_id, drafted:false, reason}; save returns {session_id, saved:true, name, path, active}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "rule_author" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "action": { "enum": ["draft", "save"] },
+                "session_id": { "type": "string", "minLength": 1 },
+                "complaint": { "type": "string", "minLength": 1, "maxLength": 4096 },
+                "amend": {
+                  "type": "object",
+                  "properties": {
+                    "token": { "type": "string", "minLength": 1 },
+                    "text": { "type": "string", "minLength": 1, "maxLength": 4096 }
+                  },
+                  "required": ["token", "text"],
+                  "additionalProperties": false
+                },
+                "token": { "type": "string", "minLength": 1 },
+                "scope": { "enum": ["project", "global"] },
+                "overwrite": { "type": "boolean" },
+                "confirm": { "type": "boolean" }
+              },
+              "required": ["action", "session_id"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Compare two retained text/JSON citations and store a local investigation record. No model is called and nothing is appended to the conversation. Shared controllers must supply the exact active session_id, two exact artifact:// citations and confirm:true after review; no response data is sent to watchers. Private stdio requires only reference and other. Result: {action:'compare', text}, with {session_id, evidence_references} on shared connections (text is redacted and marked untrusted).",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "evidence_compare" },
@@ -3547,9 +4134,12 @@
               "type": "object",
               "properties": {
                 "reference": { "type": "string", "minLength": 1 },
-                "other": { "type": "string", "minLength": 1 }
+                "other": { "type": "string", "minLength": 1 },
+                "session_id": { "type": "string", "minLength": 1 },
+                "confirm": { "const": true }
               },
               "required": ["reference", "other"],
+              "dependentRequired": { "session_id": ["confirm"], "confirm": ["session_id"] },
               "additionalProperties": false
             }
           },
@@ -3602,6 +4192,73 @@
             }
           },
           "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Bounded project reports, returned as {text}. Reads only existing stores; statistics are cached numeric aggregates for the launched project.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "knowledge_report" },
+            "params": {
+              "oneOf": [
+                { "type": "object", "properties": { "action": { "const": "stats" }, "range": { "type": "string", "maxLength": 1000 } }, "required": ["action"], "additionalProperties": false },
+                { "type": "object", "properties": { "action": { "enum": ["history", "changelog"] }, "args": { "type": "string", "maxLength": 1000 } }, "required": ["action"], "additionalProperties": false },
+                { "type": "object", "properties": { "action": { "const": "understanding" }, "query": { "type": "string", "maxLength": 1000 } }, "required": ["action"], "additionalProperties": false },
+                { "type": "object", "properties": { "action": { "const": "experience" } }, "required": ["action"], "additionalProperties": false }
+              ]
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Read project learning state without starting a job or probe.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "learning_status" },
+            "params": { "oneOf": [
+              { "type": "object", "properties": { "view": { "enum": ["status", "jobs", "versions", "tasks", "steering", "laya"] } }, "required": ["view"], "additionalProperties": false },
+              { "type": "object", "description": "Shared target preview; returns the session, leaf, model state, settings revision and stored version pair.", "properties": { "view": { "const": "target" }, "selector": { "type": ["string", "null"], "minLength": 1, "maxLength": 8192 } }, "required": ["view"], "additionalProperties": false }
+            ] }
+          },
+          "required": ["method", "params"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Standalone native RPC. Request that the identified project learning job stop. Shared controllers use learning_action instead.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "learning_stop" },
+            "params": { "type": "object", "properties": { "state_id": { "type": "string", "pattern": "^[0-9a-fA-F]+$" } }, "required": ["state_id"], "additionalProperties": false }
+          },
+          "required": ["method", "params"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Pinned-session knowledge and diagnostics, returned as {session_id, text}. No dashboard or raw trace; memory excludes the global bank and citations contain manifest metadata only.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "session_knowledge" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": { "type": "string", "minLength": 1 },
+                "view": {
+                  "oneOf": [
+                    { "type": "object", "properties": { "action": { "enum": ["trace", "ledger"] } }, "required": ["action"], "additionalProperties": false },
+                    { "type": "object", "properties": { "action": { "const": "memory" }, "query": { "type": "string", "maxLength": 1000 } }, "required": ["action"], "additionalProperties": false },
+                    { "type": "object", "properties": { "action": { "const": "inspect" }, "reference": { "type": "string", "pattern": "^artifact://[0-9a-f]{64}$" } }, "required": ["action", "reference"], "additionalProperties": false },
+                    { "type": "object", "properties": { "action": { "const": "lineage" }, "references": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "string", "pattern": "^artifact://[0-9a-f]{64}$" } } }, "required": ["action", "references"], "additionalProperties": false }
+                  ]
+                }
+              },
+              "required": ["session_id", "view"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
           "additionalProperties": false
         },
         {
@@ -3719,6 +4376,17 @@
         },
         {
           "type": "object",
+          "description": "The work plan as /todo shows it: the recorded tasks and the progress view with check status and recorded evidence. Read-only; never runs checks; answered on the agent actor. Result: {tasks, progress}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "work_plan" },
+            "params": { "type": "object", "properties": {}, "additionalProperties": false }
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "List, select, or remove stored OAuth accounts for a provider (protocol 2), matching `dial auth accounts`. Result: {provider, accounts: [{key, label, active, cooling}]}.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
@@ -3739,7 +4407,7 @@
         },
         {
           "type": "object",
-          "description": "Inspect optional capability dependencies and memory configuration, matching `dial doctor --json`. Read-only; runs off the agent. Result: {capabilities: [{id, name, installed, path}], notes}.",
+          "description": "Inspect optional capability dependencies and memory configuration, matching `dial doctor --json`. Read-only; runs off the agent. Result: {capabilities: [{id, name, installed, path, setupBlocker}], notes}. setupBlocker is empty when automatic setup is available, or contains manual instructions.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "doctor" },
@@ -3769,6 +4437,40 @@
         },
         {
           "type": "object",
+          "description": "Inspect local Git or request review for a single index edit (including bounded untracked text), a staged-tree commit, or a local tip amendment. Model message generation, including preview, has a separate staged-data approval. Git writes never run hooks, signing programs, or push. Result: {action, repo, text, truncated, selection?}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "git_panel" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "action": { "enum": ["panel", "status", "diff", "commit", "log", "revision", "stage", "unstage", "preview", "create_commit", "amend_commit", "generate_commit"] },
+                "repo": { "type": "string", "minLength": 1 },
+                "rev": { "type": "string", "minLength": 1 },
+                "path": { "type": "string", "minLength": 1 },
+                "staged": { "type": "boolean" },
+                "model": { "type": "string", "minLength": 1 },
+                "context": { "type": "string", "minLength": 1 },
+                "message": { "type": "string", "minLength": 1 },
+                "json": { "type": "boolean" }
+              },
+              "required": ["action"],
+              "allOf": [
+                { "if": { "properties": { "action": { "const": "revision" } } }, "then": { "required": ["rev"] }, "else": { "not": { "required": ["rev"] } } },
+                { "if": { "properties": { "action": { "enum": ["stage", "unstage"] } } }, "then": { "required": ["path"] } },
+                { "if": { "properties": { "action": { "enum": ["create_commit", "amend_commit"] } } }, "then": { "required": ["message"] }, "else": { "not": { "required": ["message"] } } },
+                { "if": { "properties": { "action": { "not": { "enum": ["diff", "stage", "unstage"] } } } }, "then": { "not": { "required": ["path"] } } },
+                { "if": { "properties": { "action": { "not": { "const": "diff" } } } }, "then": { "not": { "required": ["staged"] } } },
+                { "if": { "properties": { "action": { "not": { "enum": ["preview", "generate_commit"] } } } }, "then": { "not": { "anyOf": [{ "required": ["model"] }, { "required": ["context"] }, { "required": ["json"] }] } } }
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Generate an AI commit message preview for staged changes without committing, matching `dial commit --dry-run --json`. Read-only; runs off the agent. Result: {dry_run, message, warning?, fallback}.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
@@ -3784,7 +4486,7 @@
         },
         {
           "type": "object",
-          "description": "Encrypt and upload a session share link (share server or secret GitHub gist), matching `dial share --json`. Runs off the agent. Result: {url, notes}.",
+          "description": "Encrypt and upload a session share link (share server or secret GitHub gist), matching `dial share --json`. Runs off the agent. Result: {url, notes}. Shared controllers require confirm:true, the exact active session id and active-branch scope; endpoint overrides are refused.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "share_session" },
@@ -3792,6 +4494,7 @@
               "type": "object",
               "properties": {
                 "session_id": { "type": "string", "minLength": 1 },
+                "confirm": { "const": true, "description": "Operator confirmation. When present, requires an exact session id and disallows falling back to gist unless gist was selected." },
                 "gist": { "type": "boolean" },
                 "endpoint": { "type": "string" },
                 "whole_journal": { "type": "boolean" }
@@ -4469,9 +5172,17 @@
               "description": "Optional request features this engine accepts; a missing key means unsupported.",
               "properties": {
                 "client_context": {"type": "boolean"},
+                "companion_notice": {"type": "boolean", "description": "Accepts text-only Companion status turns on send."},
+                "draft_review": {"type": "boolean", "description": "Supports opt-in interactive draft review on protocol 2."},
                 "identity_context": {"type": "boolean"},
+                "keyed_send_options": {"type": "boolean", "description": "Accepts literal and strict slash admission on send_once."},
+                "live_listen_images": {"type": "boolean", "description": "Accepts attachments on live_listen and staged images for regular and barge-in voice turns."},
                 "prepare_local_model": {"type": "boolean"},
-                "type_context": {"type": "boolean"}
+                "require_slash_command": {"type": "boolean", "description": "Accepts strict custom command or skill admission on send."},
+                "shared_service": {"type": "boolean", "deprecated": true, "description": "Historical marker emitted by older shared transports; current stdio connections do not emit it."},
+                "type_context": {"type": "boolean"},
+                "unattended_send": {"type": "boolean", "description": "Accepts unattended and optional output_schema on send."},
+                "worker_draft_collaboration": {"type": "boolean"}
               }
             }
           },
@@ -4712,12 +5423,35 @@
         },
         {
           "type": "object",
+          "description": "The owning session journal confirmed durable turn admission. It is not a completion or retry acknowledgement.",
+          "properties": {
+            "event": {"const": "run_started"},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer", "null"]},
+            "run_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+          },
+          "required": ["event", "run_id"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
           "description": "Settled filesystem change receipt for the turn, independent of Git and undo.",
           "properties": {
             "event": {"const": "turn_files"},
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "run_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "When present, the durable run whose terminal record this receipt follows."},
+            "run_terminal": {
+              "type": "object",
+              "properties": {
+                "outcome": {"enum": ["completed", "answered", "blocked", "needs_input", "incomplete", "failed", "interrupted"]},
+                "effects_unknown": {"type": "boolean"},
+                "step_limit": {"type": "boolean"}
+              },
+              "required": ["outcome", "effects_unknown", "step_limit"]
+            },
             "file_changes": {
               "type": "object",
               "properties": {
@@ -4725,6 +5459,10 @@
                 "incomplete": {"type": ["null", "string"]}
               },
               "required": ["paths", "incomplete"]
+            },
+            "changeset": {
+              "type": ["object", "null"],
+              "description": "Structured proof-carrying turn changeset with intent-grouped files, check proof states (passed, regression, pre_existing_failure, new_failure, stale, not_run), and repo contract summary."
             }
           },
           "required": ["event", "file_changes"],
@@ -4751,14 +5489,47 @@
             "is_error": {
               "type": "boolean"
             },
+            "text_bytes": {"type": "integer", "minimum": 0, "description": "Length in bytes before clipping to the event text budget; a renderer can further clip the supplied beginning and end."},
+            "text_clip": {"type": "object", "description": "Bounds for a line preview of clipped text. No additional output text is supplied.", "properties": {
+              "prefix_bytes": {"type": "integer", "minimum": 0},
+              "prefix_before_line_end": {"type": "boolean", "description": "The source continues with a line ending immediately after the shown prefix."},
+              "total_lines": {"type": "integer", "minimum": 0}
+            }, "required": ["prefix_bytes", "prefix_before_line_end", "total_lines"]},
             "status": {"enum": ["ok", "error", "blocked", "skipped", "timeout", "aborted"], "description": "Controller-owned execution status (falls back to ok/error from is_error); never derived from output text."},
             "effects": {"enum": ["none", "known", "unknown"], "description": "Whether the call's side effects are known; a timeout or abort can leave unknown effects."},
             "changed_paths": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of files the call changed, for review and diff cards."},
+            "process": {"type": "object", "description": "Optional controller-observed subprocess outcome. A tool error without a started process does not establish that a command ran.", "properties": {"started": {"type": "boolean"}, "exit_code": {"type": ["integer", "null"]}, "signal": {"type": ["integer", "null"]}, "timed_out": {"type": "boolean"}, "cancelled": {"type": "boolean"}, "output_complete": {"type": "boolean"}}},
             "data": {}
           },
           "required": [
             "event"
           ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "Controller-only image reference after a direct image result is recorded. Not sent to service watchers.",
+          "properties": {
+            "event": {"const": "generated_image"},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer"]},
+            "image": {"type": "object"}
+          },
+          "required": ["event", "seq", "session_id", "request_id", "image"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "Controller-only reference to an already-authorized tool image (for example a screenshot) after the authority mirrored it to an enabled live feed. The controller shows it inline unless a watch pane is attached. Not sent to service watchers.",
+          "properties": {
+            "event": {"const": "tool_image"},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer", "null"]},
+            "image": {"type": "object"}
+          },
+          "required": ["event", "seq", "session_id", "image"],
           "additionalProperties": true
         },
         {
@@ -4817,13 +5588,13 @@
             },
             "tokens": {},
             "detail": {
-              "description": "Structured facts behind the event, when the engine has them; message stays the authoritative wording. model_switch: from (nullable), to, reason (fallback|restore|promotion|prewalk). review: severity, note (advisor advice, never verified).",
+              "description": "Structured facts behind the event, when the engine has them; message stays the authoritative wording. model_switch: from (nullable), to, reason (fallback|restore|promotion). review: severity, note (advisor advice, never verified).",
               "type": "object",
               "properties": {
                 "type": {"enum": ["model_switch", "review"]},
                 "from": {"type": ["string", "null"]},
                 "to": {"type": "string"},
-                "reason": {"enum": ["fallback", "restore", "promotion", "prewalk"]},
+                "reason": {"enum": ["fallback", "restore", "promotion"]},
                 "severity": {"type": "string"},
                 "note": {"type": "string"}
               },
@@ -4910,7 +5681,7 @@
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
-            "progress": {}
+            "progress": {"description": "Request-local model telemetry (loading, processing, or generating). Null clears the last sample and leaves the request waiting for the server."}
           },
           "required": [
             "event"
@@ -5031,6 +5802,16 @@
             },
             "call_id": {
               "type": "string"
+            },
+            "approval_preview": {
+              "type": "object",
+              "description": "Display-only reusable approval scopes. A null scope is not available.",
+              "properties": {
+                "session": {"type": ["string", "null"]},
+                "project": {"type": ["string", "null"]},
+                "unavailableReason": {"type": ["string", "null"]}
+              },
+              "required": ["session", "project", "unavailableReason"]
             }
           },
           "required": [
@@ -5070,7 +5851,10 @@
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
             "request": {
-              "type": "object"
+              "type": "object",
+              "properties": {
+                "purpose": {"const": "draft_review", "description": "Optional: an engine-owned draft consent prompt, not a model question. Show the full questions[0].question verbatim before acknowledging presentation. Only the exact offered selection and cancellation are accepted."}
+              }
             },
             "presentation_ack_required": {
               "type": "boolean"
@@ -5209,6 +5993,7 @@
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "phase": {"const": "progress", "description": "A tool-queued update failed; this is not a final reply error."},
             "message": {
               "type": "string"
             }
@@ -5229,6 +6014,8 @@
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the `live_listen` request that recorded the speech.", "type": ["string", "integer", "null"]},
+            "barge_in_id": {"type": "integer", "minimum": 1},
+            "image_ids": {"type":"array","items":{"type":"string"},"description":"Staged live_images accepted by this turn; remove only these from the draft."},
             "text": {
               "type": "string"
             }
@@ -5241,7 +6028,7 @@
         },
         {
           "type": "object",
-          "description": "Live voice: a reply started (`speaking` true) or stopped being read aloud (`speaking` false, whether it finished, was cancelled or failed).",
+          "description": "Live voice: playback starts with speaking=true and ends with speaking=false, even if cancelled or failed. A streamed final reply has one pair for its entire sentence queue.",
           "properties": {
             "event": {
               "const": "live_speech"
@@ -5249,6 +6036,8 @@
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "phase": {"const": "progress", "description": "Tool-queued progress playback, not the final reply. Do not reopen the microphone on this ending event. Final reply playback has no phase."},
+            "barge_in_id": {"type": "integer", "minimum": 1, "description": "On a cancelled ending, the engine is already recording this utterance. Do not send live_listen."},
             "speaking": {
               "type": "boolean"
             },
@@ -5265,6 +6054,30 @@
         },
         {
           "type": "object",
+          "description": "Live voice diagnostics: one record per spoken clip when it stops, ends, or is skipped, with the reason and how much of it played. Played samples are estimated from the wall clock because external players expose no playout position.",
+          "properties": {
+            "event": {
+              "const": "live_playback"
+            },
+            "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
+            "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
+            "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "phase": {"const": "progress", "description": "Tool-queued progress playback, not the final reply."},
+            "reason": {"enum": ["clip_end", "barge_in", "stopped", "superseded", "error", "skipped"], "description": "clip_end: the player finished; barge_in: talk-over was confirmed; stopped: mute, stop, abort or a new turn; superseded: a retried model attempt or expired progress update; error: synthesis or playback failed; skipped: discarded before it played."},
+            "clip": {"type": "integer", "minimum": 0, "description": "0 for the first sentence, 1 for the remainder."},
+            "samples_played": {"type": ["integer", "null"], "minimum": 0, "description": "Samples per channel played, capped at samples_total; null when the rate is unknown."},
+            "samples_total": {"type": ["integer", "null"], "minimum": 0, "description": "Samples per channel in the clip (streams: received so far); null for compressed audio."},
+            "sample_rate": {"type": ["integer", "null"], "minimum": 1},
+            "underruns": {"type": "integer", "minimum": 0, "description": "Times a streamed clip fell behind real time."},
+            "rms": {"type": "number", "minimum": 0, "description": "barge_in only: mean microphone RMS of the voiced frames that confirmed talk-over."},
+            "threshold": {"type": "number", "minimum": 0, "description": "barge_in only: the RMS threshold those frames cleared."},
+            "voiced_ms": {"type": "integer", "minimum": 0, "description": "barge_in only: speech-like duration that confirmed talk-over."}
+          },
+          "required": ["event", "reason", "clip", "samples_played", "samples_total", "sample_rate", "underruns"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
           "description": "Live voice: the microphone level while `live_listen` records, about ten times a second.",
           "properties": {
             "event": {
@@ -5273,6 +6086,7 @@
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the `live_listen` request that is recording.", "type": ["string", "integer", "null"]},
+            "barge_in_id": {"type": "integer", "minimum": 1},
             "level": {
               "type": "number",
               "minimum": 0,
@@ -5288,6 +6102,50 @@
             "level",
             "speech"
           ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "Settles an engine-owned barge-in listen or its resulting turn, in place of an RPC response.",
+          "properties": {
+            "event": {"const": "live_barge_in_done"},
+            "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
+            "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
+            "barge_in_id": {"type": "integer", "minimum": 1},
+            "request_id": {"type": "string", "pattern": "^barge-in:[1-9][0-9]*$"},
+            "result": {"type": "object"},
+            "error": {"type": "object"}
+          },
+          "required": ["event", "barge_in_id", "request_id"],
+          "oneOf": [{"required": ["result"]}, {"required": ["error"]}],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "What a talk-over recorded during a running turn heard; the engine sends it as the next turn once the current one ends.",
+          "properties": {
+            "event": {"const": "live_queued"},
+            "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
+            "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
+            "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "barge_in_id": {"type": "integer", "minimum": 1},
+            "text": {"type": "string"}
+          },
+          "required": ["event", "barge_in_id", "text"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "The microphone kept open by a live_listen during a running turn closed without hearing speech.",
+          "properties": {
+            "event": {"const": "live_monitor"},
+            "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
+            "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
+            "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "listening": {"const": false},
+            "reason": {"enum": ["turn_ended", "stopped", "unavailable"]}
+          },
+          "required": ["event", "listening", "reason"],
           "additionalProperties": true
         }
       ]

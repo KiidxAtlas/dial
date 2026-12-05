@@ -2,6 +2,7 @@
 //! Reuses the existing provider overlay and reasoning settings path (`reasoning_changes` + `persist`).
 
 use crate::agent::Agent;
+use crate::app::command_registry::split_invocation;
 use crate::app::{App, Shell, Step, reasoning_changes, reasoning_profile, thinking_label};
 use crate::config::settings_store::Scope;
 use crate::config::types::Config;
@@ -9,6 +10,7 @@ use anyhow::Result;
 mod btw;
 mod cleanse;
 mod contract;
+pub(crate) use contract::kickoff as contract_kickoff;
 mod debug;
 mod drafter;
 mod fresh;
@@ -16,12 +18,10 @@ mod goal;
 mod handoff;
 mod loop_cmd;
 mod plan_review;
-mod prewalk;
-mod ratchet;
 mod rule;
+pub(crate) use cleanse::{cleanse as cleanse_run, parse_args as cleanse_args};
 mod shake;
 mod switch;
-mod tan;
 
 pub(super) fn run(
     shell: &mut Shell,
@@ -31,23 +31,21 @@ pub(super) fn run(
     args: &str,
 ) -> Option<Result<Step>> {
     match name {
-        "vibe" => Some(vibe(shell, app, agent, args)),
-        "skillful" => Some(skillful(shell, app, agent, args)),
+        "mode" => match split_invocation(args) {
+            ("read-only-tools", toggle) => Some(read_only_tools(shell, agent, toggle)),
+            ("skillful", toggle) => Some(skillful(shell, agent, toggle)),
+            _ => None,
+        },
         "fresh" => Some(fresh::run(shell, app, agent)),
         "handoff" => Some(handoff::run(shell, app, agent, args)),
         "shake" => Some(shake::run(shell, app, agent, args)),
         "btw" => Some(btw::run(shell, app, agent, args)),
-        "tan" => Some(tan::run(shell, app, agent, args)),
         "debug" => Some(debug::run(shell, app, agent, args)),
         "rule" => Some(rule::run(shell, app, agent, args)),
-        "prewalk" => Some(prewalk::run(shell, app, agent, args)),
         "switch" => Some(switch::run(shell, app, agent, args)),
         "plan-review" => Some(plan_review::run(shell, app, agent)),
-        "ratchet" => Some(ratchet::run(shell, app, agent, args)),
         "loop" => Some(loop_cmd::run(shell, app, agent, args)),
         "goal" => Some(goal::run(shell, app, agent, args)),
-        "guided-goal" => Some(goal::guided(shell, app, agent, args)),
-        "contract" => Some(contract::run(shell, app, agent, args)),
         "cleanse" => Some(cleanse::run(shell, app, agent, args)),
         _ => None,
     }
@@ -109,14 +107,14 @@ fn effort(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &st
     let config = shell.settings_config(app).clone();
     if args.is_empty() {
         if config.thinking_auto {
-            let judged = match agent.as_ref().map(|agent| agent.last_auto_thinking()) {
-                Some(Some(choice)) => format!("last judged: {choice}"),
-                Some(None) => "no prompt judged yet this session".to_owned(),
-                None => "judging the running turn".to_owned(),
+            let status = match agent.as_ref().map(|agent| agent.last_auto_thinking()) {
+                Some(Some(choice)) => format!("last cached choice: {choice}"),
+                Some(None) => "no cached choice used; model default".to_owned(),
+                None => "cached choice or model default; turn status unavailable".to_owned(),
             };
             shell.note(
                 "Thinking",
-                format!("Thinking: auto ({judged})\nSet with /effort <level> or /effort auto"),
+                format!("Thinking: auto ({status})\nSet with /effort <level> or /effort auto"),
             );
             return Ok(Step::Done);
         }
@@ -179,17 +177,17 @@ fn parse_toggle(args: &str, usage: &'static str) -> std::result::Result<Toggle, 
     }
 }
 
-fn vibe(shell: &mut Shell, _app: &App, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
-    const USAGE: &str = "Usage: /vibe [on|off|status]";
+fn read_only_tools(shell: &mut Shell, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
+    const USAGE: &str = "Usage: /mode read-only-tools [on|off|status]";
     let current = agent.modes().vibe;
     let next = match parse_toggle(args, USAGE) {
         Ok(Toggle::Status) => {
             shell.note(
-                "Vibe",
+                "Read-only tools",
                 if current {
-                    "Vibe mode: on (read-only tools)"
+                    "On for this session."
                 } else {
-                    "Vibe mode: off"
+                    "Off for this session."
                 },
             );
             return Ok(Step::Done);
@@ -198,26 +196,26 @@ fn vibe(shell: &mut Shell, _app: &App, agent: &mut Agent<'_>, args: &str) -> Res
         Ok(Toggle::Off) => false,
         Ok(Toggle::Flip) => !current,
         Err(usage) => {
-            shell.note("Vibe", usage);
+            shell.note("Read-only tools", usage);
             return Ok(Step::Done);
         }
     };
     match agent.set_vibe(next) {
         Ok(()) => shell.note(
-            "Vibe",
+            "Read-only tools",
             if next {
-                "Vibe mode on: only read-only tools are offered."
+                "On: only read-only tools are offered for this session. Approval policy is unchanged."
             } else {
-                "Vibe mode off."
+                "Off: this tool restriction is removed. Existing approval and tool limits still apply."
             },
         ),
-        Err(error) => shell.note("Vibe", format!("not changed: {error:#}")),
+        Err(error) => shell.note("Read-only tools", format!("not changed: {error:#}")),
     }
     Ok(Step::Done)
 }
 
-fn skillful(shell: &mut Shell, _app: &App, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
-    const USAGE: &str = "Usage: /skillful [on|off|status]";
+fn skillful(shell: &mut Shell, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
+    const USAGE: &str = "Usage: /mode skillful [on|off|status]";
     let current = agent.modes().skillful != Some(false);
     let next = match parse_toggle(args, USAGE) {
         Ok(Toggle::Status) => {

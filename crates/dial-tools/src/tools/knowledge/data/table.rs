@@ -237,7 +237,7 @@ pub(super) fn parse(
     }
 }
 
-fn validate_headers(headers: &[String]) -> Result<()> {
+pub(super) fn validate_headers(headers: &[String]) -> Result<()> {
     ensure!(
         !headers.is_empty() && headers.len() <= MAX_COLUMNS,
         "table requires 1..={MAX_COLUMNS} columns"

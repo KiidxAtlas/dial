@@ -33,7 +33,7 @@ fn text_only_final_arms_exact_request_and_respects_effective_retention() {
                 json!({"payload": replacement})
             ));
         }
-        // The last hook captures the actual provider-neutral request, after any rewrite.
+        // Capture the last hook's request; the public wire projection follows this hook.
         overlay.push_str("[[hooks]]\nevent='before_provider_request'\ncommand=['sh','-c','cat > sent-request.json']\n");
         let server = llm::fake::serve(vec![llm::fake::json(
             200,
@@ -122,7 +122,14 @@ fn text_only_final_arms_exact_request_and_respects_effective_retention() {
                 assert_eq!(expected, &replacement);
             }
             assert_eq!(replay.messages, *expected["messages"].as_array().unwrap());
-            assert_eq!(replay.tools, *expected["tools"].as_array().unwrap());
+            let mut expected_tools = expected["tools"].as_array().unwrap().clone();
+            use crate::agent::run::public_tools;
+            public_tools::project_with(
+                &mut expected_tools,
+                |r| public_tools::route_eligible(agent, r),
+                Some(&agent.ext),
+            );
+            assert_eq!(replay.tools, expected_tools);
             assert_eq!(
                 replay.temperature,
                 expected["temperature"].as_f64().unwrap()
@@ -131,6 +138,20 @@ fn text_only_final_arms_exact_request_and_respects_effective_retention() {
             // This fixture's profile does not advertise temperature support; native
             // serialization deliberately omits it. Warming retains the neutral Chat.
             let sent = llm::fake::body(&server.requests()[0]);
+            let on_wire: Vec<_> = sent["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|t| t["name"].as_str().unwrap())
+                .collect();
+            // Anthropic canonicalizes the order for cache consistency.
+            let mut names: Vec<_> = replay
+                .tools
+                .iter()
+                .map(|t| t["function"]["name"].as_str().unwrap())
+                .collect();
+            names.sort_unstable();
+            assert_eq!(on_wire, names);
             assert!(sent.get("temperature").is_none());
             assert_eq!(sent["max_tokens"], expected["max_tokens"]);
         });

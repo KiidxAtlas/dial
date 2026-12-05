@@ -98,3 +98,28 @@ fn unknown_effects_outrank_every_other_class() {
         Some("effects_unknown")
     );
 }
+
+#[test]
+fn calls_refused_before_running_are_bad_arguments() {
+    let class = |kind: &str| {
+        error_class(
+            "read",
+            ToolStatus::Error,
+            &failed(Some(json!({"call_form": {"kind": kind}}))),
+        )
+    };
+    for kind in ["schema", "malformed_arguments", "invalid_arguments"] {
+        assert_eq!(class(kind), Some("bad_args"), "{kind}");
+    }
+    assert_eq!(class("unknown_tool"), Some("unknown_tool"));
+    assert_eq!(class("batch_contract"), Some("call_refused"));
+    // A refused edit is a bad call, not an edit outcome.
+    assert_eq!(
+        error_class(
+            "edit",
+            ToolStatus::Error,
+            &failed(Some(json!({"call_form": {"kind": "schema"}})))
+        ),
+        Some("bad_args")
+    );
+}

@@ -5,8 +5,9 @@
 use crate::agent::Agent;
 use crate::app::presets::{self, Save, valid_name};
 use crate::app::{App, Shell, Step};
+use crate::checks::{CHECKS_USAGE, parse_check_add};
 use crate::config::settings_store::{self, Change, Scope};
-use crate::config::types::{Config, ModelPreset, SshHostConfig, VerificationCommand};
+use crate::config::types::{Config, ModelPreset, SshHostConfig};
 use crate::config::working_modes::{TierPlan, fast_plan, set_value, slow_plan};
 use crate::llm::usage_report::{self, Outcome, UsageReport, resolve_used_fraction};
 use anyhow::{Result, anyhow, bail};
@@ -667,8 +668,6 @@ fn ssh_list(config: &Config) -> String {
     }
 }
 
-const CHECKS_USAGE: &str = "Usage: /checks [list|add <name> [--ext rs,py] [--timeout secs] -- <command>|remove <name>|help]";
-
 fn checks(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &str) -> Result<Step> {
     const TITLE: &str = "Checks";
     let trimmed = args.trim();
@@ -700,45 +699,6 @@ fn checks(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &st
         }
         other => bail!("Unknown /checks subcommand: {other}. {CHECKS_USAGE}"),
     }
-}
-
-/// `<name> [--ext rs,py] [--timeout secs] -- <command>`; the command runs through the shell.
-fn parse_check_add(rest: &str) -> Result<(String, VerificationCommand)> {
-    const USAGE: &str = "Usage: /checks add <name> [--ext rs,py] [--timeout secs] -- <command>";
-    let Some(split) = rest.find(" -- ") else {
-        bail!("{USAGE}");
-    };
-    let (head, command) = (&rest[..split], rest[split + 4..].trim());
-    if command.is_empty() {
-        bail!("{USAGE}");
-    }
-    let mut tokens = head.split_whitespace();
-    let name = tokens.next().filter(|name| !name.starts_with("--"));
-    let Some(name) = name else {
-        bail!("{USAGE}");
-    };
-    let mut file_extensions = Vec::new();
-    let mut timeout_secs = 0;
-    while let Some(flag) = tokens.next() {
-        let value = tokens.next();
-        match (flag, value) {
-            ("--ext", Some(value)) => {
-                file_extensions = value
-                    .split(',')
-                    .map(|ext| ext.trim().trim_start_matches('.').to_owned())
-                    .filter(|ext| !ext.is_empty())
-                    .collect();
-            }
-            ("--timeout", Some(value)) => {
-                timeout_secs = value
-                    .parse()
-                    .map_err(|_| anyhow!("--timeout must be a whole number of seconds"))?;
-            }
-            _ => bail!("{USAGE}"),
-        }
-    }
-    let check = VerificationCommand::new(name, command, file_extensions, timeout_secs)?;
-    Ok((check.name.clone(), check))
 }
 
 /// Automatic checks for the uncommitted changes plus configured commands.

@@ -31,6 +31,24 @@ fn research_changes_require_exact_typed_consent() {
 }
 
 #[test]
+fn learning_inspection_accepts_only_known_views_and_no_target_override() {
+    for params in [
+        json!({"view":"start"}),
+        json!({"view":"status","project":"elsewhere"}),
+        json!({}),
+    ] {
+        let error = learning_request(&params).unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<super::super::RequestError>()
+                .unwrap()
+                .code,
+            ErrorCode::InvalidParams
+        );
+    }
+}
+
+#[test]
 fn inspection_does_not_initialize_learning_and_cancelled_admission_does_not_write() {
     let root = tempfile::tempdir().unwrap();
     let config = Config {
@@ -39,6 +57,13 @@ fn inspection_does_not_initialize_learning_and_cancelled_admission_does_not_writ
         ..Config::default()
     };
     assert_eq!(status(&config).unwrap()["learning"]["initialized"], false);
+    for versions in [false, true] {
+        assert!(
+            learning_store_report(&config, versions)
+                .unwrap()
+                .contains("No learning store")
+        );
+    }
     assert!(!config.state_dir.exists());
     let error = action(
         &config,

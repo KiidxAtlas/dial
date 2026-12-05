@@ -11,11 +11,9 @@ impl Agent<'_> {
     ) -> ToolOutput {
         if ["targets", "repro", "command", "expect"]
             .iter()
-            .any(|key| args.get(key).is_some())
+            .any(|key| args.get(key).is_some_and(|v| !v.is_null()))
         {
-            return ToolOutput::err(
-                "acceptance cannot be combined with targets, repro, command or expect",
-            );
+            return ToolOutput::err("acceptance cannot be combined with targets, repro or expect");
         }
         let parsed = super::verify_tool::requested_repro(&json!({"repro":args["acceptance"]}));
         let mut check = match parsed {

@@ -560,7 +560,7 @@ impl Plan {
             changes.push(restored);
         }
         let warnings =
-            crate::tools::edit::edit_transaction::commit_as(ws, &changes, WriteOrigin::Restored)?;
+            crate::tools::edit::edit_transaction::commit_as(ws, &changes, WriteOrigin::Deferred)?;
         let mut store = ws.store();
         for change in &self.changes {
             store.forget(&change.abs);
@@ -623,12 +623,16 @@ impl Plan {
         Ok(warnings)
     }
 
-    pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        self.changes.iter().map(|change| change.abs.as_path())
-    }
-    pub fn removed(&self, path: &Path) -> bool {
-        self.changes
-            .iter()
-            .any(|change| change.abs == path && change.updated.is_none())
+    /// The final changes in the usual LSP `FileChangeType` representation.
+    pub fn file_changes(&self) -> impl Iterator<Item = (&Path, u8)> {
+        self.changes.iter().filter_map(|change| {
+            let kind = match (change.original.is_some(), change.updated.is_some()) {
+                (false, false) => return None,
+                (false, true) => 1,
+                (true, true) => 2,
+                (true, false) => 3,
+            };
+            Some((change.abs.as_path(), kind))
+        })
     }
 }

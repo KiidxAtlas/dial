@@ -1,8 +1,8 @@
 //! Explicit, bounded navigation packet for one task: owner files with their indexed outline rows,
-//! digest-verified related mentions, and recorded check status. Built only from the existing index and a
-//! fresh freshness snapshot; it never saves anything, grants edit or verification authority, and
-//! never guesses check commands.
-use super::architecture::Snapshot;
+//! digest-verified related mentions, and recorded check status. Built from the existing index and
+//! current source observations; it never saves anything, grants edit or verification authority,
+//! or guesses check commands.
+use super::architecture::OutlineFreshness;
 use super::*;
 
 /// Owner files a packet names; more would dilute the locator.
@@ -11,7 +11,7 @@ const PACKET_OWNERS: usize = 3;
 const PACKET_SYMBOLS: usize = 8;
 /// Related rows (identifier or import mentions of a fresh owner) shown across all fresh owners.
 const PACKET_RELATED: usize = 4;
-const PACKET_RULE: &str = "Navigation packet: index facts for this task. This is a ranked, budget-limited sample; omitted rows are not evidence of absence. Each owner's freshness was checked against current source bytes now; symbols are shown only for fresh owners. Related rows are lexical mentions of a fresh owner, not verified consumers or a resolved dependency graph. Check status is recorded metadata, not verification; read current lines before editing.\n";
+const PACKET_RULE: &str = "Navigation packet: index facts for this task. This is a ranked, budget-limited sample; omitted rows are not evidence of absence. Symbols are shown only for owners observed to match current source bytes. Related rows are lexical mentions of a fresh owner, not verified consumers or a resolved dependency graph. Check status is recorded metadata, not verification; read current lines before editing.\n";
 /// Stated whenever the last refresh stopped at a limit, so a missing owner reads as unknown, not absent.
 const PACKET_COVERAGE: &str = "Index coverage: partial. The last refresh stopped at a time, size or file limit before reading every workspace file; owners in unread files are not indexed yet. Refresh again to read more.\n";
 
@@ -52,11 +52,19 @@ impl Codebase {
             })
             .collect::<Vec<_>>();
         ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let ws = Workspace::new(&self.root)?;
+        let mut observations = OutlineFreshness::new(self, &ws, &snapshot);
         let owners = ranked
             .into_iter()
             .take(PACKET_OWNERS)
             .map(|(_, path, digest, outline)| {
-                let status = owner_freshness(self, &snapshot, &path, &digest);
+                let status = match observations.digest(&path, true) {
+                    Some(current) if current == digest => "fresh",
+                    Some(_) => "changed",
+                    None if self.source_missing(&path) => "missing",
+                    None if snapshot.complete => "unadmitted",
+                    None => "unchecked",
+                };
                 (path, digest, outline, status)
             })
             .collect::<Vec<_>>();
@@ -92,9 +100,9 @@ impl Codebase {
         }
         if owners.is_empty() {
             let note = if partial {
-                "No indexed owner matched this task in the files read so far; coverage is partial, so an owner may be unread. Use codebase_memory recall or read the workspace directly.\n"
+                "No indexed owner matched this task in the files read so far; coverage is partial, so an owner may be unread. Use memory action=codebase, operation=recall or read the workspace directly.\n"
             } else {
-                "No indexed owner matched this task; use codebase_memory recall or read the workspace directly.\n"
+                "No indexed owner matched this task; use memory action=codebase, operation=recall or read the workspace directly.\n"
             };
             if out.len() + note.len() + checks.len() <= max_bytes {
                 out.push_str(note);
@@ -143,22 +151,5 @@ impl Codebase {
         }
         out.push_str(&checks);
         Ok(out)
-    }
-}
-
-/// Freshness of one owner against the observed snapshot, with the same vocabulary as the
-/// architecture report: a partial snapshot cannot vouch for an unseen file.
-fn owner_freshness(
-    cache: &Codebase,
-    snapshot: &Snapshot,
-    path: &str,
-    indexed: &str,
-) -> &'static str {
-    match snapshot.digest(path) {
-        Some(current) if current == indexed => "fresh",
-        Some(_) => "changed",
-        None if cache.source_missing(path) => "missing",
-        None if snapshot.complete => "unadmitted",
-        None => "unchecked",
     }
 }

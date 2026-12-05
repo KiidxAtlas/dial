@@ -1019,6 +1019,27 @@ fn finished_worker_shows_its_result_and_message_count_without_fake_ages() {
 }
 
 #[test]
+fn inspector_shows_stale_draft_refs_alongside_the_finished_review() {
+    let theme = Theme::dark();
+    let mut review = agent("task-2", AgentStatus::Done);
+    review.result = Some("The regression matches the supplied fixture".into());
+    review.collaboration.stale = vec!["task-1/repro".into()];
+    review.collaboration.outputs = vec!["task-2/review@1".into()];
+    let mut hub = SubagentsOverlay::new();
+    hub.set_snapshot(snapshot(vec![review]));
+    let text = screen(&mut hub, &theme, 140, 40).join("\n");
+    for detail in [
+        "COLLABORATION",
+        "stale inputs:",
+        "task-1/repro",
+        "task-2/review@1",
+        "The regression matches",
+    ] {
+        assert!(text.contains(detail), "{text}");
+    }
+}
+
+#[test]
 fn terminal_input_request_without_transcript_does_not_promise_a_reply() {
     let theme = Theme::dark();
     let mut ask = agent("task-1", AgentStatus::NeedsInput);

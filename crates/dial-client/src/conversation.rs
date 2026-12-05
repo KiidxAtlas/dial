@@ -110,6 +110,8 @@ pub struct ToolOutcome {
     pub effects: Option<String>,
     /// Absolute paths the call changed.
     pub changed_paths: Vec<String>,
+    /// Controller-observed process outcome, separate from tool-supplied result data.
+    pub process: Option<Value>,
     /// Structured result data the engine attached, when present.
     pub data: Option<Value>,
 }
@@ -123,8 +125,21 @@ impl Default for ToolOutcome {
             status: None,
             effects: None,
             changed_paths: Vec::new(),
+            process: None,
             data: None,
         }
+    }
+}
+
+impl Event {
+    /// Decode a live tool result with the same outcome rules as persisted conversation history.
+    pub fn tool_outcome(&self) -> Option<ToolOutcome> {
+        (self.kind == "tool_result").then(|| {
+            tool_outcome(
+                &self.body,
+                self.body["text"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
     }
 }
 
@@ -512,7 +527,9 @@ impl Conversation {
                 }
             }
             "tool_result" => {
-                let outcome = tool_outcome(body, text("text").to_owned());
+                let Some(outcome) = event.tool_outcome() else {
+                    return false;
+                };
                 let index = self.tool_row(text("call_id"));
                 let tool = self.tool_at(index);
                 if tool.name.is_empty() {
@@ -868,7 +885,10 @@ impl Conversation {
 /// Preserve structured outcomes when available; legacy persisted content alone cannot prove
 /// that a tool succeeded. Never infer success or failure from human-readable output text.
 fn tool_outcome(body: &Value, text: String) -> ToolOutcome {
-    let status = body["status"].as_str().map(str::to_owned);
+    let status = body["status"]
+        .as_str()
+        .or_else(|| body["dial_execution_status"].as_str())
+        .map(str::to_owned);
     let explicit_error = body["is_error"].as_bool();
     let status_error = match status.as_deref() {
         Some("ok") => Some(false),
@@ -891,7 +911,16 @@ fn tool_outcome(body: &Value, text: String) -> ToolOutcome {
             body.get("changed_paths")
                 .unwrap_or(&body["dial_execution"]["changed_paths"]),
         ),
-        data: body.get("data").filter(|data| !data.is_null()).cloned(),
+        process: body
+            .get("process")
+            .or_else(|| body["dial_execution"].get("process"))
+            .filter(|process| process.is_object())
+            .cloned(),
+        data: body
+            .get("data")
+            .filter(|data| !data.is_null())
+            .or_else(|| body.get("dial_verify").filter(|data| data.is_object()))
+            .cloned(),
     }
 }
 

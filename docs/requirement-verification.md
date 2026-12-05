@@ -6,6 +6,21 @@ For requests that ask for every qualifying result, Dial's built-in guidance asks
 
 In unattended runs, Dial can defer completion once when the only passing check compares a file's contents against a short value the run itself printed earlier. The follow-up asks for independent evidence, such as comparing the saved output with a separately enumerated result set. This heuristic does not certify completeness.
 
+## Match the evidence to the claim
+
+- **File contents:** Read the current saved file to verify what it says. For generated data, assert
+  its structure or values against an expected result rather than just printing it. A read does not
+  prove the application loads or uses the file.
+- **Live behavior:** Observe the real service response and check the status and fields that matter.
+  An HTTP success alone does not prove the body or side effects are correct. To record a passing
+  check, use a configured check or a foreground shell check that exits nonzero on a mismatch.
+- **Appearance:** Inspect fresh pixels from the relevant running page or window. A build, source
+  read, or DOM inspection does not establish appearance.
+
+Report separately what was done, what was observed, and what was not verified. A read-only answer
+does not need a test pass. Useful observations are not automatically passing check receipts and do
+not replace explicitly required checks.
+
 ## Inspect the mapping before running checks
 
 The agent can call `verify` with `{"plan": true}` to inspect the existing contract without
@@ -14,12 +29,25 @@ the current focused selection, requirement IDs, working-state deliverable IDs, a
 It includes recorded evidence statuses at the current effect revision; it does **not** revalidate
 external input freshness, record a pass, or establish that the declared checks cover the task.
 
-For shell checks, exit 0 from a trailing filter does not prove that an earlier pipeline stage
-passed. Run the check directly, or put `set -o pipefail` as the unconditional first statement
-with every checked pipeline inside the final `&&`-chain (no `||`, `!`, `&`, or later `set`).
-A comment mentioning `pipefail`, a disabled option, or a setting confined to another shell is
-not evidence. An ambiguous pipeline can still produce useful output, but its aggregate zero does
-not earn a passing receipt.
+The change-to-check view lists checkpoint-tracked paths (including skipped before-images),
+Rust/Python verification boundaries where known, selection reasons, and related-test gaps.
+A stale check's previous verdict and observation revision are separate fields, not a current
+pass. This is not a working-tree diff or a symbol dependency graph. Fresh worker handoffs can
+include a short parent-scope summary; it does not certify the worker checkout or its results.
+
+For shell checks, Dial credits exit 0 only when bash's own rules guarantee that any failing
+check would have made the script exit nonzero. It parses the command and tracks `set -e` and
+`set -o pipefail` statement by statement. A pass counts when the final statement is the check;
+when earlier checks stop the script on failure (`set -e`, `|| exit 1`, `|| { echo why; exit 1; }`,
+`test X && exit 1`); or when a trailing message follows such guarded work. Upstream pipeline
+stages that only read or filter text (`head -1 f | grep -qx …`) need no `pipefail`, because the
+check sees empty input if they fail. A zero exit is not credited when a working upstream stage
+runs without `pipefail`, when `|| true` / `|| echo` or `!` follows a check, when a check runs in
+the background, when a later display follows unguarded work, or when an earlier check's failure
+is ignored. It is also not credited when `set` appears only conditionally or in a subshell, or
+when a pipe cannot be parsed. Plain sequencing of setup steps (`make; ./run_tests`) is
+unaffected: the final check observes the result. A rejected run can still produce useful output,
+and its note names the construct and a fix.
 
 The latest 32 source-bound Eval checks in the turn are reported separately under
 `artifact_local_checks`. The plan and completion evidence compare each source's current bytes
@@ -101,6 +129,12 @@ Compound desktop runs discard captures invalidated by later or overlapping nativ
 Eval retains capture receipts only from its final tool callback; a later callback clears earlier
 receipts rather than assigning old pixels the compound call's final revision.
 
+In an unattended turn that changed workspace or environment state, current native pixels of an
+explicit `visual_target` can satisfy the general verification gate when every declared requirement
+is observed. A capture without an exact declared target cannot substitute for a check at that gate.
+This does not waive focused checks, standalone-artifact checks, or requested-run obligations;
+the receipt still reports screenshots separately from checks.
+
 Coverage is `declared_requirements_observed` only for this declared mapping. Open tasks still take
 precedence as `open_obligations`. Undeclared requests remain `not_independently_assessed`. The report
 does not claim that the contract covers the entire user request or that the tests are sufficient.
@@ -152,7 +186,7 @@ A run counts when it names the path: directly, by absolute path, from a `cwd` in
 
 Printed output is never interpreted. Process evidence requires that the latest observed run names the requested path, is still running, reached readiness, or exited zero, and has no newer effect after launch. It also binds to the requested source identity captured before dispatch: completion rereads that identity, so an external edit invalidates evidence even without a controller edit epoch. Directory identities use the existing bounded, confined content manifest, including ignored/hidden members and directory membership. Missing, inaccessible, escaped or over-budget identities remain unknown, not fresh. Hook-rewritten launches without a bound source snapshot remain unverified. A checkpointed edit, opaque shell command or possibly modifying extension call also makes a prior launch stale. Observing an older job does not refresh its launch identity. A `bg start` whose state was never observed, a nonzero exit, a signal, timeout or cancellation cannot satisfy the obligation, with one exception: when the request asks why something fails without asking for a repair ("run X and tell me why it fails"), nothing was edited, and no untried terminal launch could change the result, a current failed run answers the request and is disclosed as a gap with the accepted answer. Directory argument matching remains lexical: passing a path inside that directory as an argument can count as a run, but cannot certify behavior.
 
-Both plain replies and `finish` with `outcome=completed` share the guard. An unsatisfied completed candidate ends as incomplete (or blocked for explicit blocked obligations), retaining its summary and the exact missing prerequisite rather than repeatedly requesting a final answer. The report states the latest exit status and launch facts; eligible terminal recovery remains subject to tool availability, policy and approval, with no automatic replay.
+Both plain success replies and `finish` (`completed` or `answered`) share the guard. If the model tries to finish before its first non-bookkeeping tool attempt and a launch tool is available, Dial uses the instruction's one completion reminder to ask it to run the named path or report a blocker. Dial never launches it automatically. A repeated claim, a missing launch capability or a run that was attempted but lacks satisfactory evidence still ends incomplete, retaining the candidate and the missing prerequisite. Explicit blockers need no successful run. The report states observed exit status and launch facts; permissions and turn budgets still apply.
 
 `completion_evidence.requested_targets` records each path's status, launches, terminal launches, latest run and source freshness. Its `behavior` is always `not_assessed`, with `behavior_verified: false`. A run that stayed up or exited zero establishes process evidence only; neither it nor passing checks on a substitute target proves the requested application behavior. A program that exits zero without doing its work can satisfy the process obligation while behavior remains unverified.
 
@@ -187,6 +221,12 @@ current passing evidence or an explicitly supported disclosure; one passing chec
 different stale, unobserved or undisclosed failed check. The reminder names only the checks that
 remain unverified. An earlier failure does not block once a later current pass or valid disclosure
 supersedes it.
+
+An applicable check that fails only in files modified concurrently outside the turn is disclosed
+as `Unrelated`, not counted as a pass or sent for automatic repair. Dial needs complete diagnostics,
+unambiguous local paths outside the turn's edit witnesses, and either a file modification during the
+turn or a live peer claim for every error path. Mixed, unlocated or ambiguous errors still block.
+This does not satisfy declared requirements, registered reproductions or required regression checks.
 
 A run that names a file changed in this turn and fails with a parse or compile error located in
 that file also refuses completion. Examples are a Python traceback frame `File "main.py", line 3`

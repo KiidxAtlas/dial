@@ -287,6 +287,22 @@ pub(super) fn parse_models(value: &Value, probe: &Probe) -> Result<Vec<ModelEntr
             // Capabilities the live row left open come from the same bundled record the runtime
             // uses (`model_metadata`), so the picker shows what requests will actually assume.
             let mut live = metadata(row);
+            live.declared_operations = super::metadata::declared_output_operations(row);
+            if gemini {
+                live.declared_operations.chat |= declares("generateContent");
+                live.declared_operations.embedding |= declares("embedContent");
+            }
+            if row["owned_by"] == "mlx-serve"
+                && let Some(caps) = row["capabilities"].as_array()
+            {
+                let has = |name: &str| caps.iter().any(|value| value == name);
+                live.declared_operations.chat |= has("chat");
+                live.declared_operations.image |= has("image");
+                live.declared_operations.embedding |= has("embeddings");
+            }
+            if selection.protocol == Some(ApiProtocol::Ollama) {
+                live.ollama_digest = ollama_digest(row);
+            }
             live.image_generation = live
                 .image_generation
                 .or_else(|| documented_image_generation(&probe.id, &probe.spec.base_url, model));
@@ -308,6 +324,19 @@ pub(super) fn parse_models(value: &Value, probe: &Probe) -> Result<Vec<ModelEntr
         })
         .take(MAX_MODELS)
         .collect())
+}
+
+fn ollama_digest(row: &Value) -> Option<[u8; 32]> {
+    let digest = row.get("digest")?.as_str()?;
+    let digest = digest.strip_prefix("sha256:").unwrap_or(digest);
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0; 32];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(bytes)
 }
 /// Detail of the status for an endpoint that refused the connection or did not answer in time. The
 /// settings panel shows it as "not running" for a local server, rather than as a failure.

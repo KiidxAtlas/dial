@@ -1,0 +1,76 @@
+# Cross-platform CLI behavior verification contract: Windows
+# Executed by: cargo xtask test-behavior --surface cli --os windows
+#
+# Covers Windows-specific OS boundaries (job objects, ConPTY, embedded shell without Git Bash,
+# verbatim paths, HOME-less config paths, PowerShell/clipboard transport, and shared CLI guarantees).
+
+test-bin dial dial cmd::update::tests::
+test-lib dial-core platform::
+test-lib dial-core platform::procinfo
+test-lib dial-core platform::windows::pipe::tests::
+test-lib dial-core platform::io::tests::queued_writer_close_drains_accepted_bytes_and_rejects_new_input
+test-lib dial-llm llm::ollama::serve::tests::a_client_reopens_the_managed_job_and_owns_it_after_the_creator_leaves
+test-lib dial-llm llm::local_format::tests::
+test-lib dial-llm llm::catalog::tests::gguf_downloads_keep_the_local_route_but_are_named_by_their_format
+test-lib dial-llm llm::catalog::tests::cached_gguf_quants_list_selectable_files_without_guessing
+test-lib dial-llm llm::cancel::tcp::tests::
+test-lib dial-llm config::paths::tests::
+test-lib dial-tools setup::deps::run::tests::cancelling_after_a_step_starts_terminates_its_descendant
+test-lib dial-tools setup::deps::plan::tests::
+test-lib dial-tools setup::deps::prebuilt::tests::windows_setup_runtimes
+test-lib dial-tools embedded_shell::
+test-lib dial-tools tools::fs::system::
+test-lib dial-tools tools::integrations::ssh::sftp::
+test-lib dial-tools tools::integrations::ssh::connection::tests::native_login_shells_run_the_host_probe
+test-lib dial-tools tools::exec::shell::backend_tests::
+test-lib dial-tools tools::exec::background::monitor::tests::
+test-lib dial-tools tools::edit::edit_transaction::tests::
+test-lib dial-tools tools::edit::document_transaction
+test-lib dial-tools tools::tests::tilde_expands_to_the_user_home_not_the_project
+test-lib dial-tools tools::code::lsp::text::tests::windows_verbatim_paths
+test-lib dial-tools tools::code::lsp::client::tests::push_diagnostics_match_the_open_document_path
+test-lib dial-tools tools::code::lsp::servers::windows_tests::windows_venv_server
+test-lib dial-tools tools::integrations::mcp::tests::warm_stdio_catalog_defers_launch_and_revalidates_before_dispatch
+test-lib dial-tools tools::integrations::mcp::tests::a_server_that_dies_mid_session_yields_clear_errors_without_hanging
+test-lib dial-tools tools::integrations::mcp::tests::stdio_reconnect_restores_a_fresh_catalog_without_another_tool_call
+test-lib dial-tools tools::integrations::mcp::tests::http_
+test-lib dial-tools tools::integrations::mcp::http::tests::
+test-lib dial-tools tools::integrations::mcp::client::tests::desktop_screenshot_budget_fits_stdio_reply
+test-lib dial-agent agent::verify::coverage::
+test-lib dial-agent agent::modes::cleanse::checkers::tests::discovers_local_eslint
+test-lib dial-agent learn::training::worker::tests::inkling_capabilities_follow_the_exact_engine_pin
+test-lib dial-agent learn::training::worker::input_tests::
+test-lib dial-app cli::run::tests::windows_
+test-lib dial-app rpc::models::tests::local_engine_pin_is_exact_and_only_offers_compatible_engines
+test-lib dial-app app::tests::onboarding_
+test-lib dial-ui ui::overlay::models::tests::empty_catalog_can_rescan
+test-lib dial-ui ui::overlay::providers::tests::a_local_server_that_is_not_running
+test-lib dial-ui ui::term::tests::
+test-lib dial-storage storage::checkpoint::tests::rollback_refuses_non_directory_checkpoint_entries
+test-lib dial-storage storage::checkpoint::shell_snapshot::tests::timestamp_preserving_rewrite
+test-lib dial-storage storage::checkpoint::shell_snapshot::tests::shell_changes_become_entries
+test-lib dial-storage storage::skills::packages::registry::tests::loads_an_index_from_a_file_url
+test-lib dial-storage storage::skills::packages::tests::install_update_and_remove_a_local_repository_end_to_end
+test-lib dial-storage storage::dump::tests::all_archive_contains_verbatim_session
+test-lib dial-storage storage::session::tests::rename_persists_without_changing_messages_and_export_escapes_tools
+test-lib dial-storage storage::session::pack::tests::unpack_refuses_to_overwrite_and_pack_never_replaces_an_archive
+test-lib dial-storage storage::skills::packages::tests::plans_native_local_paths_with_spaces_and_refs
+test-lib dial-storage storage::session::tests::listing_helpers_pick_latest_conversation_report_project_and_lock_state
+test-lib dial-storage storage::session::tests::additional_dirs_round_trip_through_header
+test-lib dial-computer computer::rpc::computer_rpc_tests::windows_clipboard_text_transport_is_exact
+test-lib dial-daemon tests::session_hub_enforces_single_writer_and_clean_handoff
+test-lib dial-daemon tests::lockfile_round_trips_and_detects_upgrade_mismatch
+test-integration dial integration agent::application_monitoring::
+test-integration dial integration agent::denied_and_readonly_mutations_never_touch_files
+test-integration dial integration agent::read_is_anchored_and_an_approved_write_is_undone_by_rollback
+test-integration dial integration cli_print::rpc_client::events_are_numbered_and_attributed_and_undo_restores_files_and_history
+test-integration dial integration cli_print::rpc_client::a_lost_engine_reports_unknown_outcomes_and_a_new_connection_resumes_the_session
+test-integration dial integration cli_print::rpc_client::a_session_has_one_writer_process_and_only_an_explicit_fork_copies_it
+test-integration dial integration cli_print::rpc_lifecycle::eof_cancels_active_silent_inference_without_discarding_its_response
+test-integration dial integration review::selective_revert_
+test-integration dial integration terminal_windows::private_interactive_conpty
+test-integration dial integration terminal_windows::interactive_edit_review_restore
+skip runtime::process::tests::captures_streams_with_caps_and_stdin # /bin/sh fixture; no Windows shell
+skip runtime::process::tests::deadline_kills_the_whole_group # POSIX process-group fixture
+skip runtime::process::tests::a_daemon_holding_the_pipe_does_not_hang_the_caller # /bin/sh daemon fixture
+skip runtime::process::tests::cancellation_before_start_runs_nothing # /bin/sh fixture; no Windows shell

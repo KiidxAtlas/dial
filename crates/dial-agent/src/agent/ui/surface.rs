@@ -53,6 +53,11 @@ pub trait Ui {
     /// Shared result body, delivered before its legacy display callback.
     fn result_node(&mut self, _body: &crate::runtime::Body) {}
     fn text_delta(&mut self, _text: &str) {}
+    fn before_tool_batch(&mut self) {}
+    /// `None` means this turn is not attached to live voice; use ordinary read-aloud.
+    fn queue_speech(&mut self, _text: &str) -> Option<ToolOutput> {
+        None
+    }
     /// Call-correlated callbacks let surfaces update an in-flight row after streamed arguments or
     /// results arrive. Legacy implementations retain a useful default projection.
     fn tool_call_with_id(&mut self, _call_id: &str, name: &str, summary: &str) {
@@ -198,20 +203,7 @@ pub trait Ui {
         preview: &crate::agent::safety::approval::ApprovalPreview,
         cancel: Option<&AtomicBool>,
     ) -> Decision {
-        let mut summary = format!("{summary}\nOnce: {}", preview.once);
-        if !preview.undo.is_empty() {
-            summary.push_str(&format!("\nUndo: {}", preview.undo));
-        }
-        if let Some(scope) = &preview.session {
-            summary.push_str(&format!("\nSession: {scope}"));
-        }
-        if let Some(scope) = &preview.project {
-            summary.push_str(&format!("\nProject: {scope}"));
-        }
-        if let Some(reason) = &preview.unavailable_reason {
-            summary.push_str(&format!("\nReusable approval unavailable: {reason}"));
-        }
-        self.approve_call(call_id, tool, &summary, cancel)
+        self.approve_call(call_id, tool, &preview.format_summary(summary), cancel)
     }
     /// Approve only these exact calls, once. No response can create a reusable grant.
     /// Adapters may return per-call choices; missing choices deny. The default presents
@@ -264,6 +256,10 @@ pub trait Ui {
     fn heartbeat(&mut self) {}
     /// Elapsed time without visible model output while its request is still pending.
     fn model_wait(&mut self, _silence: Duration) {}
+    /// Start a model request, distinct from returning to waiting after startup.
+    fn request_started(&mut self) {
+        self.request_phase(RequestPhase::Waiting);
+    }
     fn request_phase(&mut self, _phase: RequestPhase) {}
     /// Bind the current model request's retry-wait control; `None` unbinds a finished request.
     fn provider_retry_control(&mut self, _control: Option<crate::llm::provider::RetryControl>) {}
@@ -273,6 +269,8 @@ pub trait Ui {
     fn request_latency(&self) -> Value {
         Value::Null
     }
+    /// The owning journal confirmed an admission before any prompt hook or tool work.
+    fn run_started(&mut self, _run_id: &str) {}
     fn completion(&mut self, _summary: &Value) {}
     /// Mark only a failed inference attempt as discarded; completed work is untouched.
     fn inference_discarded(&mut self, reason: &str) {

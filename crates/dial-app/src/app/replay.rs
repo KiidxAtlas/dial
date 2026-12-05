@@ -24,7 +24,7 @@ pub(super) fn replay_session(transcript: &mut Transcript, session: &Session) {
     }
 }
 
-fn replay(transcript: &mut Transcript, messages: &[Value]) {
+pub(super) fn replay(transcript: &mut Transcript, messages: &[Value]) {
     let mut replay = crate::ui::transcript::Replay::default();
     for message in messages {
         replay.push(transcript, message);

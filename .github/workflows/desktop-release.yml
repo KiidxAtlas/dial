@@ -1,0 +1,258 @@
+# Builds, signs, and publishes Dial Desktop for macOS, Windows, and Linux from the Dial monorepo.
+#
+# Desktop uses desktop-v* releases in this repository. Keep GitHub's global latest for the CLI;
+# the website selects the newest stable Desktop release independently.
+name: Desktop Release
+
+on:
+  push:
+    tags: ['desktop-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable release tag matching apps/desktop version (e.g. v0.4.4)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Validate Desktop release metadata
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Resolve and validate release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          raw="${INPUT_TAG:-${REF_NAME#desktop-}}"
+          python3 apps/desktop/scripts/test-release-policy.py
+          python3 apps/desktop/scripts/release-policy.py "$raw" </dev/null
+          tag="${raw#v}"
+          npm_version=$(jq -r .version apps/desktop/package.json)
+          tauri_version=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
+          cargo_version=$(python3 -c 'import tomllib; v = tomllib.load(open("apps/desktop/src-tauri/Cargo.toml", "rb"))["package"]["version"]; print(v if isinstance(v, str) else "")')
+          lock_version=$(python3 -c 'import tomllib; pkgs = [p["version"] for p in tomllib.load(open("Cargo.lock", "rb"))["package"] if p["name"] == "dial-desktop" and "source" not in p]; print(pkgs[0] if len(pkgs) == 1 else "")')
+          engine_pin=$(tr -d ' \t\r\n' < apps/desktop/packaging/engine/VERSION)
+          for version in "$npm_version" "$tauri_version" "$cargo_version" "$lock_version"; do
+            if [ "$version" != "$tag" ]; then
+              echo "::error::apps/desktop/package.json ($npm_version), tauri.conf.json ($tauri_version), apps/desktop/src-tauri/Cargo.toml ($cargo_version), and Cargo.lock ($lock_version) must all equal $raw"
+              exit 1
+            fi
+          done
+          if [ "$engine_pin" != "$raw" ]; then
+            echo "::warning::apps/desktop/packaging/engine/VERSION is $engine_pin (Desktop tag is $raw)"
+          fi
+          echo "tag=desktop-v$tag" >> "$GITHUB_OUTPUT"
+      - name: Verify updater signing configuration
+        env:
+          HAS_TAURI_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_APPLE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+        run: |
+          set -euo pipefail
+          pubkey=$(jq -r '.plugins.updater.pubkey // ""' apps/desktop/src-tauri/tauri.release.conf.json)
+          if [ -z "$pubkey" ] || [ "$HAS_TAURI_KEY" != "true" ]; then
+            echo "::error::Configure TAURI_SIGNING_PRIVATE_KEY (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD) in KiidxAtlas/dial repository secrets."
+            exit 1
+          fi
+          if [ "$HAS_APPLE" != "true" ]; then
+            echo "::warning::No Apple Developer ID certificate: macOS builds will be ad-hoc signed."
+          fi
+
+  build:
+    name: Build Desktop (${{ matrix.target }})
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            guest_config: src-tauri/tauri.macos-guest.conf.json
+          - os: macos-15
+            target: x86_64-apple-darwin
+            guest_config: ''
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            guest_config: ''
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            guest_config: ''
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            guest_config: ''
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            guest_config: ''
+    runs-on: ${{ matrix.os }}
+    environment: ${{ startsWith(matrix.os, 'windows') && 'windows-signing' || '' }}
+    # Tauri uploads each platform's bundles to the same draft in this repository.
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
+          librsvg2-dev patchelf libssl-dev libdbus-1-dev
+          libasound2-dev libpipewire-0.3-dev libspa-0.2-dev
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - name: Enable pnpm and install workspace dependencies
+        shell: bash
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: Install pinned Rust and target
+        shell: bash
+        run: |
+          rustup show active-toolchain
+          rustup target add "${{ matrix.target }}"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: desktop-release-${{ matrix.target }}
+
+      - name: macOS signing
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            value="${!name}"
+            if [ -n "$value" ]; then
+              delimiter="EOF_$(openssl rand -hex 8)"
+              printf '%s<<%s\n%s\n%s\n' "$name" "$delimiter" "$value" "$delimiter" >> "$GITHUB_ENV"
+            fi
+          done
+
+      - name: Authenticate Windows release signer
+        if: runner.os == 'Windows'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install Windows signing module
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Install-Module ArtifactSigning -RequiredVersion 0.1.8 -Scope CurrentUser -Repository PSGallery -Force -ErrorAction Stop
+
+      - name: Select OpenSSL 3 for engine signature verification
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch and verify bundled Dial engine
+        shell: bash
+        env:
+          DIAL_RELEASE_PUBLIC_KEY: ${{ vars.DIAL_RELEASE_PUBLIC_KEY_PEM }}
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} apps/desktop/packaging/engine/fetch.py "${{ matrix.target }}"
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ needs.preflight.outputs.tag }}
+          releaseName: Dial Desktop ${{ needs.preflight.outputs.tag }}
+          releaseBody: |
+            Download Dial Desktop for your platform below, or from https://dial.rootatlas.dev/download.
+            Installed apps update themselves. The app ships with the Dial engine (`dial`) and keeps any engine you installed separately updated through `dial update`.
+            Terminal only? `curl -fsSL https://dial.rootatlas.dev/install | sh -s -- --cli`
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.engine.conf.json${{ matrix.guest_config != '' && format(' --config {0}', matrix.guest_config) || '' }}
+
+      - name: Check bundled virtual Mac helper
+        if: matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        run: |
+          app=$(find target -type d -path '*/release/bundle/macos/Dial.app' -print -quit)
+          test -n "$app"
+          sh apps/desktop/packaging/macos-guest/verify-bundle.sh "$app" --with-engine
+
+  publish:
+    name: Publish Desktop release
+    needs: [preflight, build]
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Decide whether to advance stable updater feed
+        id: policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false and (.tag_name | startswith("desktop-"))) | .tag_name[8:]' |
+            python3 apps/desktop/scripts/release-policy.py "${RELEASE_TAG#desktop-}" >> "$GITHUB_OUTPUT"
+      - name: Publish draft Desktop release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          manifest=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name == "latest.json" and .size > 0) | .name')
+          test "$manifest" = latest.json
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+      - name: Refresh website release cache
+        if: steps.policy.outputs.latest == 'true' && vars.DIAL_WEB_REFRESH_URL != ''
+        env:
+          URL: ${{ vars.DIAL_WEB_REFRESH_URL }}
+          TOKEN: ${{ secrets.DIAL_WEB_REFRESH_TOKEN }}
+        run: |
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" "$URL" || echo "::warning::website refresh failed; it refetches within an hour"
