@@ -213,6 +213,13 @@ pub fn read_dir_beneath(root: &File) -> io::Result<Vec<std::ffi::OsString>> {
     super::imp::fs::read_dir_beneath(root)
 }
 
+/// Stable text naming the owner this process gives new files (Unix: the effective uid; Windows:
+/// the token's default owner SID, which differs between elevated and normal tokens). Shared
+/// private directories keyed by it are never created by a process that cannot also own them.
+pub fn default_owner_key() -> io::Result<String> {
+    super::imp::fs::default_owner_key()
+}
+
 /// Whether the open file belongs to the current user (Unix: `st_uid == geteuid()`; Windows:
 /// the owner SID is the token user or the token's default owner).
 pub fn owned_by_current_user(file: &File) -> io::Result<bool> {

@@ -993,9 +993,21 @@ pub(super) fn exact_user_security_descriptor() -> io::Result<Allocation> {
 
 fn current_user_sid_string() -> io::Result<String> {
     let token = current_user()?;
-    let sid = user_sid(&token);
+    // token retains the valid TokenUser SID for the conversion.
+    sid_string(user_sid(&token))
+}
+
+/// SID string of the token's default owner, which Windows assigns to every object this process
+/// creates: the user, or BUILTIN\Administrators for an elevated administrator token.
+pub(in crate::platform) fn default_owner_key() -> io::Result<String> {
+    let owner = token_information(TokenOwner)?;
+    // owner retains the TokenOwner buffer and its inline SID for the conversion.
+    sid_string(default_owner_sid(&owner))
+}
+
+fn sid_string(sid: PSID) -> io::Result<String> {
     let mut text = ptr::null_mut();
-    // SAFETY: token retains the valid TokenUser SID; text is writable output for a new
+    // SAFETY: callers keep the valid SID allocation live; text is writable output for a new
     // LocalAlloc-owned NUL-terminated UTF-16 SID string on success.
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
         return Err(io::Error::last_os_error());

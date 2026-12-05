@@ -262,10 +262,20 @@ fn a_reply_that_finished_reading_before_the_answer_listens_when_the_answer_arriv
 fn hearing_the_same_words_twice_in_a_row_stops_that_turn_and_pauses() {
     let mut model = connected();
     let listen = listening(&mut model, 2);
-    event(
+    let monitor = event(
         &mut model,
         json!({"event": "live_transcript", "text": "Hello, hello."}),
     );
+    // The microphone kept open during the turn goes out before any later listen.
+    for command in monitor {
+        let id = requested(&mut model, command, 50);
+        respond(
+            &mut model,
+            id,
+            "live_listen",
+            Ok(json!({"monitoring": true})),
+        );
+    }
     event(
         &mut model,
         json!({"event": "live_speech", "speaking": true}),
@@ -650,13 +660,49 @@ fn tapping_while_listening_stops_and_pauses_without_a_problem() {
 }
 
 #[test]
+fn a_monitor_request_reported_after_its_turn_settled_never_becomes_the_recording() {
+    let mut model = connected();
+    let listen = listening(&mut model, 2);
+    let monitor = event(
+        &mut model,
+        json!({"event": "live_transcript", "text": "What next?"}),
+    );
+    assert_eq!(
+        monitor,
+        vec![Command::LiveListen {
+            client_context: None,
+            identity_context: None
+        }]
+    );
+    // The turn's answer is read before the engine thread reports the monitor's request id.
+    respond(
+        &mut model,
+        listen,
+        "live_listen",
+        Ok(json!({"text": "Next steps."})),
+    );
+    let id = requested(&mut model, monitor[0].clone(), 50);
+    assert!(model.voice.owns_monitor(id));
+    assert!(!model.voice.listening_for_speech());
+}
+
+#[test]
 fn the_previous_reply_being_cut_off_does_not_trigger_another_listen() {
     let mut model = connected();
     let first = listening(&mut model, 2);
-    event(
+    let monitor = event(
         &mut model,
         json!({"event": "live_transcript", "text": "one"}),
     );
+    for command in monitor {
+        let id = requested(&mut model, command, 50);
+        respond(
+            &mut model,
+            id,
+            "live_listen",
+            Ok(json!({"monitoring": true})),
+        );
+    }
     respond(
         &mut model,
         first,

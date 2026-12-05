@@ -393,9 +393,11 @@ impl Voice {
     /// A command went out as request `id`.
     pub fn requested(&mut self, command: &Command, id: RequestId) {
         if matches!(command, Command::LiveListen { .. }) {
-            // Only while the transcribed turn still owns the microphone; never a stale flag.
-            let monitor = std::mem::take(&mut self.monitor_wanted);
-            if monitor && self.listen.is_some() && self.transcribed {
+            // `Requested` arrives after the command went out, so the turn's listen may already
+            // have settled. The request from `keep_listening` is still the in-turn microphone,
+            // never a new recording: taking over `listen` would start a second recording that a
+            // delegation notice then aborts again.
+            if std::mem::take(&mut self.monitor_wanted) {
                 self.monitor = Some(id);
                 return;
             }
@@ -543,7 +545,7 @@ impl Voice {
         self.listen = None;
         let transcribed = std::mem::take(&mut self.transcribed);
         self.monitoring = false;
-        self.monitor_wanted = false;
+        // A `keep_listening` request already sent stays a monitor; `requested` consumes the flag.
         if !self.active() || self.barge_in.is_some() {
             return Vec::new();
         }
