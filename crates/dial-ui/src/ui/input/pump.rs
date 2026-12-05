@@ -215,6 +215,19 @@ impl Pump {
     /// Next event: a queued one, else the reader's next one, else a direct read from `idle` when
     /// the pump is stopped. Waits at most `timeout`.
     pub fn poll_with(&self, timeout: Duration, idle: &mut dyn EventSource) -> io::Result<bool> {
+        self.poll_matching(timeout, Some(idle), |_| true)
+    }
+
+    pub(super) fn poll_input(&self, timeout: Duration) -> io::Result<bool> {
+        self.poll_matching(timeout, None, super::is_composer_input)
+    }
+
+    fn poll_matching(
+        &self,
+        timeout: Duration,
+        idle: Option<&mut dyn EventSource>,
+        matches: impl Fn(&Event) -> bool,
+    ) -> io::Result<bool> {
         let deadline = Instant::now() + timeout;
         let mut state = self.state();
         loop {
@@ -224,13 +237,14 @@ impl Pump {
                     "terminal termination requested",
                 ));
             }
-            if !state.events.is_empty() {
+            if state.events.iter().any(&matches) {
                 return Ok(true);
             }
             if let Some(failure) = &state.failure {
                 return Err(failure.error());
             }
             if !state.running {
+                let Some(idle) = idle else { return Ok(false) };
                 drop(state);
                 loop {
                     if super::super::term::termination_requested() {
@@ -348,6 +362,11 @@ pub fn stop() {
 /// Panic hook: ask the reader to exit; no lock is taken.
 pub fn halt_for_panic() {
     PUMP.halt();
+}
+
+/// Look ahead in the active pump without consuming key releases or other non-editing events.
+pub(super) fn poll_input(timeout: Duration) -> io::Result<bool> {
+    PUMP.poll_input(timeout)
 }
 
 /// Wait up to `timeout` for an event; `Ok(true)` when [`read`] will not block.

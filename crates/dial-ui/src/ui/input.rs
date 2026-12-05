@@ -1,5 +1,5 @@
 //! Keep pasted line breaks out of the prompt's submit-key path.
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
 use std::time::{Duration, Instant};
 
 mod pump;
@@ -12,17 +12,23 @@ const PASTE_SETTLE: Duration = Duration::from_millis(150);
 /// be in flight when the Enter is handled; a typed Enter is followed by a pause far longer.
 const ENTER_GRACE: Duration = Duration::from_millis(25);
 
+/// A queued release (including Enter's own release) or resize is not part of a paste burst.
+pub fn is_composer_input(event: &Event) -> bool {
+    matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release)
+        || matches!(event, Event::Paste(_))
+}
+
 /// Whether more input is waiting after `key`: the pump already holds the next event, or `key`
 /// is a plain Enter and another event arrives within [`ENTER_GRACE`]. Feeds the `buffered`
 /// argument of [`PasteGuard::text_for_key`] for the real terminal.
 pub fn input_follows(key: &KeyEvent) -> bool {
-    if poll(Duration::ZERO).unwrap_or(false) {
+    if pump::poll_input(Duration::ZERO).unwrap_or(false) {
         return true;
     }
     key.kind != KeyEventKind::Release
         && key.code == KeyCode::Enter
         && key.modifiers.is_empty()
-        && poll(ENTER_GRACE).unwrap_or(false)
+        && pump::poll_input(ENTER_GRACE).unwrap_or(false)
 }
 
 #[derive(Default)]

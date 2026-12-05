@@ -140,6 +140,26 @@ fn a_held_paste_line_break_stays_in_the_draft_while_more_held_input_follows() {
 }
 
 #[test]
+fn enter_submits_when_only_its_release_is_held() {
+    use crossterm::event::{KeyEvent, KeyEventKind};
+
+    let (_home, _project, _app, mut shell) = shell();
+    shell.composer.set_draft("send this");
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let release = Event::Key(KeyEvent::new_with_kind(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+    ));
+    shell.held.push_back(release.clone());
+    assert_eq!(
+        shell.composer_key(enter),
+        ComposerEvent::Submit("send this".into())
+    );
+    assert_eq!(shell.held.pop_front(), Some(release));
+}
+
+#[test]
 fn a_windows_editor_path_with_spaces_is_quoted_but_a_command_line_is_not() {
     assert_eq!(
         editor_invocation(r"C:\Program Files\Notepad++\notepad++.exe", true),
