@@ -136,7 +136,11 @@ impl Terminal {
             output,
             child,
             reader,
-            screen: vt100::Parser::new(ROWS, COLS, 0),
+            screen: vt100::Parser::new(
+                std::num::NonZeroU16::new(ROWS).unwrap(),
+                std::num::NonZeroU16::new(COLS).unwrap(),
+                0,
+            ),
             tail: Vec::new(),
             total: 0,
         })

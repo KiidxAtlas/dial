@@ -368,7 +368,8 @@ pub fn private_dir(dir: &Path) -> Result<()> {
             );
             ensure!(
                 platform_fs::path_owned_by_current_user(dir)?,
-                "private storage directory has another owner"
+                "private storage directory has another owner: {}",
+                dir.display()
             );
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

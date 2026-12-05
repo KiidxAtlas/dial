@@ -62,10 +62,12 @@ impl Store {
     ) -> Result<T, String> {
         let root = self.root_dir()?;
         fs::create_dir_all(root).map_err(|e| e.to_string())?;
-        // Also serialize with a second Desktop process using the same Identity store.
+        // Also serialize with a second Desktop process using the same Identity store. Windows
+        // refuses `LockFileEx` on an append-only handle, so open it for writing (never truncated).
         let lock = File::options()
             .create(true)
-            .append(true)
+            .write(true)
+            .truncate(false)
             .open(root.join(".preferences.lock"))
             .map_err(|e| format!("Could not open the Identity preferences lock: {e}"))?;
         lock.lock()

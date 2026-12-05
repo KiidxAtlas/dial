@@ -48,7 +48,7 @@ fn private_directory(handle: &File, change_acl: bool) -> Result<()> {
     );
     ensure!(
         platform_fs::owned_by_current_user(handle)?,
-        "private storage directory has another owner"
+        "private memory directory has another owner"
     );
     if change_acl {
         platform_fs::set_owner_only_file(handle)?;
