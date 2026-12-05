@@ -17,6 +17,7 @@ fn template_data_exposes_every_omp_system_prompt_variable() {
         memory: String::new(),
         tools: &tools,
         discoverable: &[],
+        loadable_signatures: &[],
         edit_mode: EditMode::default(),
         template: None,
         lean: false,
@@ -117,6 +118,7 @@ fn computer_use_block_follows_computer_tool() {
             memory: String::new(),
             tools,
             discoverable,
+            loadable_signatures: &[],
             edit_mode: EditMode::default(),
             template,
             lean: false,
@@ -676,6 +678,7 @@ fn compact_policy_stays_within_its_byte_budget() {
             memory: String::new(),
             tools: &tools,
             discoverable: &[],
+            loadable_signatures: &[],
             edit_mode: EditMode::default(),
             template: None,
             lean,
@@ -823,6 +826,7 @@ fn worked_example_is_appended_to_built_in_guidance_only() {
             memory: String::new(),
             tools: &tools,
             discoverable: &[],
+            loadable_signatures: &[],
             edit_mode: EditMode::Replace,
             template: None,
             lean: true,
@@ -862,6 +866,7 @@ fn concise_guidance_preserves_visual_rules_and_operator_owned_content() {
             memory: "operator-owned memory".into(),
             tools: &tools,
             discoverable: &discoverable,
+            loadable_signatures: &[],
             edit_mode: EditMode::default(),
             template,
             lean: false,
@@ -937,6 +942,7 @@ fn task_evidence_changes_leave_policy_bytes_and_tool_gating_stable() {
                                 memory: evidence.into(),
                                 tools: &tools,
                                 discoverable: &[],
+                                loadable_signatures: &[],
                                 edit_mode: EditMode::default(),
                                 template: None,
                                 lean,
@@ -1027,6 +1033,7 @@ fn context_files_cannot_break_out_of_their_data_wrapper() {
         memory: String::new(),
         tools: &[],
         discoverable: &[],
+        loadable_signatures: &[],
         edit_mode: EditMode::default(),
         template: None,
         lean: false,
@@ -1095,6 +1102,7 @@ fn lean_mcp_discovery_has_bounded_untrusted_capability_hints() {
             memory: String::new(),
             tools: &tools,
             discoverable,
+            loadable_signatures: &[],
             edit_mode: EditMode::default(),
             template: None,
             lean,
@@ -1132,6 +1140,50 @@ fn lean_mcp_discovery_has_bounded_untrusted_capability_hints() {
 }
 
 #[test]
+fn key_loadable_signatures_render_with_the_loadable_inventory_but_not_on_overflow() {
+    let harness = Harness::default();
+    let tools = names(&["tool_load", "tool_search"]);
+    let discoverable = vec![("web_search".to_owned(), "Search the web".to_owned())];
+    let signatures = vec![
+        "web_search(query, limit?): current information. Load names:[\"web_search\"]".to_owned(),
+    ];
+    let mut inputs = Inputs {
+        context_overflow: false,
+        cwd: Path::new("/work"),
+        runtimes: String::new(),
+        harness: &harness,
+        soul: None,
+        overrides: (None, None),
+        context: &[],
+        skills: String::new(),
+        memory: String::new(),
+        tools: &tools,
+        discoverable: &discoverable,
+        loadable_signatures: &signatures,
+        edit_mode: EditMode::default(),
+        template: None,
+        lean: true,
+        concise_guidance: true,
+        prefer_subagents: false,
+        reasoning_strategy: Default::default(),
+        unattended: false,
+        one_call: false,
+        worked_example: false,
+    };
+    let prompt = environment_prompt(&inputs, None, TurnNotes::Inline);
+    let expected = format!(
+        "  Key loadable tools (load first, then call):\n  - {}\n",
+        signatures[0]
+    );
+    assert!(prompt.contains(&expected), "{prompt}");
+    // The names-only inventory still lists the tool exactly.
+    assert!(prompt.contains("  Names: web_search"), "{prompt}");
+    inputs.context_overflow = true;
+    let overflow = environment_prompt(&inputs, None, TurnNotes::Inline);
+    assert!(!overflow.contains("Key loadable tools"), "{overflow}");
+}
+
+#[test]
 fn lean_native_inventory_has_bounded_one_line_descriptions_and_lists_every_name() {
     let harness = Harness::default();
     let tools = names(&["tool_load", "tool_search"]);
@@ -1160,6 +1212,7 @@ fn lean_native_inventory_has_bounded_one_line_descriptions_and_lists_every_name(
         memory: String::new(),
         tools: &tools,
         discoverable: &discoverable,
+        loadable_signatures: &[],
         edit_mode: EditMode::default(),
         template: None,
         lean: true,
@@ -1246,6 +1299,7 @@ fn concise_mcp_inventory_is_bounded_without_hiding_native_tools_or_operator_cata
                 memory: String::new(),
                 tools: if search { &tools } else { &tools[..1] },
                 discoverable: &discoverable,
+                loadable_signatures: &[],
                 edit_mode: EditMode::default(),
                 template,
                 lean: false,
@@ -1322,6 +1376,7 @@ fn template_inputs<'a>(
         memory: "MEMORY NOTE".into(),
         tools: &[],
         discoverable: &[],
+        loadable_signatures: &[],
         edit_mode: EditMode::default(),
         template: Some(template),
         lean: false,
@@ -1841,6 +1896,7 @@ fn template_inputs_without_template<'a>(
         memory: String::new(),
         tools: &[],
         discoverable: &[],
+        loadable_signatures: &[],
         edit_mode: EditMode::default(),
         template: None,
         lean: false,
@@ -1878,6 +1934,7 @@ fn lean_concise_mcp_inventory_uses_one_line_summary() {
                 memory: String::new(),
                 tools: &tools,
                 discoverable: &discoverable,
+                loadable_signatures: &[],
                 edit_mode: EditMode::Replace,
                 template: None,
                 lean,

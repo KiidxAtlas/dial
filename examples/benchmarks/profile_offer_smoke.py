@@ -16,7 +16,7 @@ import threading
 from smoke import Handler, ScriptedProvider, offered_actions
 
 
-PROFILES = {"lean-local": 12 * 1024, "hosted": 30 * 1024}
+PROFILES = {"lean-local": 12 * 1024, "hosted": 31 * 1024}
 SUITE = '''version = 1
 name = "wire-tool-offer"
 
