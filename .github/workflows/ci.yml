@@ -118,6 +118,11 @@ jobs:
           if-no-files-found: warn
 
   # Pillar 2: Native cross-platform behavior verification (CLI + Desktop on Linux, macOS, Windows).
+  # Pull requests verify Linux natively. macOS and Windows hold the scarcest runners for about
+  # 40 minutes each, so they run on main pushes, manual runs, and PRs labelled `full-ci` (the label
+  # must be present when the PR is pushed; otherwise dispatch CI with scope `full` on the branch).
+  # On other PRs those matrix legs finish on a Linux runner without running checks, so their
+  # required check names still report, and the job summary says they were not run.
   behavior:
     name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused Windows Desktop review smoke' || format('Behavior ({0})', matrix.label) }}
     needs: route
@@ -126,41 +131,54 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(inputs.scope == 'windows-review-smoke' && '[{"label":"windows","os":"windows-2025"}]' || '[{"label":"linux","os":"ubuntu-22.04"},{"label":"macos","os":"macos-15"},{"label":"windows","os":"windows-2025"}]') }}
+    env:
+      NATIVE: ${{ github.event_name != 'pull_request' || matrix.label == 'linux' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: >-
-      ${{ github.event_name == 'push' && matrix.label == 'macos' && vars.DIAL_MACOS_RUNNER ||
+      ${{ github.event_name == 'pull_request' && matrix.label != 'linux' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'ubuntu-22.04' ||
+          github.event_name == 'push' && matrix.label == 'macos' && vars.DIAL_MACOS_RUNNER ||
           github.event_name == 'push' && matrix.label == 'windows' && vars.DIAL_WINDOWS_RUNNER ||
           matrix.os }}
     steps:
+      - name: Native ${{ matrix.label }} checks deferred to main
+        if: env.NATIVE != 'true'
+        run: |
+          echo "Native ${{ matrix.label }} behavior was NOT run for this pull request. It runs on the main push, or here with the \`full-ci\` label." | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.NATIVE == 'true'
       - name: Install Linux OS fixtures
-        if: runner.os == 'Linux'
+        if: env.NATIVE == 'true' && runner.os == 'Linux'
         run: >-
           sudo apt-get update && sudo apt-get install -y
           bubblewrap tmux pkg-config xvfb xauth
           libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
           libasound2-dev libpipewire-0.3-dev libspa-0.2-dev
       - name: Install macOS OS fixtures
-        if: runner.os == 'macOS'
+        if: env.NATIVE == 'true' && runner.os == 'macOS'
         run: |
           command -v tmux || brew install tmux
           brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: env.NATIVE == 'true'
         with:
           python-version: '3.12'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: env.NATIVE == 'true'
         with:
           node-version: '22'
       - name: Enable pnpm and install JS workspace dependencies
+        if: env.NATIVE == 'true'
         run: |
           corepack enable
           pnpm install --frozen-lockfile
       - name: Install Python installer test dependencies
-        if: runner.os != 'Windows'
+        if: env.NATIVE == 'true' && runner.os != 'Windows'
         run: python3 -m pip install --disable-pip-version-check --require-hashes -r scripts/requirements-ci.lock
       - name: Install pinned Rust
+        if: env.NATIVE == 'true'
         id: rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: env.NATIVE == 'true'
         with:
           key: behavior-${{ matrix.os }}
           cache-on-failure: true
