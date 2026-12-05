@@ -214,6 +214,8 @@ pub struct LiveConfig {
     pub barge_in: bool,
 }
 
+// `barge_in` defaults on only on macOS; elsewhere clippy sees an all-default impl.
+#[allow(clippy::derivable_impls)]
 impl Default for LiveConfig {
     fn default() -> Self {
         Self {
