@@ -23,20 +23,7 @@ concurrency:
 
 jobs:
   route:
-    name: Select CI checks
-    runs-on: ubuntu-22.04
-    outputs:
-      scope: ${{ steps.select.outputs.scope }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-      - id: select
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          scope=$(python3 scripts/ci_route.py select)
-          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+    uses: ./.github/workflows/ci-route.yml
 
   readme:
     name: README links and screenshots
