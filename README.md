@@ -68,9 +68,9 @@ On first launch Dial asks which model to use. Then you tell it what you want.
 ## Dial Desktop
 
 <div align="center">
-<img src="docs/images/readme/desktop.png" alt="Dial Desktop: a chat list with a session that needs approval, a finished reply with recorded file changes and a Review changes button, verification in progress, and an approval card for git push" width="860">
+<img src="docs/images/readme/desktop.png" alt="Dial Desktop collage: an empty new session over the ASCII Koi Pond background, the model picker with local and hosted models, and a color-coded Git diff in the Changes panel" width="860">
 <br>
-<sub>Dial Desktop, shown with its built-in sample data.</sub>
+<sub>Koi Pond, model selection, and change review in Dial Desktop.</sub>
 </div>
 
 <br>
@@ -167,6 +167,7 @@ MIT licensed; see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTIC
 <!--
 README screenshots (docs/images/readme/): the terminal images are the real `dial` 0.4.4 TUI,
 recorded in a PTY against a scripted OpenAI-compatible endpoint in a throwaway project and replayed
-byte-for-byte into xterm.js; some are cropped to whole terminal rows. desktop.png is the real Dial
-Desktop UI from `npm run preview:ui` (sample data, state=session).
+byte-for-byte into xterm.js; some are cropped to whole terminal rows. desktop.png combines the
+Koi Pond painter and three captures of the real Desktop frontend from `npm run preview:ui`:
+the empty session, the model picker, and the Changes panel with a sample diff.
 -->
