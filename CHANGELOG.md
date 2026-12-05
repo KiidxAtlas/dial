@@ -17,6 +17,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Desktop now confirms Undo, Identity deletion, and other interface actions in a Dial dialog instead of an operating-system popup. File and folder pickers remain native.
+
 ## [0.4.4] - 2026-12-04
 
 - Fixed live voice closing the microphone while Dial worked on a spoken request, so you couldn't speak until the reply ended. The microphone now stays open while Dial works and reads the reply. Speaking stops playback but never the request; what you said shows as queued in the voice panel and is sent once the request finishes, in order. Cancel and Stop still stop the request and drop queued speech. Muted voice keeps the microphone closed, and the talk-over setting and the Bluetooth headset microphone choice still apply. Over RPC, `live_listen` during a running turn is accepted and reports `{"monitoring": true}` instead of a busy error, with new `live_queued` and `live_monitor` events.

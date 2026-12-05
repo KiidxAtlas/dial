@@ -20,6 +20,36 @@ after(async () => {
   finally { await server?.close(); }
 });
 
+test(`${browserName}: agent Identity deletion requires a decision inside Dial`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.addInitScript(() => { window.isTauri = true; });
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('textarea[data-prompt]').waitFor();
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals, original = ipc.invoke.bind(ipc);
+      window.decisions = [];
+      ipc.invoke = (command, args) => {
+        if (command === 'plugin:event|emit' && args.event === 'identity-delete-reply-test') {
+          window.decisions.push(args.payload);
+          return Promise.resolve();
+        }
+        return original(command, args);
+      };
+    });
+    const dialog = page.getByRole('dialog', { name: 'Delete Identity?' });
+    for (const confirm of [false, true]) {
+      await page.evaluate(() => window.__preview.emit('identity-delete-request', { name: 'Reviewer', id: 'reviewer', reply: 'identity-delete-reply-test' }));
+      await dialog.getByText(/Reviewer.*reviewer/).waitFor();
+      assert.equal(await dialog.getByRole('button', { name: 'Cancel' }).evaluate(el => el === document.activeElement), true);
+      if (confirm) await dialog.getByRole('button', { name: 'Delete Identity' }).click();
+      else await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+    }
+    assert.deepEqual(await page.evaluate(() => window.decisions), [false, true]);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: goal and mode hubs work without standalone shortcuts`, async () => {
   const page = await browser.newPage();
   const manual = ['loop', 'cleanse', 'advisor', 'external-thinking'];

@@ -170,7 +170,7 @@ export async function startPreview() {
     { root: '/Users/demo/code/site', name: 'site', display: '~/code/site' },
     { root: `/Users/demo/code/${LONG}`, name: LONG, display: `~/code/${LONG}` },
   ];
-  window.__preview = { get snap() { return snap; }, set snap(value) { snap = value; publish(); }, publish, patch, stream, calls: [] };
+  window.__preview = { get snap() { return snap; }, set snap(value) { snap = value; publish(); }, publish, patch, stream, emit, calls: [] };
   let collabRoot = null;
   const collabId = root => `preview-collab:${root}`;
   const collabKey = root => `dial.preview.collab:${root}`;

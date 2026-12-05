@@ -8,4 +8,6 @@ Companion uses the Identity selected for its own chat on send, retry, and live v
 
 With a compatible engine and the lock off, an agent can use the Desktop host tools to create or duplicate Identities, edit metadata or `AGENTS.md`, and add, update or remove reference files, links and docs. Agent files are supplied inline; the agent tool cannot open arbitrary paths through Desktop. Adding a link stores its URL and metadata; you can fetch the page in the editor. Agent tools use Dial’s normal approval flow. `identity_delete` is separate from the management tool and is for an explicit request to delete a specific Identity. Desktop asks you to confirm the named Identity before removing it, even if your engine approval settings would allow the tool automatically. An agent cannot edit or delete an Identity selected in another chat; it can duplicate it instead.
 
+The deletion confirmation appears inside Dial. Cancel or press Escape to keep the Identity and its resources.
+
 Desktop labels agent edits **Changed by agent**. An agent can switch only its calling chat, and the composer’s Identity picker marks that change. The new choice takes effect on the next request, not on the reply already being generated.

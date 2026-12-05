@@ -37,6 +37,7 @@ tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
+rand.workspace = true
 tempfile.workspace = true
 png.workspace = true
 sha2.workspace = true

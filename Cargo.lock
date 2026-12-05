@@ -2695,6 +2695,7 @@ dependencies = [
  "objc2-web-kit",
  "png",
  "portable-pty",
+ "rand 0.10.4",
  "reqwest",
  "rustls",
  "serde",

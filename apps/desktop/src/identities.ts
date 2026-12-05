@@ -4,7 +4,7 @@
 
 import { reactive } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ask } from "./confirmation";
 import { showToast, snapshot } from "./bridge";
@@ -515,6 +515,12 @@ export function initIdentities() {
       });
       await refreshPreferences();
     }).catch(preferencesFailed);
+    void listen<{ name: string; id: string; reply: string }>("identity-delete-request", async ({ payload }) => {
+      const confirmed = await ask(`The agent asked to permanently delete “${payload.name}” (${payload.id}) and all its resources.`, {
+        title: "Delete Identity?", okLabel: "Delete Identity", kind: "warning",
+      }, AbortSignal.timeout(55_000));
+      await emit(payload.reply, confirmed);
+    }, { target: { kind: 'Webview', label: 'main' } });
     void listen<string | null>("identities-changed", ({ payload }) => {
       if (!payload) {
         for (const [root, id] of Object.entries(identities.draftByRoot)) {

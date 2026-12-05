@@ -7,8 +7,7 @@ use crate::engine::{Engine, Update};
 use dial_client::Message;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri::{AppHandle, Emitter, Listener, Manager};
 
 const TOOL: &str = "identity_manage";
 const DELETE_TOOL: &str = "identity_delete";
@@ -418,16 +417,35 @@ pub(crate) fn handle(app: &AppHandle, tab: &crate::tabs::Tab, root: &str, update
     );
     let started = std::time::Instant::now();
     let callback_app = app.clone();
-    let mut dialog = app.dialog()
-        .message(format!("The agent asked to permanently delete ‘{}’ ({}) and all its resources. Confirm only if you want this Identity deleted.", def.name, def.id))
-        .title("Delete Identity?")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom("Delete Identity".into(), "Cancel".into()));
-    let parent = app.get_webview_window("main");
-    if let Some(window) = &parent {
-        dialog = dialog.parent(window);
+    // Only the main webview gets this single-use reply address. The engine cannot
+    // supply an answer through the tool arguments or reuse a previous approval.
+    let response = format!("identity-delete-reply-{:032x}", rand::random::<u128>());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let listener = app.once(response.clone(), move |event| {
+        let _ = tx.send(event.payload() == "true");
+    });
+    if app
+        .emit_to(
+            tauri::EventTarget::webview("main"),
+            "identity-delete-request",
+            json!({ "name": def.name, "id": def.id, "reply": response }),
+        )
+        .is_err()
+    {
+        app.unlisten(listener);
+        reply(
+            app,
+            engine,
+            &call_id,
+            Err("Could not show Identity deletion confirmation".into()),
+        );
+        return;
     }
-    dialog.show(move |ok| {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ok = rx
+            .recv_timeout(std::time::Duration::from_secs(55))
+            .unwrap_or(false);
+        callback_app.unlisten(listener);
         // The protocol's default host-tool timeout is 60 seconds. Do not act on a late click.
         if started.elapsed() >= std::time::Duration::from_secs(55) {
             return;
