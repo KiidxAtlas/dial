@@ -180,7 +180,8 @@ class ReleaseReadinessTests(unittest.TestCase):
     def release(self, *args, env_updates=None):
         scripts = self.root / "scripts"
         scripts.mkdir(exist_ok=True)
-        for name in ("release.sh", "release-policy.py", "check-packaging.py", "release-candidate-run.sh"):
+        for name in ("release.sh", "release-policy.py", "check-packaging.py", "release-candidate-run.sh",
+                     "release-main-ci-run.sh"):
             shutil.copy2(SCRIPT.with_name(name), scripts / name)
         tools = self.root / "bin"
         tools.mkdir(exist_ok=True)
@@ -198,15 +199,17 @@ class ReleaseReadinessTests(unittest.TestCase):
             "cargo": 'echo "cargo $*" >> "$CALLS"\n[ "$*" = "update --workspace --offline" ]\n',
             "make": 'echo "make $*" >> "$CALLS"\npython3 scripts/release-policy.py check v0.3.0\n',
             "gh": 'echo "gh $*" >> "$CALLS"\ncase "$*" in\n'
-                  '"run list --workflow ci.yml --commit abc --event push --branch main --json status,conclusion,event,headBranch,headSha")\n'
-                  'printf "%s" "$CI_RUNS";;\n*) exit 0;;\nesac\n',
+                  '"run list --workflow ci.yml --commit abc --event push --branch main --json status,conclusion,event,headBranch,headSha,databaseId")\n'
+                  'printf "%s" "$CI_RUNS";;\n"run view 123 --json jobs --jq "*|"run view 123 -R KiidxAtlas/dial --json jobs --jq "*)\n'
+                  'printf "%s\\n" "${FULL_CI:-true}";;\n*) exit 0;;\nesac\n',
         }.items():
             path = tools / name
             path.write_text("#!/bin/sh\n" + body)
             path.chmod(0o755)
         return subprocess.run(["bash", str(scripts / "release.sh"), *args], cwd=self.root,
                               env=dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
-                                       CALLS=str(self.root / "calls"), **(env_updates or {})), capture_output=True, text=True)
+                                       GITHUB_REPOSITORY="KiidxAtlas/dial", CALLS=str(self.root / "calls"),
+                                       **(env_updates or {})), capture_output=True, text=True)
 
     def test_prepare_is_repeatable_and_never_commits_tags_pushes_or_compiles(self):
         for _ in range(2):
@@ -273,7 +276,8 @@ class ReleaseReadinessTests(unittest.TestCase):
                 self.assertFalse((self.root / "calls").exists())
 
     def test_tag_requires_clean_prepared_source_and_successful_exact_commit_ci(self):
-        good = dict(event="push", headBranch="main", headSha="abc", status="completed", conclusion="success")
+        good = dict(event="push", headBranch="main", headSha="abc", status="completed",
+                    conclusion="success", databaseId=123)
         for changes in ({"headSha": "other"}, {"event": "pull_request"}, {"conclusion": "failure"}, {}):
             with self.subTest(changes=changes):
                 (self.root / "calls").unlink(missing_ok=True)
@@ -282,6 +286,10 @@ class ReleaseReadinessTests(unittest.TestCase):
                 calls = (self.root / "calls").read_text().splitlines()
                 self.assertEqual(any(c.startswith("git tag -a") for c in calls), not changes)
                 self.assertFalse(any(c.startswith(("git commit", "git push", "cargo ")) for c in calls))
+        result = self.release("0.3.0", "--tag", env_updates={
+            "CI_RUNS": json.dumps([good]), "FULL_CI": "false"})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no successful full main push CI", result.stderr)
         result = self.release("0.3.0", "--tag", env_updates={"DIRTY": " M Cargo.toml"})
         self.assertNotEqual(result.returncode, 0)
 
