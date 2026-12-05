@@ -22,7 +22,7 @@ const status = computed(() => {
   switch (props.voice.phase) {
     case "starting": return "Starting voice…";
     case "listening": return props.voice.hearing ? "Hearing you…" : "Listening…";
-    case "thinking": return "Dial is working…";
+    case "thinking": return props.voice.monitoring ? "Dial is working… talk anytime" : "Dial is working…";
     case "speaking": return props.voice.muted ? "Replies muted" : "Speaking";
     case "paused": return props.voice.problem ?? "Tap to talk";
   }
@@ -63,7 +63,8 @@ function openSetup() {
     </button>
     <div class="text">
       <div class="status" :class="{ problem: voice.phase === 'paused' && voice.problem }">{{ status }}</div>
-      <div v-if="voice.heard" class="heard truncate" :title="voice.heard">“{{ voice.heard }}”</div>
+      <div v-if="voice.queued" class="heard queued truncate" :title="voice.queued">Queued: “{{ voice.queued }}” · sent when Dial finishes</div>
+      <div v-else-if="voice.heard" class="heard truncate" :title="voice.heard">“{{ voice.heard }}”</div>
       <div v-else class="heard hint">Speak, then pause; Dial answers out loud.</div>
     </div>
     <button v-if="needsSetup" class="btn btn-secondary" title="Install the speech tools voice mode uses" @click="openSetup">Set up voice…</button>
@@ -162,6 +163,7 @@ function openSetup() {
 .status.problem { font-weight: 500; color: var(--text-muted); }
 .heard { margin-top: 2px; font-size: var(--text-sm); color: var(--text-muted); }
 .heard.hint { color: var(--text-faint); }
+.heard.queued { color: var(--text); font-style: italic; }
 .mute {
   display: grid;
   place-items: center;

@@ -1,10 +1,13 @@
 use crate::{codegen, compatibility, release_sync, tool_audit};
 use anyhow::{Context, Result, bail};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum TargetKind {
@@ -521,25 +524,61 @@ fn target_args(target: &TargetKind) -> Vec<String> {
     }
 }
 
-fn parse_passed_count(output: &str) -> usize {
-    let mut total = 0;
-    for line in output.lines() {
-        if let Some(rest) = line.strip_prefix("test result:")
-            && let Some(dot) = rest.find('.')
-        {
-            let summary = &rest[dot + 1..];
-            for segment in summary.split(';') {
-                let words: Vec<&str> = segment.split_whitespace().collect();
-                if words.len() >= 2
-                    && words[1] == "passed"
-                    && let Ok(n) = words[0].parse::<usize>()
-                {
-                    total += n;
-                }
-            }
+// Keep Cargo in charge of cwd, DLL paths, target runners and package feature resolution.
+// libtest ORs positional filters and subtracts each --skip. Overlapping entries therefore
+// run once; validate every original filter *within its own test binary*, not just a total.
+fn validate_batch(
+    list: &str,
+    output: &str,
+    filters: &[&str],
+    skips: &[ContractSkip],
+) -> Result<usize> {
+    // Independently apply each old substring filter to the unfiltered native inventory.
+    let expected: BTreeSet<_> = list
+        .lines()
+        .filter_map(|line| line.strip_suffix(": test"))
+        .filter(|name| {
+            filters.iter().any(|f| name.contains(f))
+                && !skips.iter().any(|skip| name.contains(&skip.test_path))
+        })
+        .collect();
+    let mut passed = BTreeSet::new();
+    let mut observed = BTreeSet::new();
+    for test in output.lines().filter_map(|line| line.strip_prefix("test ")) {
+        if let Some(name) = test.strip_suffix(" ... ok") {
+            let name = name.strip_suffix(" - should panic").unwrap_or(name);
+            passed.insert(name);
+            observed.insert(name);
+        } else if let Some((name, _)) = test.split_once(" ... ignored") {
+            observed.insert(name.strip_suffix(" - should panic").unwrap_or(name));
         }
     }
-    total
+    if observed != expected {
+        bail!(
+            "libtest selection differs from contract: missing {:?}, unexpected {:?}",
+            expected.difference(&observed).collect::<Vec<_>>(),
+            observed.difference(&expected).collect::<Vec<_>>()
+        );
+    }
+    let summary = output.lines().find_map(|line| {
+        line.strip_prefix("test result: ok. ")?
+            .split_once(" passed;")?
+            .0
+            .parse::<usize>()
+            .ok()
+    });
+    if summary != Some(passed.len()) {
+        bail!(
+            "could not account for libtest results: {summary:?}, {} names",
+            passed.len()
+        );
+    }
+    for filter in filters {
+        if !passed.iter().any(|name| name.contains(filter)) {
+            bail!("filter `{filter}` matched 0 executed tests (stale filter or all ignored)");
+        }
+    }
+    Ok(passed.len())
 }
 
 fn execute_contract(
@@ -567,26 +606,34 @@ fn execute_contract(
         return Ok(());
     }
 
-    // Compile each distinct target once before executing filters.
-    let distinct: BTreeSet<TargetKind> =
-        manifest.entries.iter().map(|e| e.target.clone()).collect();
-    for target in &distinct {
-        let mut compile = Command::new(cargo_bin());
-        compile
-            .current_dir(root)
-            .args(["test", "--locked", "--profile", profile, "--no-run"])
-            .args(target_args(target));
-        run_cmd(&mut compile, &format!("compile {label} target {target:?}"))?;
-    }
-
-    let mut total_passed = 0usize;
+    let mut batches: BTreeMap<&TargetKind, Vec<&str>> = BTreeMap::new();
     for entry in &manifest.entries {
+        batches
+            .entry(&entry.target)
+            .or_default()
+            .push(&entry.filter);
+    }
+    let mut total_passed = 0;
+    for (target, filters) in batches {
+        eprintln!("    {target:?}: {} filters", filters.len());
         let mut cmd = Command::new(cargo_bin());
         cmd.current_dir(root)
             .args(["test", "--locked", "--profile", profile])
-            .args(target_args(&entry.target))
-            .arg(&entry.filter)
-            .arg("--");
+            .args(target_args(target))
+            .args(["--", "--format=pretty", "--color=never"]);
+        let mut inventory = Command::new(cmd.get_program());
+        let list = inventory
+            .current_dir(root)
+            .args(cmd.get_args())
+            .arg("--list")
+            .output()?;
+        if !list.status.success() {
+            bail!(
+                "[{label}] listing {target:?}: {}",
+                String::from_utf8_lossy(&list.stderr)
+            );
+        }
+        cmd.args(&filters);
         for skip in &manifest.skips {
             cmd.args(["--skip", &skip.test_path]);
         }
@@ -595,29 +642,22 @@ fn execute_contract(
         }
         let output = cmd
             .output()
-            .with_context(|| format!("running {label} filter {}", entry.filter))?;
+            .with_context(|| format!("running {label} {target:?}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
             eprint!("{stdout}{stderr}");
-            bail!(
-                "[{label}] filter `{}` ({:?}) failed with {}",
-                entry.filter,
-                entry.target,
-                output.status
-            );
+            bail!("[{label}] {target:?} failed with {}", output.status);
         }
-        let passed = parse_passed_count(&stdout);
-        if passed == 0 {
-            eprint!("{stdout}{stderr}");
-            bail!(
-                "[{label}] filter `{}` ({:?}) matched 0 executed tests (stale filter or all ignored)",
-                entry.filter,
-                entry.target
-            );
-        }
+        let passed = validate_batch(
+            &String::from_utf8_lossy(&list.stdout),
+            &stdout,
+            &filters,
+            &manifest.skips,
+        )
+        .with_context(|| format!("[{label}] {target:?}"))?;
         total_passed += passed;
-        eprintln!("    ok ({passed} passed): {}", entry.filter);
+        eprintln!("    ok ({passed} passed): {target:?}");
     }
     eprintln!("behavior contract [{label}]: {total_passed} tests passed");
     Ok(())

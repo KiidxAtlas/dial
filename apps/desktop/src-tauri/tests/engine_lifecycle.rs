@@ -139,6 +139,7 @@ fn desktop_worker_preserves_approval_review_and_restore_across_restart() {
             ],
             Some((started, released)),
             None,
+            |_| {},
         )
     });
     let launch = || fixture_launch(Launch::new(&program), &project, &home, &endpoint);
@@ -317,6 +318,7 @@ fn desktop_worker_reports_a_killed_engine_and_resumes_without_replaying() {
             [json!({"role":"assistant","content":"Persisted before the crash."})],
             Some((started, released)),
             Some("Keep this conversation"),
+            |_| {},
         )
     });
     // Launch adds `rpc` immediately after the program. Python runs the fixture from a file
@@ -388,6 +390,7 @@ fn desktop_worker_reports_a_killed_engine_and_resumes_without_replaying() {
             [json!({"role":"assistant","content":"Explicit follow-up worked."})],
             None,
             Some("Explicit follow-up"),
+            |_| {},
         )
     });
     let (mut replacement, wake, _) = connect(fixture_launch(

@@ -48,6 +48,22 @@ fn removed_shared_selectors_fail_at_argument_parsing() {
 }
 
 #[test]
+fn companion_sessions_choose_only_a_model_role_for_rpc_children() {
+    let (rpc, _) = invocation(&["dial", "rpc"]);
+    assert_eq!(
+        companion_role(&rpc, false, Some("conversation")),
+        Some(dial::config::schema::COMPANION_ROLE)
+    );
+    assert_eq!(companion_role(&rpc, false, Some("worker")), Some("task"));
+    assert_eq!(companion_role(&rpc, false, None), None);
+    assert_eq!(companion_role(&rpc, true, Some("conversation")), None);
+    let (chat, _) = invocation(&["dial"]);
+    assert_eq!(companion_role(&chat, false, Some("conversation")), None);
+    // The tool policy is not part of the role: the parsed launch keeps its normal tools.
+    assert!(!rpc.tool_flags.no_tools && rpc.tool_flags.tools.is_none());
+}
+
+#[test]
 fn slash_command_mentions_get_a_session_note() {
     let noted = with_session_note("Run /understanding build to map it.\n");
     assert!(

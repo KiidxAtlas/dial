@@ -126,6 +126,12 @@ pub struct Endpointer {
     silence_ms: u32,
     /// Frames in the current segment that were above the threshold.
     voiced_ms: u32,
+    barge_voiced_ms: u32,
+    /// Frames since the playback onset began, counting quiet frames, for its voiced share.
+    barge_span_ms: u32,
+    barge_gap: bool,
+    /// Summed RMS of the frames counted in `barge_voiced_ms`, for the trigger report.
+    barge_rms_sum: f32,
     /// Opening frames held for calibration; `None` once the floor is measured.
     calibration: Option<Vec<Vec<f32>>>,
     segment_ms: f64,
@@ -145,6 +151,10 @@ impl Endpointer {
             leftover: Vec::with_capacity(frame_samples),
             in_speech: false,
             voiced_ms: 0,
+            barge_voiced_ms: 0,
+            barge_span_ms: 0,
+            barge_gap: false,
+            barge_rms_sum: 0.0,
             calibration: Some(Vec::new()),
             noise_floor: cfg.min_threshold,
             silence_ms: 0,
@@ -158,6 +168,40 @@ impl Endpointer {
     /// Whether a segment is in progress (speech was detected and has not yet ended).
     pub fn in_speech(&self) -> bool {
         self.in_speech
+    }
+
+    /// A playback gate uses an output-relative threshold, independent of the room calibration.
+    /// Only speech-like frames count: above the threshold with a zero-crossing rate below that
+    /// of broadband noise (clatter, rustle, hiss). Such noise frames neither count nor reset an
+    /// onset, so a fricative inside real speech does not restart it. One quiet frame is allowed
+    /// between voiced frames, but an onset whose voiced share drops below two thirds restarts,
+    /// so intermittent clicks or taps never add up to a confirmation.
+    pub(super) fn playback_onset(&mut self, frame: &[f32], threshold: f32) -> bool {
+        let rms = super::wav::rms(frame);
+        if rms > threshold {
+            if zero_crossing_rate(frame) > MAX_SPEECH_ZCR {
+                return false;
+            }
+            self.barge_voiced_ms = self.barge_voiced_ms.saturating_add(self.cfg.frame_ms);
+            self.barge_span_ms = self.barge_span_ms.saturating_add(self.cfg.frame_ms);
+            self.barge_rms_sum += rms;
+            self.barge_gap = false;
+        } else {
+            self.barge_span_ms = self.barge_span_ms.saturating_add(self.cfg.frame_ms);
+            if self.barge_gap || self.barge_voiced_ms * 3 < self.barge_span_ms * 2 {
+                self.barge_voiced_ms = 0;
+                self.barge_span_ms = 0;
+                self.barge_rms_sum = 0.0;
+            }
+            self.barge_gap = true;
+        }
+        self.barge_voiced_ms >= PLAYBACK_ONSET_MS
+    }
+
+    /// Mean RMS and duration of the voiced frames in the current playback onset.
+    pub(super) fn playback_onset_level(&self) -> (f32, u32) {
+        let frames = (self.barge_voiced_ms / self.cfg.frame_ms.max(1)).max(1);
+        (self.barge_rms_sum / frames as f32, self.barge_voiced_ms)
     }
 
     /// Feed newly captured samples; returns ordered partial/segment events.
@@ -331,6 +375,25 @@ impl Endpointer {
         self.onset_ms = 0.0;
         self.noise_floor = self.cfg.min_threshold;
     }
+}
+
+/// Voiced speech needed to confirm talk-over during playback.
+const PLAYBACK_ONSET_MS: u32 = 300;
+/// Sign changes per sample above which a frame reads as broadband noise. White noise sits near
+/// 0.5; voiced speech, whose energy is below a few kHz, sits well under 0.2 at 16 kHz.
+const MAX_SPEECH_ZCR: f32 = 0.3;
+
+/// Sign changes per sample around the frame mean, so a DC offset is not read as silence.
+fn zero_crossing_rate(frame: &[f32]) -> f32 {
+    if frame.len() < 2 {
+        return 0.0;
+    }
+    let mean = frame.iter().sum::<f32>() / frame.len() as f32;
+    let crossings = frame
+        .windows(2)
+        .filter(|pair| (pair[0] - mean >= 0.0) != (pair[1] - mean >= 0.0))
+        .count();
+    crossings as f32 / (frame.len() - 1) as f32
 }
 
 #[cfg(test)]

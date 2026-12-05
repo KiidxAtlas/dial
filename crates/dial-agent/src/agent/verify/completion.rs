@@ -482,7 +482,11 @@ impl crate::agent::Agent<'_> {
         if !matches!(requested, TurnOutcome::Completed | TurnOutcome::Answered) {
             return Decision::Accept(requested);
         }
-        let gaps = self.disclosed_gaps();
+        let gaps: Vec<_> = self
+            .disclosed_gaps()
+            .into_iter()
+            .filter(|gap| !gap.starts_with("Unrelated: "))
+            .collect();
         if !gaps.is_empty() {
             ui.notice(&format!(
                 "Accepted with disclosed gaps (not verified, not caused by this turn's edits):\n{}",

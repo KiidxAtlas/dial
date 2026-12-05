@@ -58,14 +58,15 @@ tauri = { version = "2", features = ["test"] }
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
-# The Browser panel's screenshot for the agent (`agent_browser::screenshot`): WebKit's own snapshot.
+# Native Companion panel and the Browser panel's WebKit snapshots.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 block2.workspace = true
 mac-usernotifications = { version = "0.3.1", default-features = false }
 objc2-foundation = { workspace = true, features = ["std", "NSData", "NSDictionary", "NSError", "NSString", "NSValue"] }
-objc2-app-kit = { workspace = true, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSPasteboard", "NSView", "NSResponder"] }
+objc2-app-kit = { workspace = true, features = ["std", "NSAnimation", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSPasteboard", "NSResponder", "NSScreen", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "NSAccessibility"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKSnapshotConfiguration"] }
+tauri-nspanel.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tauri-winrt-notification = "0.8.1"

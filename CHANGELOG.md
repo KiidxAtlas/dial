@@ -17,6 +17,62 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Fixed live voice closing the microphone while Dial worked on a spoken request, so you couldn't speak until the reply ended. The microphone now stays open while Dial works and reads the reply. Speaking stops playback but never the request; what you said shows as queued in the voice panel and is sent once the request finishes, in order. Cancel and Stop still stop the request and drop queued speech. Muted voice keeps the microphone closed, and the talk-over setting and the Bluetooth headset microphone choice still apply. Over RPC, `live_listen` during a running turn is accepted and reports `{"monitoring": true}` instead of a busy error, with new `live_queued` and `live_monitor` events.
+
+- Companion's automatic status updates about delegated jobs now get the session's normal tools, so Companion can check a job's real state before reporting instead of relying on the saved status alone. Normal approvals still apply.
+
+- Fixed Companion reporting delegated jobs as stalled while they were still working. A job is now flagged idle only after 3 minutes (was 30 seconds) with no engine message of any kind and no write to its session journal under `~/.dial/projects/<project>/sessions/`; a flagged job that shows activity again returns to running and its row is updated. Every delegation notice and each row of the board's delegation list now include facts the app measured for that job — last activity age, current step or tool when known, and journal line count — and Companion's status prompt asks it to report only those facts and to say “unknown” when one is missing.
+
+- Fixed live voice replies being cut off partway by room noise, a video, or taps reaching the microphone. Talk-over now needs 300 ms of speech-like (voiced, low zero-crossing) sound, with voiced frames making up at least two thirds of the onset, instead of any sound above the level threshold. Each spoken clip now ends with a `live_playback` RPC event that gives the stop reason (`clip_end`, `barge_in` with the microphone RMS and threshold, `stopped`, `superseded`, `error`, `skipped`), samples played of the total, and stream underruns.
+
+- Desktop shows what Dial says aloud with the speech tool (`speech` `action: speak`, or `tts`) as its own message in the conversation, in order and marked with a small speaker labelled “Spoken”, instead of only inside the folded tool calls. The text can be selected, copied, quoted and found like other replies. A spoken line the turn’s answer repeats stays folded so it is not shown twice, and failed or rate-limited speech calls show no message, only their row in the fold.
+
+- Companion now adds a short status line after each reply, taken from the saved delegation and research records rather than the reply’s wording: “Started: <goal>” once the job’s row is saved and its first turn is accepted (research: once its read-only worker has the task), or “Couldn’t start: <goal> (<reason>)” if saving or acceptance fails. A reply that says work is starting (“I’m on it”, “starting now”) without queuing anything ends with “Nothing started”. The lines show in the widget and the Companion chat; in live voice only the “Couldn’t start” lines are spoken.
+
+- Fixed Companion’s `remember` action so it can save confirmed decisions and preferences to the configured project memory backend when writes are allowed.
+
+- Fixed Companion live voice so a finished, failed, cancelled or stalled delegation is spoken during hands-free listening instead of appearing only as text. A recording that has heard nothing is ended, the update is read (or Companion’s spoken status reply), and the microphone reopens once. If the user is speaking or a transcript is pending, the update waits until their turn ends. Muted voice shows it as text and leaves the microphone open; Stop is respected.
+
+- Companion hands-free voice listens again after an empty transcript or a temporary recognition failure when voice is still on and unmuted.
+
+- Companion’s live voice prompt now asks it to call the speech tool before starting a longer tool step or handing off a job, and to speak newly reported completions or failures once, separately from the final reply.
+
+- Companion can queue up to four independent jobs from one handoff. Companion chat explains why a handoff was rejected or how many jobs exceeded the limit.
+
+- Local macOS Desktop rebuilds use a persistent login-keychain signing identity when available, so microphone and accessibility permissions can survive rebuilds. If the identity is unavailable, the build warns before falling back to ad-hoc signing.
+
+- Fixed spurious Desktop rename errors at Companion startup and when renaming a chat from the sidebar. Companion can start work without a custom title, and sidebar renames wait for the opened conversation to load.
+
+- Fixed Companion ignoring its chat’s selected Identity on send, retry, and live voice. The selected Identity’s instructions and references now supplement Companion’s built-in behavior and project briefing.
+
+- Fixed Companion chat’s **Working on** count to match its active and waiting delegations, without counting finished or interrupted sessions.
+
+- Companion and the main Desktop composer now send attached images with spoken prompts, including when you talk over a reply. Images stay in the tray until a spoken turn accepts them.
+
+- Companion verifies that a delegated job was saved and that its session acknowledges a first turn within about 10 seconds of queuing. Otherwise it marks the job failed without resending the prompt.
+
+- Companion starts a short, text-only turn when delegated work finishes, fails, is cancelled, or goes 30 seconds without activity after accepting its prompt. Updates wait for the current Companion turn and its tools, are reported once, and are read aloud only when live voice is enabled and the microphone is free. Older engines show the status without starting a turn.
+
+- Desktop Settings has a **Companion** page for the conversation and work models, **Talk over replies**, live voice instructions, and a shortcut to the project's Companion Memory tab.
+- Desktop waits for the turn and its workers to finish before reloading a conversation, instead of asking you to stop the turn. Identity tool calls no longer trigger unnecessary reloads.
+- Live voice starts with the first sentence and prepares the rest as one clip while it plays, reducing pauses in replies, progress updates, and worker announcements.
+- `ffplay` now exits after each speech file by default, including when explicitly configured, so live voice can advance to the next clip or reopen the microphone.
+- When following GitHub Actions during a task, Dial streams each failed job and its available log tail without waiting for the other jobs, then returns the combined result.
+- An approved idle GitHub Actions watch reports individual job failures on a pinned commit SHA, including the failed step and a short log tail when available, without waiting for the workflow to finish.
+- On macOS, Desktop Companion uses a stationary floating panel so it stays put when you swipe between Spaces or use a full-screen app. The composer accepts keyboard input without bringing the main Dial window forward, and the widget uses native translucency.
+- Desktop Companion chat has Memory, Research, and Working on panels for managing project notes, research reports, and delegated sessions.
+- Desktop remembers each chat’s Identity, including Default Dial. The Identities sidebar starts with agent changes locked; when you unlock it, agents can request approved changes and their edits and chat switches are labeled.
+- Desktop Companion can send a short note when its research or a promised check-in turns up something worth sharing. It waits for a lull, respects Pause, and remembers the note so the next conversation can pick up from it.
+- Desktop Companion shows your recognized words as soon as each phrase is transcribed. Voice settings and errors distinguish microphone recognition, reply generation, and read-aloud, including that macOS `say` does not need an API key.
+- Fixed Companion voice requests being rejected because the full persona exceeded the engine’s Identity description limit. The full persona and working instructions are still sent as alignment.
+- Desktop Companion lets you turn a misheard phrase into an editable draft without overwriting what you've typed. **Stop voice** ends hands-free listening instead of letting the mic restart after a cancellation.
+- In hands-free voice, Companion can queue short spoken progress updates with the `speech` tool without holding up tool work. The final reply follows queued updates, with a three-second maximum wait.
+- Desktop Companion keeps talking while independent workers run, answers status questions from live session state, and uses separate Companion conversation and Task worker model roles. Stop voice cancels audio, not the work.
+- Hands-free Companion prepares the next sentence while the current one plays across all speech backends. Piper keeps its model loaded across sentences; OpenAI can stream PCM. The microphone waits for final playback, not progress updates.
+- In hands-free Companion, talk over replies, progress updates, and worker announcements to stop speech and start your next utterance without tapping. **Talk over replies** is on by default on macOS; headphones work best on routes without system echo-aware detection.
+- Desktop Health & setup downloads, verifies, and selects the local English Kokoro-82M voice in one click. Speech output runs offline without Python or an API key and uses Companion’s existing sentence-by-sentence playback.
+- The completion gate discloses checks that fail only in files changed concurrently by others, instead of blocking the turn. Those checks still show as failed; errors in the turn's own edits or without a clear location still block.
+
 ## [0.4.4] - 2026-12-04
 
 - Windows pseudoconsole sessions keep their own terminal input and output even when the process launching them has redirected standard streams.

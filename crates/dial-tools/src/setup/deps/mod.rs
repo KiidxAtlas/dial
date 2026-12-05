@@ -6,6 +6,7 @@
 
 pub mod bundled_node;
 pub mod bundled_python;
+mod kokoro;
 pub mod plan;
 pub mod prebuilt;
 pub mod run;
@@ -590,6 +591,15 @@ pub const RECIPES: &[Recipe] = &[
             ),
         ],
     },
+    Recipe {
+        id: "kokoro",
+        title: "Kokoro-82M local voice",
+        requires: &[],
+        program: "",
+        base: Base::Install,
+        artifact: "",
+        methods: &[Method::Download(kokoro::RUNTIME)],
+    },
 ];
 
 pub fn recipe(id: &str) -> Option<&'static Recipe> {
@@ -636,6 +646,9 @@ pub fn locate(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
 
 /// What Dial itself installed for `recipe`: its artifact, or the binary of a direct download.
 fn installed(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
+    if recipe.id == "kokoro" {
+        return crate::voice::kokoro::installed(&env.user_dir);
+    }
     let dir = install_dir(&env.user_dir, recipe.id);
     if !recipe.artifact.is_empty() {
         let base = match recipe.base {

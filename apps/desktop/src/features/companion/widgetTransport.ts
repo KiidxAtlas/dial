@@ -12,7 +12,7 @@ export type Delegation = {
   goal: string;
   prompt: string;
   sessionId: string | null;
-  state: 'queued' | 'running' | 'needs_approval' | 'needs_answer' | 'done' | 'failed' | 'idle';
+  state: 'queued' | 'running' | 'needs_approval' | 'needs_answer' | 'stopping' | 'cancelled' | 'done' | 'failed' | 'idle';
   summary: string | null;
 };
 /** A remembered goal, decision, or note shared with the user. */
@@ -36,6 +36,8 @@ export type Live = {
   working: boolean;
   activity: string | null;
   partial: string | null;
+  transcript?: string | null;
+  acceptedVoiceImages?: string[];
   approval: Approval | null;
   question: Question | null;
   image?: string | null;
@@ -70,6 +72,7 @@ export type Transport = {
   /** `remember` saves the folded state for the next time the widget opens. */
   expand: (generation: number, expanded: boolean, remember?: boolean) => Promise<void>;
   drag: (generation: number) => Promise<void>;
+  focusEditor?: (generation: number) => Promise<void>;
   abort: (generation: number) => Promise<void>;
   approve: (generation: number, approvalId: string, decision: 'allow' | 'deny') => Promise<void>;
   /** Answer the open question with a suggested `choice` or the user's own `text`. */
@@ -80,7 +83,7 @@ export type Transport = {
   research: (generation: number, topic?: string | null) => Promise<void>;
   open: (generation: number) => Promise<void>;
   close: (generation: number) => Promise<void>;
-  voice: (generation: number) => Promise<void>;
+  voice: (generation: number, images?: { id: string; data: string }[], updateOnly?: boolean) => Promise<void>;
   models: (generation: number) => Promise<ModelMenu>;
   chooseModel: (generation: number, provider: string, modelId: string) => Promise<void>;
   prefs: (generation: number, speakReplies: boolean) => Promise<void>;

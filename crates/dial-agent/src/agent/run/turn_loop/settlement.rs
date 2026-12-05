@@ -46,6 +46,14 @@ impl Agent<'_> {
         {
             self.publish_no_automatic_check(ui);
         }
+        if result.as_ref().is_ok_and(|report| {
+            matches!(
+                report.outcome,
+                TurnOutcome::Completed | TurnOutcome::Answered
+            )
+        }) {
+            self.publish_foreign_failures(ui);
+        }
         let completion_evidence = result
             .as_ref()
             .ok()

@@ -28,6 +28,12 @@ impl Agent<'_> {
         // The assistant entry is the batch's write-ahead record, including calls which
         // may launch together. An append alone is not a durable admission.
         self.session.sync_tool_boundary()?;
+        if !reply.tool_calls.is_empty()
+            && engine.pending_refusal().is_none()
+            && !self.interrupt.load(Ordering::SeqCst)
+        {
+            ui.before_tool_batch();
+        }
         // Past the stronger guidance, an identical repeat is answered with its earlier result
         // instead of running again. Only the repeated call set qualifies; anything else runs.
         let duplicates = repeat_streak
@@ -41,6 +47,7 @@ impl Agent<'_> {
             && duplicates.is_none()
             && (!single_call || reply.tool_calls.len() <= 1)
             && engine.pending_refusal().is_none()
+            && !self.interrupt.load(Ordering::SeqCst)
         {
             for (index, call) in reply.tool_calls.iter().enumerate().skip(1) {
                 if !round.argument_errors.contains_key(&index)
@@ -62,6 +69,7 @@ impl Agent<'_> {
             && !single_call
             && duplicates.is_none()
             && engine.pending_refusal().is_none()
+            && !self.interrupt.load(Ordering::SeqCst)
             && self.approval() == crate::config::types::Approval::Ask
         {
             let prepared: Vec<_> = reply

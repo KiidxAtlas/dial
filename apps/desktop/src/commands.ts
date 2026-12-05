@@ -63,7 +63,11 @@ export async function openCollabChat(root: string) {
     ui.settingsOpen = false;
     ui.typeOpen = null;
     await collabApi.openChat(root);
-  } catch (error) { showToast(`Could not open Companion chat: ${error}`); }
+    return true;
+  } catch (error) {
+    showToast(`Could not open Companion chat: ${error}`);
+    return false;
+  }
 }
 
 /** Archive the current Companion chat as an ordinary session; the next Companion message starts fresh. */

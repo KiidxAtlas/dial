@@ -58,6 +58,7 @@ url.workspace = true
 vt100.workspace = true
 zip.workspace = true
 bzip2-rs.workspace = true
+libloading.workspace = true
 cab.workspace = true
 lzma-rs.workspace = true
 ruzstd.workspace = true

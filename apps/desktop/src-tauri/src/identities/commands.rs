@@ -4,8 +4,9 @@ use super::{
     DocPatch, IdentityDocFull, IdentityFile, IdentityFull, IdentityLinkFull, IdentitySummary,
     LinkPatch, MetaPatch, Store, changed, fetch,
 };
+use std::collections::BTreeMap;
 use std::path::Path;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
 pub fn identities_list(
@@ -14,6 +15,45 @@ pub fn identities_list(
 ) -> Result<Vec<IdentitySummary>, String> {
     crate::app::main_only(&webview, "list identities")?;
     store.list()
+}
+
+#[tauri::command]
+pub fn identities_preferences(
+    webview: tauri::Webview,
+    store: State<'_, Store>,
+    legacy: Option<BTreeMap<String, String>>,
+) -> Result<super::Preferences, String> {
+    crate::app::main_only(&webview, "read Identity preferences")?;
+    store.preferences(legacy)
+}
+
+#[tauri::command]
+pub fn identities_set_agent_lock(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    locked: bool,
+) -> Result<(), String> {
+    crate::app::main_only(&webview, "change the Identity agent lock")?;
+    store.set_agent_locked(locked)?;
+    let _ = app.emit(super::selection::CHANGED, ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn identities_select(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    root: String,
+    session: String,
+    id: Option<String>,
+    draft: bool,
+) -> Result<(), String> {
+    crate::app::main_only(&webview, "select a chat Identity")?;
+    store.select(&root, &session, id, draft)?;
+    let _ = app.emit(super::selection::CHANGED, ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -104,7 +144,8 @@ pub fn identities_delete(
     id: String,
 ) -> Result<(), String> {
     crate::app::main_only(&webview, "delete identity")?;
-    store.delete(&id)?;
+    store.delete_for_user(&id)?;
+    let _ = app.emit(super::selection::CHANGED, ());
     changed(&app, None);
     Ok(())
 }

@@ -20,6 +20,8 @@ const FINISH: &str = "finish";
 pub struct Launch {
     /// `--tools`: hard allowlist of tool names. `None` leaves tools unrestricted.
     pub tools: Option<BTreeSet<String>>,
+    /// Plain text is the only reply format, including for turn completion.
+    pub text_only: bool,
     /// Candidate provider names to validate against the actual startup registry.
     pub deferred_tools: BTreeSet<String>,
     /// `--read-only-dir`: process-local native read/search grants, never shell write grants.
@@ -66,6 +68,9 @@ impl Agent<'_> {
 impl Launch {
     /// Whether a tool may be offered to the model under these overrides.
     pub fn allows_tool(&self, name: &str) -> bool {
+        if self.text_only {
+            return false;
+        }
         if matches!(name, "skill" | "skill_manage") && !self.any_skill_visible() {
             return false;
         }

@@ -109,7 +109,7 @@ fn collab_context_stands_alone_without_ui_focus() {
     assert!(notice.contains("warm, curious, candid"));
     assert!(notice.contains("build on rough ideas"));
     assert!(notice.contains("saved conversation"));
-    assert!(notice.contains("memory tool at project scope"));
+    assert!(notice.contains("`remember` at project scope"));
     assert!(notice.contains("Never invent shared history"));
     assert!(notice.contains("promising leads"));
     assert!(notice.contains("Use the ask tool when an answer"));

@@ -212,6 +212,30 @@ fn failed_script_lookup_gets_recovery_hint_without_changing_exit_status() {
 
 #[test]
 fn predicate_distinguishes_exit_one_from_a_malformed_script() {
+    // In-process cleanup scans this process's child groups. Give this test its own
+    // harness so unrelated concurrent tests cannot make cleanup indeterminate.
+    #[cfg(unix)]
+    {
+        const ISOLATED: &str = "DIAL_TEST_ISOLATED_LOOP_PREDICATE";
+        if std::env::var_os(ISOLATED).is_none() {
+            let test = module_path!().split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("{test}::predicate_distinguishes_exit_one_from_a_malformed_script"),
+                ])
+                .env(ISOLATED, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+    }
     let (_dir, base) = workspace();
     let base = base.without_sandbox();
     for (name, backend) in unsandboxed_backends() {

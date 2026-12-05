@@ -10,14 +10,15 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check as checkAppUpdate, type Update } from "@tauri-apps/plugin-updater";
 import { computed, reactive, ref, shallowRef, watch } from "vue";
 import { alreadyDeleted, readTrash, trashKey, updateTrash, type Deletable } from './deferredDelete';
-import { attachmentPayload } from './attachmentFormats';
+import { attachmentPayload, voiceImagePayload } from './attachmentFormats';
 import { lastPrompt, sameSessionWorker } from './draftInput';
+import { draftFor } from './drafts';
 import type { KeyProvider } from './providerKeys';
 import { LastSubmission } from './promptEdit';
 import { restartDone, settingOwner, trackSettingChange } from './settingsFeedback';
 import { ui } from './ui';
 import type { UndoReply } from './undoReport';
-import { activeIdentityId, recordIdentityTurn } from "./identities";
+import { activeIdentityId, recordIdentityTurn, settleIdentitySelection } from "./identities";
 import type {
   Answer,
   ApprovalMode,
@@ -88,11 +89,18 @@ export const collabApi = {
   /** Keep the current Companion chat as an ordinary session and start the next Companion message in a new one. */
   reset: (workspaceRoot: string) => invoke<void>('collab_reset', { workspaceRoot }),
   removeNote: (workspaceRoot: string, id: number) => invoke<void>('collab_remove_note', { workspaceRoot, id }),
+  manage: (workspaceRoot: string, action: CompanionBoardAction) => invoke<void>('collab_manage', { workspaceRoot, action }),
   setAutonomy: (workspaceRoot: string, enabled: boolean) => invoke<void>('collab_set_autonomy', { workspaceRoot, enabled }),
   research: (workspaceRoot: string, topic?: string | null) =>
     invoke<void>('collab_research', { workspaceRoot, topic: topic?.trim() || null }),
   onWidgetClosed: (fn: () => void) => listen('collab-widget-closed', fn),
 };
+
+export type CompanionBoardAction =
+  | { kind: 'addNote'; category: string; text: string }
+  | { kind: 'editNote'; id: number; text: string }
+  | { kind: 'resolveProposal'; id: number; accepted: boolean }
+  | { kind: 'dismissLead' | 'researchLead' | 'removeQueuedTask' | 'removeReport' | 'removeDelegation' | 'stopResearch' | 'stopDelegation'; id: number };
 
 /** Both the recipient and the sending session are explicit; ids on the two transports are unrelated. */
 export const activityWatchApi = {
@@ -411,6 +419,7 @@ type PromptScope = { workspaceRoot: string; sessionId: string | null; engineId: 
 
 export const engine = {
   async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null }) {
+    await settleIdentitySelection();
     const current = snapshot.value;
     if (!current || current.workspace?.root !== scope.workspaceRoot || current.sessionId !== scope.sessionId || current.engineId !== scope.engineId) {
       showToast('The conversation changed. The prompt was not sent.');
@@ -418,7 +427,7 @@ export const engine = {
     }
     const settle = lastSubmission.start(current, scope, text, attachments);
     const uiFocus = currentUiFocus();
-    const identityId = scope.identityId !== undefined ? scope.identityId : activeIdentityId(scope.workspaceRoot, scope.sessionId);
+    const identityId = activeIdentityId(scope.workspaceRoot, scope.sessionId);
     try {
       const displayed = await invoke<string | null>('send_prompt', {
         workspaceRoot: scope.workspaceRoot, expectSession: { sessionId: scope.sessionId, engineId: scope.engineId }, typeId: scope.typeId, identityId, text, uiFocus,
@@ -586,7 +595,11 @@ export const engine = {
   compactWithOptions: (snap: OpenSnapshot, method?: string, instructions?: string) =>
     invoke<{ compacted?: boolean; context_reset?: boolean; outcome?: unknown }>("compact_session", { ...sessionDestination(snap), method, instructions }),
   /** Start voice mode, or talk again while it waits. */
-  voiceStart: () => call("voice_start", { identityId: activeIdentityId(), uiFocus: currentUiFocus() }),
+  voiceStart: () => {
+    const snap = snapshot.value;
+    if (snap?.workspace) return setVoiceImages({ ...snap, workspace: snap.workspace }, false);
+  },
+  voiceImages: (snap: OpenSnapshot) => setVoiceImages(snap, true),
   /** Talk over the reply being read, or stop recording. */
   voiceTap: () => call("voice_tap", { identityId: activeIdentityId(), uiFocus: currentUiFocus() }),
   voiceCancel: () => call("voice_cancel"),
@@ -743,6 +756,22 @@ export async function restartForSettings(snap: OpenSnapshot) {
   const restarted = await call("reconnect", sessionDestination(snap));
   if (restarted) restartDone(settingOwner(snap));
   return restarted;
+}
+
+let voiceImagesSent: Promise<unknown> = Promise.resolve();
+function setVoiceImages(snap: OpenSnapshot, updateOnly: boolean) {
+  const draft = draftFor(snap);
+  const images = [...draft.attachments];
+  const args = { ...sessionDestination(snap), updateOnly, identityId: activeIdentityId(), uiFocus: currentUiFocus() };
+  const send = () => {
+    try {
+      return call('voice_start', { ...args, images: voiceImagePayload(images) });
+    } catch (error) {
+      showToast(String(error));
+    }
+  };
+  voiceImagesSent = voiceImagesSent.then(send, send);
+  return voiceImagesSent;
 }
 
 function sessionDestination(snap: OpenSnapshot) {

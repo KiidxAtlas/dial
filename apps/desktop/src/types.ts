@@ -81,6 +81,8 @@ export interface ToolEntry {
   /** Absolute paths of images the call wrote or viewed (an `image_gen`, a written image, a `read`); shown in the row. */
   images: string[];
   facts: string[];
+  /** What a successful (or still playing) `speech`/`tts` call says aloud; shown as Dial's message. */
+  spoken?: string | null;
 }
 
 export type Entry =
@@ -263,14 +265,27 @@ export interface CollabDelegation {
   goal: string;
   prompt: string;
   sessionId: string | null;
-  state: "queued" | "running" | "needs_approval" | "needs_answer" | "done" | "failed" | "idle" | string;
+  state: "queued" | "running" | "needs_approval" | "needs_answer" | "stopping" | "cancelled" | "done" | "failed" | "idle" | string;
   summary: string | null;
+  startedAt?: number | null;
+  updatedAt?: number;
+  /** Facts the app measured for this job's session; absent or null fields are unknown. */
+  liveness?: CollabDelegationLiveness | null;
+}
+
+export interface CollabDelegationLiveness {
+  /** Unix seconds of the last engine message or journal write. */
+  lastActivityAt: number | null;
+  step: string | null;
+  journalLines: number | null;
 }
 
 export interface CollabNote {
   id: number;
   kind: string;
   text: string;
+  createdAt?: number;
+  updatedAt?: number;
 }
 
 export interface CollabLead {
@@ -278,6 +293,7 @@ export interface CollabLead {
   title: string;
   why: string;
   source: string | null;
+  createdAt?: number;
 }
 
 export interface CollabProposal {
@@ -285,6 +301,7 @@ export interface CollabProposal {
   kind: string;
   title: string;
   detail: string;
+  createdAt?: number;
 }
 
 export interface CollabFinding {
@@ -292,15 +309,18 @@ export interface CollabFinding {
   goal: string;
   result: string;
   failed: boolean;
+  finishedAt?: number | null;
 }
 
 export interface CollabMind {
   tasks: CollabTask[];
   delegations: CollabDelegation[];
+  delegationNotice?: string | null;
   notes: CollabNote[];
   leads: CollabLead[];
   proposals: CollabProposal[];
   findings: CollabFinding[];
+  episodes?: [at: number, text: string][];
   checkInAt: number | null;
   held: boolean;
   stepsLeft: number;
@@ -415,12 +435,17 @@ export interface VoiceView {
   heard: string | null;
   /** Why voice mode paused, when it was not the user's choice. */
   problem: string | null;
+  acceptedImages?: string[];
   /** The microphone while listening, 0 to 100. */
   level: number;
   /** An utterance is being recorded. */
   hearing: boolean;
   /** Something is being read aloud. */
   reading: boolean;
+  /** The microphone stays open while a turn runs; speech waits for the turn instead of stopping it. */
+  monitoring?: boolean;
+  /** What the user said during the turn, sent once it ends. */
+  queued?: string | null;
 }
 
 export interface ContextView {

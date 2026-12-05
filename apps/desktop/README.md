@@ -9,7 +9,7 @@ for the versioned RPC protocol. It never links engine crates. The Terminal panel
 it runs shells and CLI tasks in PTYs.
 
 What changed in each release: [CHANGELOG](CHANGELOG.md). More documentation:
-[sessions and the sidebar](docs/sessions.md), [browser panel and agent tools](docs/browser-agent.md),
+[sessions and the sidebar](docs/sessions.md), [Identities](docs/identities.md), [browser panel and agent tools](docs/browser-agent.md),
 [App runtime packaging](docs/app-runtime-packaging.md),
 [local inference on Windows](docs/windows-local-inference-smoke.md), and
 [cross-platform compatibility matrix](docs/compatibility.md).
@@ -37,6 +37,12 @@ make test                             # Rust tests and the type check
 The switch updates the project’s integrations if it has its own list; otherwise it updates
 the global preference. Desktop reloads the session after saving (after the current turn if
 one is running). Enabling the tool does not grant OS permissions or approve input actions.
+
+**Companion on macOS:** The widget stays put when you swipe between Spaces, floats over full-screen
+apps, and is skipped by Command–` window cycling. Drag its top handle to move it; reopening keeps
+that position when it still fits on the project display. The composer accepts input without raising
+Dial's main window. Use **Open Companion chat in Dial** for the full conversation. The native
+material follows Reduce Transparency, and folding respects Reduce Motion.
 
 **Project memory:** Open **Settings → Memory** in a connected project to inspect remembered facts
 and saved project understanding. Architecture and findings cite source paths and show whether the
@@ -76,12 +82,27 @@ make gui
 
 On macOS, `make gui` builds `Dial.app`, signs it, fails if `codesign` cannot verify it, and then
 replaces `/Applications/Dial.app` (`APP_DIR=…` installs elsewhere). Quit and reopen Dial to use the
-new build. It uses your configured Apple signing identity or certificate, falling back to an
-ad-hoc signature for local use. Open the installed `.app`, not the bare executable, before granting
-permissions in **System Settings → Privacy & Security**. An ad-hoc build is not notarized, and
-macOS may ask you to grant permissions again after a rebuild. Use the same Apple signing identity
-across builds for a stable identity. On Linux and Windows, `make gui` builds the platform bundles
-(`.deb`/`.AppImage`, `.msi`) without installing them.
+new build. To keep macOS permissions across local rebuilds, set up a login-keychain signing
+identity once. From the `dial/` repository root, run:
+
+```sh
+/usr/bin/swift -suppress-warnings apps/desktop/scripts/setup-local-signing.swift
+```
+
+The script reuses `Dial Local Signing` if it already exists, otherwise it creates a self-signed
+certificate and a private key in your login keychain. It sets trust for code signing only.
+macOS may ask for your password to change trust or to unlock the keychain; enter it in the macOS
+dialog, not in the terminal. Keep the same certificate and key: replacing them changes the
+app's signing identity. Switching from ad-hoc signing can require granting permissions one last time.
+
+`make gui` uses `Dial Local Signing` by default. Set `DIAL_LOCAL_SIGNING_IDENTITY` to use another
+trusted identity (exact name or certificate fingerprint), or to `-` to request ad-hoc signing.
+Explicit `APPLE_SIGNING_IDENTITY` or `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_PASSWORD` still take
+precedence. If no valid local identity is found, the build warns and falls back to ad-hoc signing;
+macOS may ask for permissions again after each rebuild. Self-signed and ad-hoc builds are not notarized.
+Open the installed `.app`, not the bare executable, before granting permissions in
+**System Settings → Privacy & Security**. On Linux and Windows, `make gui` builds the platform
+bundles (`.deb`/`.AppImage`, `.msi`) without installing them.
 
 `DIAL_BIN` also selects the engine binary.
 On macOS and Linux, automatic engine discovery skips files without an execute bit. Desktop stores private state only under an absolute per-user directory; empty or relative `XDG_CONFIG_HOME` (Linux) and `APPDATA` (Windows) fall back to the home directory, never the workspace.
@@ -230,6 +251,7 @@ continues. Local builds without the release config do not contact Azure.
   copy the conversation as Markdown, export it to a Markdown file in the project, undo the last
   turn (its file changes are restored after a confirmation), or delete. Several picked sessions
   can be pinned or deleted together from the same menu.
+  Renaming a chat from the sidebar opens it and loads its conversation before saving the new name.
 - **Command palette** (<kbd>⌘/Ctrl</kbd>+<kbd>K</kbd>): every action above plus switching
   sessions, the model, the theme, zoom and panels, by typing. <kbd>⌘/Ctrl</kbd>+<kbd>/</kbd> lists
   every keyboard shortcut. <kbd>⌘/Ctrl</kbd>+<kbd>B</kbd> hides the sidebar,
@@ -269,6 +291,10 @@ continues. Local builds without the release config do not contact Azure.
   In **Overview → Back up and move settings**, export saved engine settings as JSON, optionally including
   this project’s values. Import previews changes before you choose **Everywhere** or **This project**
   and apply them. Credential fields and redacted values are filtered; review the file before sharing it.
+- **Companion** (Settings → Companion, with a project open): set the conversation and work model
+  roles, adjust talk-over and live voice instructions, or open the project's Companion Memory tab.
+  Unassigned Companion models use the main model. See [model routing](../../docs/model-routing.md#companion-conversation-and-workers)
+  and [live voice](../../docs/voice.md#live-voice).
 - **Updates and diagnostics** (Settings → Updates): the engine binary in use and how it was
   chosen (`--dial`, `DIAL_BIN`, the Desktop copy, PATH or a usual install folder), plus startup
   problems that would otherwise only reach a terminal (the login shell's environment could not be
@@ -417,7 +443,15 @@ continues. Local builds without the release config do not contact Azure.
 - **Companion**: turn on **Companion** in the project header and drag the handle to move its floating window. Send a message without switching the active chat; completed replies expand in the widget. The **Companion chat** row under Sessions opens the same saved conversation for this project, even after restarting Desktop. Placement and always-on-top behavior can vary by compositor, and the widget may not appear over exclusive full-screen or protected windows. Turning Companion off, switching projects, or closing Dial dismisses the widget without clearing the chat.
   On macOS, **Attach a screenshot** offers a region, a window, or the main display. Dial only requests screen access after you choose a mode; the screenshot stays in the draft until you send it, remove it, or dismiss the companion. **Voice mode** is hands-free: click the mic once to start and again to stop. The orange mic stays on between turns. With **Speak replies** off, answers appear silently in the widget; with it on, Dial reads them using its configured voice runtime and then listens again. Dictation must be enabled in **Settings → Voice**, with a working recognition backend and microphone permission. Opening Companion greets you without starting the microphone or making a model request. Computer use is configured separately under **Settings → Integrations** and remains subject to action approvals.
   With an updated engine, Companion carries forward decisions and work from its saved conversation and can use the configured project memory backend. Type a reply to a single answerable question, or choose **Answer in Dial** for a question that needs the full form.
-  Use **Research project or topic** to send a focused read-only task to the background without interrupting your chat. Leave the topic blank for a project and memory review. **Research results** in the companion and the Companion chat show the five most recent reports or failures, even after a restart. In the widget, expand a report and choose **Add to draft** to append it to your message without sending it. Review or edit it before you send; finishing research does not send another chat turn.
+  At the top of **Companion chat**, open **Memory**, **Research**, or **Working on**. Select the same pill again or press <kbd>Esc</kbd> to close it; arrow keys move between pills. Each panel is a list with one row per item: its title, a one-line detail, a state chip, and how long ago it changed (hover the time for the full date). Long titles are shortened; hover them to read the whole text.
+  - **Memory**: proposals waiting for you appear first, then notes, open leads, and recent history. Search everything or filter notes by kind; add, edit, or forget a note. Dismiss a lead or queue it as read-only research. Accept or decline a proposal in chat; normal tool approvals still apply.
+  - **Research**: enter a topic (or leave it blank for a project and memory review), remove queued work, stop a running task, or pause new background work. Open a finished report in place, delete it, or use **Add to draft** to append it without sending it.
+  - **Working on**: the pill counts the sessions in **Needs you** and **Running & queued**, not finished or interrupted sessions. Sessions waiting on your approval or answer appear first and highlight the count; **Recent** lists the latest finished, failed, or interrupted sessions by goal, with older ones behind **Show older**. Open a session to respond, stop active work, or remove a finished entry without deleting its conversation.
+    Companion can queue up to four independent jobs in one handoff. If a handoff is invalid (for example, it mixes research and delegated jobs), chat explains why no work was queued. If it exceeds the limit, chat says how many extra jobs were skipped.
+    When a delegation finishes, fails, is cancelled, or goes 3 minutes without activity, Companion gives a brief status update in its saved chat. Any engine message from the job's session or any write to its session journal counts as activity, and a job reported idle that becomes active again returns to running. Each update and each row of the board's **Working on** list carries facts the app measured for that job: how long ago it was last active, its current step or tool when known, and its journal's line count. Companion is asked to report only these facts and to say “unknown” for any that are missing. It waits until the current Companion turn and its tools finish, combines changes that are waiting together, and skips changes already reported. Time spent waiting for approval or an answer does not count toward a stall. With live voice and **Speak replies** on, the update is read aloud only if the microphone is free; otherwise it stays in chat. Older engines show the status without starting another turn.
+    If a handoff can't be saved or its session doesn't acknowledge a first turn within about 10 seconds of queuing, Companion reports that the job never started. It does not resend the prompt automatically.
+    A delegated session can still start work if its optional title could not be saved.
+  The compact widget still has **Research project or topic** and the five latest **Research results**; open the full Companion chat for the management panels.
 - **Side panel** (drag its left edge to resize; the width is remembered per kind of panel):
   - **Plan** and **Changes** are always visible as tabs. The panel dropdown has separate **Workers** and **Peers** entries, alongside **Activity**, **Files**, **Terminal**, **Browser**, and **App**.
   - **Boards** (More panels → Boards, or search for **Open Boards**): every serial device on this computer, listed by name with Dial’s best guess at what it is (Arduino, ESP32, RP2040, Flipper Zero, common USB-to-UART bridges and debug probes), its maker, USB ID, serial number and port, plus a hint on how to talk to it. The selected board gets a card naming what it is (from its USB details, or from the chip an ESP32 boot log names once connected; **Board type** overrides the guess and is remembered per device), what it can do, and **What can I build with it?**; boards Dial cannot name get steps to identify them and **Ask Dial to identify it**. Choosing a board brings its usual baud rate and line ending. Below the card, tabs hold the **Console**, **Pins & wiring**, **Code** and **Capture**. **Pins & wiring** draws the board’s pins as laid out (Flipper Zero header, Raspberry Pi Pico, ESP32, ESP32-C3, ESP32-C6, ESP32-S3, Arduino Uno and USB-serial adapters), coloured by power, ground, free, use-with-care and taken-by-the-board; clicking a pin lists what it can do and its catches (strapping, flash, USB and input-only pins), and on a Flipper reads or sets it from the console. **What to connect** gives wiring tables for an LED, a button, an analog sensor, I²C and UART that light up the pins they use, **Try it** where the console can do it, and **Ask Dial to write it** with the wiring included. Plug a device in and it appears and is selected by itself; non-USB ports (Bluetooth, built-in) are listed after USB devices. **Connect** opens a live two-way console at the chosen baud rate: click it and type, and every key goes to the device, so REPLs and firmware shells work as in a terminal. **Reset** pulses the reset lines, **Break** sends a break, **DTR** and **RTS** hold those lines, **Hex** shows incoming bytes as a hex dump, **Echo** shows what you send, and the line under the console sends text with a chosen line ending or raw hex bytes. Repeated numeric `name=value` readings are charted live, and **Ask Dial** quotes the selection or the latest output. Changing the baud rate or **Port settings** (data bits, parity, stop bits, flow control) reopens the console, and a device that is unplugged or re-enumerates gets its console back when it returns. Opening a port can reset some boards. Known boards add one-click commands above the console (for example the Flipper’s `device_info` or a Pico’s Ctrl-C). In the **Capture** tab, without connecting, **Capture 5 seconds** listens for up to five seconds or 8 KiB without sending anything, and **Send** sends one line first. **Pin as baseline**, reproduce a problem, then capture again on the same port and baud rate to compare the first differing text line and overlay up to three shared numeric signals by sample number, not elapsed time. Baselines stay in memory. **Add comparison to chat draft** includes both logs for review before sending. Dial itself never writes to a device; only your own actions in this panel do. The **Code** tab is a small editor for the firmware project in the open folder: Dial recognises PlatformIO, Arduino, ESP-IDF, Zephyr, embedded Rust and MicroPython/CircuitPython projects, lists their source files, and gives you **Build** and **Upload to board** (the project's usual commands, which you can change under *Build and upload commands*; `{port}` becomes the selected device's port, and an upload closes the console and reopens it afterwards). Python files get **Run on board** and **Save to board**, which use the board's own prompt and need no tools installed. Builds and uploads need the project's toolchain (for example PlatformIO Core or arduino-cli) installed and on your login shell's PATH. Dial has the same abilities as `board_*` tools (list, connect, read, send, reset, run, put, build, flash, job), acting through this panel's console so you see everything it sends and receives; a failed build or run offers **Ask Dial to fix this**.

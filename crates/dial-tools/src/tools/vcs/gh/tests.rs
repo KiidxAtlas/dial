@@ -184,7 +184,11 @@ fn run_watch_forwards_progress_snapshots() {
         &ws,
         &json!({"op": "run_watch", "run": "https://github.com/octo/repo/actions/runs/123"}),
         &cancel,
-        &mut |text: &str| seen.push(text.to_owned()),
+        &mut |update| {
+            if let WatchUpdate::Snapshot(text) = update {
+                seen.push(text.to_owned());
+            }
+        },
     );
     assert!(!out.is_error, "{}", out.text);
     assert!(
@@ -195,5 +199,5 @@ fn run_watch_forwards_progress_snapshots() {
 
 /// Run one call without progress reporting, as the non-streaming `Tool::call` path does.
 fn quiet(ws: &Workspace, args: &Value, cancel: &AtomicBool) -> ToolOutput {
-    execute(ws, args, cancel, &mut |_: &str| {})
+    execute(ws, args, cancel, &mut |_| {})
 }

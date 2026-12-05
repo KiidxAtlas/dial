@@ -11,6 +11,8 @@ import {
   identityApi,
   openIdentityEditor,
   refreshIdentities,
+  refreshIdentityPreferences,
+  setAgentIdentityLock,
   setActiveIdentity,
   type IdentitySummary,
 } from "../../identities";
@@ -29,6 +31,19 @@ const hasWorkspace = computed(() => !!snapshot.value?.workspace);
 const naming = ref<{ id: string | null; before: string } | null>(null);
 const field = ref<HTMLInputElement | null>(null);
 const busy = ref(false);
+const locking = ref(false);
+
+async function toggleAgentLock() {
+  locking.value = true;
+  try {
+    if (identities.preferencesError) await refreshIdentityPreferences();
+    else await setAgentIdentityLock(!identities.agentLocked);
+  } catch (error) {
+    showToast(String(error));
+  } finally {
+    locking.value = false;
+  }
+}
 
 async function startNaming(id: string | null = null, before = "") {
   open.value = true;
@@ -74,13 +89,18 @@ function onKey(event: KeyboardEvent) {
   }
 }
 
-function selectOrEdit(item: IdentitySummary) {
-  if (activeId.value === item.id) {
-    void openIdentityEditor(item.id);
-    return;
+async function chooseIdentity(id: string | null, name: string) {
+  try {
+    await setActiveIdentity(id);
+    showToast(`Switched to ${name}`);
+  } catch (error) {
+    showToast(String(error));
   }
-  setActiveIdentity(item.id);
-  showToast(`Switched to ${item.name}`);
+}
+
+function selectOrEdit(item: IdentitySummary) {
+  if (activeId.value === item.id) void openIdentityEditor(item.id);
+  else void chooseIdentity(item.id, item.name);
 }
 
 function resourceCount(item: IdentitySummary): number {
@@ -110,8 +130,8 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   const isActive = activeId.value === item.id;
   openMenu(event, [
     isActive
-      ? { label: "Clear from this session", icon: "cross", run: () => { setActiveIdentity(null); showToast("Switched to default Dial"); } }
-      : { label: "Use in this session", icon: "check", run: () => { setActiveIdentity(item.id); showToast(`Switched to ${item.name}`); } },
+      ? { label: "Clear from this session", icon: "cross", run: () => void chooseIdentity(null, "default Dial") }
+      : { label: "Use in this session", icon: "check", run: () => void chooseIdentity(item.id, item.name) },
     { label: "Edit files, AGENTS.md & links…", icon: "pencil", run: () => void openIdentityEditor(item.id) },
     { label: "Rename", icon: "pencil", run: () => void startNaming(item.id, item.name) },
     {
@@ -132,6 +152,14 @@ function menu(event: MouseEvent, item: IdentitySummary) {
         Identities
         <Icon :name="open ? 'chevronDown' : 'chevronRight'" :size="11" />
       </button>
+      <button
+        type="button"
+        class="agent-lock"
+        :aria-pressed="identities.agentLocked"
+        :disabled="locking || (!identities.preferencesLoaded && !identities.preferencesError)"
+        :title="identities.preferencesError || (identities.agentLocked ? 'Agents cannot edit or switch Identities. Click to unlock.' : 'Agents can request Identity changes. Click to lock.')"
+        @click="toggleAgentLock"
+      >{{ identities.preferencesError ? 'Retry lock' : identities.agentLocked ? 'Agents locked' : 'Agents unlocked' }}</button>
       <button class="add" title="New Identity" aria-label="New Identity" @click="startNaming()">
         <Icon name="plus" :size="13" />
       </button>
@@ -188,6 +216,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
           >
             <span class="glyph">{{ item.icon || "✦" }}</span>
             <span class="truncate name">{{ item.name }}</span>
+            <span v-if="item.changedByAgent" class="agent-badge" title="Changed by agent" aria-label="Changed by agent">Agent</span>
             <span v-if="activeId === item.id" class="active-badge" title="Active in this session">On</span>
             <span v-else-if="resourceCount(item)" class="count">{{ resourceCount(item) }}</span>
           </button>
@@ -227,8 +256,20 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   transition: color 120ms var(--ease);
 }
 .fold:hover { color: var(--text-muted); }
-.add {
+.agent-lock {
   margin-left: auto;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  font: var(--text-xs) / 1 var(--font-label);
+  white-space: nowrap;
+}
+.agent-lock[aria-pressed="false"] { color: var(--text); background: var(--hover); }
+.agent-lock:hover { background: var(--hover); color: var(--text); }
+.agent-lock:disabled { opacity: 0.65; }
+.agent-badge { flex: none; color: var(--text-muted); font-size: var(--text-xs); }
+.add {
+  flex: none;
   display: grid;
   place-items: center;
   width: 24px;

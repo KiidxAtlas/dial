@@ -1069,6 +1069,9 @@ fn run_owner(launch: Launch) -> Result<()> {
             } else if running {
                 stop(&bg, &ws, "durable lifetime expired")?.0
             } else {
+                // The process has exited, but its reader may still be saving the artifact.
+                // For an exited entry, kill_entry only finishes the reader; it sends no signal.
+                super::super::table::kill_entry(&bg.table, "job").map_err(anyhow::Error::msg)?;
                 snapshot(&bg, &ws)?
             };
             publish(

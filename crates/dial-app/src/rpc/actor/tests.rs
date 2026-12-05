@@ -132,6 +132,7 @@ fn with_runtime_at(
     let active = Arc::new(AtomicBool::new(false));
     let ui = RpcUi {
         unattended: false,
+        voice_stream: None,
         live_feed: None,
         policy_history: None,
         out: out.clone(),

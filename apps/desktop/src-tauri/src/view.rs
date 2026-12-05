@@ -432,6 +432,9 @@ pub struct ToolView {
     pub images: Vec<String>,
     /// Warnings about the outcome ("status: timeout", "side effects unknown").
     pub facts: Vec<String>,
+    /// What a `speech` (`action: speak`) or `tts` call says aloud, while it plays and once it
+    /// played. The transcript shows it as Dial's own words; a failed call has none.
+    pub spoken: Option<String>,
 }
 
 impl ToolView {
@@ -511,6 +514,10 @@ impl ToolView {
             }
         }
         let (outcome, retry_key) = transcript_outcome(tool, &args, activity);
+        let state = ToolState::of(tool);
+        let spoken = matches!(state, ToolState::Running | ToolState::Succeeded)
+            .then(|| spoken_text(&tool.name, &args))
+            .flatten();
         Self {
             key: if tool.call_id.is_empty() {
                 format!("tool:{index}")
@@ -522,7 +529,7 @@ impl ToolView {
             activity,
             check: activity == ToolActivity::Verify,
             tone: card.and_then(|c| c.tone.clone()),
-            state: ToolState::of(tool),
+            state,
             outcome,
             retry_key,
             progress: tool.progress.clone().filter(|_| tool.result.is_none()),
@@ -531,8 +538,20 @@ impl ToolView {
             images: shown_images(tool, workspace, activity, &args),
             changed_paths,
             facts,
+            spoken,
         }
     }
+}
+
+/// The text a speech call speaks: `speech` with `action: speak`, or the legacy `tts`.
+fn spoken_text(name: &str, args: &Value) -> Option<String> {
+    let speaks = match name {
+        "tts" | "speech.speak" => true,
+        "speech" => args.get("action").is_none_or(|a| a == "speak"),
+        _ => false,
+    };
+    let text = args["text"].as_str()?.trim();
+    (speaks && !text.is_empty()).then(|| text.to_owned())
 }
 
 /// The unified hunks the engine appends to an `edit` or `write` result after its
@@ -874,12 +893,17 @@ pub struct VoiceView {
     pub muted: bool,
     pub heard: Option<String>,
     pub problem: Option<String>,
+    pub accepted_images: Vec<String>,
     /// The microphone while listening, 0 to 100.
     pub level: u8,
     /// An utterance is being recorded.
     pub hearing: bool,
     /// Something is being read aloud.
     pub reading: bool,
+    /// The microphone stays open while a turn runs; speech is queued, not an interruption.
+    pub monitoring: bool,
+    /// What the user said during the turn, sent once it ends.
+    pub queued: Option<String>,
 }
 
 /// The conversation's size against the model's context window.
@@ -1034,7 +1058,7 @@ impl Snapshot {
             collab_sessions: Vec::new(),
             collab_mind: None,
             startup_draft_key: None,
-            history_loading: model.recovering,
+            history_loading: model.history_loading(),
             show_thinking: model
                 .settings
                 .as_ref()
@@ -1075,9 +1099,12 @@ impl Snapshot {
                 muted: model.voice.muted,
                 heard: model.voice.heard.clone(),
                 problem: model.voice.problem.clone(),
+                accepted_images: model.accepted_voice_images.clone(),
                 level: model.voice.level,
                 hearing: model.voice.hearing,
                 reading: model.voice.reading,
+                monitoring: model.voice.monitoring,
+                queued: model.voice.queued.clone(),
             },
         }
     }

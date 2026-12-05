@@ -20,9 +20,10 @@ const loading = computed(() => capabilitySetup.loading);
 const error = computed(() => capabilitySetup.error);
 const query = ref("");
 const load = () => checkCapabilities(true);
+const kokoro = computed(() => report.value?.capabilities.find((c) => c.id === "kokoro"));
 const shown = (c: Capability) => !query.value.trim() || `${c.name} ${c.id}`.toLowerCase().includes(query.value.trim().toLowerCase());
-const installed = computed(() => (report.value?.capabilities ?? []).filter((c) => c.installed && shown(c)));
-const available = computed(() => (report.value?.capabilities ?? []).filter((c) => !c.installed && shown(c)));
+const installed = computed(() => (report.value?.capabilities ?? []).filter((c) => c.id !== "kokoro" && c.installed && shown(c)));
+const available = computed(() => (report.value?.capabilities ?? []).filter((c) => c.id !== "kokoro" && !c.installed && shown(c)));
 const total = computed(() => report.value?.capabilities.length ?? 0);
 
 const automatic = computed(() => available.value.filter((c) => c.setupBlocker === ""));
@@ -31,6 +32,18 @@ const log = ref(""), notice = ref("");
 const verified = ref(false);
 const chosen = ref<Capability[]>([]);
 const locked = computed(() => !!busy.value || !!capabilitySetup.installing);
+const kokoroError = ref(""), kokoroNotice = ref("");
+async function useKokoro() {
+  if (locked.value || !kokoro.value || kokoro.value.setupBlocker) return;
+  kokoroError.value = kokoroNotice.value = "";
+  try {
+    const result = await installCapabilities([kokoro.value], { reapply: true });
+    kokoroError.value = result.error;
+    if (!result.error) kokoroNotice.value = result.notice || "Kokoro selected. Try Read aloud on a reply, or start a new voice session.";
+  } catch (e) {
+    kokoroError.value = String(e);
+  }
+}
 async function previewFix(key: string, items: Capability[]) {
   if (locked.value) return;
   if (open.value === key) { open.value = ""; return; }
@@ -162,6 +175,21 @@ onMounted(() => { void load(); void loadLink(); });
       <span>Desktop needs a working Dial engine. Install or choose one in Updates.</span>
       <button class="btn btn-primary" @click="ui.settingsTab = 'updates'">Open Updates</button>
     </div>
+
+    <SGroup v-if="kokoro" title="Local voice">
+      <SRow label="Kokoro-82M" description="English speech for read-aloud and Companion replies. Runs offline after setup; no API key or Python. This does not set up your microphone.">
+        <button v-if="!kokoro.setupBlocker" class="btn btn-primary" :disabled="locked || loading" @click="useKokoro">
+          <Icon name="download" :size="14" /> {{ capabilitySetup.installing === 'kokoro' ? 'Setting up…' : kokoro.installed ? 'Use Kokoro' : 'Download and use' }}
+        </button>
+        <template #below-text>
+          <p v-if="kokoro.setupBlocker" class="s-desc">{{ kokoro.setupBlocker }}</p>
+          <p v-else-if="!kokoro.installed" class="s-desc">About 130 MB · Apache-2.0 model</p>
+          <p v-if="capabilitySetup.installing === 'kokoro'" role="status" class="s-desc">Downloading, verifying and testing the local voice…</p>
+          <p v-if="kokoroError" role="alert" class="s-error">{{ kokoroError }}</p>
+          <p v-if="kokoroNotice" role="status" class="s-desc">{{ kokoroNotice }}</p>
+        </template>
+      </SRow>
+    </SGroup>
 
     <SGroup title="Terminal command" description="Use the engine Desktop runs from your own terminal.">
       <SRow label="dial command" :description="linkLine" :status="linkStatus">

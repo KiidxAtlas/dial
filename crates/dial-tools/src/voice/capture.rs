@@ -65,6 +65,11 @@ impl Capture {
         &self.source
     }
 
+    #[cfg(all(feature = "voice", target_os = "macos"))]
+    pub(super) fn is_native(&self) -> bool {
+        self.child.lock().is_ok_and(|child| child.is_none())
+    }
+
     fn start_command(config: &SttConfig) -> Result<(Capture, mpsc::Receiver<Chunk>)> {
         let spec = recorder(config)?;
         let mut command = spec.command();

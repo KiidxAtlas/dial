@@ -109,35 +109,48 @@ static UPDATE_OPS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         .collect()
 });
 
-fn edit_parameters(offered: &Value) -> Value {
+fn normalize_edit_shape(shape: &mut Value) {
+    let fields = shape["properties"]
+        .as_object_mut()
+        .expect("native edit fields");
+    // The field constraints are unchanged; the grouped description carries shared advice.
+    fields["verify"]["description"] =
+        json!("Checks run after the write in this call: test files or file::test names.");
+    fields["acceptance"]["description"] = json!(
+        "Shell check run after the write in this call; exits non-zero on failure. Approved like a shell command."
+    );
+    fields["allow_syntax_errors"]
+        .as_object_mut()
+        .expect("syntax flag")
+        .remove("description");
+    if fields.contains_key("expected_sha256") {
+        shape["if"] = json!({"required":["expected_sha256"]});
+        shape["then"] =
+            json!({"required":["replace_all"],"properties":{"replace_all":{"const":true}}});
+    }
+}
+
+fn offered_edit_parameters(offered: &Value) -> Value {
+    let mut shape = offered.clone();
+    normalize_edit_shape(&mut shape);
+    shape
+}
+
+/// Public `edit.modify` accepts every supported edit grammar at runtime even though the offered
+/// schema advertises only the selected edit mode.
+pub(super) fn accepted_edit_parameters() -> Value {
     let native = |mode| editing::schema(mode)["function"]["parameters"].clone();
-    // The input grammars have the same fields. Keep the configured input guidance if offered;
-    // the native owner still decides whether the payload is hashline, apply-patch or sloppy.
-    let input = if offered["properties"].get("input").is_some() {
-        offered.clone()
-    } else {
-        native(EditMode::Hashline)
-    };
-    let mut replace = native(EditMode::Replace);
-    replace["if"] = json!({"required":["expected_sha256"]});
-    replace["then"] =
-        json!({"required":["replace_all"],"properties":{"replace_all":{"const":true}}});
-    let mut shapes = [input, native(EditMode::Patch), replace];
+    let mut shapes = [
+        native(EditMode::Hashline),
+        native(EditMode::Patch),
+        native(EditMode::Replace),
+    ];
     for shape in &mut shapes {
-        let fields = shape["properties"]
+        normalize_edit_shape(shape);
+        shape["properties"]
             .as_object_mut()
-            .expect("native edit fields");
-        // The field constraints are unchanged; the grouped description carries shared advice.
-        fields["verify"]["description"] =
-            json!("Checks run after the write in this call: test files or file::test names.");
-        fields["acceptance"]["description"] = json!(
-            "Shell check run after the write in this call; exits non-zero on failure. Approved like a shell command."
-        );
-        fields["allow_syntax_errors"]
-            .as_object_mut()
-            .expect("syntax flag")
-            .remove("description");
-        fields.insert("action".into(), json!({"const":"modify"}));
+            .expect("native edit fields")
+            .insert("action".into(), json!({"const":"modify"}));
     }
     let properties = super::factor_properties(&mut shapes);
     json!({"type":"object", "properties":properties, "additionalProperties":false, "anyOf":shapes})
@@ -196,27 +209,9 @@ pub(super) fn action_description(route: &Route) -> Option<&'static str> {
     }
 }
 
-pub(super) fn edit_description(source_desc: &str) -> String {
-    let trimmed = source_desc.trim();
-    let compat = if trimmed.contains("edits") && !trimmed.contains("PUT N.=M:") {
-        "Also accepts input (hashline/patch) or path + old_string/new_string."
-    } else if trimmed.contains("old_string") && !trimmed.contains("PUT N.=M:") {
-        "Also accepts input (hashline/patch) or path + edits."
-    } else if trimmed.contains("expected_sha256") {
-        "Also accepts path + edits or path + old_string/new_string."
-    } else {
-        "Also accepts path + edits or path + old_string/new_string (guarded replace_all requires replace_all:true and expected_sha256 from raw read receipt)."
-    };
-    if trimmed.is_empty() {
-        compat.to_owned()
-    } else {
-        format!("{trimmed}\n{compat}")
-    }
-}
-
 pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
     if (route.public, route.action) == ("edit", "modify") {
-        *parameters = edit_parameters(parameters);
+        *parameters = offered_edit_parameters(parameters);
     } else if is_plan_update(route) {
         if let Some(ops) = parameters["properties"]["op"]["enum"].as_array_mut() {
             ops.retain(|op| UPDATE_OPS.contains(op));

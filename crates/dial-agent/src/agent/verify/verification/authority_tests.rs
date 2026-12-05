@@ -1,4 +1,36 @@
 use super::*;
+
+#[test]
+fn error_paths_requires_every_error_to_have_a_location() {
+    let rust = "warning: unused function\n --> own.rs:1:1\nerror[E0583]: missing module\n --> foreign dir/lib.rs:2:1\nerror: could not compile `app` (lib test) due to 1 previous error";
+    let mixed = format!(
+        "{rust}\nother.ts(3,4): error TS2322: incompatible type\nother.c:7:2: error: invalid use"
+    );
+    assert_eq!(
+        error_paths(&mixed).unwrap().into_iter().collect::<Vec<_>>(),
+        ["foreign dir/lib.rs", "other.c", "other.ts"]
+    );
+    for extra in [
+        "error: linking failed",
+        "AssertionError: wrong result",
+        "error TS5058: path not found",
+        "error[E0425]: no location",
+        "fatal: connection lost",
+    ] {
+        assert!(
+            error_paths(&format!("{rust}\n{extra}")).is_none(),
+            "{extra}"
+        );
+    }
+    assert!(error_paths("error: could not compile `app` due to 1 previous error").is_none());
+    assert_eq!(
+        error_paths("error[E0583]: missing module\n --> C:\\dev\\lib.rs:2:1")
+            .unwrap()
+            .into_iter()
+            .next(),
+        Some("C:\\dev\\lib.rs")
+    );
+}
 #[test]
 fn printed_success_cannot_replace_observed_process_termination() {
     let check = FocusedCheck {

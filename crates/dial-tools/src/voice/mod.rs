@@ -4,19 +4,20 @@
 //! Audio I/O is optional and detected at runtime. Native microphone capture uses `cpal` behind
 //! the `voice` cargo feature on macOS (CoreAudio needs no extra system libraries); everywhere else
 //! the microphone is read through an installed recorder program (`arecord`, `parecord`, `sox`,
-//! `ffmpeg`). Speech synthesis and transcription run through installed programs (`say`, `piper`,
-//! `espeak-ng`, `whisper-cli`, `mlx_whisper`) or the OpenAI audio API, so a missing backend is a
-//! clear runtime error, never a build failure.
+//! `ffmpeg`). For synthesis and transcription Dial uses local programs, the local Kokoro
+//! library, or the OpenAI audio API. Missing backends produce runtime errors, not build failures.
 //!
 //! Configured programs are operator-owned, like hooks and MCP servers: they come from the user or
 //! per-project state configuration (both outside the workspace) and receive model-supplied text
 //! only on stdin, never as arguments.
 use crate::config::voice::VoiceConfig;
 
+mod barge_in;
 pub mod capture;
 pub mod dictation;
 pub mod endpointer;
 pub mod gesture;
+pub(crate) use tts::kokoro;
 pub mod live;
 pub(crate) mod process;
 pub mod speakable;
@@ -102,23 +103,41 @@ pub fn settings_hints(config: &crate::config::types::Config) -> Vec<(&'static st
         found(&stt.whisper_cpp_program),
         found(&stt.mlx_whisper_program)
     );
-    let tts_ready = say == "built in"
-        || say == "found"
-        || found(&tts.piper_program) == "found"
-        || found(&tts.espeak_program) == "found"
-        || env.openai_available();
-    vec![
-        ("voice.tts.backend", format!("Programs: {tts_list}")),
-        (
-            "voice.tts.auto_speak",
-            if tts_ready {
-                "A speech backend is available".to_owned()
-            } else {
-                "No speech backend yet: Ctrl+L can set one up, or set an OpenAI key".to_owned()
-            },
+    let tts_status = match tts::resolve_backend(&env) {
+        Ok(backend) => format!(
+            "Ready for read-aloud: {}",
+            match backend {
+                tts::TtsBackend::Say(_) => "macOS say (no API key needed)",
+                tts::TtsBackend::Piper(_) => "Piper",
+                tts::TtsBackend::Kokoro(_) => "Kokoro (local, no API key needed)",
+                tts::TtsBackend::Espeak(_) => "espeak-ng",
+                tts::TtsBackend::OpenAi => "OpenAI audio",
+            }
         ),
-        ("voice.stt.enabled", format!("Programs: {stt_list}")),
-        ("voice.stt.backend", format!("Programs: {stt_list}")),
+        Err(error) => format!("Read-aloud unavailable: {error:#}"),
+    };
+    let stt_status = match stt::resolve_backend(&env) {
+        Ok(backend) => format!(
+            "Ready for recognition: {}",
+            match backend {
+                stt::SttBackend::WhisperCpp { .. } => "whisper.cpp",
+                stt::SttBackend::MlxWhisper { .. } => "MLX Whisper",
+                stt::SttBackend::OpenAi => "OpenAI audio",
+            }
+        ),
+        Err(error) => format!("Microphone recognition unavailable: {error:#}"),
+    };
+    vec![
+        (
+            "voice.tts.backend",
+            format!("{tts_status} · Programs: {tts_list}"),
+        ),
+        ("voice.tts.auto_speak", tts_status),
+        ("voice.stt.enabled", stt_status.clone()),
+        (
+            "voice.stt.backend",
+            format!("{stt_status} · Programs: {stt_list}"),
+        ),
     ]
 }
 

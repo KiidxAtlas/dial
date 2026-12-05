@@ -113,3 +113,70 @@ fn installs_the_pinned_mlx_serve_and_it_answers() {
     let version = probe(&location, &["--version"], &AtomicBool::new(false)).unwrap();
     assert!(version.contains("mlx-serve 26.11.3"), "{version}");
 }
+
+#[test]
+fn cancelled_kokoro_setup_leaves_the_previous_selection_untouched() {
+    use crate::config::settings_store::{self, Change, Scope};
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let layout =
+        crate::config::paths::Layout::with_user_dir(&project, tmp.path().join("home")).unwrap();
+    settings_store::save_config(
+        &layout,
+        Scope::Project,
+        &[Change::Set {
+            path: "voice.tts.backend".into(),
+            value: toml::Value::String("auto".into()),
+        }],
+    )
+    .unwrap();
+    let before = settings_store::load_layer(&layout, Scope::Project).unwrap();
+    let error =
+        install_and_save(&layout, "kokoro", &AtomicBool::new(true), &mut |_| {}).unwrap_err();
+    assert!(format!("{error:#}").contains("cancelled"));
+    assert_eq!(
+        settings_store::load_layer(&layout, Scope::Project).unwrap(),
+        before
+    );
+    assert!(
+        settings_store::load_layer(&layout, Scope::Global)
+            .unwrap()
+            .get("voice")
+            .is_none()
+    );
+    assert!(crate::voice::kokoro::installed(&layout.user_dir).is_none());
+}
+
+#[test]
+#[ignore = "downloads the pinned Kokoro model and runtime (about 130 MB)"]
+fn installs_probes_and_reselects_the_pinned_kokoro() {
+    use crate::config::settings_store::{self, Scope};
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let layout =
+        crate::config::paths::Layout::with_user_dir(&project, tmp.path().join("home")).unwrap();
+    let recipe = recipe("kokoro").unwrap();
+    let env = Env {
+        path: Vec::new(),
+        user_dir: layout.user_dir.clone(),
+    };
+    let cancel = AtomicBool::new(false);
+    assert!(!is_ready(recipe, &env));
+    install_and_save(&layout, recipe.id, &cancel, &mut |_| {}).unwrap();
+    assert!(is_ready(recipe, &env));
+    let global = settings_store::load_layer(&layout, Scope::Global).unwrap();
+    assert_eq!(global["voice"]["tts"]["backend"].as_str(), Some("kokoro"));
+    let root = crate::voice::kokoro::installed(&layout.user_dir).unwrap();
+    let wave = tmp.path().join("speech.wav");
+    crate::voice::kokoro::synthesize(&root, "Speech is local.", 1.0, &wave, &cancel).unwrap();
+    let data = fs::read(&wave).unwrap();
+    assert_eq!(&data[..4], b"RIFF");
+    assert_eq!(u32::from_le_bytes(data[24..28].try_into().unwrap()), 24_000);
+    assert!(data[44..].iter().any(|&byte| byte != 0));
+    install_and_save(&layout, recipe.id, &cancel, &mut |line| {
+        panic!("unexpected reinstall: {line}")
+    })
+    .unwrap();
+}

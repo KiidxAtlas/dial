@@ -430,7 +430,7 @@ pub fn ci_poll_hint(
         return None;
     }
     Some(if available_tools.contains(&"github") {
-        "[hint] To wait for CI, call `git` with action=github and operation=run_watch once (it returns when the run ends, with failed-job logs) instead of polling `gh run`.".to_owned()
+        "[hint] Use `git` with action=github and operation=run_watch to follow CI instead of polling `gh run`. It reports failed jobs while other jobs are still running, then returns their combined logs.".to_owned()
     } else if available_tools.contains(&"bg") {
         "[hint] To wait for CI, run `gh run watch <id> --exit-status > /dev/null` once: it moves to the background, you are notified when it ends, and `jobs` action=wait blocks on it. Do not poll `gh run`.".to_owned()
     } else {

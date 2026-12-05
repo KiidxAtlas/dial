@@ -4,19 +4,28 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Checks to run on the selected ref
+        type: choice
+        default: full
+        options:
+          - full
+          - windows-review-smoke
 
 permissions:
   contents: read
 
 # A newer push to the same PR supersedes its running checks. Pushes to main each finish.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}-${{ inputs.scope == 'windows-review-smoke' && 'focused' || 'full' }}
   cancel-in-progress: true
 
 jobs:
   # Pillar 1: Unified OS-agnostic logic, contracts, frontend, SDK, and Python tests (runs once on Linux).
   logic:
-    name: Logic & contracts
+    name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused mode (no logic checks)' || 'Logic & contracts' }}
+    if: inputs.scope != 'windows-review-smoke'
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -81,24 +90,14 @@ jobs:
 
   # Pillar 2: Native cross-platform behavior verification (CLI + Desktop on Linux, macOS, Windows).
   behavior:
-    name: Behavior (${{ matrix.label }})
-    needs: logic
+    name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused Windows Desktop review smoke' || format('Behavior ({0})', matrix.label) }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: linux
-            os: ubuntu-22.04
-            target_os: linux
-          - label: macos
-            os: macos-15
-            target_os: macos
-          - label: windows
-            os: windows-2025
-            target_os: windows
+        include: ${{ fromJSON(inputs.scope == 'windows-review-smoke' && '[{"label":"windows","os":"windows-2025"}]' || '[{"label":"linux","os":"ubuntu-22.04"},{"label":"macos","os":"macos-15"},{"label":"windows","os":"windows-2025"}]') }}
     runs-on: >-
-      ${{ github.event_name == 'push' && matrix.os == 'macos-15' && vars.DIAL_MACOS_RUNNER ||
-          github.event_name == 'push' && matrix.os == 'windows-2025' && vars.DIAL_WINDOWS_RUNNER ||
+      ${{ github.event_name == 'push' && matrix.label == 'macos' && vars.DIAL_MACOS_RUNNER ||
+          github.event_name == 'push' && matrix.label == 'windows' && vars.DIAL_WINDOWS_RUNNER ||
           matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,25 +127,33 @@ jobs:
         if: runner.os != 'Windows'
         run: python3 -m pip install --disable-pip-version-check --require-hashes -r scripts/requirements-ci.lock
       - name: Install pinned Rust
+        id: rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: behavior-${{ matrix.os }}
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && inputs.scope != 'windows-review-smoke' }}
       # These CLI targets need the native SDK/toolchain for C dependencies such as ring.
+      # Independent checks still run after another check fails. Setup failures and
+      # cancellation stop them, and the job retains every failing step's result.
       - name: Check native CLI target (${{ matrix.label }})
-        if: runner.os != 'Linux'
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && inputs.scope != 'windows-review-smoke' && runner.os != 'Linux' }}
         run: |
           rustup target add ${{ runner.os == 'Windows' && 'x86_64-pc-windows-msvc' || 'aarch64-apple-darwin' }}
-          cargo xtask test-builds --mode cross --os ${{ matrix.target_os }} --profile ci --strict
+          cargo xtask test-builds --mode cross --os ${{ matrix.label }} --profile ci --strict
       - name: Verify CLI behavior (${{ matrix.label }})
-        run: cargo xtask test-behavior --surface cli --os ${{ matrix.target_os }} --profile ci --with-installer
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && inputs.scope != 'windows-review-smoke' }}
+        run: cargo xtask test-behavior --surface cli --os ${{ matrix.label }} --profile ci --with-installer
       - name: Verify Desktop behavior (${{ matrix.label }})
-        run: cargo xtask test-behavior --surface desktop --os ${{ matrix.target_os }} --profile ci
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && inputs.scope != 'windows-review-smoke' }}
+        run: cargo xtask test-behavior --surface desktop --os ${{ matrix.label }} --profile ci
       - name: Build Desktop frontend for native review smoke
+        id: frontend
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
         run: pnpm --dir apps/desktop run build:web
       - name: Review and restore through the native Desktop UI (${{ matrix.label }})
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         shell: bash
         run: |
           target_dir="$(cargo metadata --format-version 1 --no-deps | node -p 'JSON.parse(require("node:fs").readFileSync(0)).target_directory')"
@@ -163,8 +170,8 @@ jobs:
 
   # Pillar 3: Linux cross-compile verification. Apple and MSVC checks run on native runners above.
   builds-cross:
-    name: Build check (cross targets)
-    needs: logic
+    name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused mode (no cross checks)' || 'Build check (cross targets)' }}
+    if: inputs.scope != 'windows-review-smoke'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

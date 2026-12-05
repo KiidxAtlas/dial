@@ -394,7 +394,8 @@ export async function companionScenarios() {
     subscribe: async fn => { update = fn; fn(view); return noop; },
     send: async (...args) => { controls.push(['send', ...args]); },
     expand: async (_generation, expanded) => publish({ expanded }),
-    drag: noop, voice: noop, research: noop, autonomy: noop, prefs: noop, openUrl: noop,
+    voice: async (...args) => { controls.push(['voice', ...args]); },
+    drag: noop, research: noop, autonomy: noop, prefs: noop, openUrl: noop,
     open: async generation => { controls.push(['open', generation]); },
     close: async generation => { controls.push(['close', generation]); publish({ generation: null, live: idle }); },
     abort: async generation => { controls.push(['abort', generation]); publish({ live: idle }); },
@@ -448,6 +449,28 @@ export async function companionScenarios() {
     publish({ live: idle });
     answers[2].resolve();
     await until(() => field().value === '' && screenshot(), 'typed answer retained attachment');
+    await named('Voice mode');
+    const [method, generation, images] = controls.pop();
+    assert(method === 'voice' && generation === 1 && images?.[0]?.data === png, 'Voice start omitted the screenshot');
+    publish({ voice: 'Microphone listening', live: { ...idle, working: true, activity: 'Microphone listening' } });
+    await nextTick();
+    assert(screenshot(), 'Listening cleared the screenshot');
+    publish({ voice: null, live: idle });
+    await nextTick();
+    assert(screenshot(), 'Aborted capture cleared the screenshot');
+    await named('Voice mode');
+    same(controls.pop(), ['voice', 1, images], 'Retry did not carry the same attachment');
+    publish({ voice: 'Voice paused', live: idle });
+    await nextTick();
+    assert(screenshot(), 'A listen without a transcript cleared the screenshot');
+    await named('Attach a screenshot');
+    await click(host, 'Select region');
+    captures.at(-1).resolve(png);
+    await until(() => controls.length > 0, 'stage a second screenshot during voice');
+    const staged = controls.pop();
+    assert(staged[0] === 'voice' && staged[2].length === 2 && staged[3] === true, 'Voice attachment change was not sent');
+    publish({ voice: null, live: { ...idle, acceptedVoiceImages: [images[0].id] } });
+    await until(() => host.querySelectorAll('img[alt="Screenshot"]').length === 1, 'only the accepted screenshot was cleared');
     showQuestion('complex', false);
     await click(host, 'Answer in Dial');
     same(controls.pop(), ['open', 1], 'Complex question did not hand off');
@@ -461,7 +484,7 @@ export async function companionScenarios() {
     await named('Remove Screenshot');
     await named('Attach a screenshot');
     await click(host, 'Capture main display');
-    same(captures[2].args, [1, 'screen'], 'Wrong display capture request');
+    same(captures[3].args, [1, 'screen'], 'Wrong display capture request');
     showQuestion('q3');
     await click(host, 'Second');
     await named('Close Companion');
@@ -473,7 +496,7 @@ export async function companionScenarios() {
     showQuestion('q3');
     await click(host, 'First');
     same(answers[4].args, [2, 'q3', 'First', null], 'Replacement request did not use its own generation');
-    captures[2].resolve(png);
+    captures[3].resolve(png);
     answers[3].reject(new Error('Stale refusal'));
     await new Promise(resolve => requestAnimationFrame(resolve));
     assert(!screenshot() && field().value === 'New project draft' && !status()?.includes('Stale refusal'), 'Old companion affected the replacement');

@@ -1,8 +1,9 @@
 //! Protocol-scoped live voice sessions: spoken replies, mute, and one-shot listening.
+pub use super::barge_in::{BargeTrigger, PlaybackEnvelope};
 use super::{VoiceEnv, speakable, tts};
 use anyhow::{Result, ensure};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -13,6 +14,7 @@ pub struct LiveSession {
     env: VoiceEnv,
     instructions: String,
     muted: Arc<AtomicBool>,
+    piper: Arc<Mutex<Option<tts::Piper>>>,
 }
 
 /// Validates the requested voice and instructions and creates a session that speaks with them.
@@ -39,6 +41,7 @@ pub fn start(
         env,
         instructions,
         muted: Arc::new(AtomicBool::new(false)),
+        piper: Default::default(),
     })
 }
 
@@ -68,9 +71,41 @@ impl LiveSession {
         if self.is_muted() {
             return Ok(());
         }
-        let text = speakable::speakable(text, self.env.voice.tts.auto_speak_max_chars.max(1));
+        let text = speakable::speakable(text, self.speech_limit());
         tts::speak(&self.env, &text, cancel)
     }
+    pub fn speech_limit(&self) -> usize {
+        self.env.voice.tts.auto_speak_max_chars.max(1)
+    }
+
+    pub fn synthesize(&self, text: &str, cancel: &Arc<AtomicBool>) -> Result<tts::Audio> {
+        tts::synthesize(&self.env, text, cancel, Some(&self.piper))
+    }
+
+    pub fn play(
+        &self,
+        audio: tts::Audio,
+        cancel: &Arc<AtomicBool>,
+        envelope: Option<&PlaybackEnvelope>,
+    ) -> Result<()> {
+        audio.play_with_envelope(&self.env, cancel, envelope)
+    }
+
+    pub fn barge_in_enabled(&self) -> bool {
+        self.env.voice.live.barge_in && self.env.voice.stt.enabled && !self.is_muted()
+    }
+
+    pub fn monitor_playback(
+        &self,
+        envelope: &PlaybackEnvelope,
+        ended: &AtomicBool,
+        cancel: &AtomicBool,
+        confirm: impl FnOnce(BargeTrigger) -> Option<Arc<AtomicBool>>,
+        level: &mut dyn FnMut(super::dictation::Level),
+    ) -> Option<Result<String>> {
+        super::barge_in::monitor(&self.env, envelope, ended, cancel, confirm, level)
+    }
+
     /// Records one utterance until trailing silence and returns its transcript, reporting the
     /// microphone level while it records. Protocol abort (`abort`) cancels capture and
     /// transcription in flight and yields no transcript; a live utterance is never finished

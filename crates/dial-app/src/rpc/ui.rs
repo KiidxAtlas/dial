@@ -20,6 +20,7 @@ pub(super) struct PendingQuestion {
 
 pub(super) struct RpcUi {
     pub(super) unattended: bool,
+    pub(super) voice_stream: Option<voice_stream::Stream>,
     /// Actor-owned projection, not transported through RPC or to broker watchers.
     pub(super) live_feed: Option<(Layout, String)>,
     /// Bounded in-memory decisions, bound to the actor's current session. Never an event.
@@ -171,6 +172,11 @@ impl Ui for RpcUi {
     fn result_node(&mut self, body: &crate::runtime::Body) {
         body.read(|node| {
             if self.node_revisions.insert(node.id.clone(), node.result.revision) == Some(node.result.revision) { return; }
+            if node.kind == "inference" && node.result.phase == crate::runtime::Phase::Interrupted
+                && let Some(stream) = &mut self.voice_stream
+            {
+                stream.discard_attempt();
+            }
             self.projection_dirty = true;
             let metadata = node_metadata(node);
             let metadata_changed = self.node_meta.insert(node.id.clone(), metadata.clone()).as_ref() != Some(&metadata);
@@ -213,7 +219,20 @@ impl Ui for RpcUi {
         }
     }
     fn text_delta(&mut self, text: &str) {
+        if let Some(stream) = &mut self.voice_stream {
+            stream.push(text);
+        }
         self.out.emit(json!({"event":"text","delta":text}));
+    }
+    fn before_tool_batch(&mut self) {
+        if let Some(stream) = &mut self.voice_stream {
+            stream.before_tool_batch();
+        }
+    }
+    fn queue_speech(&mut self, text: &str) -> Option<ToolOutput> {
+        self.voice_stream
+            .as_mut()
+            .map(|stream| ToolOutput::ok(stream.progress(text, &self.interrupt).into()))
     }
     fn generated_image(&mut self, reference: &Value) {
         self.out
@@ -280,6 +299,11 @@ impl Ui for RpcUi {
     }
     fn request_phase(&mut self, phase: crate::agent::RequestPhase) {
         use crate::agent::RequestPhase;
+        if phase == RequestPhase::Backoff
+            && let Some(stream) = &mut self.voice_stream
+        {
+            stream.discard_attempt();
+        }
         if matches!(
             phase,
             RequestPhase::Waiting

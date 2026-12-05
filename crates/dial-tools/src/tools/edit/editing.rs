@@ -106,7 +106,11 @@ pub fn acceptance_check(args: &Value) -> Result<Option<&Value>, String> {
 pub fn schema(mode: EditMode) -> Value {
     let allow = json!({"type":"boolean","description":ALLOW_SYNTAX_ERRORS});
     let verify = verify_property();
-    let description = format!("{}\n{EXACT_FIND_ALL}", instructions(mode));
+    let description = if mode == EditMode::Replace {
+        format!("{}\n{EXACT_FIND_ALL}", instructions(mode))
+    } else {
+        instructions(mode).to_owned()
+    };
     match mode {
         EditMode::Replace => tool_schema(
             "edit",

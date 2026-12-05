@@ -56,6 +56,7 @@ mod skills;
 mod training;
 mod tree;
 mod ui;
+use actor::voice_stream;
 mod workflows;
 /// Wire vocabulary shared with clients: versions, the method table and error codes.
 pub use dial_protocol::PROTOCOL_VERSION;
@@ -875,61 +876,82 @@ fn messages_page(messages: &[Value], params: &Value) -> Result<Value> {
     )
 }
 
-/// Live voice state of one control connection. `speech` cancels the reply being read aloud.
+/// Live voice state of one control connection. The audio gate serializes cancelled workers
+/// unwinding, new playback, and microphone capture without blocking the RPC control reader.
 #[derive(Default)]
 struct LiveState {
     session: Option<crate::voice::live::LiveSession>,
-    speech: Option<Arc<AtomicBool>>,
+    capture: Option<Arc<AtomicBool>>,
+    speech: Option<Arc<voice_stream::Control>>,
+    audio: Arc<Mutex<()>>,
+    last_progress: Option<Instant>,
+    barge_in_events: bool,
+    barge_in_seq: u64,
+    barge_in: Option<voice_stream::BargeIn>,
+    /// Microphone kept open while a turn runs (`voice_stream::listen_during_turn`).
+    turn_monitor: Option<Arc<AtomicBool>>,
+    /// The finished talk-over recording last shown as queued with `live_queued`.
+    queued_shown: Option<u64>,
+    listen_params: Value,
+    pending_images: Vec<LiveImage>,
+    accepted_image_ids: std::collections::HashSet<String>,
 }
 
-fn live_state(live: &Mutex<LiveState>) -> std::sync::MutexGuard<'_, LiveState> {
+#[derive(Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveImage {
+    id: String,
+    path: String,
+}
+
+fn stage_live_images(state: &mut LiveState, params: &Value) -> Result<Value> {
+    let images: Vec<LiveImage> =
+        serde_json::from_value(params["images"].clone()).map_err(|err| {
+            coded(
+                ErrorCode::InvalidParams,
+                format!("invalid voice images: {err}"),
+            )
+        })?;
+    let mut ids = std::collections::HashSet::new();
+    if images.len() > 10
+        || images.iter().any(|image| {
+            image.id.is_empty()
+                || image.id.len() > 128
+                || image.path.is_empty()
+                || !ids.insert(&image.id)
+        })
+    {
+        return Err(coded(
+            ErrorCode::InvalidParams,
+            "expected at most 10 voice images with unique ids and nonempty paths",
+        ));
+    }
+    state.pending_images = images
+        .into_iter()
+        .filter(|image| !state.accepted_image_ids.contains(&image.id))
+        .collect();
+    Ok(json!({"staged":state.pending_images.len()}))
+}
+
+fn live_state<T>(live: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     live.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Cancels the reply being read aloud, if any.
-fn stop_speech(state: &mut LiveState) {
-    if let Some(cancel) = state.speech.take() {
+fn stop_capture(state: &mut LiveState) {
+    if let Some(cancel) = &state.capture {
         cancel.store(true, Ordering::SeqCst);
     }
 }
 
-/// Reads a finished reply aloud on a detached thread while a live session is active and unmuted.
-/// `live_speech` events bracket playback (`speaking` true, then false however it ends), so a
-/// hands-free client knows when to listen again. Playback failures are reported as `live_error`.
-fn speak_reply(live: &Mutex<LiveState>, out: &Sender, text: &str) -> bool {
-    let mut state = live_state(live);
-    stop_speech(&mut state);
-    let Some(session) = state.session.clone() else {
-        return false;
-    };
-    if session.is_muted() {
-        return false;
+fn stop_turn_monitor(state: &mut LiveState) {
+    if let Some(cancel) = state.turn_monitor.take() {
+        cancel.store(true, Ordering::SeqCst);
     }
-    let cancel = Arc::new(AtomicBool::new(false));
-    state.speech = Some(cancel.clone());
-    drop(state);
-    let text = text.to_owned();
-    let out = out.clone();
-    thread::spawn(move || {
-        read_aloud(&session, &text, &cancel, |event| {
-            out.emit(event);
-        });
-    });
-    true
 }
 
-/// Reads `text` aloud, bracketed by `live_speech` events; a failure follows as `live_error`.
-fn read_aloud(
-    session: &crate::voice::live::LiveSession,
-    text: &str,
-    cancel: &Arc<AtomicBool>,
-    emit: impl Fn(Value),
-) {
-    emit(json!({"event":"live_speech","speaking":true}));
-    let result = session.speak(text, cancel);
-    emit(json!({"event":"live_speech","speaking":false,"cancelled":cancel.load(Ordering::SeqCst)}));
-    if let Err(error) = result {
-        emit(json!({"event":"live_error","message":format!("{error:#}")}));
+fn stop_speech(state: &mut LiveState) {
+    if let Some(control) = state.speech.take() {
+        control.stop();
     }
 }
 
@@ -1196,6 +1218,12 @@ fn run_control(
                 if collaboration::hosting::take_abort() {
                     maintenance_control.cancel();
                     interrupt.store(true, Ordering::SeqCst);
+                    {
+                        let mut state = live_state(&live);
+                        stop_capture(&mut state);
+                        stop_speech(&mut state);
+                        stop_turn_monitor(&mut state);
+                    }
                     for (job, running) in task_control.list() {
                         if running {
                             let _ = task_control.cancel(&job);
@@ -1215,11 +1243,18 @@ fn run_control(
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
-                    if let Some(text) = collaboration::hosting::take_prompt() {
+                    let voice = voice_stream::ready_listen(&live);
+                    let request = voice.or_else(|| {
+                        collaboration::hosting::take_prompt().map(|text| {
+                        json!({"method":"send","params":{"text":text},"_collaboration":true})
+                    })
+                    });
+                    if let Some(request) = request {
                         prompt_queued.store(true, Ordering::SeqCst);
                         maintenance_control.note_input();
+                        wrap_up.store(false, Ordering::SeqCst);
                         interrupt.store(false, Ordering::SeqCst);
-                        if commands.send(json!({"method":"send","params":{"text":text},"_collaboration":true})).is_err() {
+                        if commands.send(request).is_err() {
                             prompt_queued.store(false, Ordering::SeqCst);
                             busy.store(false, Ordering::SeqCst);
                             break;
@@ -1227,6 +1262,8 @@ fn run_control(
                     } else {
                         busy.store(false, Ordering::SeqCst);
                     }
+                } else {
+                    voice_stream::announce_queued(&live, &out);
                 }
             }
             if let Some(started) = cancelling {
@@ -1268,10 +1305,11 @@ fn run_control(
             let Some(mut request) = out.receive(wire)? else {
                 continue;
             };
-            // Only the controller may create an uncorrelated hosted turn. Wire clients cannot
-            // suppress their own replies by forging this internal routing marker.
+            // Only the controller may create unsolicited turns. Wire clients cannot
+            // suppress their own replies by forging the internal routing markers.
             if let Some(fields) = request.as_object_mut() {
                 fields.remove("_collaboration");
+                fields.remove("_barge_in");
             }
             let id = request.get("id").cloned().unwrap_or(Value::Null);
             match request["method"].as_str().unwrap_or("") {
@@ -1409,6 +1447,12 @@ fn run_control(
                     }
                     maintenance_control.cancel();
                     interrupt.store(true, Ordering::SeqCst);
+                    {
+                        let mut state = live_state(&live);
+                        stop_capture(&mut state);
+                        stop_speech(&mut state);
+                        stop_turn_monitor(&mut state);
+                    }
                     for (job, running) in task_control.list() {
                         if running {
                             let _ = task_control.cancel(&job);
@@ -1766,10 +1810,19 @@ fn run_control(
                         let info =
                             json!({"live":true,"voice":session.voice(),"muted":session.is_muted()});
                         let mut state = live_state(&live);
+                        stop_capture(&mut state);
                         stop_speech(&mut state);
+                        stop_turn_monitor(&mut state);
                         state.session = Some(session);
+                        state.last_progress = None;
+                        state.barge_in_events = request["params"]["barge_in_events"] == true;
+                        state.listen_params = Value::Null;
                         Ok(info)
                     })();
+                    out.result(&id, result);
+                }
+                "live_images" if !acp => {
+                    let result = stage_live_images(&mut live_state(&live), &request["params"]);
                     out.result(&id, result);
                 }
                 "live_mute" => {
@@ -1785,7 +1838,11 @@ fn run_control(
                             .context("no live voice session is active")?
                             .mute(muted);
                         if muted {
+                            if state.barge_in.is_some() {
+                                stop_capture(&mut state);
+                            }
                             stop_speech(&mut state);
+                            stop_turn_monitor(&mut state);
                         }
                         Ok(json!({"muted":muted}))
                     })();
@@ -1793,8 +1850,12 @@ fn run_control(
                 }
                 "live_stop" => {
                     let mut state = live_state(&live);
+                    stop_capture(&mut state);
                     stop_speech(&mut state);
+                    stop_turn_monitor(&mut state);
                     let stopped = state.session.take().is_some();
+                    state.pending_images.clear();
+                    state.accepted_image_ids.clear();
                     drop(state);
                     out.result(&id, Ok(json!({"live":false,"stopped":stopped})));
                 }
@@ -1807,22 +1868,37 @@ fn run_control(
                         if text.trim().is_empty() {
                             return Ok(json!({"speaking":false}));
                         }
+                        anyhow::ensure!(
+                            state.capture.is_none(),
+                            "cannot play speech while the microphone is recording"
+                        );
                         // Asked for explicitly, so it is read even while replies are muted.
                         let voice = state.session.as_ref().map(|s| s.voice().to_owned());
                         let voice_env = crate::voice::VoiceEnv::from_config(&admin.saved_config()?);
                         let session =
                             crate::voice::live::start(&voice_env, voice.as_deref(), None)?;
-                        let cancel = Arc::new(AtomicBool::new(false));
-                        state.speech = Some(cancel.clone());
+                        let control = Arc::new(voice_stream::Control::default());
+                        let cancel = control.attempt();
+                        state.speech = Some(control.clone());
+                        let audio = state.audio.clone();
                         drop(state);
                         let text = text.to_owned();
                         let out = out.clone();
                         let speech_request = id.clone();
+                        let live = live.clone();
                         thread::spawn(move || {
-                            read_aloud(&session, &text, &cancel, |mut event| {
-                                event["speech_request_id"] = speech_request.clone();
-                                out.emit(event);
-                            });
+                            let _audio = live_state(&audio);
+                            voice_stream::read_aloud(
+                                &live,
+                                &control,
+                                &session,
+                                &text,
+                                &cancel,
+                                |mut event| {
+                                    event["speech_request_id"] = speech_request.clone();
+                                    out.emit(event);
+                                },
+                            );
                         });
                         Ok(json!({"speaking":true}))
                     })();
@@ -2119,6 +2195,20 @@ fn run_control(
                             }
                             continue;
                         }
+                        // A listen while a turn runs keeps the microphone open; what it hears
+                        // is sent after the turn, never as an interruption of it.
+                        if !acp && request["method"] == "live_listen" {
+                            out.result(
+                                &id,
+                                voice_stream::listen_during_turn(
+                                    &live,
+                                    &out,
+                                    &busy,
+                                    &request["params"],
+                                ),
+                            );
+                            continue;
+                        }
                         // Ensure idle maintenance yields even if an earlier non-turn actor request
                         // took the busy slot while the actor was running `idle_tick`.
                         if matches!(
@@ -2197,6 +2287,11 @@ fn run_control(
     read_jobs.close();
     sides.cancel();
     interrupt.store(true, Ordering::SeqCst);
+    {
+        let mut state = live_state(&live);
+        stop_capture(&mut state);
+        stop_speech(&mut state);
+    }
     if !acp {
         collaboration::disconnect();
     }

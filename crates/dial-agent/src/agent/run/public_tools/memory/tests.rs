@@ -143,6 +143,29 @@ fn grouped_fact_save_keeps_native_nested_items_and_rejects_operation_injection()
 }
 
 #[test]
+fn grouped_remember_rejects_global_scope_but_save_keeps_it() {
+    let mut config = Config::default();
+    config.memory.backend = crate::config::memory_backend::MemoryBackendId::Semantic;
+    let mut schemas = vec![memory_backend::schema(&config.memory).unwrap()];
+    project(&mut schemas);
+    for scope in ["project", "global"] {
+        let mut request =
+            call(json!({"action":"remember","items":[{"content":"rule","scope":scope}]}));
+        let result = decode(&mut request, &schemas);
+        if scope == "project" {
+            result.unwrap();
+            assert_eq!(request.arguments["action"], "retain");
+            assert_eq!(request.arguments["items"][0]["scope"], "project");
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    let mut save = call(json!({"action":"save","items":[{"content":"rule","scope":"global"}]}));
+    decode(&mut save, &schemas).unwrap();
+    assert_eq!(save.arguments["items"][0]["scope"], "global");
+}
+
+#[test]
 fn old_fact_save_history_round_trips_without_changing_bank_scope() {
     let mut config = Config::default();
     config.memory.backend = crate::config::memory_backend::MemoryBackendId::Semantic;

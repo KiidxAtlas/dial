@@ -15,6 +15,7 @@ import { inventoryRows, legacyInventoryNotice, requestInventory, roleSelectable,
 export const ROLES: { id: string; label: string; detail: string; chat: boolean }[] = [
   { id: "small", label: "Small", detail: "Fast background work: compaction, commit messages, scouts", chat: true },
   { id: "task", label: "Task", detail: "Implementation tasks and workers", chat: true },
+  { id: "companion", label: "Companion conversation", detail: "Conversation, live status and routing; delegated work uses Task", chat: true },
   { id: "coach", label: "Coach", detail: "Escalation and feedback", chat: true },
   { id: "tester", label: "Tester", detail: "Review and verification workers", chat: true },
   { id: "memory", label: "Memory", detail: "Extracts and consolidates what Dial remembers", chat: true },

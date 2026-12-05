@@ -1652,6 +1652,10 @@
                 "text": {
                   "type": "string"
                 },
+                "companion_notice": {
+                  "const": true,
+                  "description": "Native Desktop Companion status turn: one text-only step with no attachments, tools, automatic voice playback, or slash expansion. Requires ready.features.companion_notice."
+                },
                 "literal": {
                   "type": "boolean",
                   "description": "Send the text without interactive slash expansion. For shared clients, require current loop_condition support before using this option."
@@ -2360,6 +2364,10 @@
                 "voice": {
                   "type": "string"
                 },
+                "barge_in_events": {
+                  "type": "boolean",
+                  "description": "Opt into engine-owned listens when Talk over replies is enabled."
+                },
                 "instructions": {
                   "type": "string"
                 }
@@ -2402,6 +2410,7 @@
         },
         {
           "type": "object",
+          "description": "Stop live audio (capture, progress, and final playback). A recognized turn and other sessions continue.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -2457,6 +2466,9 @@
             "params": {
               "type": "object",
               "properties": {
+                "images": {"type":"array","items":{"type":"string"},"description":"Image paths for this utterance; when omitted, use staged live_images, if any."},
+                "inline_images": {"type":"array","items":{"type":"string"}},
+                "media": {"type":"array","items":{"type":"string"}},
                 "client_context": {
                   "$ref": "#/$defs/clientContext"
                 },
@@ -2470,6 +2482,23 @@
           "required": [
             "method"
           ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "live_images"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "images": {"type":"array","maxItems":10,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"path":{"type":"string","minLength":1}},"required":["id","path"],"additionalProperties":false}}
+              },
+              "required": ["images"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
           "additionalProperties": false
         },
         {
@@ -5143,9 +5172,11 @@
               "description": "Optional request features this engine accepts; a missing key means unsupported.",
               "properties": {
                 "client_context": {"type": "boolean"},
+                "companion_notice": {"type": "boolean", "description": "Accepts text-only Companion status turns on send."},
                 "draft_review": {"type": "boolean", "description": "Supports opt-in interactive draft review on protocol 2."},
                 "identity_context": {"type": "boolean"},
                 "keyed_send_options": {"type": "boolean", "description": "Accepts literal and strict slash admission on send_once."},
+                "live_listen_images": {"type": "boolean", "description": "Accepts attachments on live_listen and staged images for regular and barge-in voice turns."},
                 "prepare_local_model": {"type": "boolean"},
                 "require_slash_command": {"type": "boolean", "description": "Accepts strict custom command or skill admission on send."},
                 "shared_service": {"type": "boolean", "deprecated": true, "description": "Historical marker emitted by older shared transports; current stdio connections do not emit it."},
@@ -5962,6 +5993,7 @@
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "phase": {"const": "progress", "description": "A tool-queued update failed; this is not a final reply error."},
             "message": {
               "type": "string"
             }
@@ -5982,6 +6014,8 @@
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the `live_listen` request that recorded the speech.", "type": ["string", "integer", "null"]},
+            "barge_in_id": {"type": "integer", "minimum": 1},
+            "image_ids": {"type":"array","items":{"type":"string"},"description":"Staged live_images accepted by this turn; remove only these from the draft."},
             "text": {
               "type": "string"
             }
@@ -5994,7 +6028,7 @@
         },
         {
           "type": "object",
-          "description": "Live voice: a reply started (`speaking` true) or stopped being read aloud (`speaking` false, whether it finished, was cancelled or failed).",
+          "description": "Live voice: playback starts with speaking=true and ends with speaking=false, even if cancelled or failed. A streamed final reply has one pair for its entire sentence queue.",
           "properties": {
             "event": {
               "const": "live_speech"
@@ -6002,6 +6036,8 @@
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "phase": {"const": "progress", "description": "Tool-queued progress playback, not the final reply. Do not reopen the microphone on this ending event. Final reply playback has no phase."},
+            "barge_in_id": {"type": "integer", "minimum": 1, "description": "On a cancelled ending, the engine is already recording this utterance. Do not send live_listen."},
             "speaking": {
               "type": "boolean"
             },
@@ -6018,6 +6054,30 @@
         },
         {
           "type": "object",
+          "description": "Live voice diagnostics: one record per spoken clip when it stops, ends, or is skipped, with the reason and how much of it played. Played samples are estimated from the wall clock because external players expose no playout position.",
+          "properties": {
+            "event": {
+              "const": "live_playback"
+            },
+            "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
+            "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
+            "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "phase": {"const": "progress", "description": "Tool-queued progress playback, not the final reply."},
+            "reason": {"enum": ["clip_end", "barge_in", "stopped", "superseded", "error", "skipped"], "description": "clip_end: the player finished; barge_in: talk-over was confirmed; stopped: mute, stop, abort or a new turn; superseded: a retried model attempt or expired progress update; error: synthesis or playback failed; skipped: discarded before it played."},
+            "clip": {"type": "integer", "minimum": 0, "description": "0 for the first sentence, 1 for the remainder."},
+            "samples_played": {"type": ["integer", "null"], "minimum": 0, "description": "Samples per channel played, capped at samples_total; null when the rate is unknown."},
+            "samples_total": {"type": ["integer", "null"], "minimum": 0, "description": "Samples per channel in the clip (streams: received so far); null for compressed audio."},
+            "sample_rate": {"type": ["integer", "null"], "minimum": 1},
+            "underruns": {"type": "integer", "minimum": 0, "description": "Times a streamed clip fell behind real time."},
+            "rms": {"type": "number", "minimum": 0, "description": "barge_in only: mean microphone RMS of the voiced frames that confirmed talk-over."},
+            "threshold": {"type": "number", "minimum": 0, "description": "barge_in only: the RMS threshold those frames cleared."},
+            "voiced_ms": {"type": "integer", "minimum": 0, "description": "barge_in only: speech-like duration that confirmed talk-over."}
+          },
+          "required": ["event", "reason", "clip", "samples_played", "samples_total", "sample_rate", "underruns"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
           "description": "Live voice: the microphone level while `live_listen` records, about ten times a second.",
           "properties": {
             "event": {
@@ -6026,6 +6086,7 @@
             "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
             "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
             "request_id": {"description": "Id of the `live_listen` request that is recording.", "type": ["string", "integer", "null"]},
+            "barge_in_id": {"type": "integer", "minimum": 1},
             "level": {
               "type": "number",
               "minimum": 0,
@@ -6041,6 +6102,50 @@
             "level",
             "speech"
           ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "Settles an engine-owned barge-in listen or its resulting turn, in place of an RPC response.",
+          "properties": {
+            "event": {"const": "live_barge_in_done"},
+            "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
+            "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
+            "barge_in_id": {"type": "integer", "minimum": 1},
+            "request_id": {"type": "string", "pattern": "^barge-in:[1-9][0-9]*$"},
+            "result": {"type": "object"},
+            "error": {"type": "object"}
+          },
+          "required": ["event", "barge_in_id", "request_id"],
+          "oneOf": [{"required": ["result"]}, {"required": ["error"]}],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "What a talk-over recorded during a running turn heard; the engine sends it as the next turn once the current one ends.",
+          "properties": {
+            "event": {"const": "live_queued"},
+            "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
+            "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
+            "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "barge_in_id": {"type": "integer", "minimum": 1},
+            "text": {"type": "string"}
+          },
+          "required": ["event", "barge_in_id", "text"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "The microphone kept open by a live_listen during a running turn closed without hearing speech.",
+          "properties": {
+            "event": {"const": "live_monitor"},
+            "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
+            "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
+            "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "listening": {"const": false},
+            "reason": {"enum": ["turn_ended", "stopped", "unavailable"]}
+          },
+          "required": ["event", "listening", "reason"],
           "additionalProperties": true
         }
       ]

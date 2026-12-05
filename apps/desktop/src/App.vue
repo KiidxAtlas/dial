@@ -9,7 +9,7 @@ import { focusComposer, ui, type InspectorTab } from "./ui";
 import { copyText, goToSession, openSession, sessionOrder, startRename, stepSession } from "./sessionActions";
 import { followAgentApp, followAgentBoards, followAgentBrowser, inspectorFloats, showPanel, showSidebar, sidebarShown, toggleSidebar, trackPreviews } from "./workspace";
 import { zoomBy } from "./appearance";
-import { startNewSession } from "./commands";
+import { openCollabChat, startNewSession } from "./commands";
 import { background, hasBackground, restoreImage } from "./backgrounds";
 import { stopTurn, syncQueue } from "./queue";
 import type { OpenSnapshot } from "./types";
@@ -32,7 +32,7 @@ import Palette from "./components/Palette.vue";
 import Shortcuts from "./components/Shortcuts.vue";
 import ImageViewer from "./components/ImageViewer.vue";
 import UpdateBanner from "./components/UpdateBanner.vue";
-import { CompanionMindStrip } from "./features/companion";
+import { CompanionTabs } from "./features/companion";
 import { startUpdateChecks } from "./updates";
 import TypeView from "./components/types/TypeView.vue";
 import Icon from "./components/Icon.vue";
@@ -41,13 +41,19 @@ const IdentityEditor = defineAsyncComponent(() => import("./components/identitie
 import { closeIdentityEditor, initIdentities, syncSessionIdentity } from "./identities";
 import { AUTO_RECONNECT_SECONDS, initialReconnect, nextReconnect } from "./autoReconnect";
 import { turnAnnouncement, type TurnView } from "./turnAnnounce";
+const companionTabs = ref<InstanceType<typeof CompanionTabs>>();
+const companionMemoryRoot = ref<string>();
+async function openCompanionMemory(root: string) {
+  if (await openCollabChat(root)) companionMemoryRoot.value = root;
+}
 
 /** A type stays open while its own conversation is on screen; another session closes it. */
 watch(
-  () => [snapshot.value?.workspace?.root, snapshot.value?.sessionId ?? null] as const,
-  ([root, id], [previousRoot, previousId]) => {
+  () => [snapshot.value?.workspace?.root, snapshot.value?.sessionId ?? null, snapshot.value?.startupDraftKey ?? null] as const,
+  ([root, id, startup], [previousRoot, previousId, previousStartup]) => {
+    if (root === previousRoot && id === previousId) return;
     followTypeSession(root, id, previousRoot, previousId);
-    syncSessionIdentity(root, id, previousRoot, previousId);
+    syncSessionIdentity(root, id, previousRoot, previousId, !!startup?.startsWith('startup:') && startup === previousStartup);
   },
 );
 /** The type itself is in the middle, not the transcript. */
@@ -95,6 +101,16 @@ const sidebar = computed<SidebarView | null>((previous) => (opened.value ? sideb
  * happens to be on screen until the type has one.
  */
 const viewed = computed(() => (opened.value ? typeScopedSnapshot(opened.value) : null));
+// Opening a new Companion chat can take a snapshot or two before its panels mount.
+watch([companionMemoryRoot, companionTabs, () => opened.value?.workspace.root, () => ui.settingsOpen],
+  ([root, tabs, current, settingsOpen]) => {
+    if (!root) return;
+    if (root !== current || settingsOpen) companionMemoryRoot.value = undefined;
+    else if (tabs) {
+      tabs.openMemory();
+      companionMemoryRoot.value = undefined;
+    }
+  }, { flush: "post" });
 watch(() => viewed.value?.turnRunning, (running) => {
   if (running && showingType.value) typeComposerOpen.value = false;
 });
@@ -395,6 +411,8 @@ function onKey(event: KeyboardEvent) {
   } else if (event.key === "Escape" && !event.isComposing && showingType.value && typeComposerOpen.value) {
     event.preventDefault();
     typeComposerOpen.value = false;
+  } else if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && !ui.menu && !ui.paletteOpen && !ui.shortcutsOpen && companionTabs.value?.close()) {
+    event.preventDefault();
   } else if (
     event.key === "Escape" && !event.isComposing && !event.repeat && !event.defaultPrevented && s.turnRunning &&
     escapeStopsTurn(event.target, !!ui.menu || ui.paletteOpen || ui.shortcutsOpen)
@@ -468,11 +486,12 @@ onBeforeUnmount(() => {
       <Backdrop v-if="showBackdrop" :dimmed="!empty" />
       <TopBar :snap="viewed" />
       <UpdateBanner />
-      <CompanionMindStrip
+      <CompanionTabs
         v-if="!showingType && viewed.collabSessionId && viewed.sessionId === viewed.collabSessionId && viewed.collabMind"
-        :workspace-root="viewed.workspace.root"
+        :key="JSON.stringify([viewed.workspace.root, viewed.sessionId])"
+        ref="companionTabs"
+        :snap="viewed"
         :mind="viewed.collabMind"
-        :sessions="viewed.sessions"
       />
       <div v-if="disconnect" class="disconnect" role="alert">
         <Icon name="shield" :size="15" />
@@ -523,7 +542,7 @@ onBeforeUnmount(() => {
     <Transition name="sheet">
       <div v-if="ui.settingsOpen" class="sheet-wrap" @pointerdown.self="ui.settingsOpen = false; ui.settingsTab = ''">
         <div class="sheet" role="dialog" aria-modal="true" aria-label="Settings">
-          <Settings :snap="opened" />
+          <Settings :snap="opened" @open-companion-memory="openCompanionMemory" />
         </div>
       </div>
     </Transition>

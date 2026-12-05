@@ -20,6 +20,8 @@ const fn route(
     }
 }
 
+pub(super) const SAVE: Route = route("save", "memory", Some(("action", "retain")));
+
 pub(super) const ROUTES: &[Route] = &[
     // These routes preserve the native operation as `operation` and fix only the facade selector.
     route("codebase", "memory", Some(("store", "codebase"))),
@@ -31,7 +33,9 @@ pub(super) const ROUTES: &[Route] = &[
     route("search", SEARCH_OWNER, None),
     route("experience", "experience", None),
     route("recall", "memory", Some(("action", "recall"))),
-    route("save", "memory", Some(("action", "retain"))),
+    // Keep `save` first so native retain calls and settled history keep their canonical spelling.
+    SAVE,
+    route("remember", "memory", SAVE.owner_action),
     route("update", "memory", Some(("action", "update"))),
     route("forget", "memory", Some(("action", "forget"))),
     route("reflect", "memory", Some(("action", "reflect"))),
@@ -60,7 +64,7 @@ pub(in crate::agent) fn ranked_source_offered(eligible: impl Fn(&Route) -> bool)
     })
 }
 
-fn facts_route(route: &Route) -> bool {
+pub(super) fn facts_route(route: &Route) -> bool {
     route.owner == "memory" && route.owner_action.is_some_and(|(key, _)| key == "action")
 }
 
@@ -69,6 +73,25 @@ pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
         && let Some(properties) = parameters["properties"].as_object_mut()
     {
         properties.remove("store");
+    }
+    if route.action == "remember" {
+        for path in [
+            "/properties/scope/enum",
+            "/properties/items/items/properties/scope/enum",
+        ] {
+            if let Some(scope) = parameters.pointer_mut(path) {
+                *scope = json!(["project"]);
+            }
+        }
+        // Provenance uses a top-level scope; semantic items already default to project.
+        if parameters["properties"]["items"].is_null()
+            && parameters["properties"].get("scope").is_some()
+        {
+            parameters["required"]
+                .as_array_mut()
+                .expect("memory schema has required parameters")
+                .push(json!("scope"));
+        }
     }
 }
 

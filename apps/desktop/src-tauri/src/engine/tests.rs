@@ -1259,3 +1259,144 @@ done
         assert_eq!(tabs.close_idle().len(), 1);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn recovery_waits_for_busy_engine() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("dial");
+    std::fs::write(&script, r#"#!/bin/sh
+printf '%s\n' '{"event":"ready","session_id":"s1","supported_protocol_versions":[1],"methods":["recovery_snapshot","state","shutdown"]}'
+n=0
+attempt=0
+while IFS= read -r line; do
+    n=$((n+1))
+    case "$line" in
+        *'"method":"recovery_snapshot"'*)
+            attempt=$((attempt+1))
+            case "$attempt" in
+                1) printf '{"id":%s,"error":{"code":"busy","message":"agent busy; use steer, abort or approve"}}\n' "$n" ;;
+                2) printf '{"id":%s,"error":{"code":"busy","message":"wait for workers before recovering a consistent conversation"}}\n' "$n" ;;
+                3) printf '{"id":%s,"result":{"session_id":"s1","busy":false}}\n' "$n" ;;
+                *) exit 1 ;;
+            esac ;;
+        *'"method":"state"'*) printf '{"id":%s,"result":{"busy":true}}\n' "$n" ;;
+        *'"method":"shutdown"'*) printf '{"id":%s,"result":{}}\n' "$n"; exit 0 ;;
+        *) exit 1 ;;
+    esac
+done
+"#).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let engine = Engine::spawn(Launch::new(&script), Arc::new(|| {}));
+    let wait = Duration::from_secs(5);
+    assert!(matches!(
+        engine.updates.recv_timeout(wait).unwrap(),
+        Update::Connected(_)
+    ));
+    let recovery = engine.submit(Command::Recover).unwrap();
+    let Update::Requested {
+        command: Command::Recover,
+        id,
+    } = engine.updates.recv_timeout(wait).unwrap()
+    else {
+        panic!("missing recovery request");
+    };
+    let state = engine.rpc("state", json!({})).unwrap();
+    assert_eq!(state.recv_timeout(wait).unwrap().unwrap()["busy"], true);
+    assert_eq!(
+        recovery.recv_timeout(wait).unwrap().unwrap()["session_id"],
+        "s1"
+    );
+    loop {
+        match engine.updates.recv_timeout(wait).unwrap() {
+            Update::Message(Message::Response {
+                id: actual,
+                method,
+                result,
+            }) if method == "recovery_snapshot" => {
+                assert_eq!(actual, id);
+                assert!(result.is_ok());
+                break;
+            }
+            Update::Requested {
+                command: Command::Recover,
+                ..
+            } => panic!("duplicate logical recovery"),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_stops_on_session_change_disconnect_or_terminal_busy() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let wait = Duration::from_secs(5);
+    for mode in ["switch", "disconnect", "journal"] {
+        let script = dir.path().join(mode);
+        std::fs::write(&script, r#"#!/bin/sh
+printf '%s\n' '{"event":"ready","session_id":"s1","supported_protocol_versions":[1],"methods":["recovery_snapshot","shutdown"]}'
+IFS= read -r line || exit 1
+case "${0##*/}" in
+    journal) printf '%s\n' '{"id":1,"error":{"code":"busy","message":"Another writer owns the journal"}}' ;;
+    *) printf '%s\n' '{"id":1,"error":{"code":"busy","message":"agent busy; use steer, abort or approve"}}' ;;
+esac
+case "${0##*/}" in
+    disconnect) exit 0 ;;
+    switch) printf '%s\n' '{"event":"active_session","session_id":"s2"}' '{"event":"active_session","session_id":"s1"}' ;;
+esac
+IFS= read -r line || exit 0
+case "$line" in
+    *'"method":"shutdown"'*) printf '%s\n' '{"id":2,"result":{}}' ;;
+    *) printf '%s\n' '{"id":2,"result":{"session_id":"s1"}}' ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let engine = Engine::spawn(Launch::new(&script), Arc::new(|| {}));
+        assert!(matches!(
+            engine.updates.recv_timeout(wait).unwrap(),
+            Update::Connected(_)
+        ));
+        let reply = engine.submit(Command::Recover).unwrap();
+        let Update::Requested {
+            command: Command::Recover,
+            id,
+        } = engine.updates.recv_timeout(wait).unwrap()
+        else {
+            panic!("missing recovery request");
+        };
+        if mode == "disconnect" {
+            assert!(matches!(
+                reply.recv_timeout(wait),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            ));
+            assert!(matches!(
+                engine.updates.recv_timeout(wait).unwrap(),
+                Update::Message(Message::Disconnected { .. })
+            ));
+        } else {
+            let error = reply.recv_timeout(wait).unwrap().unwrap_err();
+            let expected = if mode == "switch" {
+                "The active session changed during recovery"
+            } else {
+                "Another writer owns the journal"
+            };
+            assert_eq!(error.to_string(), expected);
+            loop {
+                match engine.updates.recv_timeout(wait).unwrap() {
+                    Update::Message(Message::Response {
+                        id: actual, result, ..
+                    }) => {
+                        assert_eq!(actual, id);
+                        assert_eq!(result.unwrap_err().message, expected);
+                        break;
+                    }
+                    Update::Message(Message::Event(_)) => {}
+                    _ => panic!("unexpected recovery update"),
+                }
+            }
+        }
+    }
+}

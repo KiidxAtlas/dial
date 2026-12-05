@@ -8,6 +8,9 @@ use tauri::{
     WebviewWindow, WebviewWindowBuilder, WindowEvent, ipc::Channel, webview::NewWindowResponse,
 };
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 pub(in crate::app) const LABEL: &str = "companion-widget";
 const PAGE: &str = "companion.html";
 const WIDTH: f64 = 396.0;
@@ -186,38 +189,21 @@ pub(in crate::app) fn install(app: &tauri::App) -> tauri::Result<()> {
         .on_new_window(|_, _| NewWindowResponse::Deny);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.transparent(true);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        // Wry uses this to disable WebKit's opaque page backing on macOS.
+        .background_color(tauri::window::Color(0, 0, 0, 0))
+        .accept_first_mouse(true)
+        .initialization_script("window.__dialCompanionPanel = true;");
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let widget = builder.build()?;
     #[cfg(target_os = "macos")]
-    configure_macos_window(&widget);
+    if let Err(error) = macos::install(app.handle(), &widget) {
+        let _ = widget.destroy();
+        return Err(error);
+    }
 
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn configure_macos_window(window: &WebviewWindow) {
-    use objc2_app_kit::{NSColor, NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
-    let Ok(ptr) = window.ns_window() else { return };
-    if ptr.is_null() {
-        return;
-    }
-    // SAFETY: Tauri returns a valid NSWindow pointer on the main thread during setup.
-    let ns_window: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
-    ns_window.setLevel(NSStatusWindowLevel);
-    ns_window.setCollectionBehavior(
-        NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::FullScreenAuxiliary,
-    );
-    ns_window.setOpaque(false);
-    ns_window.setBackgroundColor(Some(&NSColor::clearColor()));
-    ns_window.setHasShadow(true);
-    if let Some(content) = ns_window.contentView() {
-        content.setWantsLayer(true);
-        if let Some(layer) = content.layer() {
-            layer.setCornerRadius(16.0);
-            layer.setMasksToBounds(true);
-        }
-    }
 }
 
 // Resolve placement when the user opens the widget, after resizing: monitors may have
@@ -263,6 +249,12 @@ fn widget_height(expanded: bool) -> f64 {
     if expanded { REPLY_HEIGHT } else { PILL_HEIGHT }
 }
 
+#[cfg(target_os = "macos")]
+fn resize(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
+    macos::resize(window.app_handle(), WIDTH, widget_height(expanded))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn resize(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
     let height = widget_height(expanded);
     if expanded
@@ -332,6 +324,9 @@ pub(super) fn set(app: &AppHandle, root: &str, enabled: bool) -> Result<bool, St
     resize(&window, expanded).map_err(|err| err.to_string())?;
     place_on_project_display(app, &window, widget.view.revision == 0, expanded)
         .map_err(|err| err.to_string())?;
+    #[cfg(target_os = "macos")]
+    macos::show(app).map_err(|err| err.to_string())?;
+    #[cfg(not(target_os = "macos"))]
     window.show().map_err(|err| err.to_string())?;
     widget.open(root, &greeting, prefs);
     let revision = widget.view.revision;
@@ -376,6 +371,8 @@ fn closed(app: &AppHandle) {
 }
 
 pub(in crate::app) fn destroy(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    macos::restore_window(app);
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = window.destroy();
     }
@@ -434,6 +431,7 @@ pub(super) fn show(app: &AppHandle, root: &str, update: Update) {
         !had_prompt && (view.live.approval.is_some() || view.live.question.is_some());
     let wants_room = view.reply.is_some()
         || view.live.partial.is_some()
+        || view.live.transcript.is_some()
         || view.live.image.is_some()
         || view.live.approval.is_some()
         || view.live.question.is_some();
@@ -464,6 +462,7 @@ pub(in crate::app) fn permits(label: &str, command: &str) -> bool {
                 | "collab_widget_send"
                 | "collab_widget_expand"
                 | "collab_widget_drag"
+                | "collab_widget_focus_editor"
                 | "collab_widget_abort"
                 | "collab_widget_approve"
                 | "collab_widget_answer"
@@ -535,6 +534,19 @@ fn owner(webview: &Webview, app: &AppHandle, generation: u32) -> Result<String, 
     let state = app.try_state::<Widget>().ok_or("No Companion widget")?;
     let root = state.lock().owner(generation)?.to_owned();
     Ok(root)
+}
+
+#[tauri::command]
+pub(in crate::app) fn collab_widget_focus_editor(
+    webview: Webview,
+    app: AppHandle,
+    generation: u32,
+) -> Result<(), String> {
+    owner(&webview, &app, generation)?;
+    #[cfg(target_os = "macos")]
+    return macos::focus_editor(&app).map_err(|err| err.to_string());
+    #[cfg(not(target_os = "macos"))]
+    Err("Native Companion keyboard focus is only available on macOS".into())
 }
 
 #[tauri::command]
@@ -675,15 +687,42 @@ pub(in crate::app) fn collab_widget_close(
 }
 
 #[tauri::command]
-pub(in crate::app) fn collab_widget_voice(
+pub(in crate::app) async fn collab_widget_voice(
     webview: Webview,
     app: AppHandle,
     generation: u32,
+    images: Option<Vec<super::super::VoiceImageInput>>,
+    update_only: Option<bool>,
 ) -> Result<(), String> {
     let root = owner(&webview, &app, generation)?;
-    super::toggle_voice(&app.state::<Shared>(), &root, || {
-        owner(&webview, &app, generation).map(drop)
-    })
+    let shared = app.state::<Shared>();
+    let Some(images) = images else {
+        return super::toggle_voice(&shared, &root, || {
+            owner(&webview, &app, generation).map(drop)
+        });
+    };
+    let images = super::super::prepare_voice_images(images, 4).await?;
+    let mut inner = shared.lock();
+    owner(&webview, &app, generation)?;
+    if update_only != Some(true) {
+        super::route_locked(
+            &shared,
+            &mut inner,
+            &root,
+            super::Request::Voice(super::load_prefs(home_of(&shared)).speak_replies),
+            None,
+        )?;
+    }
+    let (chat, tabs) = super::active_chat(&mut inner, &root)?;
+    if let Some(tab) = tabs
+        .iter_mut()
+        .find(|tab| tab.id == chat.tab || chat.matches(tab))
+    {
+        chat.voice.set_images(tab, images)?;
+    }
+    drop(inner);
+    shared.poke();
+    Ok(())
 }
 
 #[tauri::command]

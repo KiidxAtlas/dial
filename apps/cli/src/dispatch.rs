@@ -41,6 +41,21 @@ fn supplied_options<'a>(
         .filter(|(id, _)| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine))
 }
 
+/// The model role of a Desktop Companion child process (`DIAL_COMPANION_SESSION`). It selects the
+/// model only: tools, skills and approvals stay those of a normal launch, so a Companion turn,
+/// typed or spoken, can read, edit and run with the user's approvals. Desktop confines research
+/// workers itself by switching them to read-only approval before they receive a task.
+fn companion_role(cli: &Cli, print_worker: bool, session: Option<&str>) -> Option<&'static str> {
+    if !matches!(cli.command, Some(Command::Rpc { .. })) || print_worker {
+        return None;
+    }
+    match session {
+        Some("conversation") => Some(dial::config::schema::COMPANION_ROLE),
+        Some("worker") => Some("task"),
+        _ => None,
+    }
+}
+
 /// Protocol routes (`--mode rpc|acp`, `dial rpc`, `dial acp`) run their own server and never reach
 /// the chat path, so a chat, print or session option would be dropped without a word. Refuse those
 /// combinations before any config is read or any server starts.
@@ -460,6 +475,12 @@ pub(crate) fn real_main(
     if improving.is_some() {
         enable_weights_improve(&cli, &layout, &mut table)?;
     }
+    // Desktop scopes this to dedicated child processes. The ordinary RPC/CLI launch is unchanged.
+    let companion_role = companion_role(
+        &cli,
+        print_worker,
+        std::env::var("DIAL_COMPANION_SESSION").ok().as_deref(),
+    );
     let mode = dial::cli::mode_flags::resolve(
         &cli.mode_args,
         dial::cli::mode_flags::LaunchContext {
@@ -507,6 +528,10 @@ pub(crate) fn real_main(
     let config = dial::cli::model_scope::apply(&layout, config, &cli.model_flags)?;
     let config = dial::cli::model_flags::apply(config, &cli.model_flags)?;
     let config = mode.apply_plan_model(config)?;
+    let config = match companion_role {
+        Some(role) if config.role_selection(role).is_some() => config.for_role(role),
+        _ => config,
+    };
     dial::cli::model_flags::capture_overlay(&mut table, &before_model_flags, &config)?;
     if matches!(cli.command, Some(Command::Private)) {
         return crate::chat::private(&layout, &config);

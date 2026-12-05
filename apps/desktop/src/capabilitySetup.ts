@@ -37,7 +37,7 @@ export async function reviewCapabilities(items: readonly Capability[]): Promise<
 }
 
 /** Called only after confirmation. Stop at the first failure and recheck even after partial setup. */
-export async function installCapabilities(items: readonly Capability[]) {
+export async function installCapabilities(items: readonly Capability[], { reapply = false } = {}) {
   if (capabilitySetup.installing) throw new Error("Another setup is already running.");
   if (items.some((item) => item.setupBlocker)) throw new Error("This setup needs a manual step first.");
   const destination = snapshot.value;
@@ -48,7 +48,7 @@ export async function installCapabilities(items: readonly Capability[]) {
   try {
     for (const item of items) {
       try {
-        if (capabilitySetup.report?.capabilities.some((row) => row.id === item.id && row.installed)) continue;
+        if (!reapply && capabilitySetup.report?.capabilities.some((row) => row.id === item.id && row.installed)) continue;
         logs.push(await setupApi.fix(item.id, true, workspaceRoot));
       } catch (cause) {
         error = `Could not set up ${item.name}: ${String(cause)}`;

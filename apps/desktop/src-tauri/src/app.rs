@@ -21,6 +21,7 @@ mod window;
 use crate::attachments::{self, ImageFile};
 use crate::browser::{self, Browser};
 use crate::cli::Preview;
+use crate::engine::LiveImage;
 use crate::engine::{self, APPROVAL_MODES, Command, Engine};
 use crate::files;
 use crate::launcher::{self, Recents};
@@ -134,8 +135,6 @@ struct Inner {
     preview_views: EntryViews,
     /// Most recent UI focus snapshot from the main webview, reused for hands-free voice turns.
     last_ui_focus: Option<UiFocus>,
-    /// Most recent active Identity id from the main webview, reused for hands-free voice turns.
-    last_identity_id: Option<String>,
     collab_chats: std::collections::HashMap<String, collab::Chat>,
 }
 
@@ -179,7 +178,6 @@ mod project_tests {
                 previews: Default::default(),
                 preview_views: EntryViews::default(),
                 last_ui_focus: None,
-                last_identity_id: None,
                 collab_chats: Default::default(),
             }),
             service_starts: Default::default(),
@@ -565,6 +563,16 @@ impl Shared {
         self.spawn_after(path, None)
     }
 
+    fn spawn_companion(&self, path: &Path, kind: &'static str) -> Option<Engine> {
+        let launch = self.launch(path)?;
+        Some(Engine::spawn_with(
+            move || launch().env("DIAL_COMPANION_SESSION", kind),
+            self.engine_waker(),
+            None,
+            true,
+        ))
+    }
+
     fn spawn_after(
         &self,
         path: &Path,
@@ -723,8 +731,14 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
                 {
                     let clean = if *streaming {
                         dial_desktop_companion::mind::visible_partial(text).to_owned()
-                    } else {
+                    } else if *abandoned {
                         dial_desktop_companion::mind::split_plan(text).0
+                    } else {
+                        // Show the same handoff diagnostics and start status as the widget.
+                        chat.shown_with_status(
+                            text,
+                            dial_desktop_companion::mind::split_action(text).0,
+                        )
                     };
                     if clean != *text {
                         *entry = Arc::new(crate::view::EntryView::Assistant {
@@ -741,13 +755,33 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
     snapshot
 }
 
+/// A native destructive confirmation may finish after the originating chat has gone away.
+pub(crate) fn with_running_identity_chat(
+    app: &AppHandle,
+    root: &str,
+    tab_id: u64,
+    session: &str,
+    run: impl FnOnce(&Engine),
+) {
+    let state = app.state::<Shared>();
+    let mut inner = state.lock();
+    if let Some(tabs) = inner.sessions.project_mut(root)
+        && let Some(tab) = tabs.iter_mut().find(|tab| tab.id == tab_id)
+        && tab.session() == Some(session)
+        && tab.model.conversation.turn_running()
+        && let Some(engine) = tab.engine.as_ref()
+    {
+        run(engine);
+    }
+}
+
 /// Run the same reducer and follow-up commands for visible and hidden projects.
 fn drain_project(
     host: &collab::Host<'_>,
     tabs: &mut Tabs,
     ui_focus: Option<&UiFocus>,
     browser_state: Option<&crate::browser::BrowserState>,
-    identity: &dyn Fn() -> Option<crate::engine::IdentityContext>,
+    identity_host: Option<(&AppHandle, &str)>,
     mut collab_chat: Option<&mut collab::Chat>,
 ) -> (
     Vec<String>,
@@ -762,18 +796,42 @@ fn drain_project(
         .and_then(|chat| chat.live_sessions_summary(tabs));
     for tab in tabs.iter_mut() {
         for update in tab.engine.as_ref().map(Engine::drain).unwrap_or_default() {
+            let previous_session = tab.session().map(str::to_owned);
+            let connected = matches!(&update, engine::Update::Connected(_));
+            if let Some((app, root)) = identity_host {
+                // Handling a host call doesn't consume its place in the engine event stream.
+                crate::identities::agent::handle(app, tab, root, &update);
+            }
             if let Some(chat) = collab_chat.as_deref_mut() {
-                chat.speech_update(tab, &update);
+                chat.engine_update(tab, &update);
             }
             let mut follow = tab.apply(update);
+            if identity_host.is_some()
+                && (connected
+                    || (tab.session().is_some() && tab.session() != previous_session.as_deref()))
+                && let Some(engine) = tab.engine.as_ref()
+            {
+                crate::identities::agent::register(engine);
+            }
             if let Some(browser) = browser_state {
+                let active_identity = || {
+                    let (app, root) = identity_host?;
+                    let store = app.state::<crate::identities::Store>();
+                    let id = store
+                        .selected_identity(root, tab.session()?)
+                        .ok()
+                        .flatten()
+                        .flatten()?;
+                    store.build_rpc_context(&id)
+                };
                 attach_turn_contexts(
                     &mut follow,
                     tab.model.client_context_supported,
                     ui_focus,
                     browser,
-                    tab.model.identity_context_supported,
-                    identity,
+                    tab.model.identity_context_supported
+                        && !collab_chat.as_deref().is_some_and(|chat| chat.matches(tab)),
+                    &active_identity,
                 );
             }
             if let Some(chat) = collab_chat.as_deref_mut()
@@ -785,6 +843,7 @@ fn drain_project(
                         command,
                         tab.model.identity_context_supported,
                         live_summary.clone(),
+                        host.identity_scope,
                     );
                     chat.mark_delivered(&reported);
                 }
@@ -836,7 +895,9 @@ fn drain_project(
     // A project can be parked before its resume reply arrives. Retry against its own active
     // tab, not whichever project is visible when the response is reduced. The Companion observer
     // above has already handled refusals for its own queued prompts.
-    if let Some(error) = tabs.retry_busy_refusal(host.spawn, host.allow_work, PREVIEW_NOTICE) {
+    if let Some(error) =
+        tabs.retry_busy_refusal(&|| (host.spawn)("worker"), host.allow_work, PREVIEW_NOTICE)
+    {
         messages.push(error);
     }
     (messages, closed, notices, reply)
@@ -857,16 +918,22 @@ impl Shared {
         inner: &mut Inner,
         ui_focus: Option<&UiFocus>,
         browser: Option<&crate::browser::BrowserState>,
-        identity: &dyn Fn() -> Option<engine::IdentityContext>,
+        app: Option<&AppHandle>,
         wake_at: &dyn Fn(u64),
     ) -> SessionDrain {
         let allow_work = inner.sessions.allow_work().is_ok();
         let root = inner.sessions.root().map(str::to_owned);
-        let spawn = || root.as_deref().and_then(|root| self.spawn(Path::new(root)));
+        let identities = app.map(|app| app.state::<crate::identities::Store>());
+        let identities = identities.as_ref().map(|state| state.inner());
+        let spawn = |kind| {
+            root.as_deref()
+                .and_then(|root| self.spawn_companion(Path::new(root), kind))
+        };
         let host = collab::Host {
             spawn: &spawn,
             wake_at,
             allow_work,
+            identity_scope: identities.zip(root.as_deref()),
         };
         let chat = root
             .as_ref()
@@ -876,7 +943,7 @@ impl Shared {
             inner.sessions.tabs_mut(),
             ui_focus,
             browser,
-            identity,
+            app.zip(root.as_deref()),
             chat,
         );
 
@@ -891,18 +958,19 @@ impl Shared {
             notices.push((root, alerts));
         }
         for (root, tabs) in inner.sessions.parked_mut() {
-            let spawn = || self.spawn(Path::new(root));
+            let spawn = |kind| self.spawn_companion(Path::new(root), kind);
             let host = collab::Host {
                 spawn: &spawn,
                 wake_at,
                 allow_work,
+                identity_scope: identities.map(|store| (store, root)),
             };
             let (news, idle, alerts, _) = drain_project(
                 &host,
                 tabs,
                 None,
                 None,
-                &|| None,
+                app.map(|app| (app, root)),
                 inner.collab_chats.get_mut(root),
             );
             messages.extend(news.into_iter().map(|message| format!("{root}: {message}")));
@@ -922,27 +990,13 @@ fn publish(app: &AppHandle) {
     let (snapshot, messages, closed, notices, collab_reply) = {
         let mut inner = shared.lock();
         let browser_state = app.state::<crate::browser::Browser>().current();
-        let identity_store = app.state::<crate::identities::Store>();
         let ui_focus = inner.last_ui_focus.clone();
         let wake_at = |at| collab::wake_at(app, at);
-        // Reading an Identity loads its files from disk. Only a follow-up `Retry` or
-        // `LiveListen` uses it, so load it when one is queued, not on every published frame.
-        let identity_id = inner.last_identity_id.clone();
-        let loaded_identity = std::cell::OnceCell::new();
-        let active_identity = || {
-            loaded_identity
-                .get_or_init(|| {
-                    identity_id
-                        .as_deref()
-                        .and_then(|id| identity_store.build_rpc_context(id))
-                })
-                .clone()
-        };
         let (messages, closed, notices, collab_reply) = shared.drain_sessions(
             &mut inner,
             ui_focus.as_ref(),
             Some(&browser_state),
-            &active_identity,
+            Some(app),
             &wake_at,
         );
         // Setup owns a separate RPC connection. Its prompts never enter a chat transcript.
@@ -2390,7 +2444,12 @@ async fn send_prompt<R: tauri::Runtime>(
         check_worker_scope(&inner, &workspace_root, &expect_session)
             .map_err(|error| error.to_string())?;
         inner.last_ui_focus = ui_focus.clone();
-        inner.last_identity_id = identity_id.clone();
+        let identity_id = session_identity(
+            &identities,
+            Some(&workspace_root),
+            expect_session.session_id.as_deref(),
+            identity_id,
+        );
         let collab_mode = collab::is_active(&inner);
         let tab = inner.sessions.tabs_mut().active_mut();
         let type_context =
@@ -2400,7 +2459,7 @@ async fn send_prompt<R: tauri::Runtime>(
         } else {
             None
         };
-        let identity_context = if tab.model.identity_context_supported {
+        let identity_context = if !collab_mode && tab.model.identity_context_supported {
             identity_id
                 .as_deref()
                 .and_then(|id| identities.build_rpc_context(id))
@@ -2420,7 +2479,12 @@ async fn send_prompt<R: tauri::Runtime>(
             identity_context,
         };
         let reported = if collab_mode {
-            collab::prepare_active_commands(&mut inner, std::slice::from_mut(&mut command), true)
+            collab::prepare_active_commands(
+                &mut inner,
+                &identities,
+                std::slice::from_mut(&mut command),
+                true,
+            )
         } else {
             vec![]
         };
@@ -3163,6 +3227,24 @@ async fn steer(
         .map(|_| ())
 }
 
+/// Saved choices (including explicit Default Dial) win over a stale UI snapshot. The draft
+/// argument is only a fallback for the first send while its startup handoff is being saved.
+fn session_identity(
+    store: &crate::identities::Store,
+    root: Option<&str>,
+    session: Option<&str>,
+    draft: Option<String>,
+) -> Option<String> {
+    match root
+        .zip(session)
+        .map(|(root, session)| store.selected_identity(root, session))
+    {
+        Some(Ok(Some(selected))) => selected,
+        Some(Err(_)) => None,
+        _ => draft,
+    }
+}
+
 /// Send the last unanswered prompt of the session on screen again.
 #[tauri::command]
 async fn retry_turn(
@@ -3181,6 +3263,12 @@ async fn retry_turn(
             .map_err(|error| error.to_string())?;
         let collab_mode = collab::is_active(&inner);
         let tab = inner.sessions.tabs().active();
+        let identity_id = session_identity(
+            &identities,
+            Some(&workspace_root),
+            tab.session(),
+            identity_id,
+        );
         let mut command = tab.model.retry()?;
         if let Command::Retry {
             client_context,
@@ -3194,14 +3282,19 @@ async fn retry_turn(
                     browser.current(),
                 );
             }
-            if tab.model.identity_context_supported {
+            if !collab_mode && tab.model.identity_context_supported {
                 *identity_context = identity_id
                     .as_deref()
                     .and_then(|id| identities.build_rpc_context(id));
             }
         }
         let reported = if collab_mode {
-            collab::prepare_active_commands(&mut inner, std::slice::from_mut(&mut command), true)
+            collab::prepare_active_commands(
+                &mut inner,
+                &identities,
+                std::slice::from_mut(&mut command),
+                true,
+            )
         } else {
             vec![]
         };
@@ -3211,7 +3304,6 @@ async fn retry_turn(
             .active_mut()
             .submit_prompt(command)?;
         inner.last_ui_focus = ui_focus;
-        inner.last_identity_id = identity_id;
         collab::mark_active_delivered(&mut inner, &reported);
         reply
     };
@@ -3241,25 +3333,96 @@ async fn compact_session(
     rpc_reply(reply, Some(Duration::from_secs(600))).await
 }
 
+#[derive(serde::Deserialize)]
+struct VoiceImageInput {
+    id: String,
+    data: String,
+}
+
+async fn prepare_voice_images(
+    images: Vec<VoiceImageInput>,
+    limit: usize,
+) -> Result<Vec<LiveImage>, String> {
+    if images.len() > limit {
+        return Err(format!("Attach at most {limit} images"));
+    }
+    let mut unique = std::collections::HashSet::new();
+    if images
+        .iter()
+        .any(|image| image.id.is_empty() || image.id.len() > 128 || !unique.insert(&image.id))
+    {
+        return Err("Voice images need unique attachment IDs".into());
+    }
+    let (ids, data): (Vec<_>, Vec<_>) = images
+        .into_iter()
+        .map(|image| (image.id, image.data))
+        .unzip();
+    let paths = tauri::async_runtime::spawn_blocking(move || save_pasted_images(&data))
+        .await
+        .map_err(|error| format!("Could not stage voice images: {error}"))??;
+    Ok(ids
+        .into_iter()
+        .zip(paths)
+        .map(|(id, path)| LiveImage { id, path })
+        .collect())
+}
+
+fn stage_voice_images(tab: &Tab, images: Vec<LiveImage>) -> Result<(), String> {
+    if !tab.model.live_images_supported {
+        return if images.is_empty() {
+            Ok(())
+        } else {
+            Err(
+                "Update the Dial engine to send images with voice. Your images are still attached."
+                    .into(),
+            )
+        };
+    }
+    tab.engine
+        .as_ref()
+        .ok_or("Dial is not connected")?
+        .enqueue(Command::LiveImages(images))
+}
+
 /// Start voice mode in the session on screen, or talk again while it waits.
 #[tauri::command]
-fn voice_start(
+#[allow(clippy::too_many_arguments)]
+async fn voice_start(
     app: AppHandle,
     shared: State<'_, Shared>,
     identities: State<'_, crate::identities::Store>,
     browser: State<'_, crate::browser::Browser>,
     identity_id: Option<String>,
     ui_focus: Option<UiFocus>,
+    workspace_root: String,
+    expect_session: SessionScope,
+    images: Vec<VoiceImageInput>,
+    update_only: bool,
 ) -> Result<(), String> {
+    let images = prepare_voice_images(images, attachments::MAX_IMAGES).await?;
     let mut inner = shared.lock();
     inner.sessions.allow_work()?;
+    check_scope(&inner, &workspace_root, &expect_session).map_err(|error| error.to_string())?;
     inner.last_ui_focus = ui_focus.clone();
-    inner.last_identity_id = identity_id.clone();
+    let identity_id = session_identity(
+        &identities,
+        inner.sessions.root(),
+        inner.sessions.tabs().active().session(),
+        identity_id,
+    );
     let collab_mode = collab::is_active(&inner);
     let tab = inner.sessions.tabs_mut().active_mut();
     if tab.transitioning() {
         return Err("Wait for the session to finish opening".into());
     }
+    if update_only {
+        return if tab.model.voice.active() {
+            stage_voice_images(tab, images)
+        } else {
+            Ok(())
+        };
+    }
+    stage_voice_images(tab, images)?;
     let mut commands: Vec<Command> = tab.model.start_voice()?.into_iter().collect();
     let active_identity = || {
         identity_id
@@ -3271,11 +3434,11 @@ fn voice_start(
         tab.model.client_context_supported,
         ui_focus.as_ref(),
         &browser.current(),
-        tab.model.identity_context_supported,
+        !collab_mode && tab.model.identity_context_supported,
         &active_identity,
     );
     let reported = if collab_mode {
-        collab::prepare_active_commands(&mut inner, &mut commands, true)
+        collab::prepare_active_commands(&mut inner, &identities, &mut commands, true)
     } else {
         vec![]
     };
@@ -3300,7 +3463,12 @@ fn voice_tap(
 ) {
     let mut inner = shared.lock();
     inner.last_ui_focus = ui_focus.clone();
-    inner.last_identity_id = identity_id.clone();
+    let identity_id = session_identity(
+        &identities,
+        inner.sessions.root(),
+        inner.sessions.tabs().active().session(),
+        identity_id,
+    );
     let collab_mode = collab::is_active(&inner);
     let tab = inner.sessions.tabs_mut().active_mut();
     let mut commands: Vec<Command> = tab.model.voice_tap().into_iter().collect();
@@ -3314,11 +3482,11 @@ fn voice_tap(
         tab.model.client_context_supported,
         ui_focus.as_ref(),
         &browser.current(),
-        tab.model.identity_context_supported,
+        !collab_mode && tab.model.identity_context_supported,
         &active_identity,
     );
     let reported = if collab_mode {
-        collab::prepare_active_commands(&mut inner, &mut commands, false)
+        collab::prepare_active_commands(&mut inner, &identities, &mut commands, false)
     } else {
         vec![]
     };
@@ -4048,9 +4216,11 @@ fn run_app(
             collab::collab_remove_note,
             collab::collab_set_autonomy,
             collab::collab_research,
+            collab::board_actions::collab_manage,
             collab::web::collab_widget_subscribe,
             collab::web::collab_widget_image,
             collab::web::collab_widget_drag,
+            collab::web::collab_widget_focus_editor,
             collab::web::collab_widget_send,
             collab::web::collab_widget_expand,
             collab::web::collab_widget_abort,
@@ -4105,6 +4275,9 @@ fn run_app(
             crate::types::types_import_image_data,
             crate::types::types_open_asset,
             crate::identities::identities_list,
+            crate::identities::identities_preferences,
+            crate::identities::identities_set_agent_lock,
+            crate::identities::identities_select,
             crate::identities::identities_get,
             crate::identities::identities_turn_sources,
             crate::identities::identities_create,
@@ -4319,7 +4492,6 @@ fn run_app(
                     )),
                     preview_views: EntryViews::default(),
                     last_ui_focus: None,
-                    last_identity_id: None,
                     collab_chats: Default::default(),
                 }),
                 service_starts: Default::default(),

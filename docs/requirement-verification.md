@@ -222,6 +222,12 @@ different stale, unobserved or undisclosed failed check. The reminder names only
 remain unverified. An earlier failure does not block once a later current pass or valid disclosure
 supersedes it.
 
+An applicable check that fails only in files modified concurrently outside the turn is disclosed
+as `Unrelated`, not counted as a pass or sent for automatic repair. Dial needs complete diagnostics,
+unambiguous local paths outside the turn's edit witnesses, and either a file modification during the
+turn or a live peer claim for every error path. Mixed, unlocated or ambiguous errors still block.
+This does not satisfy declared requirements, registered reproductions or required regression checks.
+
 A run that names a file changed in this turn and fails with a parse or compile error located in
 that file also refuses completion. Examples are a Python traceback frame `File "main.py", line 3`
 followed by `SyntaxError`, or a compiler `main.c:3:5: error:`. The refusal holds until the file

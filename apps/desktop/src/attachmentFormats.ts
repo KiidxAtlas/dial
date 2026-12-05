@@ -61,6 +61,15 @@ export function attachmentPayload(attachments: readonly Attachment[], acceptsIma
   return { images: [], inlineImages, documents };
 }
 
+export function voiceImagePayload(attachments: readonly Attachment[]) {
+  return attachments.flatMap(({ key, name, url }) => {
+    if (!url) return [];
+    const data = previewBytes(url);
+    if (!data) throw new Error(`Could not read the attached image ${name}. Attach it again before speaking.`);
+    return [{ id: key, data }];
+  });
+}
+
 type PasteAction = { kind: 'files'; files: File[]; hasDirectory: boolean } | { kind: 'nativeFiles' | 'macImage' | 'text' };
 
 /** Read event-scoped data synchronously. Never inspect native clipboard contents on synthetic events or normal text pastes. */

@@ -12,6 +12,7 @@ import { appearancePreference } from '../src/appearancePrefs.ts';
 //   ?state=offline    the engine could not start
 //   ?state=empty      a new session
 //   ?state=question   the agent asking a question
+//   ?state=companion  the idle conversation as the Companion chat, with seeded memory, research and work
 //   &theme=light|dark  the theme (otherwise the system's)
 //   &turns=N           repeat the conversation until it has N turns, for speed work
 //   &sessions=N        N sessions in the sidebar
@@ -60,6 +61,10 @@ export async function startPreview() {
       s.title = 'Investigate why the rate limiter rejects bursts from authenticated clients behind the corporate proxy';
       s.workspace = { root: `/Users/demo/code/${LONG}`, display: `~/code/${LONG}`, name: LONG };
       for (const session of s.sessions) session.title += ' — with a much longer title than usual to test truncation';
+    },
+    companion(s) {
+      variants.idle(s);
+      Object.assign(s, { title: 'Companion chat', collabSessionId: s.sessionId, collabMind: companionMind() });
     },
     offline(s) {
       s.turnRunning = false;
@@ -255,6 +260,11 @@ export async function startPreview() {
       settings: [
         row('ui.show_turn_stats', 'Show turn stats', 'Common', 'Common', true, true),
         row('ui.show_thinking', 'Show reasoning', 'Appearance', 'Transcript', false, true),
+        { ...row('voice.live.barge_in', 'Talk over replies', 'Appearance', 'Live voice', true, true),
+          description: "Stop Companion's speech when you start talking. Restart voice mode after changing this setting." },
+        { ...row('voice.live.instructions', 'Live voice instructions', 'Appearance', 'Live voice', '', '',
+          { type: 'text', hint: 'plain', suggestions: [] }),
+          description: 'Guide how Companion responds in live voice. Leave blank for the built-in spoken style. Restart voice mode after editing.' },
         row('input.enter_while_busy', 'Enter while Dial works', 'Keys', 'Input', 'queue', 'queue', pick('queue', 'steer')),
         row('thinking_auto', 'Auto thinking', 'Model', 'Requests', true, false),
         row('context_window', 'Context window', 'Model', 'Requests', 'auto', 'auto', { type: 'number', auto: true, min: 1024, max: 200000, step: 1024, integer: true }),
@@ -335,6 +345,7 @@ export async function startPreview() {
         settingsRevision = 0;
         patch({
           title: 'Companion chat', sessionId: id, collabSessionId: id, entries: JSON.parse(stored),
+          collabMind: companionMind(),
           settingsPage: null,
           sessions: snap.sessions.map(s => ({ ...s, selected: s.id === id })),
           approvals: [], turnRunning: false,
@@ -479,10 +490,21 @@ export async function startPreview() {
           if (snap.turnRunning) throw { code: 'busy', message: 'Agent busy' };
           return { applied: 'rebuild' };
         }
-        if (args.method === 'get_settings') return { settings: [
-          { key: 'model_roles.embedding.provider', value: 'ollama', redacted: false },
-          { key: 'model_roles.embedding.model', value: 'embeddinggemma:latest', redacted: false },
-        ] };
+        if (args.method === 'set_role_model') {
+          const { role, provider, model_id: model, thinking } = args.params;
+          globalSettings.set(`model_roles.${role}`, { provider, model, ...(thinking && { thinking }) });
+          return {};
+        }
+        if (args.method === 'get_settings') {
+          const roles = new Map([
+            ['model_roles.embedding', { provider: 'ollama', model: 'embeddinggemma:latest' }],
+            ...[...globalSettings].filter(([key]) => key.startsWith('model_roles.')),
+          ]);
+          const key = args.params?.key;
+          if (key && roles.has(key)) return { key, value: roles.get(key), scope: 'global' };
+          return { settings: [...roles].flatMap(([key, value]) => Object.entries(value)
+            .map(([field, value]) => ({ key: `${key}.${field}`, value, redacted: false }))) };
+        }
         if (args.method === 'image_settings') return { ok: false, error: 'No image model assigned.', role: null, options: {} };
         if (args.method === 'list_models' && args.params?.inventory && !params.has('legacy-inventory')) {
           const role = args.params.purpose;
@@ -721,4 +743,55 @@ export async function startPreview() {
     const problems = window.__uiCheck(true);
     console[problems.length ? 'warn' : 'info'](`UI check: ${problems.length} overflowing element(s)`, problems);
   }, 800);
+}
+
+// Realistic Companion board contents in every state the tabs render, so layout work sees real
+// lengths, not empty lists. Times are relative to now.
+function companionMind() {
+  const now = Math.floor(Date.now() / 1000);
+  const ago = minutes => now - minutes * 60;
+  const delegation = (id, goal, state, summary, started, updated) => ({
+    id, goal, state, summary, prompt: goal, sessionId: `delegate-${id}`, startedAt: ago(started), updatedAt: ago(updated),
+  });
+  return {
+    notes: [
+      { id: 1, kind: 'preference', text: 'Prefers small, reviewable commits with the check command in the message.', createdAt: ago(9000), updatedAt: ago(9000) },
+      { id: 2, kind: 'decision', text: 'Rate limiter keys on the authenticated client id, not the source IP, because the corporate proxy collapses every office onto two addresses.', createdAt: ago(4300), updatedAt: ago(1200) },
+      { id: 3, kind: 'decision', text: 'Keep the token bucket in-process; Redis is only for the shared quota counters.', createdAt: ago(2900), updatedAt: ago(2900) },
+      { id: 4, kind: 'person', text: 'Priya owns the gateway config and reviews anything under deploy/.', createdAt: ago(7000), updatedAt: ago(7000) },
+      { id: 5, kind: 'project', text: 'Integration tests need `REDIS_URL`; CI provides it, locally use `make redis`.', createdAt: ago(600), updatedAt: ago(45) },
+    ],
+    episodes: [
+      [ago(1500), 'Reproduced the burst rejection with 40 parallel requests from one client id.'],
+      [ago(320), 'Agreed to raise the burst size to 20 and keep the refill rate unchanged.'],
+      [ago(30), 'Reviewed the limiter patch; asked for a regression test covering proxy headers.'],
+    ],
+    leads: [
+      { id: 6, title: 'X-Forwarded-For is trusted from any hop', why: 'Clients could spoof their id if the gateway forwards the header unchanged.', source: 'src/server/limiter.rs:88', createdAt: ago(200) },
+      { id: 7, title: 'Retry-After header is missing on 429 responses', why: 'SDK clients back off with a fixed delay and retry in lockstep.', source: null, createdAt: ago(90) },
+    ],
+    proposals: [
+      { id: 8, kind: 'edit', title: 'Document the burst settings in the operator guide', detail: 'Add a "Rate limits" section to docs/operations.md with the new burst size, refill rate and how to override them per tenant.', createdAt: ago(25) },
+    ],
+    tasks: [
+      { id: 9, goal: 'How do other gateways (Envoy, Kong, nginx) size token-bucket bursts for authenticated clients behind shared proxies?', state: 'running' },
+      { id: 10, goal: 'Audit every place that reads X-Forwarded-For', state: 'queued' },
+    ],
+    findings: [
+      { id: 11, goal: 'Why do bursts from the proxy hit the limit?', failed: false, finishedAt: ago(140),
+        result: 'All requests from the office proxy share one key because `client_key()` falls back to the peer address when the auth header is parsed after the limiter.\n\nMoving the limiter after authentication (src/server/router.rs:41) fixes the collapse; the existing tests never set an auth header, so they did not catch it.' },
+      { id: 12, goal: 'Benchmark the in-process bucket against the Redis-backed limiter', failed: true, finishedAt: ago(60 * 26),
+        result: 'Could not finish: `cargo bench` needs the nightly toolchain, which is not installed in this project.' },
+    ],
+    delegations: [
+      delegation(13, 'Add a regression test for proxy-forwarded bursts', 'needs_approval', 'Wants to run `cargo test -p server limiter` with network access.', 18, 2),
+      delegation(14, 'Draft the Retry-After header change', 'needs_answer', 'Asks whether Retry-After should be seconds or an HTTP date.', 40, 6),
+      delegation(15, 'Move the limiter after authentication in the router', 'running', 'Editing src/server/router.rs and updating the middleware order tests.', 12, 1),
+      delegation(16, 'Update the operator guide with the new burst settings', 'queued', null, 3, 3),
+      delegation(17, 'Bump the burst size to 20 and refresh the snapshots', 'done', 'Changed config/limits.toml and regenerated 3 snapshot files; all limiter tests pass.', 180, 150),
+      delegation(18, 'Profile Redis round trips under load', 'failed', 'Stopped: the load generator could not reach localhost:6379.', 300, 290),
+    ],
+    delegationNotice: null,
+    held: false, stepsLeft: 6, checkInAt: null,
+  };
 }

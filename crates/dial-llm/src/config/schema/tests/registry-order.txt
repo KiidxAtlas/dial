@@ -368,6 +368,8 @@ voice.stt.backend
 voice.stt.input_mode
 voice.stt.input_device
 voice.stt.submit_trigger
+voice.live.barge_in
+voice.live.instructions
 ida.python
 ida.idadir
 ida.timeout_secs

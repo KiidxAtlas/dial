@@ -269,6 +269,15 @@ impl Ui for StateUi<'_> {
     fn result_node(&mut self, body: &Body) {
         self.publish(|ui| ui.result_node(body))
     }
+    fn before_tool_batch(&mut self) {
+        self.publish(|ui| ui.before_tool_batch());
+    }
+    fn queue_speech(&mut self, text: &str) -> Option<ToolOutput> {
+        if let Err(error) = self.tree.check_persistence() {
+            return Some(ToolOutput::err(error));
+        }
+        self.inner.queue_speech(text)
+    }
     fn text_delta(&mut self, text: &str) {
         self.note_delta();
         if self.reasoning.is_some() {

@@ -7,7 +7,7 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         VO,
         "Read-aloud",
         "Speech program",
-        "Program that reads answers aloud. Auto uses the first one installed: macOS say (built in), Piper, espeak-ng, or OpenAI with an API key.",
+        "Reads replies aloud; it does not transcribe your microphone or select the model that answers. Set up Kokoro in Desktop’s Health & setup for local speech without an API key. Auto tries say, Piper, espeak-ng, then OpenAI with an audio key.",
         Kind::Enum(TTS_BACKENDS),
     ),
     field!(
@@ -34,7 +34,7 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         VO,
         "Dictation",
         "Recognition program",
-        "Program that turns speech into text. Auto uses the first one installed: whisper-cli (whisper.cpp), mlx-whisper (pip install mlx-whisper), or OpenAI with an API key.",
+        "Transcribes your microphone, including in Companion. whisper.cpp and MLX Whisper run locally without an API key. Auto tries these before OpenAI. This is separate from the read-aloud program.",
         Kind::Enum(STT_BACKENDS),
     ),
     field!(
@@ -68,5 +68,23 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
             ("release-complete", "After a complete sentence"),
             ("say-submit", "When I say submit"),
         ]),
+    ),
+    field!(
+        "voice.live.barge_in",
+        voice.live.barge_in,
+        VO,
+        "Live voice",
+        "Talk over replies",
+        "Stop Companion's speech when you start talking. macOS uses echo-aware detection when the default input supports it; otherwise headphones work best. Restart voice mode after changing this setting.",
+        Kind::Bool,
+    ),
+    field!(
+        "voice.live.instructions",
+        voice.live.instructions,
+        VO,
+        "Live voice",
+        "Live voice instructions",
+        "Guide how Companion responds in live voice. Leave blank for the built-in spoken style. Restart voice mode after editing.",
+        Kind::Text,
     ),
 ];

@@ -279,3 +279,51 @@ impl crate::tools::integrations::ext::Tool for NativeMemoryProbe {
         panic!("ordinary backend memory must retain its controller handler")
     }
 }
+
+#[test]
+fn live_tts_dispatch_returns_queue_receipt_and_a_text_only_launch_stays_otherwise_text_only() {
+    struct Voice;
+    impl Ui for Voice {
+        fn queue_speech(&mut self, text: &str) -> Option<ToolOutput> {
+            assert_eq!(text, "Checking now.");
+            Some(ToolOutput::ok("Queued for speech.".into()))
+        }
+    }
+
+    with_default_agent("", |agent| {
+        agent.set_approval(Approval::Auto);
+        agent.modes.launch.text_only = true;
+        assert!(agent.offered().is_empty());
+        agent.set_live_speech(true);
+        assert_eq!(agent.offered(), ["tts"]);
+        let output = run(agent, "tts", json!({"text":" Checking now. "}), &mut Voice);
+        assert!(!output.is_error, "{}", output.text);
+        assert_eq!(output.text, "Queued for speech.");
+        agent.set_live_speech(false);
+        assert!(agent.offered().is_empty());
+    });
+}
+
+/// A Desktop Companion conversation launches with the normal tool policy (only its model role
+/// differs), so a hands-free voice turn adds the speech tool without losing read, edit or run
+/// tools and without changing approvals.
+#[test]
+fn live_speech_adds_tts_to_the_normal_offer_without_changing_approvals() {
+    with_default_agent("", |agent| {
+        assert!(!agent.modes.launch.text_only);
+        let approval = agent.approval();
+        let typed = agent.offered();
+        for tool in ["read", "edit", "bash"] {
+            assert!(typed.iter().any(|name| name == tool), "{typed:?}");
+        }
+        agent.set_live_speech(true);
+        let spoken = agent.offered();
+        assert!(spoken.iter().any(|name| name == "tts"), "{spoken:?}");
+        for tool in &typed {
+            assert!(spoken.contains(tool), "voice dropped {tool}: {spoken:?}");
+        }
+        assert!(agent.approval() == approval);
+        agent.set_live_speech(false);
+        assert_eq!(agent.offered(), typed);
+    });
+}

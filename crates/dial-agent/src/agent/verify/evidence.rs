@@ -27,6 +27,8 @@ struct Observation {
     input_check: Option<FocusedCheck>,
     behavioral: bool,
     diagnostic: Option<String>,
+    #[serde(skip)]
+    foreign_paths: Vec<String>,
     /// Canonical immutable manifest for this observation's native captured log, if retained.
     evidence_ref: Option<String>,
 }
@@ -219,6 +221,7 @@ impl Ledger {
                 input_check: None,
                 behavioral,
                 diagnostic: None,
+                foreign_paths: Vec::new(),
                 evidence_ref: None,
             },
         );
@@ -315,6 +318,18 @@ impl Ledger {
             observation.diagnostic = (!output.trim().is_empty() && output.len() <= 65_536)
                 .then(|| format!("{:x}", Sha256::digest(output.as_bytes())));
         }
+    }
+
+    pub(super) fn bind_foreign_paths(&mut self, command: &str, paths: Vec<String>) {
+        if let Some(observation) = self.latest.get_mut(command) {
+            observation.foreign_paths = paths;
+        }
+    }
+
+    pub(super) fn foreign_paths(&self, command: &str, revision: Revision) -> Option<&[String]> {
+        let observation = self.latest.get(command)?;
+        (observation.current(revision) && !observation.foreign_paths.is_empty())
+            .then_some(&observation.foreign_paths)
     }
 
     /// Baselines stay visible, but unchanged failures outside declared behavioral/repro scope

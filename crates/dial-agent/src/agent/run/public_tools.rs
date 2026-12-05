@@ -280,7 +280,15 @@ pub(in crate::agent) fn routes_for(schema: &Value) -> impl Iterator<Item = &'sta
                 search::route_available(route, parameters)
             } else {
                 route.owner_action.is_none_or(|(key, fixed)| {
-                    parameters["properties"][key]["enum"]
+                    let selector = &parameters["properties"][key];
+                    let selector = if memory::facts_route(route) && selector["anyOf"].is_array() {
+                        // A folded codebase schema puts the controller's selector first.
+                        // The codebase member must not grant actions to the facts backend.
+                        &selector["anyOf"][0]
+                    } else {
+                        selector
+                    };
+                    selector["enum"]
                         .as_array()
                         .is_some_and(|values| values.iter().any(|value| value == fixed))
                 })
@@ -290,6 +298,16 @@ pub(in crate::agent) fn routes_for(schema: &Value) -> impl Iterator<Item = &'sta
 }
 
 pub(in crate::agent) fn route_eligible(agent: &crate::agent::Agent<'_>, route: &Route) -> bool {
+    if (route.public, route.action) == ("memory", "remember") {
+        // Companion's alias grants no more authority than the existing save action.
+        return agent
+            .active_client_context
+            .as_ref()
+            .is_some_and(|ctx| ctx.collab_mode)
+            && !agent.plan_mode
+            && agent.approval() != crate::config::types::Approval::Readonly
+            && agent.scope_allows_route(&memory::SAVE);
+    }
     if !agent.scope_allows_route(route) {
         return false;
     }
@@ -397,11 +415,6 @@ pub(in crate::agent) fn route_schema(
         .or_else(|| execution::action_description(route))
     {
         schema["function"]["description"] = json!(desc);
-    } else if (route.public, route.action) == ("edit", "modify") {
-        let raw_desc = schema["function"]["description"]
-            .as_str()
-            .unwrap_or_default();
-        schema["function"]["description"] = json!(planning::edit_description(raw_desc));
     }
     schema["function"]["parameters"] = params;
     schema
@@ -549,11 +562,7 @@ pub(in crate::agent) fn project_with(
                         .map(|actions| actions.join("/"))
                         .unwrap_or_else(|| route.action.to_owned())
                 };
-                if (route.public, route.action) == ("edit", "modify") {
-                    describe.push(format!("{label}: {}", planning::edit_description(raw_desc)));
-                } else {
-                    describe.push(format!("{label}: {raw_desc}"));
-                }
+                describe.push(format!("{label}: {raw_desc}"));
             }
             if route.owner == public {
                 compatible.insert(route.owner);
@@ -826,7 +835,12 @@ fn decode_inner(
             }
             branch
         });
-    let action_params = action_params.as_ref().unwrap_or(params);
+    let accepted_edit =
+        ((public, selection) == ("edit", "modify")).then(planning::accepted_edit_parameters);
+    let action_params = accepted_edit
+        .as_ref()
+        .or(action_params.as_ref())
+        .unwrap_or(params);
     let mut arguments = call.arguments.clone();
     arguments["action"] = json!(selection);
     // Public modify has disjoint guarded and legacy grammars. Preserve an explicit null

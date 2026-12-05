@@ -81,14 +81,47 @@ export function bookkeeping(entry: Entry): boolean {
   return entry.kind === "notice" && entry.lane === null && entry.noticeKind === null && BOOKKEEPING.some((line) => line.test(entry.message));
 }
 
+/** Text compared loosely: Markdown marks, case and spacing aside. */
+const plainWords = (text: string) => text.replace(/[*_`#>~[\]()]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * Speech calls whose words stand in the transcript as Dial's own message: calls that are
+ * playing or played (the engine reports `spoken` for no other), unless a later message of the
+ * same turn already says them. Those fold with the other calls instead, so nothing shows twice.
+ */
+export function spokenLines(entries: readonly Entry[]): Set<number> {
+  const out = new Set<number>();
+  let pending: { index: number; words: string }[] = [];
+  const settle = () => {
+    for (const { index } of pending) out.add(index);
+    pending = [];
+  };
+  entries.forEach((entry, index) => {
+    if (entry.kind === "user") settle();
+    else if (entry.kind === "tool" && entry.spoken?.trim()) pending.push({ index, words: plainWords(entry.spoken) });
+    else if (entry.kind === "assistant" && pending.length && entry.text.trim()) {
+      const said = plainWords(entry.text);
+      pending = pending.filter(({ words }) => !said.includes(words));
+    }
+  });
+  settle();
+  return out;
+}
+
+/** `spokenLines`, keeping `previous` while it holds the same rows. */
+export function keepSpoken(previous: Set<number> | undefined, next: Set<number>): Set<number> {
+  return previous?.size === next.size && [...next].every((i) => previous.has(i)) ? previous : next;
+}
+
 /**
  * Consecutive calls and received messages form one run. Status lines between them join it;
  * ones before or after it stay in view. Reasoning-only rows can join once a call follows,
- * but assistant messages with visible text (including diagrams and cards) always break the run.
+ * but assistant messages with visible text (including diagrams and cards) always break the run,
+ * and so do the speech calls in `spoken` (by default `spokenLines`), which show as messages.
  * Prompts, errors, alerts, dividers and calls that ask the user also break a run. `session`
  * scopes the key of a run that opens with a message or a reasoning-only row.
  */
-export function toolRuns(entries: readonly Entry[], session: string | null = null): Map<number, ToolRun> {
+export function toolRuns(entries: readonly Entry[], session: string | null = null, spoken: ReadonlySet<number> = spokenLines(entries)): Map<number, ToolRun> {
   const out = new Map<number, ToolRun>();
   let previous: ToolRun | undefined;
   /** Reasoning-only rows and status lines since the last call or message, held until another call follows. */
@@ -98,6 +131,11 @@ export function toolRuns(entries: readonly Entry[], session: string | null = nul
   entries.forEach((entry, index) => {
     if (entry.kind === "user") failures.clear();
     if (bookkeeping(entry)) return;
+    if (spoken.has(index)) {
+      previous = undefined;
+      held = [];
+      return;
+    }
     if (entry.kind === "notice" && incidental(entry)) {
       if (previous || held.length) held.push({ index, entry });
       return;

@@ -1939,6 +1939,10 @@ impl<'a> Agent<'a> {
             return out;
         }
         if name == "tts" {
+            if let Some(output) = ui.queue_speech(args["text"].as_str().unwrap_or_default().trim())
+            {
+                return output;
+            }
             let env = crate::voice::VoiceEnv::from_config(self.config);
             return match crate::voice::tool::execute(&env, args, &self.interrupt) {
                 Ok(text) => ToolOutput::structured(json!({"spoken":true,"result":text})),

@@ -415,6 +415,7 @@ fn emitted_events() -> std::collections::BTreeSet<String> {
         include_str!("auth.rs"),
         include_str!("extensions.rs"),
         include_str!("side_control.rs"),
+        include_str!("actor/voice_stream.rs"),
     ] {
         for field in source.split("\"event\"").skip(1) {
             let Some(value) = field.trim_start().strip_prefix(':') else {
@@ -905,18 +906,31 @@ fn a_spoken_reply_is_bracketed_by_live_speech_events_even_when_it_fails() {
     let session = crate::voice::live::start(&env, None, None).unwrap();
     let events = Mutex::new(Vec::new());
     // Blank text fails before any speech program is chosen, so no audio is produced.
-    read_aloud(&session, "  ", &Arc::new(AtomicBool::new(false)), |event| {
-        events.lock().unwrap().push(event);
-    });
+    let control = voice_stream::Control::default();
+    voice_stream::read_aloud(
+        &Mutex::new(LiveState::default()),
+        &control,
+        &session,
+        "  ",
+        &control.attempt(),
+        |event| {
+            events.lock().unwrap().push(event);
+        },
+    );
     let events = events.into_inner().unwrap();
     let names: Vec<_> = events
         .iter()
         .map(|e| e["event"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["live_speech", "live_speech", "live_error"]);
+    assert_eq!(
+        names,
+        ["live_speech", "live_playback", "live_speech", "live_error"]
+    );
     assert_eq!(events[0]["speaking"], true);
-    assert_eq!(events[1]["speaking"], false);
-    assert_eq!(events[1]["cancelled"], false);
+    // The clip that never reached a player is still recorded, with nothing played.
+    assert_eq!(events[1]["samples_played"], 0);
+    assert_eq!(events[2]["speaking"], false);
+    assert_eq!(events[2]["cancelled"], false);
 }
 
 #[test]

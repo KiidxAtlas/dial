@@ -6,6 +6,11 @@ Dial supports project-scoped local rollout learning, managed skills, and provena
 
 Use `/memory enqueue` to request immediate retention/consolidation, or normal maintenance for scheduled work. Provenance lookup is best-effort: unavailable memory must not stop an otherwise valid turn.
 
+Desktop Companion uses the selected memory backend to save explicitly confirmed, durable
+decisions and preferences in the current project. Its `memory` action `remember` is available
+when that backend and the current tool policy allow saving facts. It does not write to the
+user-wide bank.
+
 Saved codebase understanding checks cited-source identities and its indexed dependency
 neighborhood. After index refresh, an existing previously unrelated file becoming a
 consumer invalidates the old scope; genuinely unrelated edits do not. Dependency

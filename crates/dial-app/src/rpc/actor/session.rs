@@ -102,6 +102,9 @@ impl ActorRuntime<'_> {
     }
 
     pub(super) fn publish_activation(&mut self) {
+        if !self.acp {
+            voice_stream::end_session_audio(&self.worker_live, self.worker_out);
+        }
         self.worker_out.emit(json!({
             "event": "active_session",
             "session_id": self.agent.session().id(),

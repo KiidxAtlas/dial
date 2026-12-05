@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bookkeeping, keepRuns, namesFile, phaseOf, progressCounts, progressCountsLabel, progressFraction, rowOutcome, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, toolRuns } from "./toolFolds.ts";
+import { bookkeeping, keepRuns, keepSpoken, spokenLines, namesFile, phaseOf, progressCounts, progressCountsLabel, progressFraction, rowOutcome, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, toolRuns } from "./toolFolds.ts";
 import { findOccurrences } from "./chatFind.ts";
 
 const tool = (key, activity, state = "succeeded", extra = {}) =>
@@ -213,4 +213,37 @@ test("only a confirmed matching rerun in the same turn recovers a failed attempt
   const cmdPassed = tool("p", "run", "succeeded", { ...command, outcome: "commandSucceeded" });
   assert.equal(rowOutcome(cmdPassed, false), undefined, "ordinary command successes stay quiet");
   assert.deepEqual(runOutcomes(toolRuns([cmdFailed, cmdPassed]).get(0)).map(o => o.label), ["Command succeeded on rerun"]);
+});
+
+test("a played speech call stands in the transcript as a message, in order; a failed one folds quietly", () => {
+  const speak = (key, text, state = "succeeded") => tool(key, "other", state, { label: "Speak", spoken: state === "failed" ? null : text });
+  const answer = (text) => ({ kind: "assistant", text, reasoning: "", streaming: false, abandoned: false });
+  const entries = [
+    { kind: "user", text: "go" }, tool("a", "read"), speak("s1", "Adding the limiter now."), tool("b", "edit"),
+    speak("s2", "Checking once more.", "failed"), tool("c", "run"), answer("Done: the limiter is in."),
+  ];
+  assert.deepEqual([...spokenLines(entries)], [2]);
+  const runs = [...toolRuns(entries).values()];
+  // The spoken line splits the burst; the failed call stays a row of the run after it.
+  assert.deepEqual(runs.map(({ start, end }) => [start, end]), [[1, 1], [3, 5]]);
+  assert.ok(runs.every((run) => run.items.every((item) => item.index !== 2)));
+  assert.equal(runSummary(runs[1]), "Edited 1 file, used 1 tool, ran 1 command");
+  // Find matches the spoken words as the message's text, not the call's arguments.
+  assert.deepEqual(findOccurrences(entries, "limiter now").map((m) => [m.entry, m.field]), [[2, "text"]]);
+});
+
+test("a spoken line the turn's answer repeats folds with the calls instead of showing twice", () => {
+  const speak = (key, text) => tool(key, "other", "succeeded", { label: "Speak", spoken: text });
+  const answer = (text, streaming = false) => ({ kind: "assistant", text, reasoning: "", streaming, abandoned: false });
+  const entries = [
+    { kind: "user", text: "go" }, speak("s1", "The build is green."), tool("a", "run"),
+    answer("**The build is green.**  All 12 tests pass."),
+    { kind: "user", text: "again" }, speak("s2", "The build is green."), answer("Pushed."),
+  ];
+  // Repeated in the first turn (Markdown and spacing aside); the second turn's answer differs.
+  assert.deepEqual([...spokenLines(entries)], [5]);
+  assert.deepEqual([...toolRuns(entries).values()].map(({ start, end }) => [start, end]), [[1, 2]]);
+  const kept = spokenLines(entries);
+  assert.equal(keepSpoken(kept, new Set([5])), kept);
+  assert.notEqual(keepSpoken(kept, new Set([1, 5])), kept);
 });

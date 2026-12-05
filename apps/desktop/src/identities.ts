@@ -57,6 +57,7 @@ export interface IdentityDef {
   accent: string;
   created: number;
   updated: number;
+  changedByAgent: boolean;
   files: IdentityFile[];
   links: IdentityLink[];
   docs: IdentityDoc[];
@@ -69,6 +70,7 @@ export interface IdentitySummary {
   icon: string;
   accent: string;
   updated: number;
+  changedByAgent: boolean;
   hasAgentsMd: boolean;
   fileCount: number;
   linkCount: number;
@@ -135,19 +137,57 @@ function loadSessionMap(): Record<string, string> {
   }
 }
 
-function saveSessionMap(map: Record<string, string>) {
-  try {
-    // Keep the stored map bounded to the most recent 500 session entries.
-    const entries = Object.entries(map);
-    const trimmed = entries.length > 500 ? Object.fromEntries(entries.slice(-500)) : map;
-    localStorage.setItem(SESSION_IDENTITIES_KEY, JSON.stringify(trimmed));
-  } catch {
-    // Ignore storage quota errors; in-memory mapping still holds.
-  }
+interface Selection {
+  id: string | null;
+  changedByAgent: boolean;
+}
+
+interface Preferences {
+  agentLocked: boolean;
+  selections: Record<string, Selection>;
 }
 
 function sessionKey(root: string, sessionId: string): string {
   return `${root}\0${sessionId}`;
+}
+
+let preferenceWork: Promise<unknown> = Promise.resolve();
+
+function queuePreferences<T>(run: () => Promise<T>): Promise<T> {
+  const next = preferenceWork.then(run);
+  preferenceWork = next.catch(() => {});
+  return next;
+}
+
+export async function settleIdentitySelection() {
+  await preferenceWork;
+}
+
+async function refreshPreferences() {
+  const legacy = identities.preferencesLoaded ? null : loadSessionMap();
+  const prefs = await invoke<Preferences>("identities_preferences", { legacy });
+  identities.agentLocked = prefs.agentLocked;
+  identities.selections = prefs.selections;
+  identities.preferencesLoaded = true;
+  identities.preferencesError = null;
+}
+
+function preferencesFailed(error: unknown) {
+  identities.preferencesError = String(error);
+}
+
+export function refreshIdentityPreferences() {
+  return queuePreferences(refreshPreferences).catch((error) => {
+    preferencesFailed(error);
+    throw error;
+  });
+}
+
+export function setAgentIdentityLock(locked: boolean) {
+  return queuePreferences(async () => {
+    await invoke("identities_set_agent_lock", { locked });
+    await refreshPreferences();
+  });
 }
 
 // --- Which prompts went out with an Identity, and what it carried (identityTurns.ts reads them) ---
@@ -274,10 +314,13 @@ export const identities = reactive({
   list: [] as IdentitySummary[],
   loaded: false,
   listError: null as string | null,
-  /** Per-session active Identity: `${workspaceRoot}\0${sessionId}` -> identityId */
-  activeMap: loadSessionMap() as Record<string, string>,
-  /** Active Identity chosen for a fresh session before it receives a sessionId, keyed by workspaceRoot. */
-  draftByRoot: {} as Record<string, string>,
+  /** Per-chat choice: workspace root + session id, including explicit Default Dial. */
+  selections: Object.fromEntries(Object.entries(loadSessionMap()).map(([key, id]) => [key, { id, changedByAgent: false }])) as Record<string, Selection>,
+  agentLocked: true,
+  preferencesLoaded: false,
+  preferencesError: null as string | null,
+  /** Identity chosen for a fresh session before it receives a sessionId, keyed by workspace root. */
+  draftByRoot: {} as Record<string, string | null>,
   /** Full record for the Identity currently open in IdentityEditor. */
   current: null as IdentityFull | null,
   loadingId: null as string | null,
@@ -299,13 +342,17 @@ export function activeIdentityId(root?: string | null, sessionId?: string | null
   const scope = resolveScope(root, sessionId);
   if (!scope.root) return null;
   const candidate = scope.sessionId
-    ? (identities.activeMap[sessionKey(scope.root, scope.sessionId)] ?? null)
+    ? (identities.selections[sessionKey(scope.root, scope.sessionId)]?.id ?? null)
     : (identities.draftByRoot[scope.root] ?? null);
   if (!candidate) return null;
   if (identities.loaded && !identities.list.some((item) => item.id === candidate)) {
     return null;
   }
   return candidate;
+}
+
+export function identitySwitchedByAgent(root: string, sessionId: string | null): boolean {
+  return !!sessionId && !!identities.selections[sessionKey(root, sessionId)]?.changedByAgent;
 }
 
 /** The summary for the active Identity on `(root, sessionId)`, or `null`. */
@@ -316,18 +363,27 @@ export function activeIdentitySummary(root?: string | null, sessionId?: string |
 }
 
 /** Switch the active Identity for a session (or the current fresh session). Pass `null` for default Dial. */
-export function setActiveIdentity(id: string | null, root?: string | null, sessionId?: string | null) {
+export async function setActiveIdentity(id: string | null, root?: string | null, sessionId?: string | null) {
   const scope = resolveScope(root, sessionId);
   if (!scope.root) return;
   if (scope.sessionId) {
-    const key = sessionKey(scope.root, scope.sessionId);
-    if (id) identities.activeMap[key] = id;
-    else delete identities.activeMap[key];
-    saveSessionMap(identities.activeMap);
+    await saveSelection(scope.root, scope.sessionId, id, false);
   } else {
-    if (id) identities.draftByRoot[scope.root] = id;
-    else delete identities.draftByRoot[scope.root];
+    identities.draftByRoot[scope.root] = id;
   }
+}
+
+function saveSelection(root: string, session: string, id: string | null, draft: boolean) {
+  return queuePreferences(async () => {
+    if (!isTauri()) {
+      const key = sessionKey(root, session);
+      if (!draft || !identities.selections[key]) identities.selections[key] = { id, changedByAgent: false };
+      return;
+    }
+    if (!identities.preferencesLoaded) await refreshPreferences();
+    await invoke("identities_select", { root, session, id, draft });
+    await refreshPreferences();
+  });
 }
 
 /** When a fresh session receives its real sessionId on first turn, carry its chosen Identity over. */
@@ -336,22 +392,20 @@ export function syncSessionIdentity(
   sessionId: string | null | undefined,
   prevRoot: string | null | undefined,
   prevSessionId: string | null | undefined,
+  freshDestination: boolean,
 ) {
   if (!root || !sessionId) return;
   const pending = identities.turns[`${root}\0`];
-  if (root === prevRoot && !prevSessionId && pending) {
+  if (freshDestination && root === prevRoot && !prevSessionId && pending) {
     const key = sessionKey(root, sessionId);
     identities.turns[key] = [...pending, ...(identities.turns[key] ?? [])];
     delete identities.turns[`${root}\0`];
     saveTurns(identities.turns);
   }
-  if (root === prevRoot && !prevSessionId && identities.draftByRoot[root]) {
-    const key = sessionKey(root, sessionId);
-    if (!identities.activeMap[key]) {
-      identities.activeMap[key] = identities.draftByRoot[root];
-      saveSessionMap(identities.activeMap);
-    }
+  if (freshDestination && root === prevRoot && !prevSessionId && Object.hasOwn(identities.draftByRoot, root)) {
+    const id = identities.draftByRoot[root];
     delete identities.draftByRoot[root];
+    void saveSelection(root, sessionId, id, true).catch((error) => showToast(String(error)));
   }
 }
 
@@ -408,10 +462,11 @@ export async function createIdentity(
   name: string,
   opts?: { description?: string; icon?: string; accent?: string; activate?: boolean; openEditor?: boolean },
 ): Promise<IdentityFull> {
+  const scope = resolveScope();
   const full = await identityApi.create(name, opts);
   await refreshIdentities();
   if (opts?.activate !== false) {
-    setActiveIdentity(full.def.id);
+    await setActiveIdentity(full.def.id, scope.root, scope.sessionId);
   }
   if (opts?.openEditor !== false) {
     ui.identityEditorId = full.def.id;
@@ -434,14 +489,6 @@ export async function deleteIdentity(id: string, name: string): Promise<boolean>
     "Delete",
   )) return false;
   await identityApi.remove(id);
-  let changed = false;
-  for (const [k, v] of Object.entries(identities.activeMap)) {
-    if (v === id) {
-      delete identities.activeMap[k];
-      changed = true;
-    }
-  }
-  if (changed) saveSessionMap(identities.activeMap);
   for (const [root, v] of Object.entries(identities.draftByRoot)) {
     if (v === id) delete identities.draftByRoot[root];
   }
@@ -462,7 +509,22 @@ export function initIdentities() {
   initialized = true;
   void refreshIdentities();
   if (isTauri()) {
+    void queuePreferences(async () => {
+      await listen("identity-preferences-changed", () => {
+        void queuePreferences(refreshPreferences).catch(preferencesFailed);
+      });
+      await refreshPreferences();
+    }).catch(preferencesFailed);
     void listen<string | null>("identities-changed", ({ payload }) => {
+      if (!payload) {
+        for (const [root, id] of Object.entries(identities.draftByRoot)) {
+          if (id) void refreshIdentities().then(() => {
+            if (identities.draftByRoot[root] === id && !identities.list.some((item) => item.id === id)) {
+              delete identities.draftByRoot[root];
+            }
+          });
+        }
+      }
       void refreshIdentities();
       if (ui.identityEditorId && (!payload || payload === ui.identityEditorId)) {
         void loadIdentity(ui.identityEditorId);

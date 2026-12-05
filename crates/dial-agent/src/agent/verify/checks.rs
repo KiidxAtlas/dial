@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 
 /// Do not fan foreground subprocesses out to a large read-tool window.
 const MAX_FOREGROUND_CHECKS: usize = 4;
+const FOREIGN_BREAKAGE: &str = "failure in concurrently changed files outside this turn";
 
 fn focused_check_call(check: &verify::verification::FocusedCheck) -> ToolCall {
     ToolCall {
@@ -576,12 +577,23 @@ impl<'a> Agent<'a> {
         self.step_checks
             .evidence
             .diagnose(command, text.as_deref().unwrap_or_default());
+        if verdict == verify::verification::CheckStatus::CodeFailed
+            && source == CheckReceiptSource::FocusedCheck
+            && let Some(paths) = text
+                .as_deref()
+                .and_then(|text| self.foreign_diagnostic_paths(command, text))
+        {
+            self.step_checks.evidence.bind_foreign_paths(command, paths);
+        }
         if verdict.repairable()
             && self.local_profile_active()
             && !self
                 .step_checks
                 .evidence
                 .unchanged_unrelated_failure(command)
+            && check
+                .as_ref()
+                .is_none_or(|check| self.disclosed_failure(check, false) != Some(FOREIGN_BREAKAGE))
         {
             self.step_checks.repair_brief = Some(RepairBrief::new(
                 command,
@@ -1863,6 +1875,10 @@ impl<'a> Agent<'a> {
                     format!("Verification {}: {status:?}", check.name),
                 ));
                 self.step_checks.failed_checks.push(check.clone());
+                if self.disclosed_failure(check, false) == Some(FOREIGN_BREAKAGE) {
+                    // Keep the failed receipt and log; this is neither repair work nor a blocker.
+                    continue;
+                }
                 // Requirement membership declares task scope without inventing behavioral credit.
                 let required = self
                     .config
@@ -2177,6 +2193,140 @@ impl<'a> Agent<'a> {
             .is_some_and(crate::learn::task_policy::diagnosis_only)
     }
 
+    /// Resolve relative paths from the runner's cwd or, for Cargo, its package/workspace base.
+    /// Cargo can report workspace-relative paths even when launched from a parent checkout.
+    fn foreign_diagnostic_paths(&self, command: &str, output: &str) -> Option<Vec<String>> {
+        use std::path::Component;
+        let started = self.step_checks.started_at?;
+        if self.step_checks.effects_unknown || self.step_checks.has_uncheckpointed_operations() {
+            return None;
+        }
+        let edits = self.current_check_paths();
+        if edits.is_empty() || output.len() > 65_536 {
+            return None;
+        }
+        let diagnostics = verify::verification::error_paths(output)?;
+        let argv = crate::agent::safety::approval::shell_words(command)?;
+        let root = self.workspace.root().canonicalize().ok()?;
+        let cargo_base = (argv.first().map(String::as_str) == Some("cargo"))
+            .then(|| {
+                let manifest = argv.windows(2).find(|pair| pair[0] == "--manifest-path")?;
+                root.join(&manifest[1]).parent()?.canonicalize().ok()
+            })
+            .flatten()
+            .filter(|dir| dir.starts_with(&root));
+        let edits: Vec<_> = edits
+            .into_iter()
+            .map(|rel| {
+                let path = root.join(rel);
+                let real = path.canonicalize().ok();
+                (path, real)
+            })
+            .collect();
+        let overlaps_edit = |path: &Path| {
+            edits.iter().any(|(edit, real)| {
+                path.starts_with(edit) || real.as_ref().is_some_and(|edit| path.starts_with(edit))
+            })
+        };
+        let mut peers = None;
+        let mut paths = std::collections::BTreeSet::new();
+        let observed_at = std::time::SystemTime::now();
+        for raw in diagnostics {
+            let path = Path::new(raw);
+            if raw.chars().any(char::is_control)
+                || path.components().any(|part| part == Component::ParentDir)
+            {
+                return None;
+            }
+            let candidates = std::iter::once(root.join(path)).chain(
+                cargo_base
+                    .iter()
+                    .filter(|_| path.is_relative())
+                    .flat_map(|dir| {
+                        dir.ancestors()
+                            .take_while(|dir| *dir != root)
+                            .filter(|base| base.join("Cargo.toml").is_file())
+                            .map(|base| base.join(path))
+                    }),
+            );
+            let mut found = None;
+            for candidate in candidates {
+                if overlaps_edit(&candidate) {
+                    return None;
+                }
+                let real = match candidate.canonicalize() {
+                    Ok(real) => real,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => return None,
+                };
+                if !real.starts_with(&root)
+                    || overlaps_edit(&real)
+                    || found.as_ref().is_some_and(|other| *other != real)
+                {
+                    return None;
+                }
+                found = Some(real);
+            }
+            let path = found?;
+            let rel = path.strip_prefix(&root).ok()?;
+            let metadata = path.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            let concurrent = metadata
+                .modified()
+                .is_ok_and(|mtime| started < mtime && mtime <= observed_at);
+            if !concurrent
+                && !peers
+                    .get_or_insert_with(|| {
+                        self.coordination_participant()
+                            .and_then(|participant| participant.peers().ok())
+                            .unwrap_or_default()
+                    })
+                    .iter()
+                    .any(|peer| {
+                        peer.session_id != self.session.id()
+                            && peer
+                                .scopes
+                                .iter()
+                                .any(|scope| !scope.is_empty() && rel.starts_with(scope))
+                    })
+            {
+                return None;
+            }
+            paths.insert(rel.to_str()?.replace(std::path::MAIN_SEPARATOR, "/"));
+        }
+        Some(paths.into_iter().collect())
+    }
+
+    fn foreign_failure_notice(&self, check: &verify::verification::FocusedCheck) -> Option<String> {
+        let paths = self
+            .step_checks
+            .evidence
+            .foreign_paths(&check.command, self.step_checks.revision())?;
+        let suffix = if paths.len() == 1 {
+            "which this turn didn't change"
+        } else {
+            "none of which this turn changed"
+        };
+        Some(format!(
+            "Unrelated: {} fails in {}, {suffix}.",
+            check.name,
+            paths.join(", ")
+        ))
+    }
+
+    /// Publish a foreign failure once at settlement, after any automatic checks and stop hooks.
+    pub(in crate::agent) fn publish_foreign_failures(&self, ui: &mut dyn Ui) {
+        for gap in self
+            .disclosed_gaps()
+            .into_iter()
+            .filter(|gap| gap.starts_with("Unrelated: "))
+        {
+            ui.notice(&gap);
+        }
+    }
+
     /// Why a current failure of `check` is disclosed with an accepted answer rather than refusing
     /// it, or `None` while it stays a completion blocker:
     /// - an unavailable environment, a denied permission or a time limit says nothing about the
@@ -2184,6 +2334,7 @@ impl<'a> Agent<'a> {
     /// - a request to diagnose a failure is answered by observing it, while nothing was edited;
     /// - an unchanged pre-existing code failure outside declared requirements predates the turn
     ///   (never on a debugging request, which is about such a failure).
+    /// - all error locations are outside this turn's edits and have concurrent-change evidence.
     pub(in crate::agent) fn disclosed_failure(
         &self,
         check: &crate::agent::verify::verification::FocusedCheck,
@@ -2234,6 +2385,15 @@ impl<'a> Agent<'a> {
             }
             CheckStatus::CodeFailed
                 if !required
+                    && !evidence.is_repro(&check.command)
+                    && evidence
+                        .foreign_paths(&check.command, self.step_checks.revision())
+                        .is_some() =>
+            {
+                Some(FOREIGN_BREAKAGE)
+            }
+            CheckStatus::CodeFailed
+                if !required
                     && self.task_policy.kind != crate::learn::task_policy::Kind::Debugging
                     && evidence.unchanged_unrelated_failure(&check.command) =>
             {
@@ -2255,9 +2415,9 @@ impl<'a> Agent<'a> {
         let mut gaps: Vec<String> = checks
             .into_iter()
             .filter(|check| seen.insert(check.command.clone()))
-            .filter_map(|check| {
-                self.disclosed_failure(&check, diagnosis)
-                    .map(|why| format!("- {}: {why}", check.name))
+            .filter_map(|check| match self.disclosed_failure(&check, diagnosis)? {
+                FOREIGN_BREAKAGE => self.foreign_failure_notice(&check),
+                why => Some(format!("- {}: {why}", check.name)),
             })
             .collect();
         if diagnosis

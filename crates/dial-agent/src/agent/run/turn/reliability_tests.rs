@@ -935,6 +935,196 @@ fn an_edit_whose_gate_check_fails_is_reminded_once_then_disclosed() {
     assert!(!mentions(&requests[1], "no passing applicable check"));
 }
 
+#[derive(Default)]
+struct ConcurrentEditUi {
+    foreign: Option<(PathBuf, &'static str)>,
+    notices: Vec<String>,
+}
+impl Ui for ConcurrentEditUi {
+    fn tool_result_with_id(&mut self, _: &str, name: &str, _: &ToolOutput) {
+        if name == "write"
+            && let Some((path, content)) = self.foreign.take()
+        {
+            // Simulate a peer updating the checkout, outside this turn's edit witnesses.
+            std::fs::write(path, content).unwrap();
+        }
+    }
+    fn notice(&mut self, message: &str) {
+        self.notices.push(message.to_owned());
+    }
+}
+
+fn gate_diagnostics(diagnostics: &str, foreign_changes: bool, expected: TurnOutcome) {
+    let mut scripts = vec![
+        response(
+            "",
+            Some(("write", json!({"path":"note.txt","content":"x\n"}))),
+        ),
+        slots(),
+        response("The note is written.", None),
+    ];
+    if expected != TurnOutcome::Completed {
+        scripts.push(response(
+            "The note is written; the check still fails.",
+            None,
+        ));
+    }
+    let server = llm::fake::serve(scripts);
+    let config = FAILING_NOTE_CHECK.replace("echo note check failed; exit 1", "sh check.sh");
+    let (report, notices, gaps) = with_agent(&config, |agent| {
+        connect(agent, &server.url);
+        let root = agent.workspace.root();
+        let foreign = root.join("foreign.rs");
+        std::fs::write(&foreign, "initial\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&foreign)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        std::fs::write(
+            root.join("check.sh"),
+            format!("cat <<'EOF' >&2\n{diagnostics}\nEOF\nexit 1\n"),
+        )
+        .unwrap();
+        let mut ui = ConcurrentEditUi {
+            foreign: foreign_changes.then_some((foreign, "concurrent edit\n")),
+            ..ConcurrentEditUi::default()
+        };
+        let report = agent.turn("Write the note", &mut ui).unwrap();
+        assert_eq!(
+            agent.step_checks.evidence.latest_status("sh check.sh"),
+            Some(crate::agent::verify::verification::CheckStatus::CodeFailed)
+        );
+        (report, ui.notices, agent.disclosed_gaps())
+    });
+    assert_eq!(report.outcome, expected, "{}", report.text);
+    let unrelated = "Unrelated: notes fails in foreign.rs, which this turn didn't change.";
+    if expected == TurnOutcome::Completed {
+        assert!(gaps.iter().any(|line| line == unrelated), "{gaps:?}");
+        assert_eq!(
+            notices
+                .iter()
+                .flat_map(|notice| notice.lines())
+                .filter(|line| *line == unrelated)
+                .count(),
+            1,
+            "{notices:?}"
+        );
+        assert_eq!(completion_requests(&server).len(), 2, "no reminder round");
+    } else {
+        assert!(
+            !gaps.iter().any(|line| line.starts_with("Unrelated:")),
+            "{gaps:?}"
+        );
+        assert_eq!(completion_requests(&server).len(), 3);
+    }
+}
+
+const FOREIGN_RUST_ERROR: &str = "error[E0583]: file not found for module `tests`\n --> foreign.rs:2:1\nerror: could not compile `fixture` (lib test) due to 1 previous error";
+
+#[test]
+fn the_completion_gate_discloses_foreign_only_breakage() {
+    gate_diagnostics(FOREIGN_RUST_ERROR, true, TurnOutcome::Completed);
+}
+
+#[test]
+fn the_completion_gate_keeps_failures_in_turn_edits_blocking() {
+    gate_diagnostics(
+        "error[E0308]: mismatched types\n --> note.txt:1:1",
+        true,
+        TurnOutcome::Incomplete,
+    );
+}
+
+#[test]
+fn the_completion_gate_keeps_unlocated_errors_blocking() {
+    gate_diagnostics(
+        &format!("{FOREIGN_RUST_ERROR}\nerror: linking failed"),
+        true,
+        TurnOutcome::Incomplete,
+    );
+}
+
+#[test]
+fn the_completion_gate_keeps_mixed_foreign_and_own_errors_blocking() {
+    gate_diagnostics(
+        &format!("{FOREIGN_RUST_ERROR}\nnote.txt(1,1): error TS2322: incompatible type"),
+        true,
+        TurnOutcome::Incomplete,
+    );
+}
+
+#[test]
+fn the_completion_gate_needs_concurrent_evidence_for_an_untouched_path() {
+    gate_diagnostics(FOREIGN_RUST_ERROR, false, TurnOutcome::Incomplete);
+}
+
+#[test]
+fn nested_cargo_workspace_foreign_breakage_does_not_trigger_repair() {
+    let check = "cargo check --offline --all-targets --quiet --manifest-path 'repo/app/Cargo.toml'";
+    for automatic in [false, true] {
+        let server = llm::fake::serve(vec![
+            response(
+                "",
+                Some((
+                    "write",
+                    json!({"path":"repo/app/src/lib.rs","content":"// Local edit.\nmod agent;\n"}),
+                )),
+            ),
+            slots(),
+            response("Updated the library comment.", None),
+        ]);
+        let config = format!(
+            "approval='auto'\n[compaction]\nenabled=false\n[verification]\nautomatic_checks={automatic}\n"
+        );
+        with_agent(&config, |agent| {
+            connect(agent, &server.url);
+            let root = agent.workspace.root();
+            let src = root.join("repo/app/src");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(
+                root.join("repo/Cargo.toml"),
+                "[workspace]\nmembers=['app']\nresolver='3'\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("repo/app/Cargo.toml"),
+                "[package]\nname='fixture'\nversion='0.1.0'\nedition='2024'\n",
+            )
+            .unwrap();
+            let foreign = src.join("agent.rs");
+            std::fs::write(&foreign, "").unwrap();
+            let mut ui = ConcurrentEditUi {
+                foreign: Some((foreign, "#[cfg(test)]\nmod tests;\n")),
+                ..ConcurrentEditUi::default()
+            };
+            let report = agent.turn("Update the library comment", &mut ui).unwrap();
+            assert_eq!(
+                report.outcome,
+                TurnOutcome::Completed,
+                "automatic={automatic}: {}",
+                report.text
+            );
+            assert_eq!(
+                agent.step_checks.evidence.latest_status(check),
+                Some(crate::agent::verify::verification::CheckStatus::CodeFailed),
+                "automatic={automatic}; paths={:?}; notices={:?}",
+                agent.current_check_paths(),
+                ui.notices
+            );
+            let line = "Unrelated: cargo check: repo/app fails in repo/app/src/agent.rs, which this turn didn't change.";
+            assert_eq!(
+                ui.notices.iter().filter(|s| *s == line).count(),
+                1,
+                "{:?}",
+                ui.notices
+            );
+        });
+        assert_eq!(completion_requests(&server).len(), 2, "no repair round");
+    }
+}
+
 #[test]
 fn an_unattended_run_is_told_once_up_front_that_finishing_needs_evidence() {
     let server = llm::fake::serve(vec![
@@ -1262,6 +1452,95 @@ fn the_last_step_of_a_round_asks_for_an_answer_and_runs_no_tools() {
 }
 
 #[test]
+fn companion_turn_offers_project_remember_and_persists_a_confirmed_preference() {
+    let preference = "Use amber for warning badges in this project.";
+    for (backend, arguments) in [
+        (
+            "provenance",
+            json!({"action":"remember","content":preference,"scope":"project","source":"user"}),
+        ),
+        (
+            "semantic",
+            json!({"action":"remember","items":[{"content":preference,"scope":"project"}]}),
+        ),
+    ] {
+        let server = llm::fake::serve(vec![
+            response("", Some(("memory", arguments))),
+            slots(),
+            response("Saved.", None),
+        ]);
+        crate::agent::run::tool_exposure::default_offer_tests::with_default_agent(
+            &format!(
+                "[compaction]\nenabled=false\n[verification.review]\nenabled=false\n[memory]\nbackend='{backend}'\n[memory.semantic]\nembedding='off'\nauto_retain=false\n"
+            ),
+            |agent| {
+                connect(agent, &server.url);
+                agent.set_approval(Approval::Auto);
+                agent.set_client_context(Some(ClientContext {
+                    collab_mode: true,
+                    ..Default::default()
+                }));
+                let names = agent.offered();
+                assert!(
+                    names.iter().any(|name| name == "memory"),
+                    "{backend}: {names:?}"
+                );
+                let report = agent.turn(preference, &mut NullUi);
+                let requests = completion_requests(&server);
+                assert!(
+                    offers_action(&requests[0], "memory", "remember"),
+                    "{backend}: {}",
+                    requests[0]["tools"]
+                );
+                assert!(report.is_ok(), "{backend}: {report:?}");
+                let result = agent.search_project_memory(&json!({"query":"amber"}));
+                assert!(!result.is_error, "{backend}: {}", result.text);
+                assert!(
+                    result.text.contains(preference),
+                    "{backend}: {}",
+                    result.text
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn companion_notice_offers_tools_keeps_data_literal_and_does_not_replace_user_intent() {
+    let server = llm::fake::serve(vec![response("Delegated work is done.", None)]);
+    with_agent("[compaction]\nenabled=false\n", |agent| {
+        connect(agent, &server.url);
+        let state = agent.session.control_state();
+        let before = agent.offered();
+        assert!(before.iter().any(|name| name == "write"));
+        let result = agent.turn_companion_notice("@literal delegation status", &mut NullUi);
+        assert!(!agent.workspace.root().join("unexpected").exists());
+        assert_eq!(agent.offered(), before);
+        assert_eq!(
+            agent.session.control_state()["current_instruction"],
+            state["current_instruction"]
+        );
+        assert!(
+            agent
+                .session
+                .messages()
+                .iter()
+                .any(|message| message["content"] == "@literal delegation status")
+        );
+        assert!(result.is_ok(), "{result:?}");
+    });
+    let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty()),
+        "a notice turn can check real state with tools: {}",
+        requests[0]["tools"]
+    );
+}
+
+#[test]
 fn most_of_the_time_budget_used_asks_once_to_prioritize_finishing() {
     let server = llm::fake::serve(vec![
         response("", Some(("write", json!({"path":"first","content":"x\n"})))),
@@ -1314,7 +1593,12 @@ fn a_planned_recovery_does_not_narrow_the_tool_offer() {
         let names = agent.offered();
         let mut schemas = agent.schemas(&names).unwrap();
         let mut expected = schemas.clone();
-        crate::agent::run::public_tools::project_with(&mut expected, |_| true, Some(&agent.ext));
+        // Compare with the normal offer's real route eligibility (Companion-only `remember` stays hidden).
+        crate::agent::run::public_tools::project_with(
+            &mut expected,
+            |route| crate::agent::run::public_tools::route_eligible(agent, route),
+            Some(&agent.ext),
+        );
         let mut turn = agent
             .begin_turn(&mut backend, &names, 5, "goal", &mut NullUi)
             .unwrap();

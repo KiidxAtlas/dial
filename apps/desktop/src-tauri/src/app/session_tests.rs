@@ -65,6 +65,7 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
             ],
             None,
             Some("First chat prompt"),
+            |_| {},
         )
     });
     let descriptor = home.join("rpc-service.json");
@@ -92,7 +93,7 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
             let (done, closed) = {
                 let mut inner = shared.lock();
                 let (_, closed, _, _) =
-                    shared.drain_sessions(&mut inner, None, None, &|| None, &|_| {});
+                    shared.drain_sessions(&mut inner, None, None, None, &|_| {});
                 (check(&inner), closed)
             };
             retire(closed, &shared);
@@ -185,8 +186,7 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
     loop {
         let (connected, reopened, closed) = {
             let mut inner = shared.lock();
-            let (_, closed, _, _) =
-                shared.drain_sessions(&mut inner, None, None, &|| None, &|_| {});
+            let (_, closed, _, _) = shared.drain_sessions(&mut inner, None, None, None, &|_| {});
             let tab = inner.sessions.tabs().active();
             assert!(
                 !matches!(tab.model.connection(), crate::model::Connection::Failed(_)),
@@ -519,8 +519,7 @@ done
         let deadline = Instant::now() + Duration::from_secs(5);
         let scope = loop {
             let mut inner = shared.lock();
-            let (_, closed, _, _) =
-                shared.drain_sessions(&mut inner, None, None, &|| None, &|_| {});
+            let (_, closed, _, _) = shared.drain_sessions(&mut inner, None, None, None, &|_| {});
             let scope = scope_for_active(&inner);
             drop(inner);
             drop(closed);
@@ -622,7 +621,7 @@ done
             let (messages, closed, done) = {
                 let mut inner = shared.lock();
                 let (messages, closed, _, _) =
-                    shared.drain_sessions(&mut inner, None, None, &|| None, &|_| {});
+                    shared.drain_sessions(&mut inner, None, None, None, &|_| {});
                 assert_eq!(inner.sessions.root(), selected.to_str());
                 assert_eq!(inner.sessions.tabs().active().id, selected_worker);
                 let tab = inner
@@ -675,7 +674,7 @@ done
         *shared.wake.lock().unwrap() = wake;
         let tick = || {
             let (_, closed, _, reply) =
-                shared.drain_sessions(&mut shared.lock(), None, None, &|| None, &|_| {});
+                shared.drain_sessions(&mut shared.lock(), None, None, None, &|_| {});
             drop(closed);
             reply
         };
@@ -827,7 +826,7 @@ done
             loop {
                 let mut inner = shared.lock();
                 let (_, closed, _, _) =
-                    shared.drain_sessions(&mut inner, None, None, &|| None, &|_| {});
+                    shared.drain_sessions(&mut inner, None, None, None, &|_| {});
                 let done = ready(&mut inner);
                 drop(inner);
                 drop(closed);
@@ -884,8 +883,7 @@ done
         let pending = fs::read_to_string(root.join("compact-pending"));
         let (selected, parked, running) = {
             let mut inner = shared.lock();
-            let (_, closed, _, _) =
-                shared.drain_sessions(&mut inner, None, None, &|| None, &|_| {});
+            let (_, closed, _, _) = shared.drain_sessions(&mut inner, None, None, None, &|_| {});
             drop(inner);
             drop(closed);
             let mut inner = shared.lock();

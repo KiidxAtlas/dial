@@ -20,6 +20,8 @@ const MAX_EXTRACTED_BYTES: u64 = 1 << 30;
 pub enum Format {
     /// `.tar.gz`: one top-level folder, then the files.
     TarGz,
+    /// `.tar.bz2`: one top-level folder, then the files.
+    TarBz2,
     /// `.zip`: one top-level folder, then the files.
     Zip,
     /// `.zip` with the files at its root and no top-level folder (llama.cpp's Windows builds).
@@ -358,6 +360,7 @@ pub fn fetch(
         fs::create_dir_all(&staging)?;
         match asset.format {
             Format::TarGz => extract_tar_gz(&archive, &staging)?,
+            Format::TarBz2 => extract_tar_bz2(&archive, &staging)?,
             Format::Zip => extract_zip(&archive, &staging, true)?,
             Format::FlatZip => extract_zip(&archive, &staging, false)?,
         }
@@ -418,6 +421,7 @@ pub(super) fn stage_update(
     fs::create_dir(&unpacked)?;
     match format {
         Format::TarGz => extract_tar_gz(archive, &unpacked)?,
+        Format::TarBz2 => extract_tar_bz2(archive, &unpacked)?,
         Format::Zip => extract_zip(archive, &unpacked, true)?,
         Format::FlatZip => extract_zip(archive, &unpacked, false)?,
     }
@@ -501,9 +505,15 @@ fn link_stays_inside(link_at: &Path, target: &Path) -> bool {
 }
 
 fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<()> {
-    let file = File::open(archive).with_context(|| format!("reading {}", archive.display()))?;
-    let reader = flate2::read::GzDecoder::new(file).take(MAX_EXTRACTED_BYTES);
-    let mut tar = tar::Archive::new(reader);
+    extract_tar(flate2::read::GzDecoder::new(File::open(archive)?), dest)
+}
+
+pub(super) fn extract_tar_bz2(archive: &Path, dest: &Path) -> Result<()> {
+    extract_tar(bzip2_rs::DecoderReader::new(File::open(archive)?), dest)
+}
+
+fn extract_tar(reader: impl Read, dest: &Path) -> Result<()> {
+    let mut tar = tar::Archive::new(reader.take(MAX_EXTRACTED_BYTES));
     tar.set_preserve_permissions(true);
     for entry in tar.entries().context("reading the runtime archive")? {
         let mut entry = entry?;

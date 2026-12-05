@@ -283,6 +283,13 @@ fn edit_actions_retain_native_grammar_and_mutation_approval() {
     let mut schemas = vec![offered, structural, revert.clone()];
     project(&mut schemas);
     let parameters = &schemas[0]["function"]["parameters"];
+    let description = schemas[0]["function"]["description"].as_str().unwrap();
+    assert!(!description.contains("Also accepts"));
+    assert!(!description.contains("old_string"));
+    assert!(parameters["properties"].get("input").is_some());
+    assert!(parameters["properties"].get("old_string").is_none());
+    assert!(parameters["properties"].get("new_string").is_none());
+    assert!(parameters["properties"].get("edits").is_none());
 
     for (native, mode) in [
         (
@@ -298,6 +305,14 @@ fn edit_actions_retain_native_grammar_and_mutation_approval() {
             EditMode::Patch,
         ),
         (
+            json!({"input":"*** Begin Patch\n*** Update File: a.rs\n@@\n-old\n+new\n*** End Patch\n"}),
+            EditMode::ApplyPatch,
+        ),
+        (
+            json!({"input":"*** Edit File: a.rs\n*** Find\nold\n*** Replace\nnew\n"}),
+            EditMode::Sloppy,
+        ),
+        (
             json!({"input":"[a.rs#TAG]\nPUT 1.=1:\n+new"}),
             EditMode::Hashline,
         ),
@@ -305,7 +320,14 @@ fn edit_actions_retain_native_grammar_and_mutation_approval() {
         let mut routed = call("edit", native);
         encode(&mut routed);
         assert_eq!(routed.arguments["action"], "modify");
-        validate(parameters, &routed.arguments).unwrap();
+        if matches!(
+            mode,
+            EditMode::Hashline | EditMode::ApplyPatch | EditMode::Sloppy
+        ) {
+            validate(parameters, &routed.arguments).unwrap();
+        } else {
+            assert!(validate(parameters, &routed.arguments).is_err());
+        }
         decode(&mut routed, &schemas).unwrap();
         assert_eq!(routed.name, "edit");
         assert_eq!(
@@ -542,4 +564,87 @@ fn public_edit_preserves_grammar_and_normalizes_aliases_and_optional_nulls() {
         patch_with_null_edits.arguments["input"],
         "[a.rs#TAG]\nPUT 1.=1:\n+new"
     );
+}
+
+#[test]
+fn public_edit_offers_only_selected_mode_while_accepting_every_edit_method() {
+    let payloads = [
+        (
+            EditMode::Hashline,
+            json!({"action":"modify","input":"[a.rs#TAG]\nPUT 1.=1:\n+new"}),
+        ),
+        (
+            EditMode::Replace,
+            json!({"action":"modify","path":"a.rs","old_string":"old","new_string":"new"}),
+        ),
+        (
+            EditMode::Patch,
+            json!({"action":"modify","path":"a.rs","edits":[{"op":"update","diff":"-old\n+new"}]}),
+        ),
+        (
+            EditMode::ApplyPatch,
+            json!({"action":"modify","input":"*** Begin Patch\n*** Update File: a.rs\n@@\n-old\n+new\n*** End Patch\n"}),
+        ),
+        (
+            EditMode::Sloppy,
+            json!({"action":"modify","input":"*** Edit File: a.rs\n*** Find\nold\n*** Replace\nnew\n"}),
+        ),
+    ];
+
+    for offered_mode in [
+        EditMode::Hashline,
+        EditMode::Replace,
+        EditMode::Patch,
+        EditMode::ApplyPatch,
+        EditMode::Sloppy,
+    ] {
+        let mut schemas = vec![editing::schema(offered_mode)];
+        project(&mut schemas);
+        let props = schemas[0]["function"]["parameters"]["properties"]
+            .as_object()
+            .unwrap();
+        let description = schemas[0]["function"]["description"].as_str().unwrap();
+        assert!(!description.contains("Also accepts"), "{offered_mode:?}");
+        match offered_mode {
+            EditMode::Hashline | EditMode::ApplyPatch | EditMode::Sloppy => {
+                assert!(props.contains_key("input"), "{offered_mode:?}");
+                assert!(!props.contains_key("old_string"), "{offered_mode:?}");
+                assert!(!props.contains_key("edits"), "{offered_mode:?}");
+                assert!(
+                    !description.contains("Exact replace-all:"),
+                    "{offered_mode:?}"
+                );
+            }
+            EditMode::Replace => {
+                assert!(props.contains_key("old_string"), "{offered_mode:?}");
+                assert!(props.contains_key("new_string"), "{offered_mode:?}");
+                assert!(!props.contains_key("input"), "{offered_mode:?}");
+                assert!(!props.contains_key("edits"), "{offered_mode:?}");
+                assert!(
+                    description.contains("Exact replace-all:"),
+                    "{offered_mode:?}"
+                );
+            }
+            EditMode::Patch => {
+                assert!(props.contains_key("edits"), "{offered_mode:?}");
+                assert!(!props.contains_key("input"), "{offered_mode:?}");
+                assert!(!props.contains_key("old_string"), "{offered_mode:?}");
+                assert!(
+                    !description.contains("Exact replace-all:"),
+                    "{offered_mode:?}"
+                );
+            }
+        }
+        for (expected_mode, payload) in &payloads {
+            let mut routed = call("edit", payload.clone());
+            decode(&mut routed, &schemas).unwrap_or_else(|err| {
+                panic!("offered {offered_mode:?} rejected {expected_mode:?}: {err}")
+            });
+            assert_eq!(routed.name, "edit");
+            assert_eq!(
+                editing::effective_mode(offered_mode, &routed.arguments),
+                *expected_mode
+            );
+        }
+    }
 }

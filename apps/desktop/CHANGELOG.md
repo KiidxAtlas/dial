@@ -8,6 +8,10 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+- On macOS, Companion stays in place during Space swipes and floats over full-screen apps. You can type in it without bringing the main Dial window forward. It uses native translucency and animates between the pill and expanded view when Reduce Motion is off.
+- Companion chat has **Memory**, **Research**, and **Working on** pills for managing saved notes, leads, proposals, research and delegated sessions. **Working on** highlights sessions that need your approval or answer.
+- Redesigned the Companion **Memory**, **Research**, and **Working on** panels as compact lists: each row shows a title, one-line detail, state chip, and relative time, with its actions (forget a note, open a report, open or stop a session) underneath. Long text is shortened cleanly, empty lists say what will appear there, and the layout holds in narrow windows and both themes. **Working on** groups sessions into **Needs you**, **Running & queued**, and **Recent**.
+
 ## [0.4.4] - 2026-12-04
 
 ### Conversation

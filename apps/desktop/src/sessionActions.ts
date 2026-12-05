@@ -140,7 +140,7 @@ export function sessionOrder(snap: OpenSnapshot): Session[] {
 }
 
 /** Open `session` from the keyboard or a list. */
-export async function goToSession(session: Session) {
+export async function goToSession(session: Pick<Session, 'id' | 'selected'>) {
   ui.transcriptJump = null;
   ui.settingsOpen = false;
   dismissType();

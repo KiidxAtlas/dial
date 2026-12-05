@@ -554,6 +554,20 @@ harness. Keep that override when invoking Cargo tests directly; use a freshly bu
 the same features. The native macOS/Windows contract runner prepares the host in the same way.
 This does not install or replace your running Dial binary.
 
+For a Windows Desktop review/restore failure, run just that smoke test on a **pushed**
+branch containing the focused CI workflow (replace `BRANCH` with the branch name):
+
+```sh
+gh workflow run ci.yml --ref BRANCH -f scope=windows-review-smoke
+```
+
+The focused run builds the frontend and CLI engine on a hosted Windows runner and
+runs the same native smoke step as regular CI. It does not satisfy required PR checks
+or release admission. Use a new dispatch after pushing a fix; rerunning a failed job
+from an older run tests that older commit. Regular CI runs the Linux, macOS, and
+Windows behavior jobs alongside logic and cross-build checks. Within a platform job,
+a failed CLI check does not hide Desktop failures if setup succeeded.
+
 ### Faster builds and optional integrations
 
 ```sh

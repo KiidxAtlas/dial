@@ -38,7 +38,16 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
     ("bg", &["persist", "lifetime", "call"]),
     (
         "monitor",
-        &["run", "after_secs", "on_exit", "note", "pid", "save"],
+        &[
+            "run",
+            "after_secs",
+            "on_exit",
+            "note",
+            "pid",
+            "save",
+            "github_repo",
+            "head_sha",
+        ],
     ),
     ("grep", &["output", "preview", "ast", "lang"]),
     ("glob", &["preview"]),

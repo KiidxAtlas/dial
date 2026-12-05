@@ -21,6 +21,23 @@ function run(command, args, options = {}) {
     return result.stdout;
 }
 
+function localSigningIdentity(name) {
+    if (name === "-") return name;
+    const output = run("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "inherit"],
+    });
+    const matches = [...output.matchAll(/^\s*\d+\) ([0-9A-F]{40}) "(.+)"\s*$/gm)]
+        .filter(([, hash, commonName]) => commonName === name || hash === name.toUpperCase());
+    if (matches.length > 1) {
+        console.error(`Multiple code-signing identities named '${name}'; set DIAL_LOCAL_SIGNING_IDENTITY to a certificate fingerprint.`);
+        process.exit(1);
+    }
+    if (matches.length === 1) return matches[0][1];
+    console.warn(`No valid code-signing identity '${name}' found; using ad-hoc signing. macOS permissions may reset after rebuilds. See apps/desktop/README.md for local signing setup.`);
+    return "-";
+}
+
 let target = null;
 for (let i = 0; i < args.length; i++) {
     if ((args[i] === "--target" || args[i] === "-t") && i + 1 < args.length) target = args[i + 1];
@@ -34,7 +51,7 @@ if (macRelease) {
     target ??= process.arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin";
     args.push("--target", target);
     if (!env.APPLE_SIGNING_IDENTITY && !(env.APPLE_CERTIFICATE && env.APPLE_CERTIFICATE_PASSWORD)) {
-        env.APPLE_SIGNING_IDENTITY = "-";
+        env.APPLE_SIGNING_IDENTITY = localSigningIdentity(env.DIAL_LOCAL_SIGNING_IDENTITY || "Dial Local Signing");
     }
 }
 if (!target && process.platform === "darwin" && process.arch === "arm64") target = "aarch64-apple-darwin";

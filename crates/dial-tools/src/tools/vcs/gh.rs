@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 use serde_json::{Value, json};
 
 use super::forge_policy::{OpPolicy, op_of};
+use super::gh_run_watch::WatchUpdate;
 use crate::config::types::Config;
 use crate::tools::integrations::ext::{Concurrency, Tool, ToolContext, ToolEvent};
 use crate::tools::{ToolOutput, Workspace, tool_schema};
@@ -58,7 +59,7 @@ Select via `op`.
 - `search_*`: `repo` defaults current checkout's `owner/repo`; search elsewhere with `repo:`/`org:`/`user:` in `query`. `search_repos`: ignores `repo`; scope via `org:`/`language:` in `query`.
 - Boolean `AND`/`OR`/`NOT` combine text terms, not qualifiers; never place them between qualifiers.
 - `since`/`until`: relative `<n>` + `m`/`h`/`d`/`w`/`mo`/`y` (e.g. `3d`, `2w`), ISO date `YYYY-MM-DD`, or ISO datetime. `dateField: \"updated\"`: update time (issues/PRs), push time (repos), never creation.
-- `run_watch`: omit `run` → every run for current HEAD; `branch` defaults current. Fast-fails first job failure.
+- `run_watch`: default for following CI; omit `run` → every run for current HEAD (or the pinned `branch` head). Streams each failed job and its available log tail while other jobs run, then returns the combined result.
 - `pr_diff`: `pr` number or URL; `file` = 1-indexed file slice; `all: true` = full diff; `repo` optional.
 
 Concise summary per op. `run_watch` failures save full logs to a session artifact.
@@ -79,7 +80,7 @@ fn execute(
     ws: &Workspace,
     args: &Value,
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(WatchUpdate<'_>),
 ) -> ToolOutput {
     let Some(op) = op_of(args) else {
         return ToolOutput::err("github: `op` is required");
@@ -196,10 +197,13 @@ impl Tool for GitHub {
         on_event: &(dyn Fn(ToolEvent) + Sync),
         cancel: &AtomicBool,
     ) -> ToolOutput {
-        // Forward run_watch snapshots as `progress` events while the watch runs.
-        let mut progress = |text: &str| {
+        let mut progress = |update: WatchUpdate<'_>| {
+            let (kind, text) = match update {
+                WatchUpdate::Snapshot(text) => ("progress", text),
+                WatchUpdate::Failure(text) => ("notice", text),
+            };
             on_event(ToolEvent {
-                kind: "progress".to_owned(),
+                kind: kind.to_owned(),
                 name: "github".to_owned(),
                 text: text.to_owned(),
                 artifact: None,

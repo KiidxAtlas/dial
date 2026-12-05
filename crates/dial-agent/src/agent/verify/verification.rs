@@ -160,14 +160,13 @@ pub(in crate::agent) fn classify_with_artifacts(
 /// Diagnostic recognition is shared with output clipping, but a useful line to retain is not
 /// necessarily a code diagnosis (for example `error: network unavailable` or a warning location).
 /// Require affirmative compiler, assertion, application exception or native test-runner evidence.
-pub(super) fn code_failure_line(output: &str) -> Option<usize> {
+fn code_diagnostic_pattern() -> &'static regex::Regex {
     use regex::Regex;
     use std::sync::LazyLock;
 
     static CODE_DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"^\s*(fatal error|error|fatal)\[[A-Z]*\d+\]:",
-            r"|:\d+(:\d+)?:\s*(fatal )?error\b",
             r"|^\s*(Assertion|Syntax|Indentation|Tab|Type|Name|UnboundLocal|Attribute|Index|Key|Value|ZeroDivision|Import|ModuleNotFound|Reference|Range)Error(:|$)",
             r"|^E {3}\S",
             r"|^(FAIL|ERROR): test\w*\b|^FAILED\s+\S+::\S+",
@@ -177,16 +176,80 @@ pub(super) fn code_failure_line(output: &str) -> Option<usize> {
         ))
         .expect("code diagnostic pattern is valid")
     });
+    &CODE_DIAGNOSTIC
+}
+
+pub(super) fn code_failure_line(output: &str) -> Option<usize> {
     output.lines().position(|line| {
-        (crate::tools::code::diagnostics::is_diagnostic(line) && CODE_DIAGNOSTIC.is_match(line))
-            // These runner/compiler forms are not part of the clipping recognizer.
-            || line.contains("assertion failed")
-            || (line.contains("assertion `") && line.contains(" failed"))
-            || line.starts_with("Cannot find module '")
+        is_code_diagnostic(line)
             || (line.starts_with("error: no matching package named `")
                 && output.contains("location searched: /"))
-            || go_compiler_diagnostic(line)
     })
+}
+
+fn is_code_diagnostic(line: &str) -> bool {
+    inline_error().is_match(line.trim())
+        || (crate::tools::code::diagnostics::is_diagnostic(line)
+            && code_diagnostic_pattern().is_match(line))
+        // These runner/compiler forms are not part of the clipping recognizer.
+        || line.contains("assertion failed")
+        || (line.contains("assertion `") && line.contains(" failed"))
+        || line.starts_with("Cannot find module '")
+        || go_compiler_diagnostic(line)
+}
+
+fn inline_error() -> &'static regex::Regex {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static INLINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(.+?)(?::[0-9]+(?::[0-9]+)?|\([0-9]+,[0-9]+\)):\s*(?:fatal )?error\b")
+            .expect("inline location")
+    });
+    &INLINE
+}
+
+/// Locate every error we can attribute, not just the first diagnostic used in repair briefs.
+/// One unknown error makes the whole log ineligible. Warnings and Cargo's trailing aggregate
+/// are not additional errors; an aggregate without its underlying errors is not evidence.
+pub(super) fn error_paths(output: &str) -> Option<std::collections::BTreeSet<&str>> {
+    use crate::tools::code::diagnostics::is_diagnostic;
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static ARROW: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^-->\s+(.+?):[0-9]+(?::[0-9]+)?$").expect("rustc location"));
+    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:fatal error|error|fatal)(?:\[[A-Z]*[0-9]+\])?:").expect("error header")
+    });
+    static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^error: (?:could not compile `[^`]+`(?: \([^)]*\))? |aborting )due to [1-9][0-9]* previous errors?(?:; [0-9]+ warnings? emitted)?$").expect("compiler summary")
+    });
+
+    let mut paths = std::collections::BTreeSet::new();
+    let mut lines = output.lines().map(str::trim);
+    let mut warning = false;
+    while let Some(line) = lines.next() {
+        if let Some(location) = inline_error().captures(line).and_then(|m| m.get(1)) {
+            paths.insert(location.as_str());
+            warning = false;
+        } else if SUMMARY.is_match(line) && !paths.is_empty() {
+            warning = false;
+        } else if HEADER.is_match(line) {
+            let location = ARROW.captures(lines.next()?)?.get(1)?;
+            paths.insert(location.as_str());
+            warning = false;
+        } else if line.starts_with("warning:") || line.starts_with("warning[") {
+            warning = true;
+        } else if !(warning && line.starts_with("-->"))
+            && (line.starts_with("-->")
+                || is_diagnostic(line)
+                || is_code_diagnostic(line)
+                || line.starts_with("error ")
+                || line.starts_with("fatal "))
+        {
+            return None;
+        }
+    }
+    (!paths.is_empty()).then_some(paths)
 }
 
 fn go_compiler_diagnostic(line: &str) -> bool {

@@ -101,6 +101,7 @@ In the picker, `Tab` switches between the sidebar and list; `Enter` or `Right` e
 |---|---|---|
 | `main` | Conversation and coding agent | Always assigned (the session model) |
 | `task` | Implementation tasks and workers | For task-tool delegation: `coach`, then `small`, then `main` |
+| `companion` | Desktop Companion conversation, status and routing | `main` |
 | `small` | Compaction, commit messages (all tiers), architecture synthesis, solve patch-search workers; preferred when assigned for scout and custom read-only subagents | `main` for maintenance; task-tool subagents follow `task` when `small` is unassigned |
 | `decision` | Typed judgments for judged rules and busy-message routing; also identifies matching cached judgments for automatic thinking | `small`, then `main` |
 | `coach` | Planning, escalation, advisor/completion review, feedback proposals, experience teacher, and edit repair | Plan mode: `main`; planner subagents: `task`, `small`, `main`; other consumers retain their activation gates |
@@ -109,6 +110,16 @@ In the picker, `Tab` switches between the sidebar and list; `Enter` or `Right` e
 | `embedding` | Semantic memory recall through an embedding-capable endpoint | Lexical recall |
 | `image` | Image generation through `image_gen`, including image models served by MLX-Serve and downloaded checkpoints Dial runs on stable-diffusion.cpp | Try `main`, then shared configured image profiles and keyed provider defaults. ChatGPT may offer an unverified hosted-image attempt when metadata is absent. Explicit `[image]` overrides still win. |
 | `turn_drafter` | Experimental turn optimizer: rewrites each user message into a structured prompt before the main model sees it. Listed in /roles only while `experimental.turn_optimizer` is on (see [agent-loop](agent-loop.md#turn-optimizer-experimental)) | `main` (a separate request with the drafter's own system prompt) |
+
+### Companion conversation and workers
+
+In Desktop, open **Settings → Companion** and choose the **Conversation model** and **Work model**.
+Work model uses the shared **Task** role. You can also assign **Companion conversation** and
+**Task workers** in `/roles`, or set `model_roles.companion` and `model_roles.task` using the
+provider/model format above. Each unassigned role follows the main model for its Companion engine.
+Assignments apply when that engine starts.
+
+The conversation engine has no tools. It picks one action: `answer` for simple conversation, `status` for live work, `ask` when scope or authorization is unclear, or `delegate` for clear work that needs tools, multiple steps, or code changes. A handoff starts a separate session on the task model, using that session’s normal approvals. Conversation and voice controls never wait for or cancel that worker.
 
 ### Task-tool routing and deliberate overrides
 

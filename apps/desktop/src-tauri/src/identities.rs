@@ -14,15 +14,18 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tauri::{AppHandle, Emitter};
 
+pub(crate) mod agent;
 mod commands;
 pub mod fetch;
+mod selection;
 #[cfg(test)]
 mod tests;
 
 pub use commands::*;
+pub use selection::Preferences;
 
 pub const VERSION: u32 = 1;
 /// Event emitted whenever the Identity list or an Identity's contents change.
@@ -93,6 +96,7 @@ pub struct IdentityDef {
     pub accent: String,
     pub created: i64,
     pub updated: i64,
+    pub changed_by_agent: bool,
     pub files: Vec<IdentityFile>,
     pub links: Vec<IdentityLink>,
     pub docs: Vec<IdentityDoc>,
@@ -107,6 +111,7 @@ pub struct IdentitySummary {
     pub icon: String,
     pub accent: String,
     pub updated: i64,
+    pub changed_by_agent: bool,
     pub has_agents_md: bool,
     pub file_count: usize,
     pub link_count: usize,
@@ -334,14 +339,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 pub struct Store {
     root: Option<PathBuf>,
-    lock: Mutex<()>,
+    lock: Arc<Mutex<()>>,
+    agent: bool,
 }
 
 impl Store {
     pub fn new(root: Option<PathBuf>) -> Self {
         Self {
             root,
-            lock: Mutex::new(()),
+            lock: Arc::default(),
+            agent: false,
         }
     }
 
@@ -378,7 +385,8 @@ impl Store {
         Ok(def)
     }
 
-    fn write_def(dir: &Path, def: &IdentityDef) -> Result<(), String> {
+    fn write_def(&self, dir: &Path, def: &mut IdentityDef) -> Result<(), String> {
+        def.changed_by_agent = self.agent;
         let bytes = serde_json::to_vec_pretty(def).map_err(|e| e.to_string())?;
         write_atomic(&dir.join("identity.json"), &bytes)
     }
@@ -447,6 +455,7 @@ impl Store {
                 icon: def.icon,
                 accent: def.accent,
                 updated: def.updated,
+                changed_by_agent: def.changed_by_agent,
                 has_agents_md,
                 file_count: def.files.len(),
                 link_count: def.links.len(),
@@ -518,7 +527,7 @@ impl Store {
             .filter(|s| valid_color(s))
             .unwrap_or("")
             .to_owned();
-        let def = IdentityDef {
+        let mut def = IdentityDef {
             version: VERSION,
             id: id.clone(),
             name,
@@ -527,6 +536,7 @@ impl Store {
             accent,
             created: now,
             updated: now,
+            changed_by_agent: false,
             files: Vec::new(),
             links: Vec::new(),
             docs: Vec::new(),
@@ -535,7 +545,7 @@ impl Store {
         fs::create_dir_all(dir.join("files")).map_err(|e| e.to_string())?;
         fs::create_dir_all(dir.join("links")).map_err(|e| e.to_string())?;
         fs::create_dir_all(dir.join("docs")).map_err(|e| e.to_string())?;
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         self.read_full_unlocked(&id)
     }
 
@@ -568,7 +578,7 @@ impl Store {
                 }
             }
         }
-        Self::write_def(&dest_dir, &def)?;
+        self.write_def(&dest_dir, &mut def)?;
         self.read_full_unlocked(&new_id)
     }
 
@@ -608,7 +618,7 @@ impl Store {
             }
         }
         def.updated = now_ms();
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         self.read_full_unlocked(id)
     }
 
@@ -698,7 +708,7 @@ impl Store {
         };
         def.files.push(entry.clone());
         def.updated = now;
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         Ok(entry)
     }
 
@@ -743,7 +753,7 @@ impl Store {
         };
         def.files.push(entry.clone());
         def.updated = now;
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         Ok(entry)
     }
 
@@ -764,7 +774,7 @@ impl Store {
         file.note = clip(note, 800);
         let updated = file.clone();
         def.updated = now_ms();
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         Ok(updated)
     }
 
@@ -778,7 +788,7 @@ impl Store {
         let removed = def.files.remove(pos);
         let _ = fs::remove_file(dir.join("files").join(&removed.stored_name));
         def.updated = now_ms();
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         Ok(())
     }
 
@@ -826,7 +836,7 @@ impl Store {
         };
         def.links.push(meta.clone());
         def.updated = now;
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         Ok(IdentityLinkFull {
             meta,
             content: String::new(),
@@ -876,7 +886,7 @@ impl Store {
         };
         let meta = link.clone();
         def.updated = now_ms();
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         Ok(IdentityLinkFull { meta, content })
     }
 
@@ -916,7 +926,7 @@ impl Store {
         };
         let meta = link.clone();
         def.updated = now_ms();
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         Ok(IdentityLinkFull { meta, content })
     }
 
@@ -941,7 +951,7 @@ impl Store {
         def.links.remove(pos);
         let _ = fs::remove_file(dir.join("links").join(format!("{link_id}.md")));
         def.updated = now_ms();
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         Ok(())
     }
 
@@ -981,7 +991,7 @@ impl Store {
         };
         def.docs.push(meta.clone());
         def.updated = now;
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         Ok(IdentityDocFull {
             meta,
             content: bounded,
@@ -1059,7 +1069,7 @@ impl Store {
         doc.updated = now;
         let meta = doc.clone();
         def.updated = now;
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         Ok(IdentityDocFull { meta, content })
     }
 
@@ -1073,7 +1083,7 @@ impl Store {
         def.docs.remove(pos);
         let _ = fs::remove_file(dir.join("docs").join(format!("{doc_id}.md")));
         def.updated = now_ms();
-        Self::write_def(&dir, &def)?;
+        self.write_def(&dir, &mut def)?;
         Ok(())
     }
 

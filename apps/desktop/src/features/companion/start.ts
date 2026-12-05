@@ -19,6 +19,10 @@ window.addEventListener('storage', (event) => {
 });
 darkQuery?.addEventListener('change', applyTheme);
 
+// Desktop sets this only for the native macOS Companion window, not browser previews.
+const nativePanel = Reflect.get(window, '__dialCompanionPanel') === true;
+if (nativePanel) document.documentElement.dataset.companionPanel = '';
+
 const native: Transport = {
   subscribe: async (update) => {
     const updates = new Channel<View>(update);
@@ -28,6 +32,7 @@ const native: Transport = {
   send: (generation, text, images) => invoke('collab_widget_send', { generation, text, images: images?.length ? images : null }),
   expand: (generation, expanded, remember) => invoke('collab_widget_expand', { generation, expanded, remember: remember ?? false }),
   drag: (generation) => invoke('collab_widget_drag', { generation }),
+  focusEditor: nativePanel ? (generation) => invoke('collab_widget_focus_editor', { generation }) : undefined,
   abort: (generation) => invoke('collab_widget_abort', { generation }),
   approve: (generation, approvalId, decision) => invoke('collab_widget_approve', { generation, approvalId, decision }),
   answer: (generation, questionId, choice, text) => invoke('collab_widget_answer', { generation, questionId, choice, text }),
@@ -35,7 +40,7 @@ const native: Transport = {
   research: (generation, topic) => invoke('collab_widget_research', { generation, topic: topic?.trim() || null }),
   open: (generation) => invoke('collab_widget_open', { generation }),
   close: (generation) => invoke('collab_widget_close', { generation }),
-  voice: (generation) => invoke('collab_widget_voice', { generation }),
+  voice: (generation, images, updateOnly) => invoke('collab_widget_voice', { generation, images, updateOnly }),
   models: (generation) => invoke('collab_widget_models', { generation }),
   chooseModel: (generation, provider, modelId) => invoke('collab_widget_choose_model', { generation, provider, modelId }),
   prefs: (generation, speakReplies) => invoke('collab_widget_prefs', { generation, speakReplies }),
@@ -65,6 +70,7 @@ function preview(): Transport {
   function later(ms: number, step: () => void) { timers.push(window.setTimeout(step, ms)); }
   function stopAll() { timers.splice(0).forEach((id) => window.clearTimeout(id)); }
   let pendingAnswer = '';
+  let voiceImageIds: string[] = [];
   function stream(answer: string) {
     const words = answer.split(' ');
     words.forEach((_, i) => later(120 * (i + 1), () => publish({ live: { ...idle, working: true, activity: 'Writing…', partial: words.slice(0, i + 1).join(' ') } })));
@@ -73,7 +79,7 @@ function preview(): Transport {
       research();
     });
   }
-  // Research completes independently of the foreground chat and does not send a reply.
+  // Simulate a worthwhile follow-up from explicit research; this preview makes no model calls.
   function research() {
     const mind = view.mind;
     const next = mind?.tasks.find((task) => task.state === 'queued');
@@ -81,17 +87,21 @@ function preview(): Transport {
     publish({ mind: { ...mind, tasks: mind.tasks.map((task) => task.id === next.id ? { ...task, state: 'running' } : task), stepsLeft: mind.stepsLeft - 1 } });
     window.setTimeout(() => {
       const current = view.mind!;
-      publish({ mind: { ...current,
-        tasks: current.tasks.filter((task) => task.id !== next.id),
-        findings: [{ id: next.id, goal: next.goal, result: `Preview only: report for ${next.goal}. No live research ran.`, failed: false }, ...current.findings].slice(0, 5),
-      } });
+      const followUp = next.goal.startsWith('Research topic: ') && !current.held && !view.live?.working && !view.voice;
+      publish({
+        ...(followUp ? { reply: [view.revision + 1, `I left a preview note on ${next.goal.slice('Research topic: '.length)} in Research results.`] as View['reply'] } : {}),
+        mind: { ...current,
+          tasks: current.tasks.filter((task) => task.id !== next.id),
+          findings: [{ id: next.id, goal: next.goal, result: `Preview only: report for ${next.goal}. No live research ran.`, failed: false }, ...current.findings].slice(0, 5),
+        },
+      });
       research();
     }, 1800);
   }
   return {
     subscribe(fn) { update = fn; update(view); return Promise.resolve(() => {}); },
     async send(_generation, text, images) {
-      if (view.live?.working) throw new Error('Wait for the Companion chat to finish first');
+      if (view.live?.working || view.voice) throw new Error('Wait for the Companion chat to finish first');
       stopAll();
       const answer = `Preview reply to “${text}”${images?.length ? ` with ${images.length} image(s)` : ''}. This text streams in word by word so the reply area, scrolling and Copy can be checked without a running engine.`;
       publish({ expanded: view.expanded || !folded, live: { ...idle, working: true, activity: 'Thinking…' } });
@@ -147,7 +157,7 @@ function preview(): Transport {
       publish({ expanded });
     },
     async drag() {},
-    async abort() { stopAll(); publish({ live: idle, notice: [view.revision + 1, 'Stopped.'] }); },
+    async abort() { stopAll(); publish({ voice: null, live: idle, notice: [view.revision + 1, 'Stopped.'] }); },
     async approve(_generation, _id, decision) {
       if (decision === 'deny') { publish({ live: idle, reply: [view.revision + 1, 'Understood, I left build/ alone.'] }); return; }
       publish({ live: { ...idle, working: true, activity: 'bash rm -rf build/' } });
@@ -155,7 +165,20 @@ function preview(): Transport {
     },
     async open() { publish({ notice: [view.revision + 1, 'Preview: this would open the Companion chat in Dial.'] }); },
     async close() { publish({ notice: [view.revision + 1, 'Preview: this would close the companion.'] }); },
-    async voice() { publish({ voice: view.voice ? null : 'Microphone listening' }); },
+    async voice(_generation, images, updateOnly) {
+      if (images) voiceImageIds = images.map(image => image.id);
+      if (updateOnly) return;
+      if (view.voice) {
+        stopAll();
+        publish({ voice: null, live: idle });
+        return;
+      }
+      stopAll();
+      publish({ voice: 'Microphone listening', live: { ...idle, working: true, activity: 'Microphone listening' } });
+      later(500, () => publish({ live: { ...idle, working: true, activity: 'Hearing you…' } }));
+      later(1200, () => publish({ voice: 'Processing voice message', live: { ...idle, working: true, activity: 'Thinking…', transcript: 'What did we decide?', acceptedVoiceImages: voiceImageIds.splice(0) } }));
+      later(2800, () => publish({ voice: 'Microphone listening', live: { ...idle, transcript: 'What did we decide?' }, reply: [view.revision + 1, 'Preview reply: let’s keep that plan.'] }));
+    },
     async models() {
       return { current: currentModel, choices: [
         { provider: 'anthropic', modelId: 'claude-sonnet', label: 'Claude Sonnet', featured: true },

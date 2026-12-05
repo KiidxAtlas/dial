@@ -105,7 +105,7 @@ pub(crate) fn ready_frame(
         "model":model,
         "tools":tools,
         "image_input":image_input,
-        "features":{"type_context":true,"client_context":true,"identity_context":true,"prepare_local_model":true,"worker_draft_collaboration":!acp,"draft_review":!acp,"unattended_send":!acp,"require_slash_command":!acp,"keyed_send_options":!acp,"pinned_fork_journal":!acp},
+        "features":{"type_context":true,"client_context":true,"identity_context":true,"prepare_local_model":true,"worker_draft_collaboration":!acp,"draft_review":!acp,"unattended_send":!acp,"require_slash_command":!acp,"keyed_send_options":!acp,"pinned_fork_journal":!acp,"live_listen_images":!acp,"companion_notice":!acp},
         "methods":methods,
         "capabilities":capabilities,
         "limits":{

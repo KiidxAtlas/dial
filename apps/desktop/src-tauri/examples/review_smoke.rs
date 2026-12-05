@@ -29,6 +29,43 @@ fn message(title: String, message: String) -> Result<&'static str, String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn check_companion_panel(app: &tauri::AppHandle) -> Result<(), String> {
+    use objc2::{ClassType, runtime::NSObjectProtocol};
+    use objc2_app_kit::{
+        NSFloatingWindowLevel, NSPanel, NSWindowCollectionBehavior, NSWindowStyleMask,
+    };
+    use tauri_nspanel::{ManagerExt, WebviewPanelManager};
+
+    if app.try_state::<WebviewPanelManager<tauri::Wry>>().is_none() {
+        return Err("Companion panel manager not installed".into());
+    }
+    let panel = app
+        .get_webview_panel("companion-widget")
+        .map_err(|err| format!("No native Companion panel: {err:?}"))?;
+    let window = panel.as_panel();
+    let expected_spaces = NSWindowCollectionBehavior::CanJoinAllSpaces
+        | NSWindowCollectionBehavior::Stationary
+        | NSWindowCollectionBehavior::FullScreenAuxiliary
+        | NSWindowCollectionBehavior::IgnoresCycle;
+    if !window.isKindOfClass(NSPanel::class())
+        || !window
+            .styleMask()
+            .contains(NSWindowStyleMask::NonactivatingPanel)
+        || window.collectionBehavior() != expected_spaces
+        || window.level() != NSFloatingWindowLevel
+        || !window.isFloatingPanel()
+        || window.hidesOnDeactivate()
+        || !window.becomesKeyOnlyIfNeeded()
+        || !window.canBecomeKeyWindow()
+        || window.canBecomeMainWindow()
+        || window.isKeyWindow()
+    {
+        return Err("Unexpected AppKit configuration or keyboard focus on Companion open".into());
+    }
+    Ok(())
+}
+
 fn main() {
     let engine = PathBuf::from(
         std::env::args_os()
@@ -70,6 +107,8 @@ fn main() {
         std::env::set_var("NO_PROXY", "127.0.0.1");
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tool_results = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let observed_results = tool_results.clone();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let provider = thread::spawn(move || {
         provider::scripted_provider(
@@ -85,6 +124,21 @@ fn main() {
             ],
             None,
             Some("Deny the fixture edit"),
+            move |request| {
+                if let Some(messages) = request["messages"].as_array() {
+                    let mut results = observed_results.lock().unwrap();
+                    for message in messages {
+                        if message["role"] == "tool"
+                            && let Some(id @ ("read-notes" | "allowed")) =
+                                message["tool_call_id"].as_str()
+                            && let Some(text) = message["content"].as_str()
+                        {
+                            results
+                                .insert(id.to_owned(), text.chars().take(800).collect::<String>());
+                        }
+                    }
+                }
+            },
         )
     });
     let source = Source::Engine {
@@ -161,6 +215,8 @@ fn main() {
                                 if !widget.is_visible().map_err(|e| e.to_string())? || pos.x < area.position.x || pos.y < area.position.y || pos.x + size.width as i32 > area.position.x + area.size.width as i32 || pos.y + size.height as i32 > area.position.y + area.size.height as i32 {
                                     return Err(format!("Companion not on project display: {pos:?}, {size:?}, {area:?}"));
                                 }
+                                #[cfg(target_os = "macos")]
+                                check_companion_panel(window.app_handle())?;
                             }
                         }
                         let want = if phase == "after-allow" {
@@ -170,6 +226,10 @@ fn main() {
                         };
                         let bytes = fs::read(&file).map_err(|e| e.to_string())?;
                         if bytes != want {
+                            if phase == "after-allow" {
+                                let results = tool_results.lock().unwrap();
+                                return Err(format!("{phase}: unexpected file bytes {bytes:?}; scripted read/write results: {results:?}"));
+                            }
                             return Err(format!("{phase}: unexpected file bytes {bytes:?}"));
                         }
                         Ok(())

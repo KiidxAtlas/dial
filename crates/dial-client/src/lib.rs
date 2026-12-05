@@ -327,6 +327,12 @@ fn common_version(served: &[u32]) -> Option<u32> {
 pub struct RequestId(u64);
 
 impl RequestId {
+    /// A local correlation id for an unsolicited engine voice turn. Client requests count
+    /// up from one; engine-generated conversation rows use the high half of the space.
+    pub fn for_voice_turn(sequence: u64) -> Option<Self> {
+        (sequence > 0 && sequence < (1 << 63)).then_some(Self(sequence | (1 << 63)))
+    }
+
     /// The numeric id sent on the wire.
     pub fn get(self) -> u64 {
         self.0
@@ -416,7 +422,11 @@ impl Event {
     /// Id of the request whose processing produced this event, when it was one this client sent;
     /// `None` for background work between requests.
     pub fn request_id(&self) -> Option<RequestId> {
-        self.body["request_id"].as_u64().map(RequestId)
+        let id = &self.body["request_id"];
+        id.as_u64().map(RequestId).or_else(|| {
+            let sequence = id.as_str()?.strip_prefix("barge-in:")?.parse().ok()?;
+            RequestId::for_voice_turn(sequence)
+        })
     }
 }
 

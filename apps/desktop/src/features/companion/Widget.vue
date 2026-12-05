@@ -24,9 +24,11 @@ import {
 const { transport } = defineProps<{ transport: Transport }>();
 const view = ref<View>({ revision: -1, generation: null, reply: null, expanded: false });
 const draft = ref('');
-const images = ref<{ url: string; data: string; source: string }[]>([]);
+const images = ref<{ id: string; url: string; data: string; source: string }[]>([]);
+const startingVoice = ref(false);
 const status = ref('');
 const sending = ref(false);
+const stopping = ref(false);
 const capturing = ref(false);
 const captureMenu = ref(false);
 const captureButton = ref<HTMLButtonElement>();
@@ -52,7 +54,7 @@ const htmlParts = computed(() => (text.value ? renderMarkdown(text.value, live.v
 const links = computed(() => extractLinks(text.value));
 const notice = ref<number | null>(null);
 // A notice stays in the view until something replaces it; once the chat moves on it is old news.
-const line = computed(() => statusLine(view.value.notice?.[0] === notice.value ? { ...view.value, notice: null } : view.value, status.value));
+const line = computed(() => stopping.value ? 'Stopping…' : statusLine(view.value.notice?.[0] === notice.value ? { ...view.value, notice: null } : view.value, status.value));
 const speaking = computed(() => !!view.value.speakReplies);
 const asking = computed(() => awaitingAnswer(live.value));
 const mind = computed(() => view.value.mind ?? null);
@@ -72,14 +74,15 @@ const unread = computed(() => !view.value.expanded && !live.value.working
 // Folded, the status shares the header row so the widget keeps its compact height.
 const foldedLine = computed(() => {
   if (view.value.expanded) return '';
-  if (line.value || aside.value) return line.value || aside.value;
-  if (live.value.working) return 'Working…';
-  return unread.value ? 'New reply' : '';
+  if (line.value || live.value.working) return line.value || 'Working…';
+  return unread.value ? 'New reply' : aside.value;
 });
 const isResearching = computed(() => !!mind.value?.tasks.some((task) => task.state === 'running'));
 const canCapture = computed(() => !!view.value.canCapture && !!transport.capture);
 const busy = computed(() => live.value.working && !asking.value);
-const canSend = computed(() => !sending.value && (asking.value ? !!draft.value.trim() : !!(draft.value.trim() || images.value.length)));
+const canStop = computed(() => busy.value || (!!view.value.voice && !asking.value));
+const primaryLabel = computed(() => stopping.value ? 'Stopping…' : canStop.value ? (view.value.voice ? 'Stop voice' : 'Stop') : asking.value ? 'Send answer' : 'Send');
+const canSend = computed(() => !sending.value && !stopping.value && (asking.value ? !!draft.value.trim() : !view.value.voice && !!(draft.value.trim() || images.value.length)));
 
 const canAddFinding = computed(() => !sending.value && !live.value.question && !live.value.approval);
 function addFindingToDraft(finding: CollabFinding) {
@@ -148,10 +151,12 @@ void transport.subscribe((next) => {
     notice.value = null;
     images.value = [];
     sending.value = false;
+    stopping.value = false;
     capturing.value = false;
     activeCapture = undefined;
     captureMenu.value = false;
     researchOpen.value = false;
+    startingVoice.value = false;
     researchTopic.value = '';
     researchBusy.value = false;
     menu.value = null;
@@ -161,6 +166,10 @@ void transport.subscribe((next) => {
   const moved = (next.live?.activity ?? null) !== (view.value.live?.activity ?? null);
   if (fresh || moved || (next.notice && next.notice[0] !== view.value.notice?.[0])) status.value = '';
   if ((fresh || moved) && next.notice && next.notice[0] === view.value.notice?.[0]) notice.value = next.notice[0];
+  const accepted = next.live?.acceptedVoiceImages;
+  if (accepted?.length && images.value.some(image => accepted.includes(image.id))) {
+    images.value = images.value.filter(image => !accepted.includes(image.id));
+  }
   view.value = next;
 }).then((unsubscribe) => {
   if (disposed) unsubscribe();
@@ -226,7 +235,7 @@ async function send(choice?: string) {
   const original = draft.value;
   const attached = images.value;
   const question = asking.value ? live.value.question : null;
-  if (sending.value || generation === null || busy.value || (choice === undefined ? !canSend.value : !question)) return;
+  if (sending.value || stopping.value || generation === null || canStop.value || (choice === undefined ? !canSend.value : !question)) return;
   sending.value = true;
   status.value = '';
   try {
@@ -243,18 +252,65 @@ async function send(choice?: string) {
   }
 }
 
-async function primary() {
-  if (!busy.value) return send();
-  await act(async (generation) => {
-    await transport.abort(generation);
-    if (!disposed && view.value.generation === generation && busy.value) status.value = 'Stopping…';
+let voiceImageUpdate: Promise<unknown> = Promise.resolve();
+function syncVoiceImages() {
+  const { generation } = view.value;
+  if (generation === null || (!view.value.voice && !startingVoice.value)) return;
+  voiceImageUpdate = voiceImageUpdate.then(() => {
+    if (!disposed && view.value.generation === generation) {
+      return act(g => transport.voice(g, images.value.map(({ id, data }) => ({ id, data })), true));
+    }
   });
+}
+
+async function toggleVoice() {
+  const { generation, voice } = view.value;
+  if (generation === null || startingVoice.value) return;
+  startingVoice.value = !voice;
+  const pending = voice ? undefined : images.value.map(({ id, data }) => ({ id, data }));
+  voiceImageUpdate = voiceImageUpdate.then(() => {
+    if (view.value.generation === generation) return act(g => transport.voice(g, pending));
+  });
+  await voiceImageUpdate;
+  if (view.value.generation === generation) startingVoice.value = false;
+}
+
+async function stopTurn() {
+  const { generation } = view.value;
+  if (generation === null || stopping.value) return;
+  stopping.value = true;
+  status.value = '';
+  try {
+    await act((g) => transport.abort(g));
+  } finally {
+    if (view.value.generation === generation) stopping.value = false;
+  }
+}
+
+function primary() {
+  return canStop.value ? stopTurn() : send();
+}
+
+async function editTranscript() {
+  const { generation } = view.value;
+  const { transcript, question, approval } = live.value;
+  if (!transcript || question || approval || stopping.value || generation === null) return;
+  const prefix = draft.value ? `${draft.value}\n\n` : '';
+  draft.value = prefix + transcript;
+  const halt = view.value.voice ? stopTurn() : Promise.resolve();
+  await nextTick();
+  if (!disposed && view.value.generation === generation) {
+    composer.value?.focus();
+    composer.value?.setSelectionRange(prefix.length, prefix.length + transcript.length);
+  }
+  await halt;
 }
 
 function onKey(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
-    if (busy.value) status.value = 'Wait for the reply, or press Stop.';
+    if (stopping.value) return;
+    if (canStop.value) status.value = view.value.voice ? 'Stop voice to send your draft.' : 'Wait for the reply, or press Stop.';
     else void send();
   } else if (event.key === 'Escape') {
     composer.value?.blur();
@@ -294,8 +350,9 @@ function onPaste(event: ClipboardEvent) {
       if (images.value.length < MAX_IMAGES) {
         images.value = [
           ...images.value,
-          { url, data: url.slice(url.indexOf(',') + 1), source: file.name || 'Pasted image' },
+          { id: newImageId(), url, data: url.slice(url.indexOf(',') + 1), source: file.name || 'Pasted image' },
         ];
+        syncVoiceImages();
       }
     };
     reader.readAsDataURL(file);
@@ -330,8 +387,9 @@ async function captureScreen(mode: CaptureMode) {
     if (data && activeCapture === request && !request.cancelled && images.value.length < MAX_IMAGES) {
       images.value = [
         ...images.value,
-        { url: `data:image/png;base64,${data}`, data, source: 'Screenshot' },
+        { id: newImageId(), url: `data:image/png;base64,${data}`, data, source: 'Screenshot' },
       ];
+      syncVoiceImages();
       if (!view.value.expanded) void act((generation) => transport.expand(generation, true));
     }
   } finally {
@@ -342,8 +400,13 @@ async function captureScreen(mode: CaptureMode) {
   }
 }
 
+function newImageId() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+}
+
 function removeImage(index: number) {
   images.value = images.value.filter((_, i) => i !== index);
+  syncVoiceImages();
 }
 
 async function toggleReply() {
@@ -391,10 +454,19 @@ function drag(event: MouseEvent) {
     if (view.value.generation === generation) status.value = String(error);
   });
 }
+
+function focusEditor(event: FocusEvent | PointerEvent) {
+  const target = event.target;
+  if (!transport.focusEditor || !event.isTrusted) return;
+  if ((target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) && !target.readOnly && !target.disabled) {
+    const focus = transport.focusEditor;
+    void act(focus);
+  }
+}
 </script>
 
 <template>
-  <main v-if="view.generation !== null" class="widget" :class="{ working: live.working, folded: !view.expanded }" aria-label="Dial Companion">
+  <main v-if="view.generation !== null" class="widget" :class="{ working: live.working, folded: !view.expanded }" aria-label="Dial Companion" @focusin="focusEditor" @pointerdown.left="focusEditor">
     <header class="top" @mousedown.left.self.prevent="drag">
       <div class="brand" :title="foldedLine || (view.project ? `Companion · ${view.project}` : 'Companion')">
         <span class="brand-dot" :class="{ live: live.working, unread }" aria-hidden="true" />
@@ -434,6 +506,19 @@ function drag(event: MouseEvent) {
       </ul>
 
       <template v-else>
+        <div v-if="live.transcript" class="voice-transcript">
+          <div class="voice-phrase" role="log" aria-label="Voice transcript">
+            <strong>You said:</strong> {{ live.transcript }}
+          </div>
+          <button
+            v-if="!live.question && !live.approval"
+            type="button"
+            class="voice-edit"
+            :disabled="stopping"
+            title="Stop voice and add the transcript to your draft"
+            @click="editTranscript"
+          >Edit in composer</button>
+        </div>
         <div v-if="text || live.image" ref="replyBox" class="reply" tabindex="0" @click="onReplyClick">
           <div v-if="htmlParts.length" class="prose widget-prose" aria-label="Companion reply" aria-live="polite">
             <div v-for="(html, index) in htmlParts" :key="index" class="markdown-part" v-html="html" />
@@ -521,7 +606,7 @@ function drag(event: MouseEvent) {
     </div>
 
     <div v-if="images.length" class="attachments" aria-label="Attached images">
-      <div v-for="(image, index) in images" :key="index" class="thumb" :title="image.source">
+      <div v-for="(image, index) in images" :key="image.id" class="thumb" :title="image.source">
         <button
           type="button"
           class="thumb-preview"
@@ -575,12 +660,12 @@ function drag(event: MouseEvent) {
       <button
         type="submit"
         class="send"
-        :class="{ stop: busy }"
-        :disabled="!busy && !canSend"
-        :title="busy ? 'Stop' : asking ? 'Send answer' : 'Send'"
-        :aria-label="busy ? 'Stop' : asking ? 'Send answer' : 'Send'"
+        :class="{ stop: canStop && !stopping }"
+        :disabled="stopping || (!canStop && !canSend)"
+        :title="primaryLabel"
+        :aria-label="primaryLabel"
       >
-        <Icon :name="busy ? 'stop' : 'arrowUp'" :size="14" />
+        <Icon :name="canStop || stopping ? 'stop' : 'arrowUp'" :size="14" />
       </button>
     </form>
 
@@ -589,9 +674,10 @@ function drag(event: MouseEvent) {
         type="button"
         class="tool-btn mic"
         :aria-pressed="!!view.voice"
+        :disabled="stopping || startingVoice"
         :title="view.voice ? `${view.voice} · click to stop` : 'Voice mode'"
         aria-label="Voice mode"
-        @click="act((g) => transport.voice(g))"
+        @click="toggleVoice"
       >
         <Icon name="mic" :size="14" />
       </button>
@@ -694,6 +780,14 @@ function drag(event: MouseEvent) {
   font-size: var(--text-base);
   -webkit-font-smoothing: antialiased;
   transition: border-color 220ms ease;
+}
+
+html[data-companion-panel] .widget {
+  background: color-mix(in srgb, var(--bg) 66%, transparent);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html[data-companion-panel] .widget { background: var(--bg); }
 }
 
 .widget.working {
@@ -818,6 +912,45 @@ function drag(event: MouseEvent) {
   border: 1px solid var(--border);
   user-select: text;
 }
+
+.voice-transcript {
+  flex: none;
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  color: var(--text);
+}
+
+.voice-phrase {
+  flex: 1;
+  min-width: 0;
+  max-height: 66px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.voice-phrase strong {
+  color: var(--text-faint);
+  font-weight: 600;
+}
+
+.voice-edit {
+  flex: none;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.voice-edit:hover:not(:disabled) { background: var(--hover); }
 
 .reply.empty {
   display: grid;

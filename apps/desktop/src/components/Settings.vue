@@ -41,7 +41,7 @@ import SSegmented from "./settings/SSegmented.vue";
 import "./settings/settings.css";
 
 type IconName = keyof typeof PATHS;
-type DesktopPage = "overview" | "appearance" | "notifications" | "types" | "updates" | "health" | "maintenance" | "library" | "providers" | "roles" | "images" | "training" | "integrations" | ProjectTab;
+type DesktopPage = "overview" | "appearance" | "companion" | "notifications" | "types" | "updates" | "health" | "maintenance" | "library" | "providers" | "roles" | "images" | "training" | "integrations" | ProjectTab;
 /** A desktop page, or `engine:<tab>` for one of the engine's tabs. */
 type PageId = DesktopPage | `engine:${string}`;
 
@@ -78,10 +78,11 @@ const DESKTOP: { title: string; pages: PageInfo[] }[] = [
     title: "App",
     pages: [
       { id: "appearance", label: "Appearance", icon: "sun", about: "Theme, zoom, what answers draw, and the background behind sessions, on this computer.", words: "theme dark light system zoom in out size background image wallpaper dim interactive cards diagrams charts mermaid calculator answers" },
+      { id: "companion", label: "Companion", icon: "chat", about: "Choose the models Companion uses, customize live voice, and open its project memory.", words: "conversation model work model task workers voice talk over replies instructions memory" },
       { id: "notifications", label: "Notifications", icon: "volume", about: "Desktop alerts while Dial works in the background.", words: "alert notify desktop notifications sound finished needs you" },
       { id: "types", label: "Types", icon: "folder", about: "Where new Types are saved: in the app for every project, or in this project.", words: "type collection save project folder global location storage where new types" },
       { id: "updates", label: "Updates", icon: "download", about: "Update the app, engine and installed runtimes, or choose which engine Desktop runs.", words: "version upgrade install check runtime engine path binary dial_bin diagnostics warnings shell environment browser tools reconnect desktop copy" },
-      { id: "health", label: "Health & setup", icon: "shield", about: "What Dial can use on this computer, what is missing, what it keeps and runs, and safe cleanups.", words: "doctor setup install capability language server lsp voice whisper piper ollama llama mlx runtime path terminal command cli fix missing check storage disk space gc garbage clean cleanup cache images purge archive processes ps running stop kill memory local model server rules stream" },
+      { id: "health", label: "Health & setup", icon: "shield", about: "What Dial can use on this computer, what is missing, what it keeps and runs, and safe cleanups.", words: "doctor setup install capability language server lsp voice kokoro read aloud whisper piper ollama llama mlx runtime path terminal command cli fix missing check storage disk space gc garbage clean cleanup cache images purge archive processes ps running stop kill memory local model server rules stream" },
     ],
   },
   {
@@ -144,6 +145,7 @@ const isModelPage = (id: PageId) => MODEL_PAGES.some((p) => p.id === id);
 // Without a project (the welcome screen) global pages work directly, including providers and the
 // local model library; engine settings and per-project tools open once a project is chosen.
 const props = defineProps<{ snap: Snapshot }>();
+const emit = defineEmits<{ openCompanionMemory: [root: string] }>();
 const project = computed(() => (props.snap.workspace ? (props.snap as OpenSnapshot) : null));
 /** Pages that work without a project. */
 const NO_PROJECT = new Set<PageId>(["overview", "usage", "appearance", "notifications", "updates", "health", "providers", "library"]);
@@ -223,6 +225,8 @@ watch([() => project.value?.workspace.root, () => project.value?.engineId, () =>
 const all = computed(() => (page.value?.settings ?? []).map(s => isCompactionSetting(s.key)
   ? { ...s, tab: "Compaction", section: compactionSection(s.key) }
   : s));
+const companionVoice = computed(() => ["voice.live.barge_in", "voice.live.instructions"]
+  .flatMap(key => all.value.find(s => s.key === key) ?? []));
 const engineTabs = computed(() => {
   const tabs = [...new Set(all.value.map(s => s.tab))];
   const rank = (t: string) => (ENGINE_ORDER.includes(t) ? ENGINE_ORDER.indexOf(t) : ENGINE_ORDER.length);
@@ -654,6 +658,24 @@ async function restartEngine() {
           <SGroup><div class="s-empty">Open a project to view plan limits, session tokens, and recorded usage.</div></SGroup>
         </SPage>
         <RolesPresets v-else-if="project && current === 'roles'" :snap="project" />
+        <RolesPresets v-else-if="project && current === 'companion'" :snap="project" companion :description="desktopPage?.about">
+          <SGroup title="Live voice">
+            <template v-if="companionVoice.length" #aside>
+              <SSegmented v-model="scope" :options="scopeOptions" label="Save voice settings for" />
+            </template>
+            <SettingRow v-for="s in companionVoice" :key="`${settingOwner(project)}:${scope}:${s.key}`"
+              :setting="s" :snap="project" :page-scope="scope" />
+            <div v-if="!companionVoice.length" class="s-empty">{{ page ? "This engine does not expose Companion voice settings." : live ? "Loading voice settings…" : "Connect to the Dial engine to change voice settings." }}</div>
+            <template v-if="companionVoice.length" #after>
+              <p class="s-note">Voice edits apply to {{ scopeDestination }}. Project settings override everywhere settings.</p>
+            </template>
+          </SGroup>
+          <SGroup title="Memory">
+            <SRow label="Companion memory" description="Review what Companion remembers for this project.">
+              <button type="button" class="btn btn-secondary" :disabled="!live" @click="emit('openCompanionMemory', project.workspace.root)">Open Companion Memory</button>
+            </SRow>
+          </SGroup>
+        </RolesPresets>
         <LoraTraining v-else-if="project && current === 'training'" :key="JSON.stringify([project.workspace.root, project.sessionId, project.connection.state])" :snap="project" @library="go('library')" @settings="go('engine:Learning')" />
         <template v-else-if="project && PROJECT_TABS.some((t) => t.id === current)">
           <ProjectTools :key="current" :which="current as ProjectTab" :snap="project" @providers="go('providers')" />

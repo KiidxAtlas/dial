@@ -10,7 +10,7 @@ import { installMediaTools, loadMediaTools, mediaKind, mediaTools, missingMediaT
 import { sendsNatively } from "../attachmentFormats";
 import { openMenu, ui } from "../ui";
 import { beginSend, draftFor } from "../drafts";
-import { draftReady, readingFiles, restoreInput } from '../draftInput';
+import { draftReady, readingFiles } from '../draftInput';
 import { startupDestination } from '../startupPrompt';
 import { canCompact, promptHistory } from "../sessionActions";
 import { sendInType, typeIdFor, typeSessionOnScreen, types } from "../savedTypes";
@@ -148,7 +148,7 @@ const slash = computed(() => {
 });
 /** Voice misheard: the request was stopped, so put what was heard in the box to fix and send. */
 function editHeard(text: string) {
-  restoreInput(draft.value, { text, attachments: [] });
+  draft.value.text = text;
   focus();
 }
 const attachmentHelp = `Choose, paste or drop up to ${MAX_ATTACHMENTS} files (${MAX_FILE_BYTES / (1024 * 1024)} MiB each). Copies may be saved in this project when you send.`;
@@ -195,6 +195,19 @@ const canNote = computed(
 /** Enter sends typed text to the running turn as a note. */
 const steering = computed(() => canNote.value && !queuesFirst.value);
 const voiceActive = computed(() => props.snap.voice.phase !== "off");
+const voiceImageKeys = () => draft.value.attachments.filter(a => a.url).map(a => a.key);
+watch(() => props.snap.voice.acceptedImages, (ids) => {
+  if (ids?.length && draft.value.attachments.some(a => ids.includes(a.key))) {
+    draft.value.attachments = draft.value.attachments.filter(a => !ids.includes(a.key));
+  }
+}, { immediate: true });
+watch(() => voiceImageKeys().join(','), (next, previous) => {
+  // The engine already removed acknowledged images. Only send a user's edits back.
+  const accepted = props.snap.voice.acceptedImages ?? [];
+  if (voiceActive.value && previous.split(',').filter(id => !accepted.includes(id)).join(',') !== next) {
+    void engine.voiceImages(props.snap);
+  }
+});
 const queueKey = computed(() => (props.snap.platform === "macos" ? "⌘ Enter" : "Ctrl+Enter"));
 /** What Enter does while a turn runs: a note now, or (with files, which a note cannot carry) a
  *  queued prompt. Kept short: the bar shows one hint; the rest is in its tooltip and the ⌘/ sheet. */

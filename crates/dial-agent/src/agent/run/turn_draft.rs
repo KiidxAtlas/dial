@@ -74,6 +74,8 @@ pub(in crate::agent) enum TurnOrigin {
     Peer,
     /// Resume for an approved application watch, without promoting logs into instructions.
     Monitor,
+    /// A Desktop Companion status update, not a new instruction from the user.
+    CompanionNotice,
 }
 
 /// The drafter request. The user's message and its context travel as JSON data, never as

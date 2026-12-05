@@ -152,6 +152,17 @@ fn respond(
         }
         delta = reply;
     }
+    if streaming && let Some(parts) = delta["split_after_release"].as_array() {
+        let first = json!({"choices":[{"index":0,"delta":text(parts[0].as_str().unwrap()),"finish_reason":null}]});
+        let rest = json!({"choices":[{"index":0,"delta":text(parts[1].as_str().unwrap()),"finish_reason":"stop"}]});
+        let first = format!("data: {first}\n\n");
+        let rest = format!("data: {rest}\n\ndata: [DONE]\n\n");
+        if write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}", first.len() + rest.len()).is_ok()
+            && stream.flush().is_ok() && stopping.recv().is_ok() {
+            let _ = stream.write_all(rest.as_bytes());
+        }
+        return;
+    }
     if delta["wait_for_interrupt"] == true {
         let _ = write!(
             stream,
@@ -1077,6 +1088,9 @@ impl RpcChild {
         Self::start_transport(env, server, "acp")
     }
     fn start_transport(env: &Env, server: &Server, transport: &str) -> Self {
+        Self::start_with_companion_kind(env, server, transport, "")
+    }
+    fn start_with_companion_kind(env: &Env, server: &Server, transport: &str, kind: &str) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_dial"))
             .args([
                 transport,
@@ -1088,6 +1102,7 @@ impl RpcChild {
                 "off",
             ])
             .env("DIAL_HOME", env.home.path())
+            .env("DIAL_COMPANION_SESSION", kind)
             .env_remove("DIAL_SUBSCRIPTION_AUTH_HOME")
             .env("DIAL_NO_BROWSER", "1")
             // Keep model options independent of the host's model inventory and providers.

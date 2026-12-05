@@ -164,14 +164,15 @@ async function importAgentsMd() {
   }
 }
 
-function toggleActive() {
-  if (!full.value) return;
-  if (isActive.value) {
-    setActiveIdentity(null);
-    showToast("Switched to default Dial");
-  } else {
-    setActiveIdentity(props.id);
-    showToast(`Switched this session to ${full.value.def.name}`);
+async function toggleActive() {
+  const identity = full.value;
+  if (!identity) return;
+  const clear = isActive.value;
+  try {
+    await setActiveIdentity(clear ? null : identity.def.id);
+    showToast(clear ? "Switched to default Dial" : `Switched this session to ${identity.def.name}`);
+  } catch (error) {
+    showToast(String(error));
   }
 }
 
@@ -615,6 +616,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
             @blur="commitDescription"
             @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
           />
+          <small v-if="full.def.changedByAgent">Changed by agent</small>
         </div>
 
         <div class="head-actions">

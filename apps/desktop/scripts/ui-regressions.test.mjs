@@ -321,6 +321,51 @@ test(`${browserName}: the composer microphone toggles voice mode`, async () => {
   } finally { await page.close(); }
 });
 
+test(`${browserName}: the composer keeps voice images until the engine accepts them`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.waitForFunction(() => !!window.__dialDevInternals);
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      ipc.invoke = (cmd, args) => {
+        if (cmd === 'voice_start') window.voiceArgs = args;
+        return invoke(cmd, args);
+      };
+    });
+    const field = page.locator('.composer textarea');
+    await field.evaluate(el => {
+      const files = new DataTransfer();
+      const png = atob('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nO3NMQ0AAAgDsB34N4BYUMFB0qR/Uz2nIhAIBAKBQCAQCL4EC+w7eFstPuLuAAAAAElFTkSuQmCC');
+      files.items.add(new File([Uint8Array.from(png, c => c.charCodeAt(0))], 'voice.png', { type: 'image/png' }));
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: files, bubbles: true, cancelable: true }));
+    });
+    const tray = page.getByRole('button', { name: 'Preview voice.png' });
+    await tray.waitFor();
+    await page.locator('.composer').hover();
+    await page.locator('button.mic').click();
+    await page.waitForFunction(() => window.voiceArgs?.images?.length === 1);
+    const { id, data } = await page.evaluate(() => window.voiceArgs.images[0]);
+    assert.ok(id && data.startsWith('iVBORw0'));
+    await page.evaluate(() => {
+      const p = window.__preview;
+      p.patch({ voice: { ...p.snap.voice, phase: 'listening' } });
+    });
+    await tray.waitFor();
+    await page.evaluate(() => {
+      const p = window.__preview;
+      p.patch({ voice: { ...p.snap.voice, phase: 'paused' } });
+    });
+    await tray.waitFor();
+    await page.evaluate(id => {
+      const p = window.__preview;
+      p.patch({ voice: { ...p.snap.voice, phase: 'thinking', acceptedImages: [id] } });
+    }, id);
+    await tray.waitFor({ state: 'detached' });
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: only incoming assistant text fades in`, async () => {
   const page = await browser.newPage({ reducedMotion: 'no-preference' });
   try {
@@ -580,7 +625,50 @@ test(`${browserName}: Companion mic stays orange when Speak replies changes`, as
   } finally { await page.close(); }
 });
 
-test(`${browserName}: Companion research lands beside the conversation`, async () => {
+test(`${browserName}: Companion shows what it heard before replying`, async () => {
+  const page = await browser.newPage({ viewport: { width: 396, height: 448 } });
+  try {
+    await page.goto(origin + '/companion.html');
+    const mic = page.getByRole('button', { name: 'Voice mode' });
+    const transcript = page.getByRole('log', { name: 'Voice transcript' });
+    await mic.click();
+    await transcript.getByText('What did we decide?', { exact: false }).waitFor();
+    assert.equal(await page.getByText('Preview reply: let’s keep that plan.').count(), 0);
+    await page.getByText('Preview reply: let’s keep that plan.').waitFor();
+    assert.match(await transcript.innerText(), /You said:.*What did we decide\?/s);
+    await mic.click();
+    await transcript.waitFor({ state: 'hidden' });
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Companion lets you correct a voice message without losing your draft`, async () => {
+  const page = await browser.newPage({ viewport: { width: 396, height: 448 } });
+  try {
+    await page.goto(origin + '/companion.html');
+    const draft = page.getByRole('textbox', { name: 'Message Companion' });
+    const mic = page.getByRole('button', { name: 'Voice mode' });
+    const transcript = page.getByRole('log', { name: 'Voice transcript' });
+    await draft.fill('One more detail.');
+    await mic.click();
+    await page.getByRole('button', { name: 'Edit in composer' }).click({ timeout: 5000 });
+    assert.equal(await draft.inputValue(), 'One more detail.\n\nWhat did we decide?');
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Message Companion');
+    await page.getByRole('button', { name: 'Voice mode', pressed: false }).waitFor();
+    await transcript.waitFor({ state: 'hidden' });
+    await draft.fill('One more detail. What did we decide yesterday?');
+    await draft.press('Enter');
+    await page.getByLabel('Companion reply').getByText(/Preview reply to “One more detail\. What did we decide yesterday\?”/).waitFor();
+    assert.equal(await page.getByText('Preview reply: let’s keep that plan.').count(), 0);
+
+    await draft.fill('Keep this draft');
+    await mic.click();
+    await page.getByRole('button', { name: 'Stop voice' }).click();
+    await page.getByRole('button', { name: 'Voice mode', pressed: false }).waitFor();
+    assert.equal(await draft.inputValue(), 'Keep this draft');
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: a Companion research follow-up arrives without replacing the draft`, async () => {
   const page = await browser.newPage({ viewport: { width: 400, height: 360 } });
   try {
     await page.goto(origin + '/companion.html');
@@ -599,7 +687,7 @@ test(`${browserName}: Companion research lands beside the conversation`, async (
     await reports.getByRole('button', { name: 'Add to draft' }).click();
     assert.equal(await draft.inputValue(), 'Keep this draft\n\nResearch result: Research topic: session recovery\nPreview only: report for Research topic: session recovery. No live research ran.');
     assert.ok(await draft.evaluate(el => el === document.activeElement));
-    assert.equal(await reply.innerText(), 'Hey! What are we working on?');
+    assert.equal(await reply.innerText(), 'I left a preview note on session recovery in Research results.');
     assert.equal(await page.getByText('researching:', { exact: false }).count(), 0);
   } finally { await page.close(); }
 });
@@ -1058,6 +1146,47 @@ test(`${browserName}: health setup reviews a batch, skips manual steps, and veri
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Kokoro setup downloads and selects in one click, only reporting verified success`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(async () => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.kokoroCalls = [];
+      let installed = false;
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'doctor_report') return { notes: [], capabilities: [
+          { id: 'kokoro', name: 'Kokoro-82M local voice', installed, setupBlocker: '' },
+        ] };
+        if (cmd === 'doctor_fix') {
+          window.kokoroCalls.push([args.id, args.apply]);
+          if (!window.kokoroRetry) throw new Error('Download checksum mismatch');
+          installed = true;
+          return 'Kokoro selected';
+        }
+        if (cmd === 'cli_link_status') return { engine: '/preview/dial', link: '/preview/bin/dial', linked: true, onPath: true };
+        if (cmd === 'engine_call' && args.method === 'apply_settings') return { applied: 'live' };
+        return invoke(cmd, args);
+      };
+      const { ui } = await import('/src/ui.ts');
+      ui.settingsTab = 'health';
+      ui.settingsOpen = true;
+    });
+    const download = page.getByRole('button', { name: 'Download and use', exact: true });
+    await download.click();
+    await page.getByRole('alert').filter({ hasText: 'Download checksum mismatch' }).waitFor();
+    assert.equal(await page.getByText('Kokoro selected.', { exact: false }).count(), 0);
+    await page.evaluate(() => { window.kokoroRetry = true; });
+    await download.click();
+    await page.getByText('Kokoro selected. Try Read aloud', { exact: false }).waitFor();
+    await page.getByRole('button', { name: 'Use Kokoro', exact: true }).click();
+    await page.getByText('Kokoro selected. Try Read aloud', { exact: false }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.kokoroCalls), Array.from({ length: 3 }, () => ['kokoro', true]));
+  } finally { await page.close(); }
+});
+
 for (const [name, path, expected] of [
   ['providerScenarios', '/dev/ui-preview.html?state=idle', 7],
   ['sessionScenarios', '/dev/ui-preview.html?state=idle', 8],
@@ -1087,3 +1216,219 @@ for (const [name, path, expected] of [
     }
   });
 }
+
+test(`${browserName}: Companion settings reuse role and voice settings and open project memory`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    const open = async () => {
+      await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+      await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Companion', exact: true }).click();
+    };
+    await open();
+    for (const [name, role] of [['Conversation model', 'companion'], ['Work model', 'task']]) {
+      const picker = settings.getByRole('button', { name, exact: true });
+      await picker.getByText('Main model (fallback)').waitFor();
+      await picker.click();
+      await settings.getByRole('listbox', { name, exact: true }).getByRole('button', { name: /Anthropic/ }).click();
+      await page.getByRole('option', { name: /Claude Sonnet 4.5/ }).click();
+      await picker.getByText('Claude Sonnet 4.5').waitFor();
+      const assignment = await page.evaluate(key => window.__dialDevInternals.invoke('engine_call', { method: 'get_settings', params: { key } }), `model_roles.${role}`);
+      assert.deepEqual(assignment.value, { provider: 'anthropic', model: 'claude-sonnet-4-5' });
+      await picker.click();
+      await page.getByRole('option', { name: 'Main model (fallback)' }).click();
+      await picker.getByText('Main model (fallback)').waitFor();
+    }
+
+    await settings.getByRole('radio', { name: 'This project', exact: true }).click();
+    const talkOver = settings.getByRole('switch', { name: 'Talk over replies' });
+    assert.equal(await talkOver.getAttribute('aria-checked'), 'true');
+    await talkOver.press('Space');
+    await page.waitForFunction(() => window.__preview.snap.settingsPage.settings.some(
+      s => s.key === 'voice.live.barge_in' && s.value === false && s.source === 'project'));
+    const guidance = 'Keep it short.\nRead units aloud.';
+    const instructions = settings.getByRole('textbox', { name: 'Live voice instructions' });
+    await instructions.fill(guidance);
+    await instructions.press('Tab');
+    await page.waitForFunction(value => window.__preview.snap.settingsPage.settings.some(
+      s => s.key === 'voice.live.instructions' && s.value === value && s.source === 'project'), guidance);
+
+    for (let i = 0; i < 2; i++) {
+      if (i) await open(); // Also works when Companion Memory is already active.
+      await settings.getByRole('button', { name: 'Open Companion Memory' }).press('Enter');
+      await page.getByRole('heading', { name: 'Project memory' }).waitFor();
+      const memory = page.getByRole('group', { name: 'Companion panels' }).getByRole('button', { name: /^Memory/ });
+      await page.waitForFunction(() => document.activeElement?.id === 'companion-pill-memory');
+      assert.equal(await memory.getAttribute('aria-expanded'), 'true');
+      await settings.waitFor({ state: 'hidden' });
+    }
+  } finally { await page.close(); }
+});
+
+async function companionBoard(page) {
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+  await page.evaluate(() => {
+    const preview = window.__preview;
+    const ipc = window.__dialDevInternals;
+    const invoke = ipc.invoke.bind(ipc);
+    const at = 1_780_000_000;
+    const row = (id, goal, state) => ({ id, goal, state, prompt: goal, sessionId: `delegate-${id}`, summary: null, startedAt: at, updatedAt: at + 60 });
+    const mind = {
+      notes: [{ id: 1, kind: 'decision', text: 'Use the shared cache', createdAt: at, updatedAt: at }],
+      episodes: [[at, 'Reviewed the checklist']],
+      leads: [{ id: 2, title: 'Retry policy', why: 'Avoid duplicate calls' }, { id: 3, title: 'Old lead', why: 'No longer needed' }],
+      proposals: [{ id: 4, kind: 'edit', title: 'Amend the guide', detail: 'Document the cache' }, { id: 5, kind: 'edit', title: 'Remove the appendix', detail: 'Delete outdated instructions' }],
+      tasks: [row(6, 'Active research', 'running'), row(7, 'Queued research', 'queued')],
+      findings: [{ id: 8, goal: 'Snapshot history', result: 'The report is ready.', failed: false, finishedAt: at }],
+      delegations: [row(9, 'Finished draft', 'done'), row(10, 'Awaiting confirmation', 'needs_approval'), row(11, 'Run the checks', 'running')],
+      held: false, stepsLeft: 6, checkInAt: null,
+    };
+    preview.patch({ collabSessionId: preview.snap.sessionId, collabMind: mind });
+    window.boardCalls = [];
+    ipc.invoke = (command, args) => {
+      const action = args?.action;
+      const remove = (key, id) => { mind[key] = mind[key].filter(row => row.id !== id); };
+      if (!['collab_manage', 'collab_remove_note', 'collab_research', 'collab_set_autonomy', 'resume'].includes(command)) return invoke(command, args);
+      window.boardCalls.push([command, args]);
+      if (command === 'resume') return Promise.resolve('external');
+      if (command === 'collab_set_autonomy') mind.held = !args.enabled;
+      if (command === 'collab_remove_note') remove('notes', args.id);
+      if (command === 'collab_research') mind.tasks.push(row(12, args.topic, 'queued'));
+      if (action?.kind === 'addNote') mind.notes.push({ id: 13, kind: action.category, text: action.text, createdAt: at, updatedAt: at });
+      if (action?.kind === 'editNote') mind.notes.find(note => note.id === action.id).text = action.text;
+      if (['researchLead', 'dismissLead'].includes(action?.kind)) remove('leads', action.id);
+      if (action?.kind === 'resolveProposal') remove('proposals', action.id);
+      if (['stopResearch', 'removeQueuedTask'].includes(action?.kind)) remove('tasks', action.id);
+      if (action?.kind === 'removeReport') remove('findings', action.id);
+      if (action?.kind === 'stopDelegation') mind.delegations.find(item => item.id === action.id).state = 'failed';
+      if (action?.kind === 'removeDelegation') remove('delegations', action.id);
+      preview.patch({ collabMind: mind });
+      return Promise.resolve(null);
+    };
+  });
+  const pills = page.getByRole('group', { name: 'Companion panels' });
+  await pills.waitFor();
+  return pills;
+}
+
+test(`${browserName}: Companion tabs are exclusive, keyboard operable and close with Escape`, async () => {
+  const page = await browser.newPage();
+  try {
+    const pills = await companionBoard(page);
+    const memory = pills.getByRole('button', { name: /^Memory/ });
+    const research = pills.getByRole('button', { name: /^Research/ });
+    await memory.focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('heading', { name: 'Project memory' }).waitFor();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await research.evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press('Space');
+    await page.getByRole('heading', { name: 'Background research' }).waitFor();
+    assert.equal(await memory.getAttribute('aria-expanded'), 'false');
+    await page.getByRole('textbox', { name: 'Research topic' }).press('Escape');
+    assert.equal(await research.getAttribute('aria-expanded'), 'false');
+    assert.equal(await research.evaluate(el => el === document.activeElement), true);
+    await memory.click();
+    await memory.click();
+    assert.equal(await memory.getAttribute('aria-expanded'), 'false');
+    await page.evaluate(() => window.__preview.patch({ collabSessionId: 'another-session' }));
+    await pills.waitFor({ state: 'hidden' });
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Companion Memory searches and manages notes, leads and proposals`, async () => {
+  const page = await browser.newPage();
+  try {
+    const pills = await companionBoard(page);
+    await pills.getByRole('button', { name: /^Memory/ }).click();
+    await page.getByRole('searchbox', { name: 'Search memory' }).fill('checklist');
+    await page.getByText('Reviewed the checklist').waitFor();
+    assert.equal(await page.getByText('Use the shared cache').count(), 0);
+    await page.getByRole('searchbox', { name: 'Search memory' }).clear();
+    await page.getByLabel('Filter note kind').selectOption('project');
+    await page.getByText('No matching notes.').waitFor();
+    await page.getByRole('button', { name: 'Add note' }).click();
+    const added = page.getByRole('textbox', { name: 'Note text', exact: true });
+    assert.equal(await added.evaluate(el => el === document.activeElement), true);
+    await added.fill('Use UTF-8');
+    await page.getByRole('button', { name: 'Save note' }).click();
+    const note = page.locator('.companion-row').filter({ hasText: 'Use UTF-8' });
+    await note.getByRole('button', { name: 'Edit', exact: true }).click();
+    const edited = page.getByRole('textbox', { name: 'Edit note text' });
+    assert.equal(await edited.evaluate(el => el === document.activeElement), true);
+    await edited.fill('Use UTF-8 throughout');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await note.getByRole('button', { name: 'Forget…' }).click();
+    await note.getByRole('button', { name: 'Keep note' }).click();
+    assert.equal(await note.count(), 1);
+    await note.getByRole('button', { name: 'Forget…' }).click();
+    await note.getByRole('button', { name: 'Forget note', exact: true }).click();
+    await note.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Research lead' }).first().click();
+    await page.getByRole('button', { name: 'Dismiss lead' }).click();
+    await page.getByText('No open leads.').waitFor();
+    await page.getByRole('button', { name: 'Accept', exact: true }).first().click();
+    await page.getByRole('button', { name: 'Decline', exact: true }).click();
+    await page.getByRole('heading', { name: 'Waiting for you' }).waitFor({ state: 'hidden' });
+    const calls = await page.evaluate(() => window.boardCalls);
+    assert.deepEqual(calls.map(([cmd, data]) => data.action?.kind ?? cmd), ['addNote', 'editNote', 'collab_remove_note', 'researchLead', 'dismissLead', 'resolveProposal', 'resolveProposal']);
+    assert.deepEqual(calls.slice(-2).map(([, data]) => data.action.accepted), [true, false]);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Companion Research controls its queue and adds reports without sending`, async () => {
+  const page = await browser.newPage();
+  try {
+    const pills = await companionBoard(page);
+    await pills.getByRole('button', { name: /^Research/ }).click();
+    await page.getByRole('button', { name: 'Pause background research' }).click();
+    await page.getByRole('button', { name: 'Resume background research' }).click();
+    await page.getByRole('textbox', { name: 'Research topic' }).fill('Session leases');
+    await page.getByRole('button', { name: 'Start research' }).click();
+    await page.getByText('Session leases', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Stop research' }).click();
+    await page.locator('.companion-row').filter({ hasText: 'Queued research' }).getByRole('button', { name: 'Remove from queue' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    await prompt.fill('Keep my draft');
+    await page.locator('.companion-row').filter({ hasText: 'Snapshot history' }).getByRole('button', { name: 'Open report' }).click();
+    await page.getByText('The report is ready.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Add to draft' }).click();
+    assert.equal(await prompt.inputValue(), 'Keep my draft\n\nResearch result: Snapshot history\nThe report is ready.');
+    await page.getByRole('button', { name: 'Delete report…' }).click();
+    await page.getByRole('button', { name: 'Delete report', exact: true }).click();
+    await page.getByText('Completed reports and failures will appear here.').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.boardCalls.map(([cmd, data]) => data.action?.kind ?? cmd)), ['collab_set_autonomy', 'collab_set_autonomy', 'collab_research', 'stopResearch', 'removeQueuedTask', 'removeReport']);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Companion Working on counts active rows, puts attention first and targets the exact session`, async () => {
+  const page = await browser.newPage();
+  try {
+    const pills = await companionBoard(page);
+    const work = pills.getByRole('button', { name: /^Working on/ });
+    const count = () => work.locator('.companion-count').evaluate(el => Number(el.firstChild.textContent.trim()));
+    await work.click();
+    const rows = page.locator('.companion-row');
+    const activeRows = page.getByRole('region', { name: /^(Needs you|Running & queued)$/ }).locator('.companion-row');
+    assert.equal(await activeRows.count(), 2);
+    assert.equal(await count(), await activeRows.count());
+    assert.match(await work.ariaSnapshot(), /Working on\s+2\s*,\s*1 waiting for you/);
+    assert.match(await rows.first().innerText(), /Needs approval/);
+    await rows.first().getByRole('button', { name: 'Open session' }).click();
+    await rows.first().getByRole('button', { name: 'Stop session' }).click();
+    await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(await count(), 1);
+    await rows.filter({ hasText: 'Finished draft' }).getByRole('button', { name: 'Remove from list' }).click();
+    assert.deepEqual(await page.evaluate(() => window.boardCalls.map(([cmd, data]) => [data.action?.kind ?? cmd, data.action?.id ?? data.sessionId])), [['resume', 'delegate-10'], ['stopDelegation', 10], ['removeDelegation', 9]]);
+    await page.evaluate(() => {
+      const preview = window.__preview;
+      const mind = preview.snap.collabMind;
+      preview.patch({ collabMind: { ...mind, delegations: mind.delegations.map(item => item.state === 'running' ? { ...item, state: 'done' } : item) } });
+    });
+    await page.getByRole('heading', { name: 'Running & queued' }).waitFor({ state: 'hidden' });
+    assert.equal(await rows.count(), 2); // History remains visible, but is not counted.
+    assert.equal(await count(), 0);
+  } finally { await page.close(); }
+});

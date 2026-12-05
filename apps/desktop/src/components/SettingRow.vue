@@ -190,7 +190,8 @@ watch(() => settingFeedback.rows[s.value.key], (state) => {
 }, { flush: "post" });
 
 const keyHint = computed(() => `${s.value.key}${defaultText.value && typeof s.value.default !== "object" ? ` · default ${defaultText.value}` : ""}`);
-const stacked = computed(() => c.value.type === "list" || (c.value.type === "table" && editing.value));
+const multiline = computed(() => s.value.key === "voice.live.instructions" && c.value.type === "text");
+const stacked = computed(() => multiline.value || c.value.type === "list" || (c.value.type === "table" && editing.value));
 /** Table descriptions go on about the raw editor, so the first sentence says what it is; lists
  *  are edited as chips, not comma-separated text. */
 const description = computed(() => {
@@ -275,6 +276,15 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
         custom
         @update:model-value="save"
       />
+      <textarea
+        v-else-if="multiline"
+        v-model="draft"
+        class="s-input instructions"
+        rows="3"
+        :aria-label="s.label"
+        placeholder="Use the built-in spoken style"
+        @change="commitText"
+      />
       <div v-else class="typed">
         <input
           v-model="draft"
@@ -321,6 +331,12 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
 }
 .typed .s-input {
   width: 240px;
+}
+.instructions {
+  width: 100%;
+  height: auto;
+  padding: 8px 10px;
+  resize: vertical;
 }
 .count {
   font-size: var(--text-sm);

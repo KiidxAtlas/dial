@@ -738,6 +738,7 @@ pub const ROLES: &[(&str, &str)] = &[
         "task",
         "Implementation tasks and workers; fallback for scout, custom read-only, reviewer, test-runner and planner workers when their preferred role is unassigned",
     ),
+    crate::config::schema::COMPANION_MODEL,
     (
         "coach",
         "Stronger advisor: escalate tool, automatic escalation, feedback proposals, experience teacher, advisor mode",
@@ -777,6 +778,7 @@ pub fn role_label(role: &str) -> &str {
         "main" => "Conversation",
         "small" => "Fast helpers",
         "task" => "Task workers",
+        crate::config::schema::COMPANION_ROLE => "Companion conversation",
         "coach" => "Advisor",
         "tester" => "Review & tests",
         "memory" => "Memory",

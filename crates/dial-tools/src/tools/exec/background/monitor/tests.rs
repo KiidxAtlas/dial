@@ -593,7 +593,16 @@ fn named_run_and_wake_options_are_additive_for_settled_monitor_history() {
     let properties = old["function"]["parameters"]["properties"]
         .as_object_mut()
         .unwrap();
-    for property in ["run", "after_secs", "on_exit", "note", "pid", "save"] {
+    for property in [
+        "run",
+        "after_secs",
+        "on_exit",
+        "note",
+        "pid",
+        "save",
+        "github_repo",
+        "head_sha",
+    ] {
         assert!(properties.remove(property).is_some(), "{property}");
     }
     let identity = identities(&[old], &registry)["monitor"].clone();
@@ -609,7 +618,7 @@ fn pid_and_saved_watch_options_are_additive_for_settled_monitor_history() {
     let current = Monitor::new(None).schema();
     let mut old = current.clone();
     let parameters = &mut old["function"]["parameters"]["properties"];
-    for property in ["pid", "save"] {
+    for property in ["pid", "save", "github_repo", "head_sha"] {
         assert!(
             parameters
                 .as_object_mut()
@@ -734,4 +743,39 @@ fn linux_process_identity_reads_name_and_start_time_from_proc_stat() {
         Some(("my (odd) cmd".to_owned(), "987654".to_owned()))
     );
     assert_eq!(super::process::linux_identity("4242 (short) S 1"), None);
+}
+
+#[test]
+fn github_watch_requires_an_exact_revision_and_can_be_revoked_without_polling() {
+    let (_dir, ws) = workspace();
+    let monitor = Monitor::new(None);
+    let sha = "a5e553b2be5a537a7adaa24e1d572a97667d8feb";
+    for args in [
+        json!({"action":"start", "github_repo":"o/r"}),
+        json!({"action":"start", "head_sha":sha}),
+        json!({"action":"start", "github_repo":"o/r", "head_sha":"a5e553b"}),
+        json!({"action":"start", "github_repo":"o/..", "head_sha":sha}),
+        json!({"action":"start", "github_repo":"o/r", "head_sha":sha, "after_secs":10}),
+        json!({"action":"start", "github_repo":"o/r", "head_sha":sha, "pattern":"failed"}),
+        json!({"action":"start", "github_repo":"o/r", "head_sha":sha, "save":true}),
+    ] {
+        assert!(
+            call(&monitor, &ws, args.clone()).is_error,
+            "accepted {args}"
+        );
+        assert!(!monitor.has_monitors());
+    }
+    let spec = json!({"action":"start", "github_repo":"o/r", "head_sha":sha});
+    assert!(monitor.needs_approval(&spec));
+    let out = call(&monitor, &ws, spec);
+    assert!(!out.is_error, "{}", out.text);
+    assert!(out.text.contains(&format!("github.com/o/r @ {sha}")));
+    assert!(monitor.has_monitors());
+    let stopped = call(
+        &monitor,
+        &ws,
+        json!({"action":"stop", "name":"github-actions"}),
+    );
+    assert!(!stopped.is_error, "{}", stopped.text);
+    assert!(monitor.poll_monitors().is_empty());
 }

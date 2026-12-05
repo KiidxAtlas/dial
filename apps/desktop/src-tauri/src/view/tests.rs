@@ -598,8 +598,8 @@ fn the_session_preview_snapshot_covers_every_row_kind() {
         snap.stats,
         StatsView {
             running: 1,
-            succeeded: 7,
-            failed: 1
+            succeeded: 8,
+            failed: 2
         }
     );
     assert_eq!(
@@ -1054,4 +1054,76 @@ fn snapshot_cost_on_a_long_session() {
             model.conversation.entries().len()
         );
     }
+}
+
+#[test]
+fn speech_calls_report_their_words_only_while_playing_or_played() {
+    let call = |name: &str, arguments: &str, result: Option<Option<bool>>| {
+        ToolView::new(
+            0,
+            &ToolEntry {
+                call_id: "s1".into(),
+                name: name.into(),
+                arguments: arguments.into(),
+                result: result.map(|ok| outcome(ok, &[])),
+                ..ToolEntry::default()
+            },
+            &workspace(),
+        )
+        .spoken
+    };
+    let speak = r#"{"action":"speak","text":"  Adding the limiter now. "}"#;
+    let said = Some("Adding the limiter now.".to_owned());
+    assert_eq!(call("speech", speak, Some(Some(true))), said);
+    assert_eq!(call("speech", speak, None), said, "shown while it plays");
+    assert_eq!(
+        call(
+            "tts",
+            r#"{"text":"Adding the limiter now."}"#,
+            Some(Some(true))
+        ),
+        said
+    );
+    // Failed (a rate limit, a missing voice) or unknown outcomes say nothing.
+    assert_eq!(call("speech", speak, Some(Some(false))), None);
+    assert_eq!(call("speech", speak, Some(None)), None);
+    // Other actions, other tools, blank text and partial arguments are not speech.
+    assert_eq!(
+        call(
+            "speech",
+            r#"{"action":"stop","text":"x"}"#,
+            Some(Some(true))
+        ),
+        None
+    );
+    assert_eq!(call("bash", r#"{"text":"x"}"#, Some(Some(true))), None);
+    assert_eq!(call("tts", r#"{"text":"   "}"#, Some(Some(true))), None);
+    assert_eq!(
+        call("speech", r#"{"action":"speak","text":"Add"#, None),
+        None
+    );
+}
+
+#[test]
+fn the_session_preview_speaks_one_line_and_rate_limits_another() {
+    let model = preview::model(Preview::Session, "/home/ada/work/app");
+    let snapshot = Snapshot::new(&model, Some(&workspace()), 0);
+    let value = serde_json::to_value(&snapshot).expect("snapshot serializes");
+    let speech: Vec<_> = value["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .filter(|e| e["label"] == "Speak")
+        .map(|e| (e["state"].clone(), e["spoken"].clone()))
+        .collect();
+    assert_eq!(
+        speech,
+        [
+            (
+                json!("succeeded"),
+                json!("I found the router and an existing clock. Adding the limiter now.")
+            ),
+            (json!("failed"), Value::Null),
+        ]
+    );
 }

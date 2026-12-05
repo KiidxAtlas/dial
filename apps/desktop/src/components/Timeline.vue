@@ -21,7 +21,7 @@ import WorkingIndicator from "./WorkingIndicator.vue";
 import { keepReviews, turnReviews, type Review } from "../turnReview";
 import RecordedTurns from './RecordedTurns.vue';
 import TurnSummary from "./TurnSummary.vue";
-import { bookkeeping, keepRuns, phaseOf, toolRuns, type ToolRun as Run } from "../toolFolds";
+import { bookkeeping, keepRuns, keepSpoken, phaseOf, spokenLines, toolRuns, type ToolRun as Run } from "../toolFolds";
 import { cacheHitState, formatLastInference, turnProgress } from "../turnProgress";
 import { findOccurrences, transcriptCandidates } from '../chatFind';
 import FindText from './FindText.vue';
@@ -225,7 +225,7 @@ function onSelect() {
     const sel = window.getSelection();
     const text = sel?.toString() ?? "";
     const node = sel?.anchorNode instanceof Element ? sel.anchorNode : sel?.anchorNode?.parentElement;
-    if (!sel || sel.isCollapsed || !text.trim() || !node?.closest(".row.k-user, .row.k-assistant, .received-detail") || !scroller.value?.contains(node)) {
+    if (!sel || sel.isCollapsed || !text.trim() || !node?.closest(".row.k-user, .row.k-assistant, .row .spoken, .received-detail") || !scroller.value?.contains(node)) {
       selection.value = null;
       return;
     }
@@ -643,7 +643,10 @@ function openLocalContextSettings() {
   ui.settingsTab = "";
   ui.settingsOpen = true;
 }
-const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(grouping.value, props.snap.sessionId)));
+// Spoken lines depend on the answer text that follows them (a repeated line folds away), so they
+// read every entry; the set itself is kept while it is unchanged.
+const spokenRows = computed<Set<number>>((previous) => keepSpoken(previous, spokenLines(props.snap.entries)));
+const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRuns(grouping.value, props.snap.sessionId, spokenRows.value)));
 /** Entries drawn by their run's line rather than as rows of their own. */
 const inRun = computed(() => {
   const out = new Set<number>();
@@ -900,6 +903,22 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
             </div>
           </template>
 
+          <div v-else-if="entry.kind === 'tool' && entry.spoken" class="spoken">
+            <span class="spoken-mark" role="img" aria-label="Spoken" title="Spoken aloud"><Icon name="volume" :size="13" /></span>
+            <div class="spoken-text">
+              <div v-if="current?.entry === index && current.field === 'text'" class="search-source"><small>Spoken · Find match</small><FindText :text="entry.spoken" :match="current" /></div>
+              <Markdown v-else :text="entry.spoken" :streaming="false" :workspace-root="snap.workspace.root" />
+            </div>
+            <div class="actions mid">
+              <button class="act" title="Quote in your reply" aria-label="Quote in your reply" @click="quote(entry.spoken)">
+                <Icon name="quote" :size="14" />
+              </button>
+              <button class="act" title="Copy spoken text" aria-label="Copy spoken text" @click="copyText(entry.spoken)">
+                <Icon name="copy" :size="14" />
+              </button>
+            </div>
+          </div>
+
           <div v-else-if="entry.kind === 'notice' && entry.noticeKind === 'steer'" class="user" aria-label="Your mid-turn note">
             <div class="bubble user-text"><FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template></div>
           </div>
@@ -1150,6 +1169,23 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
 .k-assistant .actions {
   margin-left: -6px;
 }
+/* Words Dial spoke aloud read as its prose, marked by a quiet speaker in the margin. */
+.spoken {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  column-gap: 8px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.spoken-mark {
+  display: grid;
+  place-items: center;
+  height: 1.6em;
+  color: var(--text-faint);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.spoken > .actions { grid-column: 2; margin-left: -6px; }
 .act {
   display: grid;
   place-items: center;

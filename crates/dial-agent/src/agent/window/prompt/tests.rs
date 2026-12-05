@@ -423,6 +423,11 @@ fn tool_specific_rules_follow_the_offered_tools() {
         for rule in [SKILL_RULE, PROJECT_MAP_RULE, LSP_RULE] {
             assert!(!bare.contains(rule), "lean={lean}: {rule}");
         }
+        assert!(!bare.contains("`run_watch`"));
+        assert!(
+            guidance_for(&names(&["git", "github"]), lean, false)
+                .contains("`run_watch` by default")
+        );
         assert!(guidance_for(&rich, lean, false).contains(SKILL_RULE));
     }
     for (lean, one_call, concise) in [

@@ -53,6 +53,11 @@ pub trait Ui {
     /// Shared result body, delivered before its legacy display callback.
     fn result_node(&mut self, _body: &crate::runtime::Body) {}
     fn text_delta(&mut self, _text: &str) {}
+    fn before_tool_batch(&mut self) {}
+    /// `None` means this turn is not attached to live voice; use ordinary read-aloud.
+    fn queue_speech(&mut self, _text: &str) -> Option<ToolOutput> {
+        None
+    }
     /// Call-correlated callbacks let surfaces update an in-flight row after streamed arguments or
     /// results arrive. Legacy implementations retain a useful default projection.
     fn tool_call_with_id(&mut self, _call_id: &str, name: &str, summary: &str) {

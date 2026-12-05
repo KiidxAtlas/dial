@@ -61,6 +61,42 @@ fn failure(code: Option<&str>, message: &str) -> Result<Value, RpcError> {
     })
 }
 
+#[test]
+fn voice_images_are_acknowledged_only_by_an_accepted_transcript() {
+    let mut model = connected();
+    let first = listening(&mut model, 1);
+    respond(
+        &mut model,
+        first,
+        "live_listen",
+        failure(Some("aborted"), "voice capture cancelled"),
+    );
+    assert!(model.accepted_voice_images.is_empty());
+
+    let retry = model.voice_tap().unwrap();
+    let second = requested(&mut model, retry, 3);
+    respond(
+        &mut model,
+        second,
+        "live_listen",
+        failure(None, "transcription backend returned no text"),
+    );
+    assert!(model.accepted_voice_images.is_empty());
+
+    let retry = model.voice_tap().unwrap();
+    requested(&mut model, retry, 4);
+    event(
+        &mut model,
+        json!({"event":"live_transcript","request_id":4,"text":"Look at this","image_ids":["shot"]}),
+    );
+    assert_eq!(model.accepted_voice_images, ["shot"]);
+    event(
+        &mut model,
+        json!({"event":"live_transcript","request_id":4,"text":"Look at this","image_ids":["shot"]}),
+    );
+    assert_eq!(model.accepted_voice_images, ["shot"]);
+}
+
 /// Voice mode started and listening on request `n`.
 fn listening(model: &mut Model, n: u64) -> RequestId {
     let start = model.start_voice().unwrap().unwrap();
@@ -142,6 +178,52 @@ fn a_spoken_turn_is_shown_answered_read_aloud_then_listened_for_again() {
             client_context: None,
             identity_context: None
         }]
+    );
+}
+
+#[test]
+fn companion_acknowledgment_does_not_reopen_the_mic_before_final_playback_ends() {
+    let mut model = connected();
+    let listen = listening(&mut model, 2);
+    event(
+        &mut model,
+        json!({"event": "live_transcript", "text": "check the files"}),
+    );
+    for phase in ["acknowledgment", "progress"] {
+        for speaking in [true, false] {
+            assert!(
+                event(
+                    &mut model,
+                    json!({"event": "live_speech", "phase": phase, "speaking": speaking})
+                )
+                .is_empty()
+            );
+            assert_eq!(model.voice.phase, Phase::Thinking);
+            assert_eq!(model.voice.reading, speaking);
+        }
+    }
+    let follow = respond(
+        &mut model,
+        listen,
+        "live_listen",
+        Ok(json!({"text": "Done.", "playback_started": true})),
+    );
+    assert!(
+        !follow
+            .iter()
+            .any(|command| matches!(command, Command::LiveListen { .. })),
+        "{follow:?}"
+    );
+    assert_eq!(model.voice.phase, Phase::Speaking);
+    assert_eq!(
+        event(
+            &mut model,
+            json!({"event": "live_speech", "speaking": false})
+        ),
+        vec![Command::LiveListen {
+            client_context: None,
+            identity_context: None
+        }],
     );
 }
 
@@ -281,6 +363,30 @@ fn missing_recognizer_is_not_a_silent_pause_to_retry() {
 }
 
 #[test]
+fn missing_audio_credentials_identify_recognition_not_read_aloud() {
+    let mut model = connected();
+    let listen = listening(&mut model, 2);
+    respond(
+        &mut model,
+        listen,
+        "live_listen",
+        failure(
+            None,
+            "no API key for https://api.openai.com/v1; set OPENAI_API_KEY or save a key through /providers",
+        ),
+    );
+    let problem = model.voice.problem.as_deref().unwrap();
+    assert!(problem.contains("Recognition program"), "{problem}");
+    assert!(
+        problem.contains("macOS say only reads replies"),
+        "{problem}"
+    );
+    assert!(problem.contains("OpenAI"), "{problem}");
+    assert!(model.voice.heard.is_none());
+    assert_eq!(model.voice.listen_again(), None);
+}
+
+#[test]
 fn enabling_speech_after_a_silent_reply_does_not_wait_for_nonexistent_playback() {
     let mut model = connected();
     let listen = listening(&mut model, 2);
@@ -384,7 +490,7 @@ fn hands_free_listens_again_after_silence_once_until_requested() {
 }
 
 #[test]
-fn hands_free_does_not_hide_recognition_failure_by_listening_again() {
+fn hands_free_rearms_after_an_empty_transcription() {
     let mut model = connected();
     let listen = listening(&mut model, 2);
     respond(
@@ -397,7 +503,6 @@ fn hands_free_does_not_hide_recognition_failure_by_listening_again() {
         ),
     );
     assert_eq!(model.voice.phase, Phase::Paused);
-    assert_eq!(model.voice.listen_again(), None);
     assert!(
         model
             .voice
@@ -407,6 +512,65 @@ fn hands_free_does_not_hide_recognition_failure_by_listening_again() {
             .contains("recognize")
     );
     assert!(model.conversation.entries().is_empty());
+    let again = model.voice.listen_again().expect("re-arm after empty text");
+    assert_eq!(
+        again,
+        Command::LiveListen {
+            client_context: None,
+            identity_context: None,
+        }
+    );
+    assert_eq!(model.voice.listen_again(), None, "only one retry is queued");
+    requested(&mut model, again, 4);
+    assert_eq!(model.voice.phase, Phase::Listening);
+}
+
+#[test]
+fn hands_free_rearms_after_a_transient_transcription_failure() {
+    for (error, retry) in [
+        ("transcription request failed: timed out", true),
+        ("transcription failed (HTTP 503): unavailable", true),
+        ("transcription failed (HTTP 401): unauthorized", false),
+    ] {
+        let mut model = connected();
+        let listen = listening(&mut model, 2);
+        respond(
+            &mut model,
+            listen,
+            "live_listen",
+            failure(Some("internal"), error),
+        );
+        assert_eq!(
+            matches!(model.voice.listen_again(), Some(Command::LiveListen { .. })),
+            retry,
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn empty_transcription_does_not_rearm_while_muted_or_stopped() {
+    for stopped in [false, true] {
+        let mut model = connected();
+        let listen = listening(&mut model, 2);
+        if stopped {
+            assert_eq!(model.voice.stop(), vec![Command::LiveStop]);
+        } else {
+            assert_eq!(model.voice.mute(true), Some(Command::LiveMute(true)));
+        }
+        let follow = respond(
+            &mut model,
+            listen,
+            "live_listen",
+            failure(None, "transcription backend returned no text"),
+        );
+        assert!(follow.is_empty());
+        assert_eq!(model.voice.listen_again(), None);
+        assert_eq!(
+            model.voice.phase,
+            if stopped { Phase::Off } else { Phase::Paused }
+        );
+    }
 }
 
 #[test]
@@ -453,7 +617,7 @@ fn dictation_turned_off_says_where_to_turn_it_on() {
 fn ending_while_recording_cancels_it_quietly() {
     let mut model = connected();
     let listen = listening(&mut model, 2);
-    assert_eq!(model.voice.stop(), vec![Command::Abort, Command::LiveStop]);
+    assert_eq!(model.voice.stop(), vec![Command::LiveStop]);
     assert_eq!(model.voice.phase, Phase::Off);
     let follow = respond(
         &mut model,
@@ -708,4 +872,386 @@ fn read_aloud_outside_voice_mode_is_tracked_and_can_be_stopped() {
         .is_empty()
     );
     assert!(!model.voice.reading);
+}
+
+#[test]
+fn a_worker_update_waits_for_an_idle_mic_is_read_then_listening_resumes() {
+    let mut model = connected();
+    let again = Command::LiveListen {
+        client_context: None,
+        identity_context: None,
+    };
+    let listen = listening(&mut model, 2);
+    // The user is talking: never cut them off.
+    event(
+        &mut model,
+        json!({"event": "live_level", "level": 0.2, "speech": true}),
+    );
+    assert_eq!(model.voice.announce("Heads up"), Err(None));
+    // Silence: end the idle recording first, once.
+    event(
+        &mut model,
+        json!({"event": "live_level", "level": 0.0, "speech": false}),
+    );
+    assert_eq!(model.voice.announce("Heads up"), Err(Some(Command::Abort)));
+    assert_eq!(model.voice.announce("Heads up"), Err(None));
+    respond(
+        &mut model,
+        listen,
+        "live_listen",
+        failure(Some("aborted"), "aborted"),
+    );
+    assert_eq!(model.voice.phase, Phase::Paused);
+    // Hands-free must not reopen the mic before the update has been read.
+    assert_eq!(model.voice.listen_again(), None);
+    assert_eq!(
+        model.voice.announce("Heads up"),
+        Ok(Command::LiveSpeak(Some("Heads up".into())))
+    );
+    assert_eq!(model.voice.listen_again(), None);
+    let speak = requested(&mut model, Command::LiveSpeak(Some("Heads up".into())), 9);
+    let tagged = |speaking: bool| json!({"event": "live_speech", "speaking": speaking, "speech_request_id": speak.get()});
+    assert!(event(&mut model, tagged(true)).is_empty());
+    assert!(model.voice.reading);
+    assert_eq!(model.voice.phase, Phase::Paused);
+    assert_eq!(event(&mut model, tagged(false)), vec![again.clone()]);
+    assert!(!model.voice.reading);
+    requested(&mut model, again, 10);
+    assert_eq!(model.voice.phase, Phase::Listening);
+}
+
+#[test]
+fn a_worker_update_while_paused_is_read_without_opening_the_mic() {
+    let mut model = connected();
+    let listen = listening(&mut model, 2);
+    assert_eq!(model.voice_tap(), Some(Command::Abort));
+    respond(
+        &mut model,
+        listen,
+        "live_listen",
+        failure(Some("aborted"), "aborted"),
+    );
+    assert!(model.voice.announce("Heads up").is_ok());
+    let speak = requested(&mut model, Command::LiveSpeak(Some("Heads up".into())), 9);
+    let follow = event(
+        &mut model,
+        json!({"event": "live_error", "message": "no player", "speech_request_id": speak.get()}),
+    );
+    assert!(follow.is_empty());
+    assert_eq!(model.voice.phase, Phase::Paused);
+    assert!(!model.voice.reading);
+    // A later update can be read again.
+    assert!(model.voice.announce("Again").is_ok());
+}
+
+#[test]
+fn an_idle_recording_makes_room_for_a_notice_once_and_resumes_if_it_is_not_read() {
+    let again = Command::LiveListen {
+        client_context: None,
+        identity_context: None,
+    };
+    let mut model = connected();
+    let listen = listening(&mut model, 2);
+    // The user is talking: keep recording.
+    model.voice.heard_level(0.2, true);
+    assert_eq!(model.voice.make_room_for_notice(), None);
+    model.voice.heard_level(0.0, false);
+    assert_eq!(model.voice.make_room_for_notice(), Some(Command::Abort));
+    assert_eq!(model.voice.make_room_for_notice(), None, "abort once");
+    // Not settled yet: keep the plan to listen again.
+    assert_eq!(model.voice.resume_after_notice(), None);
+    respond(
+        &mut model,
+        listen,
+        "live_listen",
+        failure(Some("aborted"), "aborted"),
+    );
+    assert_eq!(model.voice.listen_again(), None);
+    assert_eq!(model.voice.resume_after_notice(), Some(again));
+    assert_eq!(model.voice.resume_after_notice(), None, "listen once");
+
+    // Muted voice keeps recording; the update is text only.
+    let mut model = connected();
+    listening(&mut model, 2);
+    model.voice.mute(true);
+    assert!(model.voice.listening_for_speech());
+    assert_eq!(model.voice.make_room_for_notice(), None);
+
+    // An explicit stop cancels the plan to listen again.
+    let mut model = connected();
+    listening(&mut model, 2);
+    assert_eq!(model.voice.make_room_for_notice(), Some(Command::Abort));
+    model.voice.stop();
+    assert_eq!(model.voice.resume_after_notice(), None);
+    assert_eq!(model.voice.announce_if_mic_free("Heads up"), None);
+}
+
+#[test]
+fn barge_in_reuses_engine_recording_and_old_playback_cannot_relisten() {
+    for phase in [Value::Null, json!("progress"), json!("acknowledgment")] {
+        let mut model = connected();
+        let old = listening(&mut model, 2);
+        event(
+            &mut model,
+            json!({"event":"live_transcript","text":"Keep talking"}),
+        );
+        event(
+            &mut model,
+            json!({"event":"live_speech","speaking":true,"phase":phase}),
+        );
+        assert!(model.voice.reading);
+        assert!(event(&mut model, json!({"event":"live_speech","speaking":false,"phase":phase,"cancelled":true,"barge_in_id":1})).is_empty());
+        assert_eq!(model.voice.phase, Phase::Listening);
+        assert!(!model.voice.reading);
+        assert_eq!(
+            respond(
+                &mut model,
+                old,
+                "live_listen",
+                Ok(json!({"text":"Old answer","playback_started":false}))
+            ),
+            vec![Command::ListSessions]
+        );
+        assert!(event(&mut model, json!({"event":"live_speech","speaking":false})).is_empty());
+        assert_eq!(model.voice.phase, Phase::Listening);
+        event(
+            &mut model,
+            json!({"event":"live_transcript","text":"Stale transcript","barge_in_id":2}),
+        );
+        assert_eq!(model.voice.phase, Phase::Listening);
+        event(
+            &mut model,
+            json!({"event":"live_transcript","text":"Please pause there","barge_in_id":1}),
+        );
+        assert_eq!(model.voice.phase, Phase::Thinking);
+        assert_eq!(
+            event(
+                &mut model,
+                json!({"event":"live_barge_in_done","barge_in_id":1,"result":{"text":"Okay","playback_started":false}})
+            ),
+            vec![
+                Command::LiveListen {
+                    client_context: None,
+                    identity_context: None
+                },
+                Command::ListSessions
+            ]
+        );
+        assert!(event(&mut model, json!({"event":"live_barge_in_done","barge_in_id":1,"result":{"text":"Okay","playback_started":false}})).is_empty());
+    }
+}
+
+#[test]
+fn stopping_during_barge_in_does_not_restart_from_late_events() {
+    let mut model = connected();
+    listening(&mut model, 2);
+    event(
+        &mut model,
+        json!({"event":"live_speech","speaking":false,"barge_in_id":1}),
+    );
+    let _ = model.voice.stop();
+    assert_eq!(model.voice.phase, Phase::Off);
+    assert!(event(&mut model, json!({"event":"live_barge_in_done","barge_in_id":1,"error":{"message":"voice capture cancelled"}})).is_empty());
+    assert_eq!(model.voice.phase, Phase::Off);
+}
+
+const LISTEN: Command = Command::LiveListen {
+    client_context: None,
+    identity_context: None,
+};
+
+/// Voice turn `n` running from "first question", with the microphone kept open as request `n + 2`.
+fn busy_turn_listening(model: &mut Model, n: u64) -> (RequestId, RequestId) {
+    let turn = listening(model, n);
+    let follow = event(
+        model,
+        json!({"event":"live_transcript","text":"first question"}),
+    );
+    assert_eq!(
+        follow,
+        vec![LISTEN],
+        "the mic stays open while the turn runs"
+    );
+    let monitor = requested(model, LISTEN, n + 2);
+    assert_eq!(
+        model.voice.phase,
+        Phase::Thinking,
+        "still working on the turn"
+    );
+    let follow = respond(
+        model,
+        monitor,
+        "live_listen",
+        Ok(json!({"monitoring":true})),
+    );
+    assert!(follow.is_empty(), "{follow:?}");
+    assert!(model.voice.monitoring);
+    (turn, monitor)
+}
+
+#[test]
+fn speech_during_a_busy_turn_is_queued_and_sent_after_it_without_aborting() {
+    let mut model = connected();
+    let (turn, _) = busy_turn_listening(&mut model, 2);
+    // The engine heard speech: playback stops, the turn keeps running.
+    let follow = event(
+        &mut model,
+        json!({"event":"live_speech","speaking":false,"cancelled":true,"barge_in_id":1}),
+    );
+    assert!(follow.is_empty(), "{follow:?}");
+    assert_eq!(model.voice.phase, Phase::Listening);
+    assert!(!model.voice.monitoring);
+    assert!(
+        !model.voice.listening_for_speech(),
+        "a notice must not end it"
+    );
+    assert_eq!(model.voice.make_room_for_notice(), None);
+    let follow = event(
+        &mut model,
+        json!({"event":"live_queued","barge_in_id":1,"text":"and one more thing"}),
+    );
+    assert!(follow.is_empty(), "{follow:?}");
+    assert_eq!(model.voice.queued.as_deref(), Some("and one more thing"));
+    assert_eq!(model.voice.phase, Phase::Thinking);
+    assert_eq!(
+        crate::view::Snapshot::new(&model, None, 0)
+            .voice
+            .queued
+            .as_deref(),
+        Some("and one more thing"),
+        "shown as queued"
+    );
+    // The first turn finishes; the queued speech is not sent before that.
+    let follow = respond(
+        &mut model,
+        turn,
+        "live_listen",
+        Ok(json!({"text":"First answer","playback_started":false})),
+    );
+    assert_eq!(follow, vec![Command::ListSessions]);
+    // The engine then sends it as the next turn, in order.
+    let follow = event(
+        &mut model,
+        json!({"event":"live_transcript","text":"and one more thing","barge_in_id":1}),
+    );
+    assert_eq!(follow, vec![LISTEN], "the mic stays open for this turn too");
+    assert_eq!(model.voice.queued, None);
+    assert_eq!(model.voice.phase, Phase::Thinking);
+    assert_eq!(model.voice.heard.as_deref(), Some("and one more thing"));
+    requested(&mut model, LISTEN, 5);
+    let follow = event(
+        &mut model,
+        json!({"event":"live_barge_in_done","barge_in_id":1,"result":{"text":"Second answer","playback_started":false}}),
+    );
+    assert_eq!(follow, vec![LISTEN, Command::ListSessions]);
+}
+
+#[test]
+fn queued_speech_repeating_the_last_request_is_sent_not_aborted() {
+    let mut model = connected();
+    let (turn, _) = busy_turn_listening(&mut model, 2);
+    event(
+        &mut model,
+        json!({"event":"live_speech","speaking":false,"cancelled":true,"barge_in_id":1}),
+    );
+    event(
+        &mut model,
+        json!({"event":"live_queued","barge_in_id":1,"text":"first question"}),
+    );
+    respond(
+        &mut model,
+        turn,
+        "live_listen",
+        Ok(json!({"text":"First answer","playback_started":false})),
+    );
+    let follow = event(
+        &mut model,
+        json!({"event":"live_transcript","text":"first question","barge_in_id":1}),
+    );
+    assert!(!follow.contains(&Command::Abort), "{follow:?}");
+    assert_eq!(follow, vec![LISTEN]);
+    assert_eq!(model.voice.phase, Phase::Thinking);
+}
+
+#[test]
+fn stop_while_busy_cancels_the_turn_and_its_queued_speech() {
+    let mut model = connected();
+    busy_turn_listening(&mut model, 2);
+    event(
+        &mut model,
+        json!({"event":"live_speech","speaking":false,"cancelled":true,"barge_in_id":1}),
+    );
+    event(
+        &mut model,
+        json!({"event":"live_queued","barge_in_id":1,"text":"never mind"}),
+    );
+    assert_eq!(model.voice_cancel(), Some(Command::Abort));
+    assert_eq!(model.voice.phase, Phase::Paused);
+    assert_eq!(model.voice.queued, None);
+    let follow = event(
+        &mut model,
+        json!({"event":"live_barge_in_done","barge_in_id":1,"error":{"code":"aborted","message":"voice capture cancelled"}}),
+    );
+    assert!(!follow.contains(&LISTEN), "{follow:?}");
+    assert_eq!(model.voice.phase, Phase::Paused);
+    assert_eq!(model.voice.problem, None);
+}
+
+#[test]
+fn muted_voice_keeps_the_mic_closed_during_a_turn() {
+    let mut model = connected();
+    busy_turn_listening(&mut model, 2);
+    assert_eq!(model.voice.mute(true), Some(Command::LiveMute(true)));
+    assert!(!model.voice.monitoring);
+    assert_eq!(model.voice.keep_listening(), None);
+    event(
+        &mut model,
+        json!({"event":"live_monitor","listening":false,"reason":"stopped"}),
+    );
+    // Speech reported after muting is not taken as a talk-over.
+    event(
+        &mut model,
+        json!({"event":"live_speech","speaking":false,"cancelled":true,"barge_in_id":1}),
+    );
+    assert_eq!(model.voice.phase, Phase::Thinking);
+
+    let mut model = connected();
+    listening(&mut model, 2);
+    model.voice.mute(true);
+    let follow = event(
+        &mut model,
+        json!({"event":"live_transcript","text":"first question"}),
+    );
+    assert!(
+        follow.is_empty(),
+        "muted: no listen while the turn runs: {follow:?}"
+    );
+}
+
+#[test]
+fn a_refused_turn_listen_leaves_the_turn_alone() {
+    let mut model = connected();
+    let turn = listening(&mut model, 2);
+    event(
+        &mut model,
+        json!({"event":"live_transcript","text":"first question"}),
+    );
+    let monitor = requested(&mut model, LISTEN, 4);
+    let follow = respond(
+        &mut model,
+        monitor,
+        "live_listen",
+        failure(Some("busy"), "agent busy; use steer, abort or approve"),
+    );
+    assert!(follow.is_empty(), "{follow:?}");
+    assert!(!model.voice.monitoring);
+    assert_eq!(model.voice.phase, Phase::Thinking);
+    assert_eq!(model.voice.problem, None);
+    let follow = respond(
+        &mut model,
+        turn,
+        "live_listen",
+        Ok(json!({"text":"Answer","playback_started":false})),
+    );
+    assert_eq!(follow, vec![LISTEN, Command::ListSessions]);
 }

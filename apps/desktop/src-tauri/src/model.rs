@@ -556,6 +556,10 @@ pub struct Model {
     pub client_context_supported: bool,
     /// Whether the engine accepts `identity_context` on `send`/`retry`/`live_listen` (`ready.features`).
     pub identity_context_supported: bool,
+    pub companion_notice_supported: bool,
+    pub live_images_supported: bool,
+    /// Image IDs acknowledged by accepted voice transcripts, including after a late stop.
+    pub accepted_voice_images: Vec<String>,
     /// Whether a model switch can ask the engine to start its own local inference server.
     pub prepare_local_model_supported: bool,
     /// The settings reference (`settings_schema`'s `settings`), once loaded.
@@ -572,6 +576,8 @@ pub struct Model {
     /// User-visible guidance awaiting engine acknowledgement, without legacy Type framing.
     pending_notes: HashMap<RequestId, String>,
     pub(crate) recovering: bool,
+    /// A terminal recovery failure must not start another request for the same gap.
+    recovery_failed: bool,
     /// In-flight `messages_page` fetch for full uncompacted archived history (or oversized recovery).
     history_page: Option<(RequestId, u64)>,
     history_pages: Vec<Value>,
@@ -582,6 +588,8 @@ pub struct Model {
     delete_after_switch: Vec<String>,
     /// A rename waiting for the engine to open its session (it only renames the active one).
     rename_after_switch: Option<(String, String)>,
+    /// Recovery uses the same RPC slot as rename, so wait for its reply after switching.
+    rename_after_recovery: Option<(String, String)>,
     /// Saved settings wait for the running turn to end before they are applied.
     apply_pending: bool,
     /// `apply_settings` has been queued or sent to the engine and has not settled yet.
@@ -696,6 +704,11 @@ impl Model {
             && !self.applying_settings
     }
 
+    /// Don't replace live turn controls with a history preview while recovery is waiting.
+    pub(crate) fn history_loading(&self) -> bool {
+        self.recovering && !self.conversation.turn_running()
+    }
+
     /// Reserve one provider scan before it is dispatched (the worker acknowledges it later).
     pub fn discover_if_due(&mut self, now: Instant, interval: Duration) -> Option<Command> {
         let due = self.discovery_retry_at.map_or_else(
@@ -789,6 +802,13 @@ impl Model {
         if title.is_empty() {
             return Err("A session needs a name".into());
         }
+        if self
+            .sessions
+            .iter()
+            .any(|row| row.id == id && row.title == title)
+        {
+            return Ok(Vec::new());
+        }
         if self.conversation.session_id() == Some(id) {
             return Ok(vec![Command::Rename(title)]);
         }
@@ -815,11 +835,11 @@ impl Model {
         Ok(Command::Undo)
     }
 
-    /// Reload the open conversation from the engine, after a change made outside a turn (a move
-    /// through the session tree). Refused while a turn runs.
+    /// Reload after a change outside a turn (such as a move through the session tree).
+    /// The engine worker waits for a consistent snapshot without stopping a concurrent turn.
     pub fn reload(&self) -> Result<Command, String> {
-        if self.conversation.turn_running() {
-            return Err("Stop the running turn (Esc) first".into());
+        if self.recovering {
+            return Err("The conversation is already reloading".into());
         }
         Ok(Command::Recover)
     }
@@ -1084,11 +1104,12 @@ impl Model {
                     self.conversation
                         .push_turn(text, images.len() + inline_images.len(), id);
                 }
-                if matches!(command, Command::Retry { .. }) {
+                if matches!(command, Command::Retry { .. } | Command::CompanionNotice(_)) {
                     self.conversation.expect_turn(id);
                 }
                 if purpose == Purpose::Recover {
                     self.recovering = true;
+                    self.recovery_failed = false;
                 }
                 if purpose == Purpose::ApplySettings {
                     self.applying_settings = true;
@@ -1113,6 +1134,7 @@ impl Model {
                 }
                 if matches!(command, Command::Recover) {
                     self.recovery_failed();
+                    follow.extend(self.take_recovered_rename());
                 }
                 if matches!(command, Command::MessagesPage { .. }) {
                     let from_truncation = self.history_page_from_truncation;
@@ -1129,8 +1151,10 @@ impl Model {
                         .values()
                         .any(|purpose| *purpose == Purpose::ApplySettings);
                 }
-                if matches!(command, Command::Send { .. } | Command::Retry { .. })
-                    && !self.conversation.turn_running()
+                if matches!(
+                    command,
+                    Command::Send { .. } | Command::Retry { .. } | Command::CompanionNotice(_)
+                ) && !self.conversation.turn_running()
                 {
                     self.apply_after_turn(&mut follow);
                 }
@@ -1196,6 +1220,7 @@ impl Model {
         self.applying_settings |= follow.contains(&Command::ApplySettings);
         if self.conversation.needs_reload()
             && !self.recovering
+            && !self.recovery_failed
             && self.history_page.is_none()
             && !self.conversation.turn_running()
             && matches!(self.connection(), Connection::Live { .. })
@@ -1226,6 +1251,12 @@ impl Model {
 
     fn recovery_failed(&mut self) {
         self.recovering = false;
+        self.recovery_failed = true;
+    }
+
+    fn take_recovered_rename(&mut self) -> Option<Command> {
+        let (id, title) = self.rename_after_recovery.take()?;
+        (self.conversation.session_id() == Some(id.as_str())).then_some(Command::Rename(title))
     }
 
     fn connect(&mut self, ready: &Ready) {
@@ -1238,7 +1269,9 @@ impl Model {
         }
         self.pending.clear();
         self.pending_notes.clear();
+        self.rename_after_recovery = None;
         self.recovering = false;
+        self.recovery_failed = false;
         self.reset_history_pages();
         self.applying_settings = false;
         self.ready_image_input = ready.raw["image_input"].as_bool();
@@ -1248,6 +1281,9 @@ impl Model {
             ready.raw["features"]["client_context"].as_bool() == Some(true);
         self.identity_context_supported =
             ready.raw["features"]["identity_context"].as_bool() == Some(true);
+        self.companion_notice_supported = ready.raw["features"]["companion_notice"] == true;
+        self.live_images_supported =
+            ready.raw["features"]["live_listen_images"].as_bool() == Some(true);
         self.prepare_local_model_supported = crate::engine::supports_local_preparation(ready);
         self.session_messages_supported = ready.raw["methods"]
             .as_array()
@@ -1270,6 +1306,11 @@ impl Model {
             self.received_from.clear();
             self.turn_files.clear();
             self.pending_notes.clear();
+            self.rename_after_recovery = None;
+            self.recovering = false;
+            self.recovery_failed = false;
+            self.pending
+                .retain(|_, purpose| *purpose != Purpose::Recover);
         }
         if let Message::Event(event) = message {
             match event.kind.as_str() {
@@ -1292,6 +1333,9 @@ impl Model {
                 let Some(purpose) = self.pending.remove(id) else {
                     return;
                 };
+                if purpose == Purpose::Recover {
+                    follow.extend(self.take_recovered_rename());
+                }
                 if result.is_err() {
                     self.pending_notes.remove(id);
                 }
@@ -1489,6 +1533,9 @@ impl Model {
                         }
                         follow.extend(self.voice.started(result));
                     }
+                    (Purpose::Listen, result) if self.voice.owns_monitor(*id) => {
+                        self.voice.monitor_replied(*id, result.is_ok());
+                    }
                     (Purpose::Listen, result) => {
                         let result = result
                             .as_ref()
@@ -1499,7 +1546,12 @@ impl Model {
                             self.apply_after_turn(follow);
                         }
                     }
-                    (Purpose::LiveMute | Purpose::Speak, Ok(_)) => {}
+                    (Purpose::LiveImages | Purpose::LiveMute | Purpose::Speak, Ok(_)) => {}
+                    // A spoken worker update could not start; let the microphone carry on.
+                    (Purpose::Speak, Err(error)) if self.voice.active() => {
+                        follow.extend(self.voice.announcement_speech(false));
+                        self.toast = Some(format!("Could not read aloud: {error}"));
+                    }
                     (Purpose::SessionMessages, Ok(read)) => {
                         if let (Some(id), Some(messages)) =
                             (read["session_id"].as_str(), read["messages"].as_array())
@@ -1593,20 +1645,20 @@ impl Model {
                                     "That session is open in another Dial process, so Dial opened a copy of it".into(),
                                 );
                             }
+                            if let Some((id, title)) = self.rename_after_switch.take() {
+                                if self.conversation.session_id() == Some(id.as_str()) {
+                                    self.rename_after_recovery = Some((id, title));
+                                } else {
+                                    self.toast =
+                                        Some("Could not rename: the session did not open".into());
+                                }
+                            }
                         }
                         follow.extend(
                             self.delete_after_switch
                                 .drain(..)
                                 .map(Command::DeleteSession),
                         );
-                        if let Some((id, title)) = self.rename_after_switch.take() {
-                            if self.conversation.session_id() == Some(id.as_str()) {
-                                follow.push(Command::Rename(title));
-                            } else {
-                                self.toast =
-                                    Some("Could not rename: the session did not open".into());
-                            }
-                        }
                         follow.extend([Command::ListSessions, Command::State]);
                     }
                     // A fork opens the copy, like `resume`.
@@ -1762,6 +1814,8 @@ impl Model {
             Message::Disconnected { .. } => {
                 self.pending.clear();
                 self.pending_notes.clear();
+                self.rename_after_switch = None;
+                self.rename_after_recovery = None;
                 self.recovering = false;
                 self.reset_history_pages();
                 self.applying_settings = false;
@@ -1930,29 +1984,133 @@ impl Model {
                 }
                 "live_transcript" => {
                     let text = event.body["text"].as_str().unwrap_or_default();
-                    if let Some((id, repeated)) = self.voice.transcript(text) {
+                    let turn = if let Some(id) = event.body["barge_in_id"]
+                        .as_u64()
+                        .and_then(RequestId::for_voice_turn)
+                    {
+                        if event.body["session_id"]
+                            .as_str()
+                            .is_some_and(|s| Some(s) != self.conversation.session_id())
+                        {
+                            return;
+                        }
+                        self.voice.barge_transcript(id, text)
+                    } else {
+                        self.voice.transcript(text)
+                    };
+                    if let Some((id, repeated)) = turn {
+                        if let Some(ids) = event.body["image_ids"].as_array() {
+                            self.accepted_voice_images
+                                .extend(ids.iter().filter_map(|id| id.as_str().map(str::to_owned)));
+                        }
+                        if !event.body["barge_in_id"].is_null() {
+                            self.pending.insert(id, Purpose::Listen);
+                        }
                         self.conversation.push_turn(text, 0, id);
                         if repeated {
                             follow.push(Command::Abort);
+                        } else {
+                            // Keep the microphone open while this turn runs.
+                            follow.extend(self.voice.keep_listening());
                         }
                     }
                 }
+                // Said while a turn ran: shown as queued, sent once the turn ends.
+                "live_queued" => {
+                    if let Some(id) = event.body["barge_in_id"]
+                        .as_u64()
+                        .and_then(RequestId::for_voice_turn)
+                        && event.body["session_id"]
+                            .as_str()
+                            .is_none_or(|s| Some(s) == self.conversation.session_id())
+                    {
+                        let text = event.body["text"].as_str().unwrap_or_default();
+                        self.voice.queued_speech(id, text);
+                    }
+                }
+                "live_monitor" => self.voice.monitor_ended(),
                 "live_level" => {
+                    if let Some(id) = event.body["barge_in_id"]
+                        .as_u64()
+                        .and_then(RequestId::for_voice_turn)
+                        && (!self.voice.owns_barge_capture(id)
+                            || event.body["session_id"]
+                                .as_str()
+                                .is_some_and(|s| Some(s) != self.conversation.session_id()))
+                    {
+                        return;
+                    }
                     let level = event.body["level"].as_f64().unwrap_or_default();
                     let speech = event.body["speech"].as_bool().unwrap_or_default();
                     self.voice.heard_level(level, speech);
                 }
                 "live_speech" => {
                     let speaking = event.body["speaking"].as_bool().unwrap_or_default();
-                    let running = self.conversation.turn_running();
-                    if !self.voice.active() || event.body["speech_request_id"].is_null() {
-                        follow.extend(self.voice.speech(speaking, running));
+                    if let Some(id) = event.body["barge_in_id"]
+                        .as_u64()
+                        .and_then(RequestId::for_voice_turn)
+                    {
+                        if !speaking
+                            && event.body["session_id"]
+                                .as_str()
+                                .is_none_or(|s| Some(s) == self.conversation.session_id())
+                        {
+                            self.voice.barged_in(id);
+                        }
+                    } else if matches!(
+                        event.body["phase"].as_str(),
+                        Some("acknowledgment" | "progress")
+                    ) {
+                        // This is inside the turn, not the final reply. Never relisten here.
+                        if self.voice.active() && self.voice.phase != voice::Phase::Listening {
+                            self.voice.reading = speaking;
+                        }
+                    } else if !self.voice.active() || event.body["speech_request_id"].is_null() {
+                        follow.extend(
+                            self.voice
+                                .speech(speaking, self.conversation.turn_running()),
+                        );
+                    } else {
+                        // Explicit speech in voice mode: a worker update read between utterances.
+                        follow.extend(self.voice.announcement_speech(speaking));
+                    }
+                }
+                "live_barge_in_done" => {
+                    if let Some(id) = event.body["barge_in_id"]
+                        .as_u64()
+                        .and_then(RequestId::for_voice_turn)
+                        && event.body["session_id"]
+                            .as_str()
+                            .is_none_or(|s| Some(s) == self.conversation.session_id())
+                        && self.voice.settle_barge_capture(id)
+                    {
+                        let result = if let Some(error) = event.body.get("error") {
+                            Err(dial_client::RpcError {
+                                code: error["code"].as_str().map(str::to_owned),
+                                message: error["message"]
+                                    .as_str()
+                                    .unwrap_or("voice recording failed")
+                                    .to_owned(),
+                            })
+                        } else {
+                            Ok(event.body["result"].clone())
+                        };
+                        self.pending.insert(id, Purpose::Listen);
+                        self.message(
+                            &Message::Response {
+                                id,
+                                method: "live_listen".into(),
+                                result,
+                            },
+                            follow,
+                        );
                     }
                 }
                 // A read-out failed, in voice mode or one asked for with "Read aloud".
-                "live_error"
-                    if !self.voice.active() || event.body["speech_request_id"].is_null() =>
-                {
+                "live_error" => {
+                    if self.voice.active() && !event.body["speech_request_id"].is_null() {
+                        follow.extend(self.voice.announcement_speech(false));
+                    }
                     let message = event.body["message"].as_str().unwrap_or("speech failed");
                     self.toast = Some(format!("Voice: {message}"));
                 }
@@ -2092,6 +2250,7 @@ fn undo_summary(result: &Value) -> String {
 fn describe(command: &Command) -> &'static str {
     match command {
         Command::Send { .. } => "send the prompt",
+        Command::CompanionNotice(_) => "send the Companion update",
         Command::Approve { .. } => "answer the approval",
         Command::Abort => "stop the turn",
         Command::ListSessions
@@ -2124,6 +2283,7 @@ fn describe(command: &Command) -> &'static str {
         Command::Compact { .. } => "compact the conversation",
         Command::LiveStart { .. } => "start voice mode",
         Command::LiveListen { .. } => "listen",
+        Command::LiveImages(_) => "attach images to voice",
         Command::LiveMute(_) => "mute voice replies",
         Command::LiveStop => "end voice mode",
         Command::LiveSpeak(_) => "read aloud",
@@ -2162,6 +2322,7 @@ fn purpose_label(purpose: Purpose) -> &'static str {
         Purpose::Compact => "Could not compact the conversation",
         Purpose::LiveStart => "Could not start voice mode",
         Purpose::Listen => "Could not listen",
+        Purpose::LiveImages => "Could not attach images to voice",
         Purpose::LiveMute => "Could not mute voice replies",
         Purpose::LiveStop => "Could not end voice mode",
         Purpose::Speak => "Could not read aloud",

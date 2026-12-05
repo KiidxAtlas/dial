@@ -1831,14 +1831,16 @@ fn a_consolidated_successor_accepts_history_from_before_a_members_additions() {
     let schemas = std::slice::from_ref(&current);
     // The shape a 0.3.4 session recorded, each later release, and the members' additions alone.
     for removed in [
-        &["after_secs", "on_exit", "note", "pid", "save"][..],
+        &[][..],
+        &["after_secs", "on_exit", "note", "pid", "save"],
         &["note", "pid", "save"],
         &["run", "after_secs", "on_exit", "note", "pid", "save"],
         &["call", "after_secs", "on_exit", "note", "pid", "save"],
         &["persist", "lifetime", "call", "pid", "save"],
         &["pid", "save"],
     ] {
-        let projected = project_history(&recorded(removed), schemas, &registry);
+        let removed = [removed, &["github_repo", "head_sha"]].concat();
+        let projected = project_history(&recorded(&removed), schemas, &registry);
         assert!(matches!(projected, Ok(None)), "{removed:?}: {projected:?}");
     }
     // Anything that is not a listed addition is still a contract change.

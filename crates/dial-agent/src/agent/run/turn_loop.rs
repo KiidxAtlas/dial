@@ -45,6 +45,18 @@ impl<'a> Agent<'a> {
     ) -> Result<TurnReport> {
         self.turn_with_state(user_text, ui, false, None, TurnOrigin::User)
     }
+
+    /// A status reply to an app-side delegation notice, with the session's normal tools so it
+    /// can check real state. Keep its data literal and never let it replace the user's intent.
+    pub fn turn_companion_notice(&mut self, text: &str, ui: &mut dyn Ui) -> Result<TurnReport> {
+        self.turn_with_state(
+            text,
+            ui,
+            false,
+            Some(json!({"role":"user","content":text})),
+            TurnOrigin::CompanionNotice,
+        )
+    }
     /// Set the Type the next turn was written in. The caller clears it once the turn returns.
     pub fn set_type_context(&mut self, context: Option<TypeContext>) {
         self.pending_type = context;
@@ -52,6 +64,10 @@ impl<'a> Agent<'a> {
     /// Set transient client UI context (e.g. from Dial Desktop) for the active turn only.
     pub fn set_client_context(&mut self, context: Option<ClientContext>) {
         self.active_client_context = context.filter(|ctx| !ctx.is_empty());
+    }
+    /// Set by RPC only while a turn has an active, unmuted speech lane.
+    pub fn set_live_speech(&mut self, active: bool) {
+        self.live_speech = active;
     }
     /// Set the active Identity persona for the active turn only, temporarily mounting its
     /// resource directory (if any) read-only for native file tools (`read`, `grep`, `glob`).

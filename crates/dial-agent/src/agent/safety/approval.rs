@@ -1991,7 +1991,7 @@ fn authorize_inner(
         }
         explain(ui, call, PolicyReason::PromptRequired);
         let summary = format!(
-            "{summary}\nApprove this one-shot application watch? New matching output may wake Dial to diagnose and fix within the current task and existing permissions. No additional process control is granted. This approval is not reusable."
+            "{summary}\nApprove this application watch? Matching output or job failures may wake Dial to investigate within the current task and existing permissions. A GitHub watch polls the specified repository and commit until stopped or expired. No process control or GitHub writes are granted. This approval is not reusable."
         );
         let grant = approval_grant(call);
         let decision = ui.approve_call_with_preview(

@@ -900,7 +900,7 @@ fn compile(pattern: &str) -> Result<Regex, String> {
 
 /// Plain text of a terminal byte stream: escape sequences and control characters are removed,
 /// CRLF becomes LF and a bare CR (a redraw) is dropped, so patterns match what a reader sees.
-fn plain_terminal(raw: &str) -> String {
+pub(in crate::tools) fn plain_terminal(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {

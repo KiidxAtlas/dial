@@ -240,6 +240,10 @@ same-connection sequence and replaces transcript and live interaction state toge
 stale or wrong-session snapshots are refused without changing the view. Older engines without
 this method cannot certify complete recovery from a history query alone. `state.live` is an
 interaction-only snapshot, not a full transcript recovery fence.
+Dial Desktop automatically retries recovery when the active turn or its workers are still
+running. It leaves the work running and stops retrying if the engine disconnects or the active
+session changes. Events handled by Desktop (such as Identity tool calls) still count toward
+the connection sequence.
 Each connection has its own `seq` space (`ready` is `seq` 1 and the first event is 2). After
 a reconnect or restart, feed the old connection's handoff messages, then call
 `new_connection(client.ready())` before the new connection's messages. That voids the old

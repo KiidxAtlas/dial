@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) mod provider_setup;
 #[cfg(test)]
@@ -25,6 +25,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Idle wait inside `Client::poll`; woken immediately via [`PollWaker`] whenever a command or
 /// shutdown is queued, or when a frame arrives from the engine.
 const POLL_WAIT: Duration = Duration::from_secs(60);
+/// Recovery is read-only, but must wait for an idle actor and idle workers.
+const RECOVERY_RETRY_INITIAL: Duration = Duration::from_millis(250);
+const RECOVERY_RETRY_MAX: Duration = Duration::from_secs(5);
 /// Brief sleep while waiting for a previous engine's shutdown thread to exit during reconnect.
 const PREVIOUS_SHUTDOWN_POLL: Duration = Duration::from_millis(5);
 /// Maximum ready engine messages drained in one batch before re-checking outbound UI commands.
@@ -178,6 +181,8 @@ pub enum Command {
         /// Active Identity persona for this turn. `None` omits the field.
         identity_context: Option<IdentityContext>,
     },
+    /// A literal, text-only Companion wake-up turn, with no automatic engine playback.
+    CompanionNotice(String),
     /// Answer a pending approval.
     Approve {
         approval_id: String,
@@ -284,12 +289,20 @@ pub enum Command {
         client_context: Option<ClientContext>,
         identity_context: Option<IdentityContext>,
     },
+    /// Replace attachments for the next accepted live listen, including engine-started barge-in.
+    LiveImages(Vec<LiveImage>),
     /// Silence (or unsilence) spoken replies.
     LiveMute(bool),
     /// End voice mode.
     LiveStop,
     /// Read text aloud (`None` stops reading), in or out of voice mode.
     LiveSpeak(Option<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct LiveImage {
+    pub id: String,
+    pub path: String,
 }
 
 /// Identity of one open question; the engine rejects answers for any other.
@@ -356,6 +369,7 @@ pub enum Purpose {
     Compact,
     LiveStart,
     Listen,
+    LiveImages,
     LiveMute,
     LiveStop,
     Speak,
@@ -443,6 +457,11 @@ impl Command {
                 }
                 (Purpose::Turn, "send", params)
             }
+            Self::CompanionNotice(text) => (
+                Purpose::Turn,
+                "send",
+                json!({ "text": text, "companion_notice": true }),
+            ),
             Self::Approve {
                 approval_id,
                 decision,
@@ -594,7 +613,7 @@ impl Command {
                 (Purpose::Compact, "compact", params)
             }
             Self::LiveStart { instructions } => {
-                let mut params = json!({});
+                let mut params = json!({"barge_in_events":true});
                 if let Some(instructions) = instructions {
                     params["instructions"] = json!(instructions);
                 }
@@ -612,6 +631,9 @@ impl Command {
                     params["identity_context"] = json!(identity);
                 }
                 (Purpose::Listen, "live_listen", params)
+            }
+            Self::LiveImages(images) => {
+                (Purpose::LiveImages, "live_images", json!({"images":images}))
             }
             Self::LiveMute(muted) => (Purpose::LiveMute, "live_mute", json!({ "muted": muted })),
             Self::LiveStop => (Purpose::LiveStop, "live_stop", json!({})),
@@ -1283,6 +1305,7 @@ fn run(
     emit(Update::Connected(Box::new(client.ready().clone())));
     let mut replies = HashMap::new();
     let mut preset_reply = None;
+    let mut recovery_retries = RecoveryRetries::new(client.ready().session_id.clone());
     loop {
         if stop.load(Ordering::SeqCst) {
             let _ = client.shutdown(SHUTDOWN);
@@ -1292,6 +1315,7 @@ fn run(
             match commands.try_recv() {
                 Ok(Work { call, reply }) => {
                     let settings_write = matches!(&call, Call::Settings(..));
+                    let recover = matches!(&call, Call::Command(command) if matches!(command.as_ref(), Command::Recover));
                     let settings_read = matches!(&call, Call::Command(command) if matches!(command.as_ref(), Command::GetSettings));
                     let mut board_read = None;
                     let (command, method, params) = match call {
@@ -1393,6 +1417,9 @@ fn run(
                     };
                     match client.request(method, params) {
                         Ok(id) => {
+                            if recover {
+                                recovery_retries.start(id);
+                            }
                             if let Some(reply) = reply {
                                 replies.insert(
                                     id,
@@ -1439,12 +1466,20 @@ fn run(
                 let _ = client.shutdown(SHUTDOWN);
                 return;
             }
-            let wait = if first { POLL_WAIT } else { Duration::ZERO };
+            let wait = if first {
+                recovery_retries.poll_wait(Instant::now())
+            } else {
+                Duration::ZERO
+            };
             first = false;
-            let Some(message) = client.poll(wait) else {
+            let Some(mut message) = client.poll(wait) else {
                 break;
             };
+            let forward = recovery_retries.observe(&mut message);
             board.observe(&message, client.lost_events());
+            if !forward {
+                continue;
+            }
             let ended = matches!(message, Message::Disconnected { .. });
             if let Message::Response { id, result, .. } = &message
                 && preset_reply
@@ -1534,7 +1569,137 @@ fn run(
                 return;
             }
         }
+        for (id, error) in recovery_retries.send_due(&mut client) {
+            if let Some((_, reply, ..)) = replies.remove(&id) {
+                reply.send(Err(failure(&error)));
+            }
+            emit(Update::Message(Message::Response {
+                id,
+                method: Command::Recover.request().1.into(),
+                result: Err(error),
+            }));
+        }
     }
+}
+
+/// Keep one logical Desktop request across wire retries. Busy replies must not reach the UI or
+/// its caller as terminal failures. Never retry a lost reply or a mutating request.
+struct RecoveryRetries {
+    session: String,
+    generation: u64,
+    in_flight: HashMap<RequestId, RecoveryAttempt>,
+    waiting: Vec<(Instant, RecoveryAttempt)>,
+}
+
+#[derive(Clone, Copy)]
+struct RecoveryAttempt {
+    logical: RequestId,
+    generation: u64,
+    delay: Duration,
+}
+
+impl RecoveryRetries {
+    fn new(session: String) -> Self {
+        Self {
+            session,
+            generation: 0,
+            in_flight: HashMap::new(),
+            waiting: Vec::new(),
+        }
+    }
+
+    fn start(&mut self, id: RequestId) {
+        self.in_flight.insert(
+            id,
+            RecoveryAttempt {
+                logical: id,
+                generation: self.generation,
+                delay: RECOVERY_RETRY_INITIAL,
+            },
+        );
+    }
+
+    fn observe(&mut self, message: &mut Message) -> bool {
+        if let Message::Event(event) = message
+            && event.kind == "active_session"
+            && let Some(session) = event.session_id()
+            && session != self.session
+        {
+            self.session = session.to_owned();
+            self.generation += 1;
+            // Don't wait out the backoff just to report that the session switched.
+            for (at, _) in &mut self.waiting {
+                *at = Instant::now();
+            }
+        }
+        if let Message::Response { id, result, .. } = message
+            && let Some(mut attempt) = self.in_flight.remove(id)
+        {
+            *id = attempt.logical;
+            if attempt.generation != self.generation
+                || result.as_ref().is_ok_and(|snapshot| {
+                    snapshot["session_id"]
+                        .as_str()
+                        .is_some_and(|id| id != self.session)
+                })
+            {
+                *result = Err(Self::changed_session());
+            } else if result.as_ref().is_err_and(recovery_busy) {
+                let at = Instant::now() + attempt.delay;
+                attempt.delay = (attempt.delay * 2).min(RECOVERY_RETRY_MAX);
+                self.waiting.push((at, attempt));
+                return false;
+            }
+        }
+        true
+    }
+
+    fn poll_wait(&self, now: Instant) -> Duration {
+        self.waiting
+            .iter()
+            .map(|(at, _)| at.saturating_duration_since(now))
+            .min()
+            .unwrap_or(POLL_WAIT)
+    }
+
+    fn send_due(&mut self, client: &mut Client) -> Vec<(RequestId, RpcError)> {
+        let mut failed = Vec::new();
+        let now = Instant::now();
+        self.waiting.retain_mut(|(at, attempt)| {
+            let result = if attempt.generation != self.generation {
+                Err(Self::changed_session())
+            } else if now < *at {
+                return true;
+            } else {
+                let (_, method, params) = Command::Recover.request();
+                client.request(method, params).map_err(|error| RpcError {
+                    code: None,
+                    message: refusal(&error),
+                })
+            };
+            match result {
+                Ok(id) => {
+                    self.in_flight.insert(id, *attempt);
+                }
+                Err(error) => failed.push((attempt.logical, error)),
+            }
+            false
+        });
+        failed
+    }
+
+    fn changed_session() -> RpcError {
+        RpcError {
+            code: Some("not_found".into()),
+            message: "The active session changed during recovery".into(),
+        }
+    }
+}
+
+fn recovery_busy(error: &RpcError) -> bool {
+    error.code.as_deref() == Some("busy")
+        && (error.message.starts_with("agent busy;")
+            || error.message == "wait for workers before recovering a consistent conversation")
 }
 
 enum PresetReply {

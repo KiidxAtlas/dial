@@ -173,6 +173,9 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
     }
     // Workflow sentences that name a tool appear only when it is offered.
     let mut rules = String::from(RULES);
+    if has("github") {
+        rules.push_str("\n- When a task depends on GitHub Actions, follow the relevant commit or run with `run_watch` by default instead of waiting for the user to report failures or repeatedly checking status. Surface failures as they arrive; a separate idle watch still requires approval.");
+    }
     if has("finish") {
         rules.push_str("\n- For a necessary user decision, call `plan` with action=finish and outcome=needs_input rather than ending with a question.");
     }

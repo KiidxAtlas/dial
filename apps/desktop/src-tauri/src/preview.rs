@@ -91,6 +91,13 @@ fn conversation_turn(feed: &mut impl FnMut(Value), path: &impl Fn(&str) -> Strin
         "tools",
         Some((true, "src/util/clock.rs:4: pub trait Clock", vec![])),
     );
+    // Progress spoken aloud reads as Dial's own words in the transcript, not as a folded call.
+    speech(
+        feed,
+        "c2s",
+        "I found the router and an existing clock. Adding the limiter now.",
+        true,
+    );
     feed(
         json!({"event": "text", "delta": "The router builds one middleware chain in `Router::new`, and there is already a `Clock` trait in `src/util/clock.rs`. My plan:\n\n1. Add a **token bucket** per client key in `limiter.rs`\n2. Wire it into the chain before authentication\n3. Return `429` with a `Retry-After` header\n\n```rust\npub struct Limiter<C: Clock> {\n    buckets: HashMap<ClientKey, Bucket>,\n    rate: Rate,\n    clock: C,\n}\n```"}),
     );
@@ -180,6 +187,8 @@ fn conversation_turn(feed: &mut impl FnMut(Value), path: &impl Fn(&str) -> Strin
             vec![],
         )),
     );
+    // A speech call that fails (here, rate limited) leaves no bubble, only its folded row.
+    speech(feed, "c6s", "Checking the build once more.", false);
     feed(
         json!({"event": "text", "delta": "The limiter is in place and the crate builds. Requests over the limit now get `429 Too Many Requests` with a `Retry-After` header."}),
     );
@@ -256,6 +265,28 @@ fn tool(
             "is_error": !ok, "status": if ok { "ok" } else { "error" }, "changed_paths": changed
         }));
     }
+}
+
+/// A `speech` call (`action: speak`) with its arguments, settled as played or rate limited.
+fn speech(feed: &mut impl FnMut(Value), id: &str, text: &str, ok: bool) {
+    let arguments = json!({"action": "speak", "text": text}).to_string();
+    feed(
+        json!({"event": "tool_arguments", "index": 0, "id": id, "name": "speech", "delta": arguments}),
+    );
+    let result = if ok {
+        (true, "Speech played successfully.")
+    } else {
+        (false, "speech rate limited: try again in 20 s")
+    };
+    tool(
+        feed,
+        id,
+        "speech",
+        "Speak",
+        "",
+        "tools",
+        Some((result.0, result.1, vec![])),
+    );
 }
 
 fn sessions(now: i64) -> Vec<SessionSummary> {

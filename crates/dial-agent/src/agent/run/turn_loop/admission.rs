@@ -20,8 +20,10 @@ impl Agent<'_> {
             self.interrupt.store(false, Ordering::SeqCst);
         }
         let mut prompt_rewrite: Option<String> = None;
-        if !matches!(origin, TurnOrigin::Peer | TurnOrigin::Monitor)
-            && crate::agent::safety::hooks::wanted(self.tool_hooks(), "user_prompt_submit")
+        if !matches!(
+            origin,
+            TurnOrigin::Peer | TurnOrigin::Monitor | TurnOrigin::CompanionNotice
+        ) && crate::agent::safety::hooks::wanted(self.tool_hooks(), "user_prompt_submit")
         {
             let configured_hooks = self.tool_hooks();
             let root = self.workspace.root();
@@ -74,11 +76,14 @@ impl Agent<'_> {
         // drafter before anything else reads them. The typed text stays the turn's instruction;
         // an accepted draft is attached to the message as an interpretation.
         let typed_text = user_text;
-        let drafted = if self.turn_optimizer_enabled() {
+        let drafted = if origin != TurnOrigin::CompanionNotice && self.turn_optimizer_enabled() {
             self.draft_leftover_steering(ui)?;
             match origin {
                 TurnOrigin::User => self.draft_turn_text(typed_text, ui)?,
-                TurnOrigin::Harness | TurnOrigin::Peer | TurnOrigin::Monitor => None,
+                TurnOrigin::Harness
+                | TurnOrigin::Peer
+                | TurnOrigin::Monitor
+                | TurnOrigin::CompanionNotice => None,
             }
         } else {
             None
@@ -155,6 +160,7 @@ impl Agent<'_> {
         prepared: Option<Value>,
         origin: TurnOrigin,
     ) -> Result<AdmittedTurn<'input>> {
+        let started_at = std::time::SystemTime::now();
         let prompt = self.prepare_turn_prompt(user_text, ui, reset_interrupt, origin)?;
         let typed_text = prompt.typed();
         let user_text = typed_text;
@@ -200,6 +206,7 @@ impl Agent<'_> {
         self.step_checks = StepChecks {
             autonomous_continuation: !matches!(origin, TurnOrigin::User),
             turn: checkpoint_turn,
+            started_at: Some(started_at),
             visual: if self.hermetic {
                 crate::agent::verify::visual::Review::default()
             } else {
@@ -295,7 +302,9 @@ impl Agent<'_> {
             &self.ext,
         )?;
         self.last_trajectory = self.trajectory.as_ref().map(|(id, _, _)| *id);
-        let max_steps = if !self.hermetic && self.config.harness.max_steps == 0 {
+        let max_steps = if origin == TurnOrigin::CompanionNotice {
+            1
+        } else if !self.hermetic && self.config.harness.max_steps == 0 {
             0
         } else {
             self.version.harness.max_steps

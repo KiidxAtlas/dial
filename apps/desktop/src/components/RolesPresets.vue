@@ -19,7 +19,11 @@ import SGroup from "./settings/SGroup.vue";
 import SRow from "./settings/SRow.vue";
 import SCombo, { type ComboOption } from "./settings/SCombo.vue";
 
-const props = defineProps<{ snap: OpenSnapshot }>();
+const props = defineProps<{ snap: OpenSnapshot; companion?: boolean; description?: string }>();
+const shownRoles = computed(() => props.companion ? [
+  { id: "companion", label: "Conversation model", detail: "Handles Companion replies, status and routing. Falls back to the main model when unassigned.", chat: true },
+  { id: "task", label: "Work model", detail: "Handles work Companion delegates to the shared Task role. Falls back to the main model for Companion when unassigned.", chat: true },
+] : ROLES);
 
 const live = computed(() => props.snap.connection.state === "live");
 const root = computed(() => props.snap.workspace.root);
@@ -305,7 +309,7 @@ function inUse(p: Preset) {
 </script>
 
 <template>
-  <SPage title="Roles & presets" description="Dial hands background work to helper models. Pick one per role, then save the whole set as a preset to switch in one click.">
+  <SPage :title="companion ? 'Companion' : 'Roles & presets'" :description="companion ? description : 'Dial hands background work to helper models. Pick one per role, then save the whole set as a preset to switch in one click.'">
     <template v-if="live" #actions>
       <button class="btn btn-secondary" :disabled="loading || !!busy || !!verifying" @click="load(true)">{{ loading ? "Checking…" : "Check & refresh" }}</button>
     </template>
@@ -313,28 +317,28 @@ function inUse(p: Preset) {
     <SGroup v-if="!live"><div class="s-empty">Connect to the Dial engine to change roles.</div></SGroup>
     <SGroup v-else-if="error"><div class="s-empty bad">{{ error }}</div></SGroup>
     <template v-else>
-      <SGroup title="Conversation">
+      <SGroup v-if="!companion" title="Conversation">
         <SRow label="Main model" description="Chats and writes code with you">
           <span class="current">{{ snap.model?.label ?? "—" }}<span v-if="snap.model?.thinking" class="s-muted"> · {{ snap.model.thinking }}</span></span>
           <button class="btn btn-secondary" @click="ui.modelLibrarySection = 'Language models'; ui.settingsTab = 'library'">Change…</button>
         </SRow>
       </SGroup>
 
-      <SGroup title="Helper roles">
+      <SGroup :title="companion ? 'Models' : 'Helper roles'">
         <p v-if="inventoryNotice" class="s-note inventory-notice">{{ inventoryNotice }}</p>
-        <SRow v-for="r in ROLES" :key="r.id" :label="r.label" :description="r.detail" :class="{ busy: busy === r.id }">
+        <SRow v-for="r in shownRoles" :key="r.id" :label="r.label" :description="r.detail" :class="{ busy: busy === r.id }">
           <template v-if="r.chat">
             <SCombo
               collapsible
               :model-value="savedModelKey(r.id)"
               :options="roleOptions(r.id, true)"
-              :empty-label="r.id === 'decision' ? 'Unassigned (Small, then main)' : 'Unassigned'"
+              :empty-label="companion ? 'Main model (fallback)' : r.id === 'decision' ? 'Unassigned (Small, then main)' : 'Unassigned'"
               :disabled="!!busy || loading || !!verifying"
-              :label="`${r.label} model`"
+              :label="companion ? r.label : `${r.label} model`"
               @update:model-value="pickRole(r.id, $event, true)"
             />
             <select
-              v-if="levels(r.id, roles[r.id]).length"
+              v-if="!companion && levels(r.id, roles[r.id]).length"
               class="s-select level"
               :value="roles[r.id]?.thinking ?? ''"
               :disabled="!!busy || !!verifying"
@@ -379,7 +383,7 @@ function inUse(p: Preset) {
             <button v-if="r.id === 'decision'" class="s-link" @click="ui.modelLibrarySection = 'Decision models'; ui.settingsTab = 'library'">Browse decision models</button>
           </template>
         </SRow>
-        <SRow label="Local embedding models" description="Download a model through Ollama and assign it to the Embedding role.">
+        <SRow v-if="!companion" label="Local embedding models" description="Download a model through Ollama and assign it to the Embedding role.">
           <template #below-text>
             <button class="s-link" :disabled="busy === downloadId" @click="browseEmbeddings">Browse embedding models</button>
             <p v-if="setupReport" class="s-desc setup-report" :class="{ bad: setupReport.failed }" role="status">{{ setupReport.text }}</p>
@@ -392,10 +396,13 @@ function inUse(p: Preset) {
           </template>
           <span v-else class="s-muted">All suggested models are listed above.</span>
         </SRow>
-        <template #after><p class="s-note">Roles save globally unless you’re changing an existing project embedding override. Clearing a project override unassigns it only in this project. Changes apply between turns.</p></template>
+        <template #after>
+          <p v-if="companion" class="s-note">Assignments use the same roles as Models › Roles &amp; presets and take effect when the corresponding Companion engine starts.</p>
+          <p v-else class="s-note">Roles save globally unless you’re changing an existing project embedding override. Clearing a project override unassigns it only in this project. Changes apply between turns.</p>
+        </template>
       </SGroup>
 
-      <SGroup title="Presets">
+      <SGroup v-if="!companion" title="Presets">
         <div v-if="!presets.length" class="s-empty">No presets yet. Save the current models below.</div>
         <div v-for="p in presets" :key="p.name" class="s-row" :class="{ busy: busy === p.name }">
           <div class="s-row-text">
@@ -423,6 +430,7 @@ function inUse(p: Preset) {
         </template>
       </SGroup>
     </template>
+    <slot />
   </SPage>
 </template>
 

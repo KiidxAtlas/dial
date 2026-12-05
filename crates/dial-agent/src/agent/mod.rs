@@ -189,6 +189,8 @@ struct StepChecks {
     finish_accepted: bool,
     /// The checkpoint turn whose changed files the checks cover.
     turn: Option<u64>,
+    /// Wall-clock admission time for comparing file modification times, not for budgeting.
+    started_at: Option<std::time::SystemTime>,
     /// Successful file edits this turn, and how many of them the last check run covered.
     mutations: u64,
     checked: u64,
@@ -544,6 +546,7 @@ pub struct Agent<'a> {
     pending_type: Option<TypeContext>,
     /// Transient UI state attached by a client (e.g. Dial Desktop) for the active turn only.
     active_client_context: Option<ClientContext>,
+    live_speech: bool,
     /// Active Identity persona attached by a client (e.g. Dial Desktop) for the active turn only.
     active_identity_context: Option<IdentityContext>,
     /// Read-only resource root temporarily mounted for `active_identity_context`.

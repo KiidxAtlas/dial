@@ -5,6 +5,7 @@ import { showToast } from "../../bridge";
 import {
   activeIdentitySummary,
   createIdentity,
+  identitySwitchedByAgent,
   identities,
   openIdentityEditor,
   setActiveIdentity,
@@ -22,18 +23,22 @@ const nameInput = ref<HTMLInputElement | null>(null);
 const busy = ref(false);
 
 const active = computed(() => activeIdentitySummary(props.snap.workspace.root, props.snap.sessionId));
+const switchedByAgent = computed(() => identitySwitchedByAgent(props.snap.workspace.root, props.snap.sessionId));
 
 function toggle() {
   open.value = !open.value;
   if (!open.value) creating.value = false;
 }
 
-function choose(item: IdentitySummary | null) {
-  setActiveIdentity(item?.id ?? null, props.snap.workspace.root, props.snap.sessionId);
-  open.value = false;
-  creating.value = false;
-  if (item) showToast(`Switched to ${item.name}`);
-  else showToast("Switched to default Dial");
+async function choose(item: IdentitySummary | null) {
+  try {
+    await setActiveIdentity(item?.id ?? null, props.snap.workspace.root, props.snap.sessionId);
+    open.value = false;
+    creating.value = false;
+    showToast(item ? `Switched to ${item.name}` : "Switched to default Dial");
+  } catch (error) {
+    showToast(String(error));
+  }
 }
 
 function edit(item: IdentitySummary) {
@@ -107,7 +112,7 @@ watch(open, (isOpen, _, cleanup) => {
       :class="{ on: !!active }"
       :style="active ? { '--id-accent': active.accent || 'var(--accent)' } : undefined"
       :title="active ? `Active Identity: ${active.name} — click to switch or edit` : 'Switch agent Identity for this session'"
-      :aria-label="active ? `Identity: ${active.name}` : 'Identity'"
+      :aria-label="`${active ? `Identity: ${active.name}` : 'Identity: Default Dial'}${switchedByAgent ? ' — changed by agent' : ''}`"
       aria-haspopup="menu"
       :aria-expanded="open"
       @click="toggle"
@@ -115,13 +120,14 @@ watch(open, (isOpen, _, cleanup) => {
       <span v-if="active" class="glyph">{{ active.icon || "✦" }}</span>
       <Icon v-else name="identity" :size="13" />
       <span class="truncate label">{{ active ? active.name : "Identity" }}</span>
+      <span v-if="switchedByAgent" class="agent-mark" title="Changed by agent" aria-label="Changed by agent">Agent</span>
       <Icon name="chevronDown" :size="11" class="chev" />
     </button>
 
     <Transition name="pop">
       <div v-if="open" class="popover" role="menu" aria-label="Choose Identity">
         <div class="pop-head">
-          <span>Session Identity</span>
+          <span>{{ switchedByAgent ? 'Session Identity · Changed by agent' : 'Session Identity' }}</span>
           <button
             v-if="active"
             type="button"
@@ -211,6 +217,7 @@ watch(open, (isOpen, _, cleanup) => {
   position: relative;
   display: inline-flex;
 }
+.agent-mark { flex: none; color: var(--text-muted); font-size: var(--text-xs); }
 .pill-btn {
   display: inline-flex;
   align-items: center;

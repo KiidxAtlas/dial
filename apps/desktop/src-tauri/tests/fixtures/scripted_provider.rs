@@ -17,6 +17,7 @@ pub(crate) fn scripted_provider(
     replies: impl IntoIterator<Item = Value>,
     stall: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     expected_first_prompt: Option<&str>,
+    mut observe: impl FnMut(&Value),
 ) {
     let mut replies = replies.into_iter().peekable();
     let mut stall = stall;
@@ -60,6 +61,7 @@ pub(crate) fn scripted_provider(
         );
         let request: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(request["model"], "scripted");
+        observe(&request);
         if let Some(prompt) = expected_first_prompt.take() {
             let latest = request["messages"]
                 .as_array()

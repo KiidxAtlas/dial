@@ -222,6 +222,7 @@ pub(super) struct Voice {
     owns_voice: bool,
     pub(super) speak_replies: bool,
     shown: Option<VoiceView>,
+    pending_images: Vec<crate::engine::LiveImage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,6 +238,19 @@ impl Voice {
 
     pub fn retains_tab(&self) -> bool {
         self.requested || self.owns_voice
+    }
+
+    pub fn set_images(
+        &mut self,
+        tab: &Tab,
+        images: Vec<crate::engine::LiveImage>,
+    ) -> Result<(), String> {
+        if self.requested {
+            self.pending_images = images;
+        } else if self.owns_voice {
+            super::super::stage_voice_images(tab, images)?;
+        }
+        Ok(())
     }
 
     pub fn toggle(&mut self, tab: &mut Tab) -> Result<(), String> {
@@ -260,6 +274,7 @@ impl Voice {
 
     pub fn stop(&mut self, tab: Option<&mut Tab>) {
         self.requested = false;
+        self.pending_images.clear();
         let owned = std::mem::take(&mut self.owns_voice);
         self.shown = None;
         if owned && let Some(tab) = tab {
@@ -277,6 +292,7 @@ impl Voice {
         if tab.protects_work() || !tab.model.can_send() {
             return Err("Wait for the Companion chat to finish first".into());
         }
+        super::super::stage_voice_images(tab, std::mem::take(&mut self.pending_images))?;
         match tab.model.start_voice()? {
             Some(mut command) => {
                 tab.model.voice.mute(!self.speak_replies);
@@ -541,6 +557,9 @@ pub(in crate::app) struct Live {
     pub activity: Option<String>,
     /// The answer text streamed so far in this turn.
     pub partial: Option<String>,
+    /// The latest recognized utterance while voice mode is active, separate from the reply.
+    pub transcript: Option<String>,
+    pub accepted_voice_images: Vec<String>,
     pub approval: Option<Approval>,
     /// The open question; answerable from the companion when it is a single question.
     pub question: Option<Question>,
@@ -570,6 +589,8 @@ pub(crate) struct MindView {
     pub tasks: Vec<dial_desktop_companion::mind::Task>,
     /// Real Dial sessions Companion spun up or is tracking.
     pub delegations: Vec<dial_desktop_companion::mind::Delegation>,
+    /// Latest delegation follow-up delivered to this project's Companion chat.
+    pub delegation_notice: Option<String>,
     /// Shared goals, decisions, and notes.
     pub notes: Vec<dial_desktop_companion::mind::SavedNote>,
     pub leads: Vec<dial_desktop_companion::mind::SavedLead>,
@@ -577,6 +598,7 @@ pub(crate) struct MindView {
     pub proposals: Vec<dial_desktop_companion::mind::SavedProposal>,
     /// Recent read-only reports to review without another model turn.
     pub findings: Vec<dial_desktop_companion::mind::Finding>,
+    pub episodes: Vec<(u64, String)>,
     pub check_in_at: Option<u64>,
     /// Held by the user: no research starts on its own.
     pub held: bool,
@@ -699,9 +721,16 @@ impl Live {
             .take_while(|entry| !matches!(entry, Entry::User(_)))
             .collect();
         let image = turn_image(&turn);
+        let transcript = model
+            .voice
+            .heard
+            .as_ref()
+            .map(|text| tail(text, PARTIAL_LIMIT));
         if !working {
             return Self {
                 image,
+                transcript,
+                accepted_voice_images: model.accepted_voice_images.clone(),
                 ..Self::default()
             };
         }
@@ -730,6 +759,8 @@ impl Live {
             Some("Waiting for your approval".to_owned())
         } else if question.is_some() {
             Some("Waiting for your answer".to_owned())
+        } else if model.voice.phase == Phase::Listening && model.voice.hearing {
+            Some("Hearing you…".to_owned())
         } else if model.voice.phase == Phase::Listening {
             Some("Microphone listening".to_owned())
         } else if let Some(tool) = running_tool {
@@ -757,6 +788,8 @@ impl Live {
             working,
             activity,
             partial,
+            transcript,
+            accepted_voice_images: model.accepted_voice_images.clone(),
             approval,
             question,
             image,
@@ -853,6 +886,38 @@ mod tests {
         let live = super::Live::of(&model, true);
         assert!(live.working);
         assert_eq!(live.activity.as_deref(), Some("Microphone listening"));
+        model.voice.heard_level(0.1, true);
+        assert_eq!(
+            super::Live::of(&model, true).activity.as_deref(),
+            Some("Hearing you…")
+        );
+    }
+
+    #[test]
+    fn recognized_phrase_shows_before_the_reply_and_clears_on_voice_stop() {
+        use crate::engine::{Command, Update};
+        use dial_client::{Event, Message};
+        use serde_json::json;
+
+        let mut model = Model::starting();
+        model.voice.phase = crate::voice::Phase::Listening;
+        let event = Event {
+            kind: "live_transcript".into(),
+            body: json!({"text": "What did we decide?", "request_id": 5}),
+        };
+        model.voice.requested(
+            &Command::LiveListen {
+                client_context: None,
+                identity_context: None,
+            },
+            event.request_id().unwrap(),
+        );
+        model.apply(Update::Message(Message::Event(event)));
+        let live = super::Live::of(&model, false);
+        assert_eq!(live.transcript.as_deref(), Some("What did we decide?"));
+        assert!(live.partial.is_none());
+        let _ = model.voice.stop();
+        assert!(super::Live::of(&model, false).transcript.is_none());
     }
 
     #[test]

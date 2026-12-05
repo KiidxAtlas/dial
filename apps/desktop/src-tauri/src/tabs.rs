@@ -165,7 +165,7 @@ impl Tab {
     /// Session id that should show a read-only preview while opening or recovering history.
     pub fn preview_target(&self) -> Option<&str> {
         self.opening_id().or_else(|| {
-            if self.model.recovering {
+            if self.model.history_loading() {
                 self.session()
             } else {
                 None
@@ -213,7 +213,10 @@ impl Tab {
             Command::Resume(id) => Some(id.clone()),
             _ => None,
         };
-        let starts_turn = matches!(command, Command::Send { .. } | Command::Retry { .. });
+        let starts_turn = matches!(
+            command,
+            Command::Send { .. } | Command::Retry { .. } | Command::CompanionNotice(_)
+        );
         let creates = command == Command::NewSession;
         self.engine
             .as_ref()
@@ -687,11 +690,11 @@ impl Tab {
                 reconnected = Some(Err(error.clone()));
             }
             Update::Requested {
-                command: Command::Send { .. } | Command::Retry { .. },
+                command: Command::Send { .. } | Command::Retry { .. } | Command::CompanionNotice(_),
                 ..
             }
             | Update::RequestFailed {
-                command: Command::Send { .. } | Command::Retry { .. },
+                command: Command::Send { .. } | Command::Retry { .. } | Command::CompanionNotice(_),
                 ..
             } => {
                 self.turn_queued = false;

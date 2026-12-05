@@ -644,25 +644,71 @@ fn renaming_another_session_opens_it_then_renames_it() {
     model.apply(event(
         json!({"event": "active_session", "session_id": "s2", "seq": 2}),
     ));
-    let follow = respond(&mut model, id, "resume", json!({}));
     assert_eq!(
-        follow,
-        vec![
-            Command::Recover,
-            Command::Rename("Billing".into()),
-            Command::ListSessions,
-            Command::State
-        ]
+        respond(&mut model, id, "resume", json!({"session_id": "s2"})),
+        vec![Command::Recover, Command::ListSessions, Command::State]
     );
-    let (id, _) = requested(&mut model, Command::Rename("Billing".into()), 2);
+    let (id, _) = requested(&mut model, Command::Recover, 2);
+    assert_eq!(
+        respond(
+            &mut model,
+            id,
+            "recovery_snapshot",
+            json!({"session_id": "s2", "seq": 3, "messages": []}),
+        ),
+        vec![Command::Rename("Billing".into())]
+    );
+    let (id, _) = requested(&mut model, Command::Rename("Billing".into()), 3);
     assert_eq!(
         respond(&mut model, id, "rename", json!({"title": "Billing"})),
         vec![Command::ListSessions]
     );
 
     // Not while a turn runs here.
-    requested(&mut model, prompt("go", 0), 3);
+    requested(&mut model, prompt("go", 0), 4);
     assert!(model.rename_session("s1", "Other").is_err());
+}
+
+#[test]
+fn renaming_to_the_existing_title_does_not_open_or_rename_a_session() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    let (id, _) = requested(&mut model, Command::ListSessions, 1);
+    respond(
+        &mut model,
+        id,
+        "list_sessions",
+        json!({"sessions": [{"session_id": "s1", "title": "Billing"}, {"session_id": "s2", "title": "Rate limits"}]}),
+    );
+    assert_eq!(model.rename_session("s1", " Billing "), Ok(vec![]));
+    assert_eq!(model.rename_session("s2", "Rate   limits"), Ok(vec![]));
+    assert!(model.toast.is_none());
+}
+
+#[test]
+fn renaming_does_not_follow_a_session_switch_during_recovery() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    let command = model.rename_session("s2", "Billing").unwrap().remove(0);
+    let (resume, _) = requested(&mut model, command, 1);
+    model.apply(event(
+        json!({"event": "active_session", "session_id": "s2", "seq": 2}),
+    ));
+    respond(&mut model, resume, "resume", json!({"session_id": "s2"}));
+    let (recover, _) = requested(&mut model, Command::Recover, 2);
+    model.apply(event(
+        json!({"event": "active_session", "session_id": "s3", "seq": 3}),
+    ));
+    assert!(
+        respond(
+            &mut model,
+            recover,
+            "recovery_snapshot",
+            json!({"session_id": "s2", "seq": 2, "messages": []}),
+        )
+        .is_empty()
+    );
+    assert!(model.toast.is_none());
 }
 
 #[test]
@@ -1446,6 +1492,82 @@ fn lost_events_trigger_one_recovery_once_idle() {
     assert!(!model.conversation.needs_reload());
     assert_eq!(model.conversation.entries().len(), 1);
     assert!(model.toast.is_none());
+}
+
+#[test]
+fn host_tool_events_count_toward_the_conversation_sequence_without_adding_rows() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    assert!(
+        model
+            .apply(event(json!({"event": "host_tool_call", "seq": 2,
+        "session_id": "s1", "call_id": "c1", "tool": "identity_manage"})))
+            .is_empty()
+    );
+    assert!(model.conversation.entries().is_empty());
+    assert!(
+        model
+            .apply(event(json!({"event": "todo", "seq": 3, "tasks": []})))
+            .is_empty()
+    );
+    assert!(!model.conversation.needs_reload());
+    assert_eq!(
+        model.apply(event(json!({"event": "todo", "seq": 5, "tasks": []}))),
+        vec![Command::Recover]
+    );
+}
+
+#[test]
+fn terminal_recovery_error_does_not_requeue_the_same_gap() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    assert_eq!(
+        model.apply(event(json!({"event":"todo", "seq":3, "tasks":[]}))),
+        vec![Command::Recover]
+    );
+    let (id, _) = requested(&mut model, Command::Recover, 10);
+    let follow = model.apply(Update::Message(Message::Response {
+        id,
+        method: "recovery_snapshot".into(),
+        result: Err(dial_client::RpcError {
+            code: Some("busy".into()),
+            message: "Another writer owns the journal".into(),
+        }),
+    }));
+    assert!(follow.is_empty());
+    assert!(model.conversation.needs_reload());
+    assert!(!model.recovering);
+    assert_eq!(
+        model.toast.as_deref(),
+        Some("Could not reload the session: Another writer owns the journal")
+    );
+    assert!(
+        model
+            .apply(event(json!({"event":"todo", "seq":4, "tasks":[]})))
+            .is_empty()
+    );
+    assert_eq!(model.reload().unwrap(), Command::Recover);
+}
+
+#[test]
+fn explicit_reload_can_wait_for_a_running_turn() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    let (turn, _) = requested(&mut model, prompt("go", 0), 10);
+    assert!(model.conversation.turn_running());
+    assert_eq!(model.reload().unwrap(), Command::Recover);
+    requested(&mut model, Command::Recover, 11);
+    assert!(model.conversation.turn_running());
+    assert!(
+        !model.history_loading(),
+        "keep the live turn controls available"
+    );
+    respond(&mut model, turn, "send", json!({}));
+    assert!(
+        model.history_loading(),
+        "the turn settled but recovery is still pending"
+    );
+    assert!(model.reload().is_err());
 }
 
 #[test]

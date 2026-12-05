@@ -228,12 +228,18 @@ impl<'a> Agent<'a> {
             .collect()
     }
 
+    /// Live speech is a turn-local offer, still gated by the model profile and tool policy.
+    pub(in crate::agent) fn can_offer_live_speech(&self) -> bool {
+        self.tool_eligible("tts") && self.catalog_owners().iter().any(|name| name == "tts")
+    }
+
     /// Capability eligibility is independent of whether a tool's schema is loaded yet.
     pub(in crate::agent) fn tool_eligible(&self, name: &str) -> bool {
         self.plan_tool_available(name)
             && self.modes.vibe_allows(name)
             && self.scoped_offer_candidate(name)
             && (self.modes.launch.allows_tool(name)
+                || (name == "tts" && self.live_speech && self.modes.launch.text_only)
                 || (!self.hermetic
                     && self
                         .modes
@@ -1031,6 +1037,9 @@ impl<'a> Agent<'a> {
             });
         }
         names.extend(self.context_recovery_tools(&catalog));
+        if self.live_speech && !selection_only && self.can_offer_live_speech() {
+            names.push("tts".into());
+        }
         // The plan exit is a control operation, not an optional schema-budget candidate.
         if self.plan_mode && self.tool_eligible("exit_plan") {
             names.push("exit_plan".into());
@@ -1063,7 +1072,28 @@ impl<'a> Agent<'a> {
     fn stable_core_tools_with(&self, eval_ready: &dyn Fn() -> bool) -> Vec<String> {
         let catalog = self.catalog();
         let mut core = Vec::new();
-        let recovery = self.context_recovery_tools(&catalog);
+        let mut recovery = self.context_recovery_tools(&catalog);
+        // Reserve the configured memory owner inside the normal budget for Companion.
+        // Do not promote codebase-only memory or a backend without a save action.
+        use crate::agent::run::public_tools;
+        let memory = crate::storage::memory_backend::TOOL_NAME;
+        if self
+            .active_client_context
+            .as_ref()
+            .is_some_and(|ctx| ctx.collab_mode)
+            && catalog.iter().any(|name| name == memory)
+            && self.tool_eligible(memory)
+            && self.full_schemas(&[memory.into()]).is_ok_and(|schemas| {
+                schemas
+                    .iter()
+                    .flat_map(public_tools::routes_for)
+                    .any(|route| {
+                        route.action == "remember" && public_tools::route_eligible(self, route)
+                    })
+            })
+        {
+            recovery.push(memory.into());
+        }
         let limit = self.initial_tool_limit();
         let budget = self.core_schema_budget();
         // `bash` is counted with its note that `bg` is loadable until `bg` itself joins.
@@ -1143,6 +1173,12 @@ impl<'a> Agent<'a> {
             });
         }
         core.extend(recovery);
+        // Live speech is a turn-local addition like the plan exit: it is offered callable for the
+        // voice turn but never reserves the core budget, which would evict the very read, edit
+        // and shell tools a spoken request needs and churn the typed offer.
+        if self.live_speech && self.can_offer_live_speech() {
+            core.push("tts".into());
+        }
         core.sort();
         core.dedup();
         core

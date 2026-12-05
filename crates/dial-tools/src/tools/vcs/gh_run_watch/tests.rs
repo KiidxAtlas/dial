@@ -171,7 +171,7 @@ fn completed_failed_run_reports_tail_and_calls_gh_in_order() {
         &ws,
         &json!({"run": "42", "repo": "o/r", "tail": 2}),
         &cancel,
-        &mut |_: &str| {},
+        &mut |_| {},
     )
     .unwrap();
 
@@ -198,6 +198,116 @@ fn completed_failed_run_reports_tail_and_calls_gh_in_order() {
     assert!(data.get("artifactId").is_none());
 }
 
+#[cfg(unix)]
+#[test]
+fn streams_later_failures_before_the_run_finishes_without_repeating_jobs() {
+    let running = RUN_FAILED.replace("\"status\":\"completed\"", "\"status\":\"in_progress\"");
+    let first = JOBS_FAILED.replace(
+        "\"id\":8,\"name\":\"lint\",\"status\":\"completed\",\"conclusion\":\"success\"",
+        "\"id\":8,\"name\":\"lint\",\"status\":\"in_progress\",\"conclusion\":null",
+    );
+    let both = JOBS_FAILED.replace("\"conclusion\":\"success\"", "\"conclusion\":\"failure\"");
+    let fake = FakeGh::install(&[
+        (JOBS_PATH, &first),
+        ("/actions/runs/42", &running),
+        ("/actions/jobs/7/logs", LOG_BUILD),
+        ("/actions/jobs/8/logs", "error: lint failed\n"),
+    ]);
+    let work = tempfile::tempdir().unwrap();
+    let ws = workspace(work.path());
+    let mut alerts = Vec::new();
+    let out = run_with_progress(
+        "run_watch",
+        &ws,
+        &json!({"run":"42", "repo":"github.com/o/r"}),
+        &AtomicBool::new(false),
+        &mut |event| match event {
+            WatchUpdate::Failure(text) => {
+                alerts.push(text.to_owned());
+                match alerts.len() {
+                    1 => fs::write(fake.dir.path().join("response0"), &both).unwrap(),
+                    2 => fs::write(fake.dir.path().join("response1"), RUN_FAILED).unwrap(),
+                    _ => panic!("duplicate failure notification: {text}"),
+                }
+            }
+            WatchUpdate::Snapshot(text) => assert!(!text.contains("Poll: 4"), "{text}"),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(alerts.len(), 2);
+    assert!(alerts[0].contains("/runs/42/job/7") && alerts[0].contains("error: boom"));
+    assert!(alerts[1].contains("/runs/42/job/8") && alerts[1].contains("error: lint failed"));
+    assert_eq!(
+        fake.calls()
+            .iter()
+            .filter(|call| call.ends_with("/logs"))
+            .count(),
+        2
+    );
+    let data = out.data.unwrap();
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["failedJobs"], json!(["build", "lint"]));
+    assert_eq!(data["watch"]["failedLogs"].as_array().unwrap().len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_watch_stays_pinned_and_reports_failure_before_other_runs_settle() {
+    let sha = "0123456789abcdef0123456789abcdef0123456789";
+    let branch = json!({"commit": {"sha": sha}}).to_string();
+    let runs = |status| {
+        json!({"workflow_runs": [
+            {"id": 99, "head_sha": "another revision"},
+            {"id": 42, "head_sha": sha, "status": "completed", "conclusion": "failure"},
+            {"id": 43, "head_sha": sha, "status": status, "conclusion": "success"}
+        ]})
+        .to_string()
+    };
+    let fake = FakeGh::install(&[
+        (
+            &format!("/actions/runs -F head_sha={sha} -F per_page=100"),
+            &runs("in_progress"),
+        ),
+        ("/branches/main", &branch),
+        (JOBS_PATH, JOBS_FAILED),
+        (
+            "/actions/runs/43/jobs -F per_page=100 -F page=1",
+            JOBS_PASSED,
+        ),
+        ("/actions/jobs/7/logs", LOG_BUILD),
+    ]);
+    let work = tempfile::tempdir().unwrap();
+    let ws = workspace(work.path());
+    let mut alerts = 0;
+    let out = run_with_progress(
+        "run_watch",
+        &ws,
+        &json!({"repo":"github.com/o/r", "branch":"main"}),
+        &AtomicBool::new(false),
+        &mut |event| match event {
+            WatchUpdate::Failure(text) => {
+                alerts += 1;
+                assert!(text.contains("error: boom"));
+                fs::write(fake.dir.path().join("response0"), runs("completed")).unwrap();
+                fs::write(
+                    fake.dir.path().join("response1"),
+                    r#"{"commit":{"sha":"moved"}}"#,
+                )
+                .unwrap();
+            }
+            WatchUpdate::Snapshot(text) => assert!(!text.contains("Poll: 4"), "{text}"),
+        },
+    )
+    .unwrap();
+    assert_eq!(alerts, 1);
+    assert!(fake.calls().iter().all(|call| !call.contains("/runs/99")));
+    let data = out.data.unwrap();
+    assert_eq!(data["headSha"], sha);
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["conclusion"], "failure");
+}
+
 #[test]
 fn completed_passing_run_reports_all_jobs_passed_without_logs() {
     let fake = FakeGh::install(&[(JOBS_PATH, JOBS_PASSED), ("/actions/runs/42", RUN_PASSED)]);
@@ -209,7 +319,7 @@ fn completed_passing_run_reports_all_jobs_passed_without_logs() {
         &ws,
         &json!({"run": "42", "repo": "o/r"}),
         &cancel,
-        &mut |_: &str| {},
+        &mut |_| {},
     )
     .unwrap();
 
@@ -229,7 +339,7 @@ fn cancel_before_first_poll_makes_no_gh_call() {
         &ws,
         &json!({"run": "42", "repo": "o/r"}),
         &cancel,
-        &mut |_: &str| {},
+        &mut |_| {},
     )
     .unwrap_err();
 
@@ -253,7 +363,7 @@ fn failed_logs_are_retained_as_artifact_when_store_exists() {
         &ws,
         &json!({"run": "42", "repo": "o/r"}),
         &cancel,
-        &mut |_: &str| {},
+        &mut |_| {},
     )
     .unwrap();
 
@@ -264,4 +374,74 @@ fn failed_logs_are_retained_as_artifact_when_store_exists() {
         out.text
             .ends_with(&format!("\n\nFull failed-job logs: artifact://{id}"))
     );
+}
+
+#[test]
+fn exact_revision_monitor_reports_new_failed_jobs_while_workflow_is_running() {
+    use super::job_watch::PollState;
+
+    const SHA: &str = "a5e553b2be5a537a7adaa24e1d572a97667d8feb";
+    let work = tempfile::tempdir().unwrap();
+    let ws = workspace(work.path());
+    let cancel = AtomicBool::new(false);
+    let mut state = PollState::default();
+    let poll = |state: &mut PollState, attempt: u32, status: &str, jobs: Value| {
+        let runs = json!({"workflow_runs": [
+            {"id": 99, "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+            {"id": 42, "name": "CI", "status": status, "head_sha": SHA, "run_attempt": attempt}
+        ]})
+        .to_string();
+        let jobs = json!({"jobs": jobs}).to_string();
+        let fake = FakeGh::install(&[
+            ("/actions/jobs/7/logs", LOG_BUILD),
+            ("/actions/jobs/13/logs", "rerun failed\n"),
+            (JOBS_PATH, &jobs),
+            (
+                &format!("/actions/runs -F head_sha={SHA} -F per_page=100"),
+                &runs,
+            ),
+        ]);
+        let result = state.collect(&ws, "github.com/o/r", SHA, &cancel).unwrap();
+        assert!(fake.calls().iter().all(|call| !call.contains("/runs/99")));
+        (result, fake.calls())
+    };
+    let running = json!([
+        {"id": 7, "name": "Linux", "status": "completed", "conclusion": "failure",
+         "steps": [{"name":"Build", "status":"completed", "conclusion":"failure"}]},
+        {"id": 9, "name": "Windows", "status": "in_progress"},
+        {"id": 10, "status": "completed", "conclusion": "success"},
+        {"id": 11, "status": "completed", "conclusion": "cancelled"},
+        {"id": 12, "status": "in_progress", "conclusion": "failure"}
+    ]);
+    let (first, calls) = poll(&mut state, 1, "in_progress", running.clone());
+    assert_eq!(first.len(), 1);
+    assert!(first[0].contains("Failed step: Build"));
+    assert!(first[0].contains("/actions/runs/42/job/7"));
+    assert!(first[0].contains("error: boom"));
+    assert_eq!(calls.len(), 3);
+    let (duplicate, calls) = poll(&mut state, 1, "in_progress", running.clone());
+    assert!(duplicate.is_empty());
+    assert_eq!(calls.len(), 2, "duplicate does not fetch logs");
+
+    let mut completed = running;
+    completed[1]["status"] = json!("completed");
+    completed[1]["conclusion"] = json!("timed_out");
+    let (later, _) = poll(&mut state, 1, "completed", completed.clone());
+    assert_eq!(later.len(), 1);
+    assert!(later[0].contains("Windows [timed_out]"));
+    assert!(later[0].contains("Log tail unavailable"));
+    let (unchanged, calls) = poll(&mut state, 1, "completed", completed);
+    assert!(unchanged.is_empty());
+    assert_eq!(calls.len(), 1, "completed attempt reuses its jobs");
+
+    let (rerun, _) = poll(
+        &mut state,
+        2,
+        "completed",
+        json!([
+            {"id": 13, "name": "Windows", "status": "completed", "conclusion": "failure"}
+        ]),
+    );
+    assert_eq!(rerun.len(), 1);
+    assert!(rerun[0].contains("rerun failed"));
 }
