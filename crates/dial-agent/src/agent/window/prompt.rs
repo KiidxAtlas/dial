@@ -24,6 +24,10 @@ pub struct Inputs<'a> {
     /// Catalog tools not offered in the schema, with a one-line description each. Load through
     /// `tools` action=load, then call on the next request. Stable for the session, so cacheable.
     pub discoverable: &'a [(String, String)],
+    /// Lean routes: compact signatures and purposes of a few key loadable tools
+    /// (`Agent::loadable_signatures`), so a small model knows they exist and what they take.
+    /// Stable for the session, so cacheable.
+    pub loadable_signatures: &'a [String],
     pub edit_mode: EditMode,
     /// Custom system-prompt template that renders the guidance slot; `None` uses built-in guidance.
     pub template: Option<&'a prompt_template::Template>,
@@ -429,6 +433,12 @@ fn environment_prompt(
     if !i.discoverable.is_empty() {
         if offered("tool_search") {
             out.push_str("- Loadable tools and operations, not in the schema yet: use `tools` action=load with names:[exact name] (including dotted labels) for the next request. To remove a pin use action=unload. Loading grants no permission.\n");
+            if !i.loadable_signatures.is_empty() && !i.context_overflow {
+                out.push_str("  Key loadable tools (load first, then call):\n");
+                for line in i.loadable_signatures {
+                    out.push_str(&format!("  - {line}\n"));
+                }
+            }
         }
         // Names alone suffice when `tool_search` can describe them on demand.
         let names_only = compact && i.tools.iter().any(|tool| tool == "tool_search");
