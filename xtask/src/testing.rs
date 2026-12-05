@@ -703,6 +703,15 @@ pub fn run_builds(root: &Path, args: &[String]) -> Result<()> {
     if !matches!(mode, "native" | "cross" | "all") {
         bail!("unsupported --mode `{mode}` (expected native, cross, or all)");
     }
+    let os = flag_value(args, "--os");
+    if let Some(os) = os {
+        if !matches!(os, "linux" | "windows" | "macos") {
+            bail!("unsupported --os `{os}` (expected linux, windows, or macos)");
+        }
+        if mode != "cross" {
+            bail!("--os is only supported with --mode cross");
+        }
+    }
 
     if mode == "native" || mode == "all" {
         let mut cli = Command::new(cargo_bin());
@@ -778,15 +787,30 @@ pub fn run_builds(root: &Path, args: &[String]) -> Result<()> {
         let have_zig = has_command("zig", &["version"]);
         let zig_cc = root.join("scripts/zig-cc");
 
-        let targets: &[(&str, Option<&str>)] = &[
-            ("x86_64-unknown-linux-gnu", Some("x86_64-linux-gnu")),
-            ("x86_64-unknown-linux-musl", Some("x86_64-linux-musl")),
-            ("aarch64-unknown-linux-musl", Some("aarch64-linux-musl")),
-            ("x86_64-pc-windows-msvc", None),
-            ("aarch64-apple-darwin", None),
+        let targets: &[(&str, &str, Option<&str>)] = &[
+            (
+                "linux",
+                "x86_64-unknown-linux-gnu",
+                Some("x86_64-linux-gnu"),
+            ),
+            (
+                "linux",
+                "x86_64-unknown-linux-musl",
+                Some("x86_64-linux-musl"),
+            ),
+            (
+                "linux",
+                "aarch64-unknown-linux-musl",
+                Some("aarch64-linux-musl"),
+            ),
+            ("windows", "x86_64-pc-windows-msvc", None),
+            ("macos", "aarch64-apple-darwin", None),
         ];
 
-        for (target, zig_target) in targets {
+        for (target_os, target, zig_target) in targets {
+            if os.is_some_and(|os| os != *target_os) {
+                continue;
+            }
             if !installed.lines().any(|line| line.trim() == *target) {
                 let msg = format!(
                     "cross target `{target}` not installed (install with `rustup target add {target}`)"
@@ -818,19 +842,21 @@ pub fn run_builds(root: &Path, args: &[String]) -> Result<()> {
             run_cmd(&mut cmd, &format!("cross-check CLI for {target}"))?;
         }
 
-        let mut slim = Command::new(cargo_bin());
-        slim.current_dir(root).args([
-            "check",
-            "--locked",
-            "--profile",
-            profile,
-            "--no-default-features",
-            "-p",
-            "dial",
-            "--bin",
-            "dial",
-        ]);
-        run_cmd(&mut slim, &format!("check slim CLI ({profile})"))?;
+        if matches!(os, None | Some("linux")) {
+            let mut slim = Command::new(cargo_bin());
+            slim.current_dir(root).args([
+                "check",
+                "--locked",
+                "--profile",
+                profile,
+                "--no-default-features",
+                "-p",
+                "dial",
+                "--bin",
+                "dial",
+            ]);
+            run_cmd(&mut slim, &format!("check slim CLI ({profile})"))?;
+        }
     }
 
     Ok(())

@@ -134,6 +134,12 @@ jobs:
           key: behavior-${{ matrix.os }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # These CLI targets need the native SDK/toolchain for C dependencies such as ring.
+      - name: Check native CLI target (${{ matrix.label }})
+        if: runner.os != 'Linux'
+        run: |
+          rustup target add ${{ runner.os == 'Windows' && 'x86_64-pc-windows-msvc' || 'aarch64-apple-darwin' }}
+          cargo xtask test-builds --mode cross --os ${{ matrix.target_os }} --profile ci --strict
       - name: Verify CLI behavior (${{ matrix.label }})
         run: cargo xtask test-behavior --surface cli --os ${{ matrix.target_os }} --profile ci --with-installer
       - name: Verify Desktop behavior (${{ matrix.label }})
@@ -155,7 +161,7 @@ jobs:
             "${command[@]}"
           fi
 
-  # Pillar 3: Fast cross-compile verification for Linux (gnu + musl), Windows, and macOS CLI targets.
+  # Pillar 3: Linux cross-compile verification. Apple and MSVC checks run on native runners above.
   builds-cross:
     name: Build check (cross targets)
     needs: logic
@@ -169,9 +175,7 @@ jobs:
           rustup target add \
             x86_64-unknown-linux-gnu \
             x86_64-unknown-linux-musl \
-            aarch64-unknown-linux-musl \
-            x86_64-pc-windows-msvc \
-            aarch64-apple-darwin
+            aarch64-unknown-linux-musl
       - name: Install pinned Zig cross C compiler
         run: |
           set -euo pipefail
@@ -184,5 +188,5 @@ jobs:
         with:
           key: builds-cross-ubuntu-22.04
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Cross-check CLI targets and slim build
-        run: cargo xtask test-builds --mode cross --profile ci --strict
+      - name: Cross-check Linux CLI targets and slim build
+        run: cargo xtask test-builds --mode cross --os linux --profile ci --strict
