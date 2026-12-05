@@ -17,6 +17,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-04
+
 - Fixed live voice closing the microphone while Dial worked on a spoken request, so you couldn't speak until the reply ended. The microphone now stays open while Dial works and reads the reply. Speaking stops playback but never the request; what you said shows as queued in the voice panel and is sent once the request finishes, in order. Cancel and Stop still stop the request and drop queued speech. Muted voice keeps the microphone closed, and the talk-over setting and the Bluetooth headset microphone choice still apply. Over RPC, `live_listen` during a running turn is accepted and reports `{"monitoring": true}` instead of a busy error, with new `live_queued` and `live_monitor` events.
 
 - Companion's automatic status updates about delegated jobs now get the session's normal tools, so Companion can check a job's real state before reporting instead of relying on the saved status alone. Normal approvals still apply.
@@ -72,8 +74,6 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - In hands-free Companion, talk over replies, progress updates, and worker announcements to stop speech and start your next utterance without tapping. **Talk over replies** is on by default on macOS; headphones work best on routes without system echo-aware detection.
 - Desktop Health & setup downloads, verifies, and selects the local English Kokoro-82M voice in one click. Speech output runs offline without Python or an API key and uses Companion’s existing sentence-by-sentence playback.
 - The completion gate discloses checks that fail only in files changed concurrently by others, instead of blocking the turn. Those checks still show as failed; errors in the turn's own edits or without a clear location still block.
-
-## [0.4.4] - 2026-12-04
 
 - Windows pseudoconsole sessions keep their own terminal input and output even when the process launching them has redirected standard streams.
 - Terminal Enter submits typed prompts even when the terminal also reports an Enter key release; pasted multiline input keeps its line breaks.
