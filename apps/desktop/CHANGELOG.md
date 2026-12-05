@@ -20,6 +20,7 @@ engine are released separately; the engine's notes are in its own
 - The transcript follows incoming lines smoothly and keeps its place when Turn results load after reopening a session.
 - Command approvals distinguish session-only permission from saved project rules and show why a request can only be allowed once when the engine reports its approval scope.
 - Collab uses one companion window on macOS, Windows, and Linux. On macOS you can attach a screenshot of a region, a window, or the main display. Closing the companion or switching projects cancels pending capture.
+- On Linux, Companion opens fully within the project display even before GTK has applied the hidden window's resize.
 - Collab greets you when opened, speaks the greeting if **Speak replies** is enabled, and uses its saved project conversation to pick up where you left off. An updated engine gives it a consistent coworker personality for brainstorming and doing work together.
 - Collab research returns its report or failure directly to a review panel in the companion and saved chat. A topic stays focused, and a finished report no longer sends a second model turn or replaces the conversation.
 - Session opens that need a second engine stay in the original project after a project switch. Collab messages waiting to reopen a chat are no longer dropped if a Desktop restart is canceled.

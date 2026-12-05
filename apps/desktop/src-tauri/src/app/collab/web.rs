@@ -226,6 +226,7 @@ fn place_on_project_display(
     app: &AppHandle,
     widget: &WebviewWindow,
     first: bool,
+    expanded: bool,
 ) -> tauri::Result<()> {
     let monitor = app
         .get_webview_window("main")
@@ -234,7 +235,13 @@ fn place_on_project_display(
         return Ok(());
     };
     let area = monitor.work_area();
-    let size = widget.outer_size()?;
+    // GTK applies a hidden window's resize asynchronously. Its current outer size can
+    // still be 1x1 here, so use the requested size of this undecorated window on Linux.
+    let size = if cfg!(target_os = "linux") {
+        LogicalSize::new(WIDTH, widget_height(expanded)).to_physical(monitor.scale_factor())
+    } else {
+        widget.outer_size()?
+    };
     let origin = area.position;
     let dx = area.size.width.saturating_sub(size.width) as i32;
     let dy = area.size.height.saturating_sub(size.height) as i32;
@@ -252,8 +259,12 @@ fn place_on_project_display(
     ))
 }
 
+fn widget_height(expanded: bool) -> f64 {
+    if expanded { REPLY_HEIGHT } else { PILL_HEIGHT }
+}
+
 fn resize(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
-    let height = if expanded { REPLY_HEIGHT } else { PILL_HEIGHT };
+    let height = widget_height(expanded);
     if expanded
         && let (Ok(Some(monitor)), Ok(pos)) = (window.current_monitor(), window.outer_position())
     {
@@ -317,8 +328,9 @@ pub(super) fn set(app: &AppHandle, root: &str, enabled: bool) -> Result<bool, St
     if widget.root.as_deref() == Some(root) {
         return Ok(true);
     }
-    resize(&window, !prefs.collapsed).map_err(|err| err.to_string())?;
-    place_on_project_display(app, &window, widget.view.revision == 0)
+    let expanded = !prefs.collapsed;
+    resize(&window, expanded).map_err(|err| err.to_string())?;
+    place_on_project_display(app, &window, widget.view.revision == 0, expanded)
         .map_err(|err| err.to_string())?;
     window.show().map_err(|err| err.to_string())?;
     widget.open(root, &greeting, prefs);

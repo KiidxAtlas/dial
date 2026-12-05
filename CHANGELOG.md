@@ -19,6 +19,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [0.4.4] - 2026-12-04
 
+- Windows pseudoconsole sessions keep their own terminal input and output even when the process launching them has redirected standard streams.
 - Shell check credit follows bash's own failure rules instead of one accepted script shape. `set -e` scripts, `|| exit 1` / `|| { echo why; exit 1; }` guards, `test X && exit 1`, reader pipelines into `grep -q`, and a trailing success message now count. `|| true`, `|| echo`, `!` on a check, unguarded work before a trailing display, and working pipeline stages without `pipefail` still do not, and `make test || echo failed` is no longer credited. The rejection note names the construct that hid the failure.
 - Desktop tool runs distinguish tool errors from command and check failures and surface confirmed passes on rerun.
 - Desktop Health & setup reviews optional capability installs together, distinguishes manual prerequisites, and rechecks readiness after installing. Recording attachments share the same checks and offer one setup prompt for their missing tools.
