@@ -116,7 +116,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 resvg = { version = "0.50.0", default-features = false }
 fontdue = "0.9"
 png = "0.18"
-notify = "8"
+notify = "9"
 jaq-core = "3.1.1"
 jaq-std = "3.0.3"
 jaq-json = "2.0.3"
