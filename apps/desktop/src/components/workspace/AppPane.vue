@@ -9,7 +9,7 @@
 // The backend decides what each target can do (`unsupported`, `missing_runtime`, `failed`) and reports a run
 // open under another target as `openGuestTarget`; this pane follows those fields and never parses message text.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../../confirmation";
 import {
   APP_GUEST_TARGETS,
   GUEST_KEY_COMBOS,

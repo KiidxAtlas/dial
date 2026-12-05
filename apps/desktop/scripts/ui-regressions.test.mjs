@@ -1026,7 +1026,6 @@ test(`${browserName}: Changes diffs and restores a file in a folder without Git`
       ipc.invoke = async (cmd, args) => {
         if (cmd === 'file_git_status') return { repo: false, branch: null, nestedRepos: [], files: [] };
         if (cmd === 'file_diff') { calls.push('git-diff'); throw new Error('Not a Git repository'); }
-        if (cmd === 'plugin:dialog|message') return args.buttons.OkCancelCustom[0];
         if (cmd === 'engine_call') {
           const { method, params } = args;
           if (method === 'evidence' && params.action === 'turns') return { session_id: state.snap.sessionId, turns: [
@@ -1058,6 +1057,7 @@ test(`${browserName}: Changes diffs and restores a file in a folder without Git`
     assert.equal(await inspector.getByRole('button', { name: 'Stage hunk' }).count(), 0);
     await inspector.getByRole('button', { name: 'More file actions' }).click();
     await page.getByRole('menuitem', { name: 'Restore file…' }).press('Enter');
+    await page.getByRole('dialog', { name: 'Restore file' }).getByRole('button', { name: 'Restore file' }).click();
     await inspector.getByText('No changes left').waitFor();
     assert.deepEqual(await page.evaluate(() => window.noGitFixture), ['diff:2:true', 'restore:2:notes/plan.md:tok', 'diff:2:true']);
     assert.deepEqual(errors, []);

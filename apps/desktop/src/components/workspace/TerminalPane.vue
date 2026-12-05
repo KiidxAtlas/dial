@@ -2,7 +2,7 @@
 // The Terminal panel: your own shells in the project folder (real terminals, one tab each), and a
 // feed of the commands Dial ran with their output.
 import { computed, nextTick, ref, watch } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../../confirmation";
 import { showToast, type TerminalTask } from "../../bridge";
 import PtyView from "./PtyView.vue";
 import { addToPrompt } from "../../workspace";

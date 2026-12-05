@@ -1,4 +1,4 @@
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./confirmation";
 import { snapshot } from "./bridge";
 import { engineCall, engineTooOld, readable } from "./engineTools";
 import type { ImageModelsChecked, RoleModel } from "./imageModels";

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { ask, open, save } from '@tauri-apps/plugin-dialog';
+import { ask } from "../confirmation";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { openTaskTerminal } from '../commandRunner';
 import { engine, models } from '../bridge';
 import { engineCall, readable } from '../engineTools';

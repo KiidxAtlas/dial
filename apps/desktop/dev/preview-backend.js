@@ -324,10 +324,6 @@ export async function startPreview() {
         return;
       }
       if (cmd === 'plugin:event|listen') { (listeners[args.event] ||= []).push(args.handler); return args.handler; }
-      if (cmd === 'plugin:dialog|message') {
-        const [ok, cancel] = args.buttons?.OkCancelCustom ?? (args.buttons === 'OkCancel' ? ['Ok', 'Cancel'] : ['Yes', 'No']);
-        return window.confirm(args.message) ? ok : cancel;
-      }
       if (cmd === 'plugin:event|unlisten') return null;
       if (cmd === 'snapshot') return { seq, snapshot: JSON.parse(JSON.stringify(snap)) };
       if (cmd === 'collab_status' || cmd === 'collab_set') {

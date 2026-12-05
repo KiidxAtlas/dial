@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
 import { canRemoveKey, removeSavedKey } from "../providerKeys";
 import { engine, models, openExternal, providerApi, settings, settingsPage, setupApi, type KeyProvider, type ProviderAccount, type ProviderEvent, type StoredAccount } from "../bridge";
 import { applySettingsChange, engineCall, readable, settingsApplyNote } from "../engineTools";

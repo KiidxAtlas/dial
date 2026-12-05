@@ -2,7 +2,7 @@
 // Health & setup: the terminal's `dial doctor`, plus putting `dial` on the terminal's PATH.
 // Works without a project. Nothing installs until the user has seen what would run.
 import { computed, onMounted, ref } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
 import { setupApi, showToast, snapshot, type Capability, type CliLink } from "../bridge";
 import { capabilitySetup, checkCapabilities, installCapabilities, reviewCapabilities } from "../capabilitySetup";
 import { needsEngineInstall, updates } from "../updates";

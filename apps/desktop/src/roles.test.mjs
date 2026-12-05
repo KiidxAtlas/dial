@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'vite';
+import { answerConfirmation } from '../dev/confirmation-fixture.mjs';
 
 async function roleFixture(t) {
   const server = await createServer({ configFile: false, server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
@@ -137,15 +138,15 @@ test('Verify confirms the exact route and never assigns; a later opt-in selectio
     snapshot.value = { workspace: { root }, ...scope, connection: { state: 'live' } };
     const calls = [];
     const readiness = { state: 'ready', evidence: 'probe', capabilities: { dimension: 768 } };
+    await answerConfirmation(s, server, prompt => { calls.push(['confirm', prompt]); return accept; });
     fakeIpc(s, async (command, args) => {
       calls.push([command, args]);
-      if (command === 'plugin:dialog|message') return accept ? 'Verify' : 'Cancel';
       if (args.method === 'verify_model_role') return { role: 'embedding', readiness };
       if (args.method === 'set_role_model') snapshot.value = { ...snapshot.value, engineId: 18 };
     });
     const result = await verifyModelRole('embedding', row, root);
     assert.deepEqual(result, accept ? readiness : null);
-    assert.equal(calls[0][0], 'plugin:dialog|message');
+    assert.equal(calls[0][0], 'confirm');
     assert.match(calls[0][1].message, /compute or provider credits/);
     assert.deepEqual(calls.slice(1), accept ? [['engine_call', { workspaceRoot: root, expectSession: scope,
       method: 'verify_model_role', params: { role: 'embedding', provider: 'served', model_id: 'shared' } }]] : []);
@@ -207,11 +208,8 @@ test('Unassigned clears the effective scope only and reloads the originating ses
   ]) await t.test(name, async s => {
     const calls = [];
     snapshot.value = { workspace: { root }, ...session };
+    await answerConfirmation(s, server, () => { calls.push(['confirm']); return accept; });
     fakeIpc(s, async (command, args) => {
-      if (command === 'plugin:dialog|message') {
-        calls.push(['confirm']);
-        return accept ? 'Unassign here' : 'No';
-      }
       assert.equal(args.workspaceRoot, root);
       assert.deepEqual(args.expectSession, session);
       if (command === 'apply_saved_settings') {

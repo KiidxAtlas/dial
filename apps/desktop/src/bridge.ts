@@ -4,7 +4,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { downloadDir } from "@tauri-apps/api/path";
 import { listen } from "@tauri-apps/api/event";
-import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { ask } from "./confirmation";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check as checkAppUpdate, type Update } from "@tauri-apps/plugin-updater";
@@ -363,15 +364,10 @@ function changeTrash(root: string, ids: string[], restore: boolean): boolean {
   } catch { showToast('Could not save Recently Deleted. No local change was made.'); return false; }
 }
 export function restoreSessions(root: string, ids: string[]) { return changeTrash(root, ids, true); }
-export const trashPrompt = shallowRef<{ title: string; message: string; action: string; finish: (yes: boolean) => void } | null>(null);
-export function confirmTrash(title: string, message: string, action: string): Promise<boolean> {
-  if (trashPrompt.value) return Promise.resolve(false);
-  return new Promise(resolve => { trashPrompt.value = { title, message, action, finish(yes) { trashPrompt.value = null; resolve(yes); } }; });
-}
 export async function purgeSessions(root: string, sessions: Deletable[]) {
   if (!sessions.length || snapshot.value?.workspace?.root !== root) return;
   const subject = sessions.length === 1 ? `“${sessions[0].title || 'Untitled session'}”` : `${sessions.length} sessions`;
-  if (!await confirmTrash('Delete permanently?', `${subject} and all associated history will be deleted. This cannot be undone.`, 'Delete permanently')) return;
+  if (!await ask(`${subject} and all associated history will be deleted. This cannot be undone.`, { title: 'Delete permanently?', okLabel: 'Delete permanently', kind: 'warning' })) return;
   for (const { id } of sessions) {
     if (snapshot.value?.workspace?.root !== root) break;
     if (!hiddenSessions.has(id)) continue;
@@ -490,7 +486,7 @@ export const engine = {
     const ids = sessions.map(s => s.id);
     const busy = () => snapshot.value?.sessions.some(s => ids.includes(s.id) && (s.running || s.waiting));
     if (busy()) { showToast('Stop the running session before moving it to Recently Deleted'); return false; }
-    if (ids.length > 1 && !await confirmTrash(`Move ${ids.length} sessions?`, 'You can restore these sessions from Recently Deleted in the sidebar.', 'Move sessions')) return false;
+    if (ids.length > 1 && !await ask('You can restore these sessions from Recently Deleted in the sidebar.', { title: `Move ${ids.length} sessions?`, okLabel: 'Move sessions' })) return false;
     if (snapshot.value?.workspace?.root !== root || busy()) return false;
     if (!changeTrash(root, ids, false)) return false;
     if (snapshot.value.sessionId && ids.includes(snapshot.value.sessionId) && !await engine.newSession()) {

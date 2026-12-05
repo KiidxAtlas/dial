@@ -5,7 +5,7 @@
 // settings writes use `set_setting`. Both are followed by one scoped settings reload.
 
 import { invoke } from "@tauri-apps/api/core";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./confirmation";
 import { applySaved, engineCall, engineTooOld, readable, type SessionScope } from "./engineTools";
 import { engine, showToast, snapshot } from "./bridge";
 import { listLegacyEmbeddingModels } from "./embeddingModels";

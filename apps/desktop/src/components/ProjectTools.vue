@@ -18,7 +18,8 @@ export const PROJECT_TABS: { id: ProjectTab; label: string }[] = [
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { OpenSnapshot } from "../types";
 import { openExternal, providerApi, showToast, type ProviderEvent } from "../bridge";
 import { mcpLoginRequest, openScheduleLog, openTaskTerminal, words as commandWords } from "../commandRunner";

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { showToast, snapshot, trashPrompt } from "../../bridge";
+import { confirmation } from "../../confirmation";
+import { showToast, snapshot } from "../../bridge";
 import { ui } from "../../ui";
 import {
   IDENTITY_ACCENTS,
@@ -522,7 +523,7 @@ watch(
 );
 
 function onKeydown(event: KeyboardEvent) {
-  if (trashPrompt.value) return; // Let the confirmation dialog handle Escape before the editor.
+  if (confirmation.value) return; // Let the confirmation dialog handle Escape before the editor.
   if (event.key === "Escape" && !event.isComposing) {
     if (styleOpen.value) {
       event.preventDefault();

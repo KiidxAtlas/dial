@@ -6,7 +6,8 @@ import { reactive } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { confirmTrash, showToast, snapshot } from "./bridge";
+import { ask } from "./confirmation";
+import { showToast, snapshot } from "./bridge";
 import { ui } from "./ui";
 import { promptKey, type IdentityTurn } from "./identityTurns";
 
@@ -483,10 +484,9 @@ export async function duplicateIdentity(id: string): Promise<IdentityFull> {
 }
 
 export async function deleteIdentity(id: string, name: string): Promise<boolean> {
-  if (!await confirmTrash(
-    "Delete Identity?",
+  if (!await ask(
     `“${name}” and all of its files, links, and documentation will be permanently deleted.`,
-    "Delete",
+    { title: "Delete Identity?", okLabel: "Delete", kind: "warning" },
   )) return false;
   await identityApi.remove(id);
   for (const [root, v] of Object.entries(identities.draftByRoot)) {

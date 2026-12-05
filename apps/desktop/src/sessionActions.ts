@@ -9,7 +9,7 @@ import { focusComposer, ui, type MenuItem } from "./ui";
 import { dismissType, isTypeSession, typeIdFor, typeState } from "./savedTypes";
 import { watch } from "vue";
 import { undoFollowUp } from "./undoReport";
-import { ask } from '@tauri-apps/plugin-dialog';
+import { ask } from "./confirmation";
 import { chatFolders, fileChats, nameChatFolder, type ChatFolder } from './chatFolders';
 import { hasQueuedFollowUp } from './queue';
 

@@ -2,7 +2,7 @@
 // Settings: a sidebar of pages grouped by purpose, and the page. Desktop pages work without an
 // engine; engine pages come from its settings reference and save through `dial config`.
 import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
 import type { OpenSnapshot, Setting, SettingScope, Snapshot } from "../types";
 import { resetSettingRow, restartForSettings, settings, settingsPage } from "../bridge";
 import { appearance, type Theme } from "../appearance";

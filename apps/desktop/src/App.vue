@@ -15,7 +15,7 @@ import { stopTurn, syncQueue } from "./queue";
 import type { OpenSnapshot } from "./types";
 import { sidebarView, type SidebarView } from "./sidebarView";
 import Sidebar from "./components/Sidebar.vue";
-import TrashConfirmation from './components/TrashConfirmation.vue';
+import ConfirmationDialog from './components/ConfirmationDialog.vue';
 import TopBar from "./components/TopBar.vue";
 import Timeline from "./components/LiveTimeline.vue";
 import Composer from "./components/Composer.vue";
@@ -576,7 +576,7 @@ onBeforeUnmount(() => {
     <Logo :size="40" />
   </div>
   <Toasts />
-  <TrashConfirmation />
+  <ConfirmationDialog />
   <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
   <ContextMenu />
   <template v-if="opened">

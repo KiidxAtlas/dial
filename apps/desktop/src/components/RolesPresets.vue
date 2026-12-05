@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Model roles and presets: the terminal's Roles tab and /modelpreset.
 import { computed, ref, watch } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
 import type { OpenSnapshot } from "../types";
 import { ui } from "../ui";
 import { readable } from "../engineTools";

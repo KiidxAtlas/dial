@@ -2,7 +2,7 @@
 // Checks run at start and every few hours; nothing installs without the user asking.
 
 import { reactive } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./confirmation";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { engine, showToast, snapshot, updatesApi } from "./bridge";
 import type { EngineProblem, EngineUpdateView } from "./types";
