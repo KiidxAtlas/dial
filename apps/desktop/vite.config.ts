@@ -59,7 +59,17 @@ export default defineConfig({
   build: {
     // The UI runs in the OS webview, not a bundled Chromium. Also lower dependency syntax.
     target: ["safari13.1", "es2020"],
-    rollupOptions: { input: { main: "index.html", companion: "companion.html" } },
-    chunkSizeWarningLimit: 1500,
+    rollupOptions: {
+      input: { main: "index.html", companion: "companion.html" },
+      onwarn(warning, warn) {
+        // commandRunner and bridge/sessionActions import each other; their dynamic imports of
+        // commandRunner defer evaluation to break that cycle, not to split a chunk.
+        if (warning.plugin === "vite:reporter" && /\/src\/commandRunner\.ts is dynamically imported/.test(warning.message)) return;
+        warn(warning);
+      },
+    },
+    // The largest chunk is elkjs's prebuilt single-file layout engine (~1.54 MB), which can't be
+    // split and loads lazily only for diagrams. Keep app chunks well below this.
+    chunkSizeWarningLimit: 1700,
   },
 });

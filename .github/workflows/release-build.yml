@@ -99,6 +99,7 @@ jobs:
           python-version: '3.12'
       - name: Install Rust
         run: |
+          rustup toolchain install
           rustup show active-toolchain
           rustup target add "${{ matrix.target }}"
       - name: Ensure Rosetta for the x86_64 macOS smoke test
@@ -213,6 +214,7 @@ jobs:
           python-version: '3.12'
       - name: Install pinned Rust
         run: |
+          rustup toolchain install
           rustup show active-toolchain
           rustup target add "${{ matrix.target }}"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
