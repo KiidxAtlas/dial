@@ -139,9 +139,12 @@ jobs:
           rustup show active-toolchain
           rustup target add "${{ matrix.target }}"
 
+      # Tag runs can only restore caches from main, which desktop-release-cache.yml keeps warm with
+      # this same key. A cache saved from a tag can't be restored by later tags, so only save on main.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: desktop-release-${{ matrix.target }}
+          shared-key: desktop-release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: macOS signing
         if: runner.os == 'macOS'
