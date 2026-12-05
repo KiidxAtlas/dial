@@ -1,0 +1,28 @@
+name: Select CI checks
+on:
+  workflow_call:
+    outputs:
+      scope:
+        description: The checks to run on the tested tree
+        value: ${{ jobs.route.outputs.scope }}
+
+permissions:
+  contents: read
+
+jobs:
+  route:
+    runs-on: ubuntu-22.04
+    outputs:
+      scope: ${{ steps.select.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: select
+        env:
+          BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
+          PUSH_FORCED: ${{ toJSON(github.event.forced) }}
+        run: |
+          scope=$(python3 scripts/ci_route.py select)
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"

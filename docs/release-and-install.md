@@ -568,12 +568,17 @@ from an older run tests that older commit. Regular CI runs the Linux, macOS, and
 Windows behavior jobs alongside logic and cross-build checks. Within a platform job,
 a failed CLI check does not hide Desktop failures if setup succeeded.
 
-Only PRs changing the root `README.md` or regular PNG files directly under
-`docs/images/readme/` can take the README route. That route checks local references
-and decodes the screenshots. Mixed changes, generated docs, uncertain diffs, pushes
-to main and manual full runs keep the full suite. For branch protection, require
-**CI result**, not the conditional jobs or **Focused smoke result**. The result
-summary says which checks ran; an unexpected skip fails it.
+Only changes to the root `README.md` or regular PNG files directly under `docs/images/readme/`
+can take the README route. That route checks local references and decodes screenshots; it skips
+builds, native tests, and push-triggered CodeQL. It applies to PRs and main pushes where GitHub's
+previous tip matches the checked-out commit's first parent (including merge and squash commits).
+Mixed changes, batched or forced pushes, uncertain diffs, and manual full runs keep the full suite.
+Scheduled and manual CodeQL still run. README-only CI is not evidence for a release.
+
+For branch protection, first confirm that **CI result** reports on both a README-only and a full
+PR. Then require **CI result** from GitHub Actions in the main ruleset instead of the individual
+logic, cross-build, and behavior jobs. Keep the PR and up-to-date requirements. Do not require
+**Focused smoke result**. The result summary says which checks ran; an unexpected skip fails it.
 
 After the first full run on the pushed workflow, compare it to the baseline from the
 same repository: `python3 scripts/ci-timings.py 47490899878 NEW_RUN_ID`. Compare
