@@ -122,7 +122,11 @@ fn wait_for_pty_screen(
     matches: impl Fn(&str) -> bool,
 ) -> Result<()> {
     let render = |output: &[u8]| {
-        let mut parser = vt100::Parser::new(32, 140, 0);
+        let mut parser = vt100::Parser::new(
+            std::num::NonZeroU16::new(32).unwrap(),
+            std::num::NonZeroU16::new(140).unwrap(),
+            0,
+        );
         parser.process(output);
         parser.screen().contents()
     };

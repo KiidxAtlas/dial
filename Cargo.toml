@@ -42,7 +42,7 @@ anyhow = "1"
 csv = "1"
 bigdecimal = "0.4"
 time = { version = "0.3", features = ["parsing", "formatting"] }
-vt100 = "0.15"
+vt100 = "0.18"
 thiserror = "2"
 unicode-normalization = "0.1"
 clap = { version = "4", features = ["derive"] }
@@ -50,7 +50,7 @@ clap_complete = "4"
 rand = "0.10"
 libc = "0.2"
 socket2 = { version = "0.6", features = ["all"] }
-rusqlite = { version = "0.41", features = ["bundled", "hooks", "limits"] }
+rusqlite = { version = "0.43", features = ["bundled", "hooks", "limits"] }
 serde = { version = "1", features = ["derive"] }
 ureq = { version = "3", features = ["json"] }
 url = "2"
@@ -95,7 +95,7 @@ lzma-rs = "0.3"
 bzip2-rs = "0.1"
 libloading = "0.8.9"
 ruzstd = "0.9"
-sevenz-rust2 = { version = "0.25.0", default-features = false }
+sevenz-rust2 = { version = "0.27.0", default-features = false }
 cab = "0.6"
 rars = { version = "0.13", default-features = false }
 # Rich `read` projections: certificates, executables, columnar data, legacy office, plists and mail.

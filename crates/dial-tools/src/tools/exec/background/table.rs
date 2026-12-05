@@ -175,7 +175,7 @@ impl Ring {
     /// A ring whose bytes are also rendered by a `rows` x `cols` terminal emulator.
     pub(super) fn terminal(cap: usize, rows: u16, cols: u16) -> Self {
         Ring {
-            screen: Some(vt100::Parser::new(rows.max(1), cols.max(1), 0)),
+            screen: Some(vt100::Parser::new(nonzero(rows), nonzero(cols), 0)),
             ..Ring::new(cap)
         }
     }
@@ -202,7 +202,7 @@ impl Ring {
     /// Resize the emulated screen after the PTY was resized.
     pub(super) fn resize_screen(&mut self, rows: u16, cols: u16) {
         if let Some(screen) = self.screen.as_mut() {
-            screen.set_size(rows.max(1), cols.max(1));
+            screen.set_size(nonzero(rows), nonzero(cols));
         }
     }
 
@@ -252,6 +252,7 @@ impl Ring {
             vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
         };
         let (rows, cols) = screen.size();
+        let (rows, cols) = (rows.get(), cols.get());
         Some(Screen {
             rows: (0..rows)
                 .map(|row| {
@@ -259,7 +260,7 @@ impl Ring {
                         .filter_map(|col| {
                             let cell = screen.cell(row, col)?;
                             Some(Cell {
-                                contents: cell.contents(),
+                                contents: cell.contents().to_owned(),
                                 width: if cell.is_wide_continuation() {
                                     0
                                 } else if cell.is_wide() {
@@ -1658,3 +1659,7 @@ pub(super) fn kill_all_entries(table: &Mutex<Table>) -> usize {
 
 #[cfg(test)]
 mod reader_tests;
+
+fn nonzero(value: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(value).unwrap_or(std::num::NonZeroU16::MIN)
+}

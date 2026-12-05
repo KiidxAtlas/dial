@@ -1602,7 +1602,11 @@ fn attached_cli_displays_the_owner_reply_and_detaches_without_stopping_it() {
         .stderr(slave);
     terminal::controlling_child(&mut cmd);
     let mut viewer = cmd.spawn().unwrap();
-    let mut terminal = vt100::Parser::new(32, 120, 0);
+    let mut terminal = vt100::Parser::new(
+        std::num::NonZeroU16::new(32).unwrap(),
+        std::num::NonZeroU16::new(120).unwrap(),
+        0,
+    );
     let mut wait_for = |needle: &str| {
         let deadline = Instant::now() + WAIT;
         let mut buf = [0; 8192];

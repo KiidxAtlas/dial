@@ -88,7 +88,11 @@ fn native_preview_preserves_detail_and_commits_once_without_displacing_composer(
             "]1337;File="
         };
         assert_eq!(ansi.matches(marker).count(), 1);
-        let mut screen = vt100::Parser::new(30, 90, 100);
+        let mut screen = vt100::Parser::new(
+            std::num::NonZeroU16::new(30).unwrap(),
+            std::num::NonZeroU16::new(90).unwrap(),
+            100,
+        );
         screen.process(&bytes);
         assert!(screen.screen().contents().contains("composer"));
         assert_eq!(screen.screen().cursor_position().1, 8);
@@ -271,7 +275,11 @@ fn image_blocks_settle_once_and_are_written_as_colored_terminal_cells() {
             signals: None,
         })
         .unwrap();
-    let mut screen = vt100::Parser::new(24, 80, 100);
+    let mut screen = vt100::Parser::new(
+        std::num::NonZeroU16::new(24).unwrap(),
+        std::num::NonZeroU16::new(80).unwrap(),
+        100,
+    );
     screen.process(&output.0.lock().unwrap());
     let pixel = screen.screen().cell(1, 2).unwrap();
     assert_eq!(pixel.contents(), "▀");
