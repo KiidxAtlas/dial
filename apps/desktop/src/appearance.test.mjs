@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { nextTick, watch } from 'vue';
 
 // The terminal and board consoles read CSS colors when the effective theme changes.
@@ -18,7 +19,7 @@ test('a system theme change notifies consumers after the root theme changes', as
     t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
   }
   const { createServer } = await import('vite');
-  const server = await createServer({ root: new URL('../', import.meta.url).pathname, configFile: false, appType: 'custom', server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
+  const server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, appType: 'custom', server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
   t.after(() => server.close());
   const { appearance, resolvedTheme, startAppearance } = await server.ssrLoadModule('/src/appearance.ts');
   startAppearance();
