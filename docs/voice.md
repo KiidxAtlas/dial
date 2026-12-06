@@ -76,6 +76,11 @@ announcements. Turn spoken replies off for text only, even while the microphone 
 The widget and the main-window Companion chat share this switch. It is off by default and is
 saved in Companion’s `prefs.json` across restarts.
 
+If either feature needs setup, its button offers setup right there in Companion or in the main
+chat. The microphone can enable an existing recognizer or download Whisper.cpp and a managed model.
+Spoken replies can use an existing voice, or set up Kokoro or Piper with its model. Neither setup
+turns on the other feature. Downloads start only after you select a setup option.
+
 In Desktop, Companion shows **Microphone listening** while voice mode is on and **Hearing you…**
 while you talk. When you pause and the recognizer finishes, **You said** shows the transcript while
 Companion works on its reply. The current recognizers return complete phrases, not words as you

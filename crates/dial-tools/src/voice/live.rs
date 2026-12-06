@@ -15,6 +15,7 @@ use std::sync::{
 pub struct LiveSession {
     env: VoiceEnv,
     instructions: String,
+    voice_override: Option<String>,
     muted: Arc<AtomicBool>,
     piper: Arc<Mutex<Option<tts::Piper>>>,
 }
@@ -26,10 +27,15 @@ pub fn start(
     instructions: Option<&str>,
 ) -> Result<LiveSession> {
     let mut env = env.clone();
-    let voice = voice.map_or_else(|| env.voice.live.voice.clone(), str::to_owned);
-    if !voice.is_empty() {
-        ensure!(super::valid_voice(&voice), "invalid live voice name");
-        env.voice.tts.voice = voice;
+    let voice = voice.unwrap_or(&env.voice.live.voice);
+    let voice_override = if voice.is_empty() {
+        None
+    } else {
+        ensure!(super::valid_voice(voice), "invalid live voice name");
+        Some(voice.to_owned())
+    };
+    if let Some(voice) = &voice_override {
+        env.voice.tts.voice.clone_from(voice);
     }
     let instructions = instructions
         .unwrap_or(&env.voice.live.instructions)
@@ -42,6 +48,7 @@ pub fn start(
     Ok(LiveSession {
         env,
         instructions,
+        voice_override,
         muted: Arc::new(AtomicBool::new(false)),
         piper: Default::default(),
     })
@@ -51,6 +58,24 @@ impl LiveSession {
     /// The voice replies are spoken with (the configured default when none was requested).
     pub fn voice(&self) -> &str {
         &self.env.voice.tts.voice
+    }
+    /// Refresh speaker settings without replacing the recognizer or stopping the microphone.
+    pub fn update_speaker(&mut self, saved: &VoiceEnv) {
+        let mut tts = saved.voice.tts.clone();
+        if let Some(voice) = &self.voice_override {
+            tts.voice.clone_from(voice);
+        }
+        if self.env.voice.tts != tts || self.env.voice.openai != saved.voice.openai {
+            self.env.voice.tts = tts;
+            self.env.voice.openai.clone_from(&saved.voice.openai);
+            self.piper = Default::default();
+        }
+    }
+
+    /// A new listener uses saved dictation settings; an open listener keeps its own snapshot.
+    pub fn update_recognizer(&mut self, saved: &VoiceEnv) {
+        self.env.voice.stt.clone_from(&saved.voice.stt);
+        self.env.voice.openai.clone_from(&saved.voice.openai);
     }
     /// The user's text with the session instructions in front, when any are set.
     pub fn prompt_for(&self, text: &str) -> String {

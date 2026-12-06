@@ -240,7 +240,12 @@ impl Voice {
     }
 
     /// `live_listening`: the session microphone opened or closed.
-    pub fn listening_changed(&mut self, listening: bool, reason: Option<&str>, message: Option<&str>) {
+    pub fn listening_changed(
+        &mut self,
+        listening: bool,
+        reason: Option<&str>,
+        message: Option<&str>,
+    ) {
         if !self.active() || self.phase == Phase::Starting && !listening {
             return;
         }
@@ -377,10 +382,10 @@ const NOT_RECOGNIZED: &str =
 fn hint(error: &str) -> String {
     let lower = error.to_lowercase();
     if lower.contains("voice.stt.enabled") {
-        "Turn on Dictation in Settings → Voice to talk to Dial".into()
+        "Turn on Dictation with Set up voice to talk to Dial".into()
     } else if lower.contains("no api key for") {
         format!(
-            "The OpenAI recognition program needs an audio API key. For local transcription, choose whisper.cpp or MLX Whisper under Settings → Voice → Recognition program. macOS say only reads replies. ({error})"
+            "The recognition backend needs an audio API key. Choose Set up voice to use local dictation instead. ({error})"
         )
     } else if lower.contains("no speech detected") || lower.contains("too short") {
         NOT_CAUGHT.into()
@@ -389,7 +394,8 @@ fn hint(error: &str) -> String {
     } else if lower.contains("no microphone audio") || lower.contains("permission") {
         "No microphone audio. Check the input device and Dial's microphone permission".into()
     } else if needs_setup(&lower) {
-        "Voice needs a working speech recognizer. Set up whisper.cpp in Settings → Health & setup, then choose it under Settings → Voice → Recognition program. macOS say only reads replies.".into()
+        "Voice needs a working speech recognizer. Choose Set up voice to repair local dictation."
+            .into()
     } else {
         error.to_owned()
     }
@@ -434,23 +440,4 @@ fn same_words(a: &str, b: &str) -> bool {
     };
     let a = words(a);
     !a.is_empty() && a == words(b)
-}
-
-#[cfg(test)]
-mod hint_tests {
-    use super::hint;
-
-    #[test]
-    fn a_missing_speech_tool_points_at_health_and_setup() {
-        assert!(hint("whisper-cli not found on PATH").contains("Health & setup"));
-        assert!(hint("Piper is not installed").contains("Health & setup"));
-        assert_eq!(
-            hint("the model file was not found"),
-            "the model file was not found"
-        );
-        assert!(hint("no speech detected").contains("microphone input"));
-        assert!(hint("whisper.cpp model /example does not exist").contains("Health & setup"));
-        assert!(hint("whisper.cpp needs voice.stt.whisper_cpp_model").contains("Health & setup"));
-        assert!(hint("no speech-to-text backend: set whisper.cpp").contains("Health & setup"));
-    }
 }

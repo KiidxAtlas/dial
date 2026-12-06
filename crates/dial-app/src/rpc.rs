@@ -1940,6 +1940,20 @@ fn run_control(
                             set_spoken_replies(&mut state, !muted);
                             return Ok(json!({"muted":muted,"listening":false}));
                         }
+                        let refresh_speaker =
+                            muted == Some(false) && state.reply_surface.speaker_toggle();
+                        let reopen_mic = microphone == Some(true) && state.mic.is_none();
+                        if (refresh_speaker || reopen_mic)
+                            && let Some(session) = &mut state.session
+                        {
+                            let saved = crate::voice::VoiceEnv::from_config(&admin.saved_config()?);
+                            if refresh_speaker {
+                                session.update_speaker(&saved);
+                            }
+                            if reopen_mic {
+                                session.update_recognizer(&saved);
+                            }
+                        }
                         let session = state
                             .session
                             .clone()

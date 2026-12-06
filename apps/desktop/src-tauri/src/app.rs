@@ -1610,6 +1610,40 @@ async fn doctor_fix(
     .map_err(|error| error.to_string())?
 }
 
+/// Scoped voice-only setup, shared by the main window and the current Companion widget.
+#[tauri::command]
+async fn voice_setup(
+    webview: tauri::Webview,
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    generation: Option<u32>,
+    workspace_root: Option<String>,
+    expect_session: Option<SessionScope>,
+    kind: String,
+    choice: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let root = if let Some(generation) = generation {
+        collab::web::owner(&webview, &app, generation)?
+    } else {
+        main_only(&webview, "set up voice")?;
+        let root = workspace_root.ok_or("Voice setup requires an open workspace")?;
+        let scope = expect_session.ok_or("Voice setup requires an open session")?;
+        check_settings_destination(&shared.lock(), &root, &scope).map_err(|err| err.to_string())?;
+        root
+    };
+    let program = engine_program(&shared)?;
+    let home = shared.dial_home.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = Path::new(&root);
+        if !root.is_dir() {
+            return Err("The voice setup workspace is no longer available".into());
+        }
+        crate::engine_cli::voice_setup(&program, root, home.as_deref(), &kind, choice.as_deref())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
 /// Download/install a local inference runtime on demand when the user selects it.
 #[tauri::command]
 async fn runtime_setup(
@@ -4402,6 +4436,7 @@ fn run_app(
             engine_validate,
             doctor_report,
             doctor_fix,
+            voice_setup,
             auth_accounts,
             cli_link_status,
             cli_link_set,

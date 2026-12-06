@@ -318,6 +318,46 @@ pub fn doctor_fix(
     ))
 }
 
+pub fn voice_setup(
+    program: &Path,
+    cwd: &Path,
+    home: Option<&Path>,
+    kind: &str,
+    choice: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    if !matches!(
+        (kind, choice),
+        ("microphone", None | Some("enable" | "whisper-cpp"))
+            | ("speaker", None | Some("kokoro" | "piper"))
+    ) {
+        return Err("Unknown voice setup choice".into());
+    }
+    let id = match choice {
+        Some(choice) => format!("desktop-voice-{kind}:{choice}"),
+        None => format!("desktop-voice-{kind}"),
+    };
+    let mut command = dial(program, Some(cwd));
+    if let Some(home) = home {
+        command.env("DIAL_HOME", home);
+    }
+    command.args(["doctor", "--fix", &id]);
+    if choice.is_some() {
+        command.arg("--yes");
+    }
+    let output = run_bounded(
+        &mut command,
+        if choice.is_some() {
+            FIX_TIMEOUT
+        } else {
+            LIST_TIMEOUT
+        },
+    )?;
+    if !output.success {
+        return Err(failed(&output, "Voice setup"));
+    }
+    serde_json::from_str(&output.stdout).map_err(|_| "This Dial engine doesn't support in-context voice setup. Update the engine and try again.".into())
+}
+
 /// One stored sign-in of an OAuth provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

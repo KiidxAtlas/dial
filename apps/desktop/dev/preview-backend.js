@@ -640,6 +640,10 @@ export async function startPreview() {
         patch({ engineId: snap.engineId + 1, settingsPage: null });
         return;
       }
+      if (cmd === 'voice_setup') {
+        checkDestination(args);
+        return { ready: true, options: [] };
+      }
       if (cmd === 'voice_mute') {
         checkDestination(args);
         patch({ voice: { ...snap.voice, muted: args.muted, spokenReplies: !args.muted } });

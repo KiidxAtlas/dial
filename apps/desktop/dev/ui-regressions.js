@@ -395,6 +395,7 @@ export async function companionScenarios() {
     send: async (...args) => { controls.push(['send', ...args]); },
     expand: async (_generation, expanded) => publish({ expanded }),
     voice: async (...args) => { controls.push(['voice', ...args]); },
+    voiceSetup: async () => ({ ready: true, options: [] }),
     drag: noop, research: noop, autonomy: noop, openUrl: noop,
     prefs: async (generation, speakReplies) => { controls.push(['prefs', generation, speakReplies]); publish({ speakReplies }); },
     open: async generation => { controls.push(['open', generation]); },
@@ -465,6 +466,7 @@ export async function companionScenarios() {
     answers[2].resolve();
     await until(() => field().value === '' && screenshot(), 'typed answer retained attachment');
     await named('Microphone');
+    await until(() => controls.at(-1)?.[0] === 'voice', 'voice start after readiness check');
     const [method, generation, images] = controls.pop();
     assert(method === 'voice' && generation === 1 && images?.[0]?.data === png, 'Voice start omitted the screenshot');
     publish({ voice: 'Microphone listening', live: { ...idle, working: true, activity: 'Microphone listening' } });
@@ -474,6 +476,7 @@ export async function companionScenarios() {
     await nextTick();
     assert(screenshot(), 'Aborted capture cleared the screenshot');
     await named('Microphone');
+    await until(() => controls.at(-1)?.[0] === 'voice', 'voice retry after readiness check');
     same(controls.pop(), ['voice', 1, images], 'Retry did not carry the same attachment');
     publish({ voice: 'Voice paused', live: idle });
     await nextTick();

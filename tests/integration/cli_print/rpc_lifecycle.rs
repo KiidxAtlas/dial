@@ -725,6 +725,84 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
 
 #[cfg(unix)]
 #[test]
+fn active_voice_picks_up_speaker_setup_and_reopens_with_the_saved_recognizer() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let project = env.project.path();
+    let program = |name, script| {
+        let path = project.join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    let mic = program("microphone", "#!/bin/sh\nexec sleep 60\n");
+    let recognizer = program("whisper", "#!/bin/sh\nexit 0\n");
+    let tts = program("espeak", "#!/bin/sh\ncat > \"$3\"\n");
+    let player = program("player", "#!/bin/sh\ncat \"$1\" > played.txt\n");
+    let model = project.join("old-model");
+    let new_model = project.join("new-model");
+    std::fs::write(&model, b"old").unwrap();
+    std::fs::write(&new_model, b"new").unwrap();
+    let server = Server::new(vec![text("Spoken with the repaired backend.")]);
+    let mut voice = RpcChild::start_with_companion_kind(&env, &server, "rpc", "conversation");
+    let mut setup = RpcChild::start(&env, &server);
+    setup.send(1, "set_settings", json!({"scope":"project","values":{
+        "voice.stt.enabled":true, "voice.stt.capture":"command", "voice.stt.capture_command":[mic],
+        "voice.stt.backend":"whisper-cpp", "voice.stt.whisper_cpp_program":recognizer,
+        "voice.stt.whisper_cpp_model":model, "voice.tts.backend":"piper"
+    }}));
+    assert_eq!(setup.result(1)["saved"], true);
+    voice.send(1, "live_start", json!({"listen":true,"muted":true}));
+    assert_eq!(voice.result(1)["listening"], true);
+    setup.send(2, "set_settings", json!({"scope":"project","values":{
+        "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player]
+    }}));
+    assert_eq!(setup.result(2)["saved"], true);
+    voice.send(2, "live_mute", json!({"muted":false}));
+    let (result, events) = voice.result_with_events(2);
+    assert_eq!(result["listening"], true);
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["event"] == "live_listening" && e["listening"] == false)
+    );
+    voice.send(3, "send", json!({"text":"Check spoken replies"}));
+    let (result, mut events) = voice.result_with_events(3);
+    assert_eq!(result["text"], "Spoken with the repaired backend.");
+    loop {
+        assert!(
+            !events.iter().any(|e| e["event"] == "live_error"),
+            "{events:?}"
+        );
+        if events
+            .iter()
+            .any(|e| e["event"] == "live_speech" && e["speaking"] == false)
+        {
+            break;
+        }
+        events.push(voice.next());
+    }
+    assert_eq!(
+        std::fs::read_to_string(project.join("played.txt"))
+            .unwrap()
+            .trim(),
+        "Spoken with the repaired backend."
+    );
+    voice.send(4, "live_mute", json!({"microphone":false}));
+    assert_eq!(voice.result(4)["listening"], false);
+    setup.send(
+        3,
+        "set_settings",
+        json!({"scope":"project","values":{"voice.stt.whisper_cpp_model":new_model}}),
+    );
+    assert_eq!(setup.result(3)["saved"], true);
+    std::fs::remove_file(model).unwrap();
+    voice.send(5, "live_mute", json!({"microphone":true}));
+    assert_eq!(voice.result(5)["listening"], true);
+}
+
+#[cfg(unix)]
+#[test]
 fn live_tts_queues_progress_without_blocking_tools_and_final_has_a_deadline() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
@@ -909,13 +987,19 @@ fn desktop_speech_offer_follows_speaker_not_microphone_or_worker() {
     assert_eq!(chat.result(9)["saved"], true);
     chat.send(1, "send", json!({"text":"Default to text"}));
     let (_, events) = chat.result_with_events(1);
-    assert!(!events.iter().any(|e| e["event"] == "live_speech" || e["kind"] == "companion_ack"));
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["event"] == "live_speech" || e["kind"] == "companion_ack")
+    );
 
     chat.send(2, "live_mute", json!({"muted":false}));
     assert_eq!(chat.result(2)["muted"], false);
     chat.send(3, "send", json!({"text":"Speaker on, mic off"}));
     for _ in 0..3 {
-        chat_server.wait_for_request(Duration::from_secs(5)).unwrap();
+        chat_server
+            .wait_for_request(Duration::from_secs(5))
+            .unwrap();
     }
     chat.send(10, "live_mute", json!({"muted":true}));
     assert_eq!(chat.result(10)["muted"], true);
@@ -925,15 +1009,23 @@ fn desktop_speech_offer_follows_speaker_not_microphone_or_worker() {
     assert_eq!(chat.result(11)["muted"], false);
     chat.send(4, "live_start", json!({"listen":true}));
     let started = chat.result(4);
-    assert_eq!((started["muted"].as_bool(), started["listening"].as_bool()), (Some(false), Some(true)));
+    assert_eq!(
+        (started["muted"].as_bool(), started["listening"].as_bool()),
+        (Some(false), Some(true))
+    );
     chat.send(5, "send", json!({"text":"Speaker and mic both on"}));
     assert_eq!(chat.result(5)["text"], "Both on.");
     chat.send(6, "live_mute", json!({"muted":true}));
     let muted = chat.result(6);
-    assert_eq!((muted["muted"].as_bool(), muted["listening"].as_bool()), (Some(true), Some(true)));
+    assert_eq!(
+        (muted["muted"].as_bool(), muted["listening"].as_bool()),
+        (Some(true), Some(true))
+    );
     chat.send(7, "send", json!({"text":"Mic on, speaker off"}));
     for _ in 0..3 {
-        chat_server.wait_for_request(Duration::from_secs(5)).unwrap();
+        chat_server
+            .wait_for_request(Duration::from_secs(5))
+            .unwrap();
     }
     // Turn the speaker back on without changing the microphone or ending the turn.
     chat.send(8, "live_mute", json!({"muted":false}));
@@ -942,7 +1034,11 @@ fn desktop_speech_offer_follows_speaker_not_microphone_or_worker() {
     assert_eq!(chat.result(7)["text"], "Mic only.");
     chat.send(12, "live_stop", json!({"keep_playback":true}));
     assert_eq!(chat.result(12)["stopped"], true);
-    chat.send(13, "send", json!({"text":"Speaker stays on after stopping the mic"}));
+    chat.send(
+        13,
+        "send",
+        json!({"text":"Speaker stays on after stopping the mic"}),
+    );
     assert_eq!(chat.result(13)["text"], "Speaker still on.");
 
     // Opening a voice session explicitly must not grant the model speech in a delegated engine.
@@ -952,12 +1048,18 @@ fn desktop_speech_offer_follows_speaker_not_microphone_or_worker() {
     assert_eq!(worker.result(1)["live"], true);
     worker.send(2, "send", json!({"text":"Do the delegated work"}));
     let (_, events) = worker.result_with_events(2);
-    assert!(!events.iter().any(|e| e["event"] == "live_speech" || e["kind"] == "companion_ack"));
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["event"] == "live_speech" || e["kind"] == "companion_ack")
+    );
 
     let has_speech = |request: &Value| {
-        request["tools"].as_array().into_iter().flatten().any(|tool| {
-            matches!(tool["function"]["name"].as_str(), Some("tts" | "speech"))
-        })
+        request["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|tool| matches!(tool["function"]["name"].as_str(), Some("tts" | "speech")))
     };
     let chat_requests = chat_server.requests.lock();
     assert_eq!(
@@ -980,7 +1082,10 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
     let stt = project.join("stt");
     for (path, script) in [
         (&tts, "#!/bin/sh\ncat > \"$3\"\n"),
-        (&player, "#!/bin/sh\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n"),
+        (
+            &player,
+            "#!/bin/sh\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n",
+        ),
         (&mic, "#!/bin/sh\ncat speech.pcm\nexec sleep 5\n"),
         (&stt, "#!/bin/sh\nprintf 'Read the voice notes.\\n'\n"),
     ] {
@@ -988,7 +1093,11 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let pcm = project.join("speech.pcm");
-    std::fs::write(&pcm, [0x2000_i16.to_le_bytes().repeat(12_000), vec![0; 60_000]].concat()).unwrap();
+    std::fs::write(
+        &pcm,
+        [0x2000_i16.to_le_bytes().repeat(12_000), vec![0; 60_000]].concat(),
+    )
+    .unwrap();
     std::fs::write(project.join("notes.txt"), "Notes").unwrap();
     let read = |lead: &str| {
         let mut reply = call("read", json!({"path":"notes.txt"}));
@@ -996,15 +1105,24 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
         reply
     };
     let server = Server::new(vec![
-        read("I’ll check the typed notes."), text("I’ll check the typed notes. The typed notes are ready."),
-        read(""), text("The voice notes are ready."),
-        read("I’ll check silently."), text("The muted notes are ready."),
+        read("I’ll check the typed notes."),
+        text("I’ll check the typed notes. The typed notes are ready."),
+        read(""),
+        text("The voice notes are ready."),
+        read("I’ll check silently."),
+        text("The muted notes are ready."),
         text("One spoken answer."),
-        text("I’ll inspect the schedule.\n```collab\n{\"action\":\"delegate\",\"research\":[\"inspect the schedule\"]}\n```"),
-        call("speech", json!({"action":"speak","text":"I’ll read your summary."})),
+        text(
+            "I’ll inspect the schedule.\n```collab\n{\"action\":\"delegate\",\"research\":[\"inspect the schedule\"]}\n```",
+        ),
+        call(
+            "speech",
+            json!({"action":"speak","text":"I’ll read your summary."}),
+        ),
         read("Another acknowledgment must not be spoken."),
         text("I’ll read your summary. The summary is ready."),
-        read("I’ll check the silent typed notes."), text("Done in text."),
+        read("I’ll check the silent typed notes."),
+        text("Done in text."),
     ]);
     let mut rpc = RpcChild::start_with_companion_kind(&env, &server, "rpc", "conversation");
     rpc.send(1, "set_settings", json!({"scope":"project","values":{
@@ -1018,7 +1136,13 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
     assert_eq!(rpc.result(14)["muted"], false);
 
     for (id, method, params, spoken, fragment) in [
-        (2, "send", json!({"text":"Read the typed notes"}), true, "typed notes"),
+        (
+            2,
+            "send",
+            json!({"text":"Read the typed notes"}),
+            true,
+            "typed notes",
+        ),
         (4, "live_listen", json!({}), true, "voice notes"),
         (6, "live_listen", json!({}), false, "silently"),
     ] {
@@ -1032,15 +1156,24 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
         }
         rpc.send(id, method, params);
         let (_, mut events) = rpc.result_with_events(id);
-        let acks: Vec<_> = events.iter().enumerate().filter(|(_, e)| e["kind"] == "companion_ack").collect();
+        let acks: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e["kind"] == "companion_ack")
+            .collect();
         assert_eq!(acks.len(), 1, "{events:?}");
         let (index, ack) = acks[0];
         assert!(ack["message"].as_str().unwrap().contains(fragment), "{ack}");
         assert_eq!(ack["spoken"], spoken);
-        let first_tool = events.iter().position(|e| e["event"] == "tool_call").unwrap();
+        let first_tool = events
+            .iter()
+            .position(|e| e["event"] == "tool_call")
+            .unwrap();
         assert!(index < first_tool, "{events:?}");
         if spoken {
-            while !events.iter().any(|e| e["event"] == "live_speech" && e["phase"].is_null() && e["speaking"] == false) {
+            while !events.iter().any(|e| {
+                e["event"] == "live_speech" && e["phase"].is_null() && e["speaking"] == false
+            }) {
                 events.push(rpc.next());
             }
         } else {
@@ -1054,46 +1187,90 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
     rpc.send(8, "send", json!({"text":"Say one thing"}));
     let (_, mut events) = rpc.result_with_events(8);
     assert!(!events.iter().any(|e| e["kind"] == "companion_ack"));
-    while !events.iter().any(|e| e["event"] == "live_speech" && e["phase"].is_null() && e["speaking"] == false) {
+    while !events
+        .iter()
+        .any(|e| e["event"] == "live_speech" && e["phase"].is_null() && e["speaking"] == false)
+    {
         events.push(rpc.next());
     }
-    rpc.send(9, "send", json!({"text":"Please delegate a schedule review"}));
+    rpc.send(
+        9,
+        "send",
+        json!({"text":"Please delegate a schedule review"}),
+    );
     let (handoff, mut events) = rpc.result_with_events(9);
-    assert!(handoff["text"].as_str().unwrap().contains("```collab"), "{handoff}");
-    assert_eq!(events.iter().filter(|e| e["kind"] == "companion_ack").count(), 1);
-    while !events.iter().any(|e| e["event"] == "live_speech" && e["phase"] == "progress" && e["speaking"] == false) {
+    assert!(
+        handoff["text"].as_str().unwrap().contains("```collab"),
+        "{handoff}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["kind"] == "companion_ack")
+            .count(),
+        1
+    );
+    while !events
+        .iter()
+        .any(|e| e["event"] == "live_speech" && e["phase"] == "progress" && e["speaking"] == false)
+    {
         events.push(rpc.next());
     }
     rpc.send(10, "send", json!({"text":"Read my summary"}));
     let (_, mut events) = rpc.result_with_events(10);
-    let acks: Vec<_> = events.iter().filter(|e| e["kind"] == "companion_ack").collect();
+    let acks: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "companion_ack")
+        .collect();
     assert_eq!(acks.len(), 1, "{events:?}");
     assert_eq!(acks[0]["message"], "I’ll read your summary.");
-    let ack = events.iter().position(|e| e["kind"] == "companion_ack").unwrap();
-    let tool = events.iter().position(|e| e["event"] == "tool_call").unwrap();
+    let ack = events
+        .iter()
+        .position(|e| e["kind"] == "companion_ack")
+        .unwrap();
+    let tool = events
+        .iter()
+        .position(|e| e["event"] == "tool_call")
+        .unwrap();
     assert!(ack < tool, "{events:?}");
-    while !events.iter().any(|e| e["event"] == "live_speech" && e["phase"].is_null() && e["speaking"] == false) {
+    while !events
+        .iter()
+        .any(|e| e["event"] == "live_speech" && e["phase"].is_null() && e["speaking"] == false)
+    {
         events.push(rpc.next());
     }
     rpc.send(11, "live_mute", json!({"muted":true}));
     assert_eq!(rpc.result(11)["muted"], true);
     rpc.send(12, "send", json!({"text":"Read the silent typed notes"}));
     let (_, events) = rpc.result_with_events(12);
-    let acks: Vec<_> = events.iter().filter(|e| e["kind"] == "companion_ack").collect();
+    let acks: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "companion_ack")
+        .collect();
     assert_eq!(acks.len(), 1, "{events:?}");
     assert_eq!(acks[0]["message"], "I’ll check the silent typed notes.");
     assert_eq!(acks[0]["spoken"], false);
     assert!(!events.iter().any(|e| e["event"] == "live_speech"));
     let requests = server.requests.lock();
     let has_speech = |index: usize| {
-        requests[index]["tools"].as_array().unwrap().iter().any(|tool| {
-            matches!(tool["function"]["name"].as_str(), Some("tts" | "speech"))
-        })
+        requests[index]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| matches!(tool["function"]["name"].as_str(), Some("tts" | "speech")))
     };
-    assert!(has_speech(0), "speaker-on typed Companion turn lacked speech");
-    assert!(!has_speech(11), "speaker-off typed Companion turn offered speech");
-    assert_eq!(std::fs::read_to_string(project.join("played.txt")).unwrap(),
-        "I’ll check the typed notes.\nThe typed notes are ready.\nI’ll look into: Read the voice notes.\nThe voice notes are ready.\nOne spoken answer.\nI’ll inspect the schedule.\nI’ll read your summary.\nThe summary is ready.\n");
+    assert!(
+        has_speech(0),
+        "speaker-on typed Companion turn lacked speech"
+    );
+    assert!(
+        !has_speech(11),
+        "speaker-off typed Companion turn offered speech"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("played.txt")).unwrap(),
+        "I’ll check the typed notes.\nThe typed notes are ready.\nI’ll look into: Read the voice notes.\nThe voice notes are ready.\nOne spoken answer.\nI’ll inspect the schedule.\nI’ll read your summary.\nThe summary is ready.\n"
+    );
 }
 
 /// A reply is synthesized whole once it settles and plays as exactly one clip: no sentence is
@@ -1981,7 +2158,10 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
     // clip, with the synthesized words appended for the player's ordering assertions.
     let reference = dial::voice::wav::encode_pcm16(&[0.0; 16_000], 16_000);
     std::fs::write(project.join("reference.wav"), &reference).unwrap();
-    let tts = program("fake-espeak", "#!/bin/sh\n{ cat reference.wav; cat; } > \"$3\"\n");
+    let tts = program(
+        "fake-espeak",
+        "#!/bin/sh\n{ cat reference.wav; cat; } > \"$3\"\n",
+    );
     let piper = program(
         "fake-piper",
         "#!/bin/sh\ni=0\nwhile IFS= read -r text; do\n  i=$((i+1))\n  { cat reference.wav; printf '%s' \"$text\"; } > \"$4/$i.wav\"\n  printf '%s\\n' \"$4/$i.wav\"\ndone\n",

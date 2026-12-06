@@ -1,0 +1,63 @@
+import { ref } from 'vue';
+
+export type VoiceTarget = 'microphone' | 'speaker';
+export type VoiceSetupReport = { ready: boolean; options: { id: string; label: string }[] };
+export type VoiceSetupRequest = (kind: VoiceTarget, choice?: string) => Promise<VoiceSetupReport>;
+
+/** Expansion and downloads are user actions, separate from checking the current configuration. */
+export function useVoiceSetup() {
+  const prompt = ref<{ kind: VoiceTarget; options: VoiceSetupReport['options'] } | null>(null);
+  const busy = ref(false);
+  const error = ref('');
+  let revision = 0;
+  let action: { request: VoiceSetupRequest; resume: () => unknown } | undefined;
+
+  function clear() {
+    revision++;
+    action = undefined;
+    prompt.value = null;
+    busy.value = false;
+    error.value = '';
+  }
+
+  async function check(kind: VoiceTarget, request: VoiceSetupRequest, resume: () => unknown) {
+    if (busy.value) return;
+    clear();
+    const expected = revision;
+    busy.value = true;
+    action = { request, resume };
+    try {
+      const report = await request(kind);
+      if (expected !== revision) return;
+      if (report.ready) await resume();
+      else prompt.value = { kind, options: report.options };
+    } catch (cause) {
+      if (expected === revision) {
+        prompt.value = { kind, options: [] };
+        error.value = String(cause);
+      }
+    } finally {
+      if (expected === revision) busy.value = false;
+    }
+  }
+
+  async function apply(choice: string) {
+    if (busy.value || !action || !prompt.value) return;
+    const { kind } = prompt.value;
+    const { request, resume } = action;
+    const expected = revision;
+    busy.value = true;
+    error.value = '';
+    try {
+      if (!(await request(kind, choice)).ready) throw new Error('Voice is not ready yet.');
+      if (expected !== revision) return;
+      await resume();
+      if (expected === revision) clear();
+    } catch (cause) {
+      if (expected === revision) error.value = String(cause);
+    } finally {
+      if (expected === revision) busy.value = false;
+    }
+  }
+  return { prompt, busy, error, check, apply, clear };
+}

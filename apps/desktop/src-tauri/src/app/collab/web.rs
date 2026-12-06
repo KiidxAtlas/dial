@@ -471,6 +471,7 @@ pub(in crate::app) fn permits(label: &str, command: &str) -> bool {
                 | "collab_widget_open"
                 | "collab_widget_close"
                 | "collab_widget_voice"
+                | "voice_setup"
                 | "collab_widget_models"
                 | "collab_widget_choose_model"
                 | "collab_widget_prefs"
@@ -529,7 +530,11 @@ pub(in crate::app) fn collab_widget_drag(
 }
 
 /// The project the widget's current generation belongs to.
-fn owner(webview: &Webview, app: &AppHandle, generation: u32) -> Result<String, String> {
+pub(in crate::app) fn owner(
+    webview: &Webview,
+    app: &AppHandle,
+    generation: u32,
+) -> Result<String, String> {
     check_label(webview)?;
     let state = app.try_state::<Widget>().ok_or("No Companion widget")?;
     let root = state.lock().owner(generation)?.to_owned();

@@ -82,10 +82,18 @@ fn live(model: &mut Model) {
     assert_eq!(method, "live_start");
     assert_eq!(params["listen"], true, "the engine owns the microphone");
     let id = requested(model, start, 2);
-    let follow = respond(model, id, "live_start", Ok(json!({"live":true,"muted":false,"listening":true})));
+    let follow = respond(
+        model,
+        id,
+        "live_start",
+        Ok(json!({"live":true,"muted":false,"listening":true})),
+    );
     assert_no_listen(&follow);
     assert!(follow.is_empty(), "{follow:?}");
-    let follow = event(model, json!({"event":"live_listening","listening":true,"source":"mic","talk_over":true}));
+    let follow = event(
+        model,
+        json!({"event":"live_listening","listening":true,"source":"mic","talk_over":true}),
+    );
     assert!(follow.is_empty());
     assert_eq!(model.voice.phase, Phase::Listening);
     assert!(model.voice.listening);
@@ -93,9 +101,15 @@ fn live(model: &mut Model) {
 
 /// The session microphone hears utterance `n` and the engine starts (or queues) its turn.
 fn hear(model: &mut Model, n: u64, text: &str, queued: bool) -> Vec<Command> {
-    let mut follow = event(model, json!({"event":"live_hearing","utterance_id":n,"hearing":true}));
+    let mut follow = event(
+        model,
+        json!({"event":"live_hearing","utterance_id":n,"hearing":true}),
+    );
     assert!(model.voice.hearing);
-    follow.extend(event(model, json!({"event":"live_hearing","utterance_id":n,"hearing":false})));
+    follow.extend(event(
+        model,
+        json!({"event":"live_hearing","utterance_id":n,"hearing":false}),
+    ));
     follow.extend(event(
         model,
         json!({"event":"live_utterance","utterance_id":n,"text":text,"queued":queued}),
@@ -104,7 +118,10 @@ fn hear(model: &mut Model, n: u64, text: &str, queued: bool) -> Vec<Command> {
 }
 
 fn start_turn(model: &mut Model, n: u64, text: &str) -> Vec<Command> {
-    event(model, json!({"event":"live_transcript","utterance_id":n,"text":text}))
+    event(
+        model,
+        json!({"event":"live_transcript","utterance_id":n,"text":text}),
+    )
 }
 
 fn finish_turn(model: &mut Model, n: u64, text: &str) -> Vec<Command> {
@@ -131,16 +148,26 @@ fn starting_voice_opens_the_engine_microphone_and_never_sends_a_listen() {
     let mut follow = hear(&mut model, 1, "What changed?", false);
     follow.extend(start_turn(&mut model, 1, "What changed?"));
     assert_eq!(model.voice.phase, Phase::Thinking);
-    follow.extend(event(&mut model, json!({"event":"live_speech","speaking":true})));
+    follow.extend(event(
+        &mut model,
+        json!({"event":"live_speech","speaking":true}),
+    ));
     assert_eq!(model.voice.phase, Phase::Speaking);
     follow.extend(finish_turn(&mut model, 1, "Two files."));
-    follow.extend(event(&mut model, json!({"event":"live_speech","speaking":false})));
+    follow.extend(event(
+        &mut model,
+        json!({"event":"live_speech","speaking":false}),
+    ));
     assert_no_listen(&follow);
     assert!(
         !follow.iter().any(|c| matches!(c, Command::Abort)),
         "{follow:?}"
     );
-    assert_eq!(model.voice.phase, Phase::Listening, "still listening, without asking");
+    assert_eq!(
+        model.voice.phase,
+        Phase::Listening,
+        "still listening, without asking"
+    );
     assert!(model.voice.listening);
 }
 
@@ -169,7 +196,11 @@ fn speech_while_busy_is_queued_in_order_and_sent_after_without_aborting() {
     follow.extend(hear(&mut model, 3, "Then lint.", true));
     queue(&mut model, &["And the tests.", "Then lint."]);
     assert_eq!(model.voice.queued, ["And the tests.", "Then lint."]);
-    assert_eq!(model.voice.phase, Phase::Thinking, "the first turn keeps running");
+    assert_eq!(
+        model.voice.phase,
+        Phase::Thinking,
+        "the first turn keeps running"
+    );
     follow.extend(finish_turn(&mut model, 1, "Build passes."));
     queue(&mut model, &["Then lint."]);
     follow.extend(start_turn(&mut model, 2, "And the tests."));
@@ -207,7 +238,14 @@ fn hearing_the_same_words_twice_in_a_row_stops_that_turn() {
     hear(&mut model, 2, "thanks for watching!", false);
     let follow = start_turn(&mut model, 2, "thanks for watching!");
     assert_eq!(follow, [Command::Abort]);
-    assert!(model.voice.problem.as_deref().unwrap().contains("same thing twice"));
+    assert!(
+        model
+            .voice
+            .problem
+            .as_deref()
+            .unwrap()
+            .contains("same thing twice")
+    );
     assert!(model.voice.listening, "the microphone stays open");
 }
 
@@ -242,14 +280,27 @@ fn a_delegation_report_plays_without_closing_the_microphone_and_speech_during_it
     live(&mut model);
     assert!(model.voice.idle_for_notice());
     let speak = model.voice.announce("The build job finished.").unwrap();
-    assert_eq!(speak, Command::LiveSpeak(Some("The build job finished.".into())));
+    assert_eq!(
+        speak,
+        Command::LiveSpeak(Some("The build job finished.".into()))
+    );
     let id = requested(&mut model, speak, 5);
     respond(&mut model, id, "live_speak", Ok(json!({"speaking":true})));
-    event(&mut model, json!({"event":"live_speech","speaking":true,"speech_request_id":5}));
+    event(
+        &mut model,
+        json!({"event":"live_speech","speaking":true,"speech_request_id":5}),
+    );
     assert_eq!(model.voice.phase, Phase::Speaking);
-    assert!(model.voice.listening, "the report never closes the microphone");
+    assert!(
+        model.voice.listening,
+        "the report never closes the microphone"
+    );
     assert!(!model.voice.idle_for_notice());
-    assert_eq!(model.voice.announce("Another update."), None, "one at a time");
+    assert_eq!(
+        model.voice.announce("Another update."),
+        None,
+        "one at a time"
+    );
     // The user talks during the report; it is heard and becomes a turn after it.
     let mut follow = hear(&mut model, 1, "Open the log.", true);
     follow.extend(event(
@@ -266,12 +317,24 @@ fn a_delegation_report_plays_without_closing_the_microphone_and_speech_during_it
 fn a_report_waits_while_the_user_is_talking_and_is_never_read_when_replies_are_muted() {
     let mut model = connected();
     live(&mut model);
-    event(&mut model, json!({"event":"live_hearing","utterance_id":1,"hearing":true}));
+    event(
+        &mut model,
+        json!({"event":"live_hearing","utterance_id":1,"hearing":true}),
+    );
     assert_eq!(model.voice.announce("Update."), None);
     assert!(!model.voice.idle_for_notice());
-    event(&mut model, json!({"event":"live_hearing","utterance_id":1,"hearing":false}));
-    assert!(!model.voice.idle_for_notice(), "capture ended but transcription is pending");
-    event(&mut model, json!({"event":"live_utterance","utterance_id":1,"text":"","queued":false}));
+    event(
+        &mut model,
+        json!({"event":"live_hearing","utterance_id":1,"hearing":false}),
+    );
+    assert!(
+        !model.voice.idle_for_notice(),
+        "capture ended but transcription is pending"
+    );
+    event(
+        &mut model,
+        json!({"event":"live_utterance","utterance_id":1,"text":"","queued":false}),
+    );
     assert!(model.voice.idle_for_notice());
     assert_eq!(model.voice.mute(true), Some(Command::LiveMute(true)));
     assert_eq!(model.voice.announce("Update."), None);
@@ -284,7 +347,12 @@ fn mute_during_startup_takes_effect_once_the_session_starts() {
     let start = model.start_voice().unwrap().unwrap();
     let id = requested(&mut model, start, 2);
     assert_eq!(model.voice.mute(true), None);
-    let follow = respond(&mut model, id, "live_start", Ok(json!({"muted":false,"listening":true})));
+    let follow = respond(
+        &mut model,
+        id,
+        "live_start",
+        Ok(json!({"muted":false,"listening":true})),
+    );
     assert_eq!(follow, [Command::LiveMute(true)]);
     assert!(model.voice.muted);
     assert_eq!(model.voice.phase, Phase::Listening);
@@ -306,7 +374,10 @@ fn stopping_ends_voice_mode_and_late_events_do_not_restart_it() {
         json!({"event":"live_listening","listening":false,"reason":"stopped"}),
     );
     follow.extend(event(&mut model, json!({"event":"live_queue","queued":[]})));
-    follow.extend(event(&mut model, json!({"event":"live_level","level":0.2,"speech":true})));
+    follow.extend(event(
+        &mut model,
+        json!({"event":"live_level","level":0.2,"speech":true}),
+    ));
     assert!(follow.is_empty());
     assert_eq!(model.voice.phase, Phase::Off);
     assert_eq!(model.voice.level, 0);
@@ -325,9 +396,19 @@ fn a_failed_microphone_pauses_with_a_hint_and_a_tap_reopens_it() {
             "message":"whisper-cli not found on PATH"}),
     );
     assert_eq!(model.voice.phase, Phase::Paused);
-    assert!(model.voice.problem.as_deref().unwrap().contains("Health & setup"));
+    assert!(
+        model
+            .voice
+            .problem
+            .as_deref()
+            .unwrap()
+            .contains("Set up voice")
+    );
     assert_eq!(model.voice_tap(), Some(Command::LiveMicrophone(true)));
-    event(&mut model, json!({"event":"live_listening","listening":true}));
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":true}),
+    );
     assert_eq!(model.voice.phase, Phase::Listening);
     assert_eq!(model.voice.problem, None);
 }
@@ -347,12 +428,21 @@ fn tapping_while_listening_closes_the_microphone_and_tapping_again_reopens_it() 
     live(&mut model);
     assert_eq!(model.voice_tap(), Some(Command::LiveMicrophone(false)));
     let (_, method, params) = Command::LiveMicrophone(false).request();
-    assert_eq!((method, &params), ("live_mute", &json!({"microphone": false})));
-    event(&mut model, json!({"event":"live_listening","listening":false,"reason":"muted"}));
+    assert_eq!(
+        (method, &params),
+        ("live_mute", &json!({"microphone": false}))
+    );
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":false,"reason":"muted"}),
+    );
     assert_eq!(model.voice.phase, Phase::Paused);
     assert!(!model.voice.muted, "replies are still read aloud");
     assert_eq!(model.voice_tap(), Some(Command::LiveMicrophone(true)));
-    event(&mut model, json!({"event":"live_listening","listening":true}));
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":true}),
+    );
     assert_eq!(model.voice.phase, Phase::Listening);
 }
 
@@ -361,7 +451,10 @@ fn voice_images_are_acknowledged_only_by_an_accepted_transcript() {
     let mut model = connected();
     live(&mut model);
     hear(&mut model, 1, "Look at this", false);
-    assert!(model.accepted_voice_images.is_empty(), "heard, not yet sent");
+    assert!(
+        model.accepted_voice_images.is_empty(),
+        "heard, not yet sent"
+    );
     event(
         &mut model,
         json!({"event":"live_transcript","utterance_id":1,"text":"Look at this","image_ids":["shot"]}),
@@ -412,9 +505,19 @@ fn dictation_turned_off_says_where_to_turn_it_on() {
         &mut model,
         id,
         "live_start",
-        failure(None, "speech recognition is disabled (set voice.stt.enabled = true)"),
+        failure(
+            None,
+            "speech recognition is disabled (set voice.stt.enabled = true)",
+        ),
     );
-    assert!(model.voice.problem.as_deref().unwrap().contains("Turn on Dictation"));
+    assert!(
+        model
+            .voice
+            .problem
+            .as_deref()
+            .unwrap()
+            .contains("Turn on Dictation")
+    );
 }
 
 #[test]
@@ -484,21 +587,28 @@ fn desktop_spoken_replies_are_opt_in_and_scoped_to_the_chat() {
     model.voice.stopped();
     assert!(model.spoken_replies());
 
-    event(&mut model, json!({"event":"active_session","session_id":"s2"}));
+    event(
+        &mut model,
+        json!({"event":"active_session","session_id":"s2"}),
+    );
     assert!(!model.spoken_replies());
     assert_eq!(model.set_spoken_replies(true), None);
     assert_eq!(
         model.set_spoken_replies(false),
         Some(Command::LiveSpeak(None))
     );
-    event(&mut model, json!({"event":"active_session","session_id":"s1"}));
+    event(
+        &mut model,
+        json!({"event":"active_session","session_id":"s1"}),
+    );
     assert!(model.spoken_replies());
     assert_eq!(
         model
             .start_chat_voice(model.spoken_replies())
             .unwrap()
             .unwrap()
-            .request().2["muted"],
+            .request()
+            .2["muted"],
         false
     );
 }
@@ -554,10 +664,28 @@ fn an_engine_with_spoken_replies_gets_the_speaker_toggle_without_the_mic() {
     let mut model = connected();
     model.spoken_replies_supported = true;
     assert!(!model.voice.active());
-    assert_eq!(model.set_spoken_replies(true), Some(Command::LiveMute(false)));
-    assert_eq!(event(&mut model, json!({"event":"active_session","session_id":"s2"})), [Command::LiveMute(true)]);
-    assert_eq!(event(&mut model, json!({"event":"active_session","session_id":"s1"})), [Command::LiveMute(false)]);
-    assert_eq!(model.set_spoken_replies(false), Some(Command::LiveMute(true)));
+    assert_eq!(
+        model.set_spoken_replies(true),
+        Some(Command::LiveMute(false))
+    );
+    assert_eq!(
+        event(
+            &mut model,
+            json!({"event":"active_session","session_id":"s2"})
+        ),
+        [Command::LiveMute(true)]
+    );
+    assert_eq!(
+        event(
+            &mut model,
+            json!({"event":"active_session","session_id":"s1"})
+        ),
+        [Command::LiveMute(false)]
+    );
+    assert_eq!(
+        model.set_spoken_replies(false),
+        Some(Command::LiveMute(true))
+    );
 }
 
 #[test]
@@ -575,15 +703,27 @@ fn a_disconnect_turns_voice_off() {
 fn the_level_meter_follows_the_microphone_only_while_it_is_open() {
     let mut model = connected();
     live(&mut model);
-    event(&mut model, json!({"event": "live_level", "level": 0.25, "speech": true}));
+    event(
+        &mut model,
+        json!({"event": "live_level", "level": 0.25, "speech": true}),
+    );
     assert_eq!((model.voice.level, model.voice.hearing), (100, true));
-    event(&mut model, json!({"event": "live_level", "level": 0.09, "speech": true}));
+    event(
+        &mut model,
+        json!({"event": "live_level", "level": 0.09, "speech": true}),
+    );
     assert_eq!(model.voice.level, 60);
-    event(&mut model, json!({"event":"live_listening","listening":false,"reason":"muted"}));
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":false,"reason":"muted"}),
+    );
     assert_eq!((model.voice.level, model.voice.hearing), (0, false));
     assert_eq!(model.voice.phase, Phase::Paused);
     assert_eq!(model.voice.problem, None, "closed by the user");
-    event(&mut model, json!({"event": "live_level", "level": 0.2, "speech": true}));
+    event(
+        &mut model,
+        json!({"event": "live_level", "level": 0.2, "speech": true}),
+    );
     assert_eq!(model.voice.level, 0);
 }
 
@@ -617,10 +757,26 @@ fn read_aloud_outside_voice_mode_is_tracked_and_can_be_stopped() {
         model.read_aloud(Some("  ".into())),
         Ok(Command::LiveSpeak(None))
     );
-    assert!(event(&mut model, json!({"event": "live_speech", "speaking": true})).is_empty());
+    assert!(
+        event(
+            &mut model,
+            json!({"event": "live_speech", "speaking": true})
+        )
+        .is_empty()
+    );
     assert!(model.voice.reading);
-    assert_eq!(model.voice.phase, Phase::Off, "reading does not start voice mode");
-    assert!(event(&mut model, json!({"event": "live_speech", "speaking": false})).is_empty());
+    assert_eq!(
+        model.voice.phase,
+        Phase::Off,
+        "reading does not start voice mode"
+    );
+    assert!(
+        event(
+            &mut model,
+            json!({"event": "live_speech", "speaking": false})
+        )
+        .is_empty()
+    );
     assert!(!model.voice.reading);
 }
 
@@ -637,7 +793,10 @@ fn speech_during_a_turn_shows_at_once_with_its_side_reply_and_the_turn_goes_on()
             "queued":false,"steered":true}),
     );
     assert_no_listen(&follow);
-    assert!(!follow.contains(&Command::Abort), "speech never aborts the turn");
+    assert!(
+        !follow.contains(&Command::Abort),
+        "speech never aborts the turn"
+    );
     assert!(
         matches!(model.conversation.entries().last(), Some(Entry::Notice(note))
             if note.kind.as_deref() == Some("steer") && note.message == "and the tests"),
@@ -667,4 +826,18 @@ fn speech_during_a_turn_shows_at_once_with_its_side_reply_and_the_turn_goes_on()
         !matches!(model.conversation.entries().last(), Some(Entry::Notice(note))
             if note.message == "elsewhere")
     );
+}
+
+#[test]
+fn a_missing_speech_tool_points_at_inline_setup() {
+    assert!(hint("whisper-cli not found on PATH").contains("Set up voice"));
+    assert!(hint("Piper is not installed").contains("Set up voice"));
+    assert_eq!(
+        hint("the model file was not found"),
+        "the model file was not found"
+    );
+    assert!(hint("no speech detected").contains("microphone input"));
+    assert!(hint("whisper.cpp model /example does not exist").contains("Set up voice"));
+    assert!(hint("whisper.cpp needs voice.stt.whisper_cpp_model").contains("Set up voice"));
+    assert!(hint("no speech-to-text backend: set whisper.cpp").contains("Set up voice"));
 }

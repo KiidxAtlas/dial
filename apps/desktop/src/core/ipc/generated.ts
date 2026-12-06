@@ -114,6 +114,7 @@ export const TAURI_COMMANDS = [
   "engine_validate",
   "doctor_report",
   "doctor_fix",
+  "voice_setup",
   "auth_accounts",
   "cli_link_status",
   "cli_link_set",

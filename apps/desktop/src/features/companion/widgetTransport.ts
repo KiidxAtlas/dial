@@ -85,6 +85,7 @@ export type Transport = {
   open: (generation: number) => Promise<void>;
   close: (generation: number) => Promise<void>;
   voice: (generation: number, images?: { id: string; data: string }[], updateOnly?: boolean) => Promise<void>;
+  voiceSetup: (generation: number, ...args: Parameters<import('../../voiceSetup').VoiceSetupRequest>) => ReturnType<import('../../voiceSetup').VoiceSetupRequest>;
   models: (generation: number) => Promise<ModelMenu>;
   chooseModel: (generation: number, provider: string, modelId: string) => Promise<void>;
   prefs: (generation: number, speakReplies: boolean) => Promise<void>;

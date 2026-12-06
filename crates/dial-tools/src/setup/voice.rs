@@ -10,6 +10,120 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+/// In-context Desktop setup. A check never installs or writes; an explicit choice also
+/// allows replacing a broken configuration with Dial-managed inputs for that backend.
+pub fn desktop_setup(
+    layout: &Layout,
+    kind: &str,
+    choice: Option<&str>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<serde_json::Value> {
+    use crate::config::settings_store::{self, Scope};
+    use serde_json::json;
+    let (section, path, choices): (_, _, &[(&str, &str)]) = match kind {
+        "microphone" => (
+            "stt",
+            "voice.stt.backend",
+            &[("whisper-cpp", "Whisper.cpp")],
+        ),
+        "speaker" => (
+            "tts",
+            "voice.tts.backend",
+            &[("kokoro", "Kokoro (English)"), ("piper", "Piper (English)")],
+        ),
+        _ => anyhow::bail!("Unknown voice setup target"),
+    };
+    let overlay = toml::Table::new();
+    let config = settings_store::load_config(layout, &overlay)?;
+    let current = if kind == "microphone" {
+        serde_json::to_value(config.voice.stt.backend)?
+    } else {
+        serde_json::to_value(config.voice.tts.backend)?
+    };
+    let current = current.as_str().context("Invalid voice backend")?;
+    let mic = kind == "microphone";
+    let working = ready(&config, path, current).is_ok();
+    let enable_only = mic && working && !config.voice.stt.enabled;
+    let enable = || Change::Set {
+        path: "voice.stt.enabled".into(),
+        value: true.into(),
+    };
+    let project = settings_store::load_layer(layout, Scope::Project)?;
+    let scope = if project.get("voice").and_then(|v| v.get(section)).is_some() {
+        Scope::Project
+    } else {
+        Scope::Global
+    };
+    let available = |backend| {
+        let id = recipe_for(path, backend).expect("known voice choice");
+        let recipe = deps::recipe(id).expect("registered voice recipe");
+        let env = deps::Env::current(&layout.user_dir);
+        ready(&config, path, backend).is_ok() || deps::plan::setup_blocker(recipe, &env).is_none()
+    };
+    if let Some(choice) = choice {
+        let cancel = AtomicBool::new(false);
+        let mut changes = if choice == "enable" {
+            ensure!(
+                mic && working,
+                "No working recognizer to enable; check setup again"
+            );
+            vec![]
+        } else {
+            ensure!(
+                choices.iter().any(|(id, _)| *id == choice) && available(choice),
+                "This voice is not available for automatic setup on this system"
+            );
+            let mut candidate = config.clone();
+            // Preserve valid custom inputs. An explicitly chosen repair can replace broken ones.
+            if ready(&config, path, choice).is_err() {
+                let defaults = crate::config::voice::VoiceConfig::default();
+                if choice == "piper" {
+                    candidate.voice.tts.piper_program = defaults.tts.piper_program;
+                    candidate.voice.tts.piper_model = None;
+                } else if choice == "whisper-cpp" {
+                    candidate.voice.stt.whisper_cpp_program = defaults.stt.whisper_cpp_program;
+                    candidate.voice.stt.whisper_cpp_model = None;
+                }
+            }
+            let mut changes = prepare(layout, &candidate, path, choice, &cancel, progress)?;
+            changes.push(Change::Set {
+                path: path.into(),
+                value: choice.into(),
+            });
+            changes
+        };
+        if mic {
+            changes.push(enable());
+        }
+        settings_store::save_config_checked(layout, scope, &changes, &overlay, |saved| {
+            if mic {
+                ensure!(saved.voice.stt.enabled, "Dictation is still disabled");
+            }
+            let backend = if mic {
+                serde_json::to_value(saved.voice.stt.backend)?
+            } else {
+                serde_json::to_value(saved.voice.tts.backend)?
+            };
+            let backend = backend.as_str().context("Invalid voice backend")?;
+            ensure!(
+                choice == "enable" || backend == choice,
+                "The selected voice backend is overridden"
+            );
+            ready(saved, path, backend)
+        })?;
+        return Ok(json!({"ready": true, "options": []}));
+    }
+    let mut options = Vec::new();
+    if enable_only {
+        options.push(json!({"id":"enable", "label":"Enable dictation"}));
+    } else if !working {
+        for (id, name) in choices.iter().copied().filter(|(id, _)| available(id)) {
+            options.push(json!({"id": id, "label": format!("Set up {name}")}));
+        }
+    }
+    Ok(json!({"ready": working && !enable_only, "options": options}))
+}
+
 const PIPER_VOICE: &str = "en_US-lessac-medium";
 
 /// Recipe ids differ from the serialized backend choices (`espeak` in particular).
@@ -380,6 +494,11 @@ fn adjacent_python(program: &Path) -> Result<PathBuf> {
         .context("voice executable has no parent directory")?;
     ["python3", "python", "python.exe"].into_iter()
         .map(|name| bin.join(name)).find(|p| process::which(p).is_some())
+        .or_else(|| {
+            // uv copies Windows entry points into UV_TOOL_BIN_DIR. Look in its managed venv.
+            if bin.file_name()? != "bin" || resolved.file_name()? != "piper.exe" { return None; }
+            process::which(&bin.parent()?.join("uv/piper-tts/Scripts/python.exe"))
+        })
         .context("voice model preparation needs Python from this backend's installation; install its Python package with uv, or configure a complete local model first")
 }
 

@@ -41,6 +41,7 @@ const native: Transport = {
   open: (generation) => invoke('collab_widget_open', { generation }),
   close: (generation) => invoke('collab_widget_close', { generation }),
   voice: (generation, images, updateOnly) => invoke('collab_widget_voice', { generation, images, updateOnly }),
+  voiceSetup: (generation, kind, choice) => invoke('voice_setup', { generation, kind, choice }),
   models: (generation) => invoke('collab_widget_models', { generation }),
   chooseModel: (generation, provider, modelId) => invoke('collab_widget_choose_model', { generation, provider, modelId }),
   prefs: (generation, speakReplies) => invoke('collab_widget_prefs', { generation, speakReplies }),
@@ -62,6 +63,8 @@ function preview(): Transport {
     reply: [1, 'Hey! What are we working on?'],
   };
   let currentModel: [string, string] | null = null;
+  const voiceFirstRun = new URLSearchParams(location.search).has('voice-setup');
+  const voiceReady = { microphone: !voiceFirstRun, speaker: !voiceFirstRun };
   const timers: number[] = [];
   function publish(patch: Partial<View>) {
     view = { ...view, ...patch, revision: view.revision + 1 };
@@ -178,6 +181,12 @@ function preview(): Transport {
       later(500, () => publish({ live: { ...idle, working: true, activity: 'Hearing you…' } }));
       later(1200, () => publish({ voice: 'Processing voice message', live: { ...idle, working: true, activity: 'Thinking…', transcript: 'What did we decide?', acceptedVoiceImages: voiceImageIds.splice(0) } }));
       later(2800, () => publish({ voice: 'Microphone listening', live: { ...idle, transcript: 'What did we decide?' }, reply: [view.revision + 1, 'Preview reply: let’s keep that plan.'] }));
+    },
+    async voiceSetup(_generation, kind, choice) {
+      if (choice) voiceReady[kind] = true;
+      return { ready: voiceReady[kind], options: kind === 'microphone'
+        ? [{ id: 'whisper-cpp', label: 'Set up Whisper.cpp' }]
+        : [{ id: 'kokoro', label: 'Set up Kokoro (English)' }, { id: 'piper', label: 'Set up Piper (English)' }] };
     },
     async models() {
       return { current: currentModel, choices: [

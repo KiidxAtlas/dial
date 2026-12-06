@@ -20,6 +20,7 @@ import { restartDone, settingOwner, trackSettingChange } from './settingsFeedbac
 import { ui } from './ui';
 import type { UndoReply } from './undoReport';
 import { activeIdentityId, recordIdentityTurn, settleIdentitySelection } from "./identities";
+import { useVoiceSetup, type VoiceTarget, type VoiceSetupReport } from './voiceSetup';
 import type {
   Answer,
   ApprovalMode,
@@ -597,16 +598,27 @@ export const engine = {
   /** Start voice mode, or talk again while it waits. */
   voiceStart: () => {
     const snap = snapshot.value;
-    if (snap?.workspace) return setVoiceImages({ ...snap, workspace: snap.workspace }, false);
+    if (!snap?.workspace) return;
+    const open = { ...snap, workspace: snap.workspace };
+    return snap.voice.phase === 'off'
+      ? checkVoiceSetup(open, 'microphone', () => setVoiceImages(open, false))
+      : setVoiceImages(open, false);
   },
   voiceImages: (snap: OpenSnapshot) => setVoiceImages(snap, true),
   /** Talk over the reply being read, or stop recording. */
   voiceTap: () => call("voice_tap", { identityId: activeIdentityId(), uiFocus: currentUiFocus() }),
   voiceCancel: () => call("voice_cancel"),
-  voiceMute: (snap: OpenSnapshot, muted: boolean) => call("voice_mute", { ...sessionDestination(snap), muted }),
+  voiceMute: (snap: OpenSnapshot, muted: boolean) => {
+    const change = () => call('voice_mute', { ...sessionDestination(snap), muted });
+    return muted ? change() : checkVoiceSetup(snap, 'speaker', change);
+  },
   voiceStop: () => call("voice_stop"),
   /** Read a reply aloud; with no text, stop reading. */
-  readAloud: (text: string | null) => call("read_aloud", { text }),
+  readAloud: (text: string | null) => {
+    const snap = snapshot.value;
+    const read = () => call('read_aloud', { text });
+    return text && snap?.workspace ? checkVoiceSetup({ ...snap, workspace: snap.workspace }, 'speaker', read) : read();
+  },
   refreshSessions: () => call("refresh_sessions"),
   refreshModels: (snap?: OpenSnapshot) => call("discover_models", { force: true, ...(snap && sessionDestination(snap)) }),
   discoverModels: () => call("discover_models"),
@@ -756,6 +768,24 @@ export async function restartForSettings(snap: OpenSnapshot) {
   const restarted = await call("reconnect", sessionDestination(snap));
   if (restarted) restartDone(settingOwner(snap));
   return restarted;
+}
+
+export const desktopVoiceSetup = useVoiceSetup();
+function checkVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget, resume: () => unknown) {
+  const destination = sessionDestination(snap);
+  return desktopVoiceSetup.check(kind, (kind, choice) => invoke<VoiceSetupReport>('voice_setup', { ...destination, kind, choice }), () => {
+    const current = snapshot.value;
+    if (current?.workspace?.root === snap.workspace.root && current.engineId === snap.engineId && current.sessionId === snap.sessionId) return resume();
+  });
+}
+watch(() => [snapshot.value?.workspace?.root, snapshot.value?.sessionId, snapshot.value?.engineId].join('\0'), desktopVoiceSetup.clear);
+
+export function repairDesktopMicrophone() {
+  const snap = snapshot.value;
+  if (!snap?.workspace) return;
+  return checkVoiceSetup({ ...snap, workspace: snap.workspace }, 'microphone', () => {
+    void engine.voiceTap();
+  });
 }
 
 let voiceImagesSent: Promise<unknown> = Promise.resolve();

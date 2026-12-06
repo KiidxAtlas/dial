@@ -18,6 +18,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 ## [Unreleased]
 
 - Desktop moves Types and Identities below Chats and just above Recently Deleted in the sidebar.
+- Desktop and Companion offer local dictation and spoken-reply setup at the controls that use them. Windows builds include native microphone capture and explicit window/installer icon configuration. Companion Research now launches with read-only approval and checks the worker's effective policy before sending the task.
+
 - Windows Desktop no longer opens AppData as a project on launch. It reopens the most recent existing project instead, or shows the welcome screen if there isn't one.
 - Computer use now guides Dial to inspect, act, and verify when a native shortcut fails, using authorized desktop screenshots, mouse, and keyboard as a fallback rather than immediately asking the user to take over.
 - Desktop’s sidebar now follows Light, Dark, or Match system across all color themes. Light mode uses softer outlines around the composer and other controls.

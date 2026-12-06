@@ -35,7 +35,12 @@ fn voice_dispatch_refusals_dont_leave_a_dead_microphone_active() {
     assert_eq!(model.voice.problem.as_deref(), Some("unsupported"));
 
     model.start_voice().unwrap().unwrap();
-    assert!(model.voice.started(Ok(&json!({"listening":true}))).is_empty());
+    assert!(
+        model
+            .voice
+            .started(Ok(&json!({"listening":true})))
+            .is_empty()
+    );
     assert_eq!(model.voice.phase, Phase::Listening);
     // The session microphone fails: voice pauses with a hint and a tap reopens it.
     model.apply(Update::Message(dial_client::Message::Event(dial_client::Event {
@@ -51,7 +56,10 @@ fn voice_dispatch_refusals_dont_leave_a_dead_microphone_active() {
             .unwrap()
             .contains("microphone permission")
     );
-    assert!(matches!(model.voice_tap(), Some(Command::LiveMicrophone(true))));
+    assert!(matches!(
+        model.voice_tap(),
+        Some(Command::LiveMicrophone(true))
+    ));
 }
 
 #[test]

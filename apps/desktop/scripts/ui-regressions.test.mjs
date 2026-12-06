@@ -586,7 +586,7 @@ test(`${browserName}: the composer microphone toggles voice mode`, async () => {
       p.patch({ voice: { ...p.snap.voice, phase: 'off' } });
     });
     await page.waitForFunction(el => el.isConnected && el.disabled && el.getAttribute('aria-pressed') === 'false', initial);
-    assert.deepEqual(await page.evaluate(() => window.__preview.calls.filter(cmd => /^voice_/.test(cmd))), ['voice_start', 'voice_stop']);
+    assert.deepEqual(await page.evaluate(() => window.__preview.calls.filter(cmd => /^voice_/.test(cmd))), ['voice_setup', 'voice_start', 'voice_stop']);
   } finally { await page.close(); }
 });
 
@@ -602,7 +602,7 @@ test(`${browserName}: spoken replies are an independent chat toggle next to the 
     await speaker.click();
     await speaker.and(page.locator('[aria-pressed="true"]')).waitFor();
     assert.equal(await mic.getAttribute('aria-pressed'), 'false');
-    assert.deepEqual(await page.evaluate(() => window.__preview.calls.filter(cmd => /^voice_/.test(cmd))), ['voice_mute']);
+    assert.deepEqual(await page.evaluate(() => window.__preview.calls.filter(cmd => /^voice_/.test(cmd))), ['voice_setup', 'voice_mute']);
     await page.evaluate(() => {
       const p = window.__preview;
       p.patch({ voice: { ...p.snap.voice, phase: 'listening', listening: true } });
@@ -947,6 +947,32 @@ test(`${browserName}: Companion mic stays orange when Spoken replies changes`, a
     }
     await mic.click();
     await page.getByRole('button', { name: 'Microphone', pressed: false }).waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Companion sets up local voice at the point of use`, async () => {
+  const page = await browser.newPage({ viewport: { width: 396, height: 448 } });
+  try {
+    await page.goto(origin + '/companion.html?voice-setup');
+    const mic = page.getByRole('button', { name: 'Microphone', exact: true });
+    const speaker = page.getByRole('button', { name: 'Spoken replies', exact: true });
+    const setup = page.getByRole('region', { name: 'Voice setup' });
+    await speaker.click();
+    await setup.getByRole('button', { name: 'Set up Kokoro (English)' }).waitFor();
+    assert.equal(await speaker.getAttribute('aria-pressed'), 'false');
+    await setup.getByRole('button', { name: 'Not now' }).click();
+    await setup.waitFor({ state: 'hidden' });
+    await speaker.click();
+    await setup.getByRole('button', { name: 'Set up Piper (English)' }).click();
+    await page.getByRole('button', { name: 'Spoken replies', pressed: true }).waitFor();
+    assert.equal(await mic.getAttribute('aria-pressed'), 'false');
+    await speaker.click();
+    await mic.click();
+    assert.equal(await mic.getAttribute('aria-pressed'), 'false');
+    await setup.getByRole('button', { name: 'Set up Whisper.cpp' }).click();
+    await page.getByRole('button', { name: 'Microphone', pressed: true }).waitFor();
+    assert.equal(await speaker.getAttribute('aria-pressed'), 'false');
+    await setup.waitFor({ state: 'hidden' });
   } finally { await page.close(); }
 });
 
