@@ -128,7 +128,7 @@ xxhash-rust = { version = "0.8", features = ["xxh64", "xxh32"] }
 brush-core = "0.5"
 brush-builtins = "0.2"
 # Embedded ECMAScript engine (QuickJS-ng) for `eval` JavaScript when no Node runtime is installed.
-rquickjs = "0.14"
+rquickjs = "0.15"
 # Desktop control (computer tool): platform crates pinned to known-good versions.
 ashpd = { version = "=0.11.1", default-features = false, features = ["tokio"] }
 atspi = { version = "=0.30.0", features = ["tokio", "zbus"] }
