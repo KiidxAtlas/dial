@@ -26,6 +26,7 @@ not by crate ownership. In the terminal, `/help <topic>` prints a focused docume
 - [Composer and editor](composer.md) — Understand composer editing, paste, completion and external editor behavior.
 - [Terminal shell](terminal-shell.md) — Run user shell commands and manage terminal handoffs.
 - [Voice](voice.md) — Dictate prompts and configure speech transcription.
+  - [ADR: one continuous microphone per live voice session](adr-voice-continuous-capture.md)
 - [Session coordination](session-coordination.md) — Exchange messages and advisory path claims between live sessions.
 - [Encrypted collaboration](collab.md) — Connect collaborative sessions and understand host/guest controls.
 - [Agent-requested directory access](directory-access.md) — Add working directories and understand workspace access boundaries.

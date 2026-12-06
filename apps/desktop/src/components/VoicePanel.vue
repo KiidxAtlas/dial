@@ -22,19 +22,22 @@ const status = computed(() => {
   switch (props.voice.phase) {
     case "starting": return "Starting voice…";
     case "listening": return props.voice.hearing ? "Hearing you…" : "Listening…";
-    case "thinking": return props.voice.monitoring ? "Dial is working… talk anytime" : "Dial is working…";
-    case "speaking": return props.voice.muted ? "Replies muted" : "Speaking";
-    case "paused": return props.voice.problem ?? "Tap to talk";
+    case "thinking": return props.voice.hearing ? "Hearing you… Dial keeps working" : props.voice.listening ? "Dial is working… talk anytime" : "Dial is working…";
+    case "speaking": return props.voice.hearing ? "Hearing you…" : props.voice.muted ? "Replies muted" : "Speaking";
+    case "paused": return props.voice.problem ?? "Microphone off · tap to listen";
   }
   return "";
 });
 
+/** Heard speech waiting for Dial, oldest first. */
+const queuedText = computed(() => props.voice.queued.map((text) => `“${text}”`).join(" · "));
+
 /** What tapping the orb does right now, for its label; `null` when it does nothing. */
 const action = computed(() => {
   switch (props.voice.phase) {
-    case "listening": return "Stop listening";
-    case "speaking": return props.turnRunning ? null : "Interrupt and talk";
-    case "paused": return "Talk";
+    case "listening": return "Turn the microphone off";
+    case "speaking": return "Stop reading aloud";
+    case "paused": return "Turn the microphone on";
   }
   return null;
 });
@@ -63,24 +66,17 @@ function openSetup() {
     </button>
     <div class="text">
       <div class="status" :class="{ problem: voice.phase === 'paused' && voice.problem }">{{ status }}</div>
-      <div v-if="voice.queued" class="heard queued truncate" :title="voice.queued">Queued: “{{ voice.queued }}” · sent when Dial finishes</div>
+      <div v-if="voice.queued.length" class="heard queued truncate" :title="queuedText">
+        Queued{{ voice.queued.length > 1 ? ` (${voice.queued.length})` : "" }}: {{ queuedText }} · sent in order when Dial is free
+      </div>
       <div v-else-if="voice.heard" class="heard truncate" :title="voice.heard">“{{ voice.heard }}”</div>
-      <div v-else class="heard hint">Speak, then pause; Dial answers out loud.</div>
+      <div v-else class="heard hint">{{ voice.muted ? 'Just talk; Dial replies in the chat.' : 'Just talk; Dial answers out loud. Talk over a reply to stop it.' }}</div>
     </div>
     <button v-if="needsSetup" class="btn btn-secondary" title="Install the speech tools voice mode uses" @click="openSetup">Set up voice…</button>
     <div v-if="misheardChance" class="misheard">
       <button class="btn btn-secondary" title="Stop this request; tap the orb to talk again" @click="engine.voiceCancel()">Cancel</button>
       <button class="btn btn-secondary" title="Stop this request and fix the text in the message box" @click="editHeard">Edit</button>
     </div>
-    <button
-      class="mute"
-      :aria-pressed="voice.muted"
-      :title="voice.muted ? 'Read replies aloud' : 'Mute replies'"
-      :aria-label="voice.muted ? 'Unmute replies' : 'Mute replies'"
-      @click="engine.voiceMute(!voice.muted)"
-    >
-      <Icon :name="voice.muted ? 'volumeOff' : 'volume'" :size="16" />
-    </button>
     <button class="end" title="End voice mode" aria-label="End voice mode" @click="engine.voiceStop()">
       <Icon name="cross" :size="15" />
     </button>
@@ -164,17 +160,6 @@ function openSetup() {
 .heard { margin-top: 2px; font-size: var(--text-sm); color: var(--text-muted); }
 .heard.hint { color: var(--text-faint); }
 .heard.queued { color: var(--text); font-style: italic; }
-.mute {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-md);
-  color: var(--text-muted);
-  transition: background 120ms var(--ease), color 120ms var(--ease);
-}
-.mute:hover { background: var(--hover); color: var(--text); }
-.mute[aria-pressed="true"] { color: var(--accent); }
 .end {
   display: grid;
   place-items: center;

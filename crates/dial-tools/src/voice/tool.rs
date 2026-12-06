@@ -4,6 +4,15 @@ use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::sync::{Arc, atomic::AtomicBool};
 
+/// Both the internal owner and its public selector are reserved for interactive speech.
+pub fn is_speech_tool(name: &str) -> bool {
+    use crate::config::tools::selectors::{SPEECH_SPEAK, equivalent_owner};
+    let (family, _, owner) = SPEECH_SPEAK;
+    name.eq_ignore_ascii_case(owner)
+        || name.eq_ignore_ascii_case(family)
+        || equivalent_owner(name) == Some(owner)
+}
+
 pub fn schema() -> Value {
     serde_json::json!({"type":"function","function":{"name":"tts","description":"Speak a short message aloud using the configured text-to-speech backend.","parameters":{"type":"object","properties":{"text":{"type":"string","description":"Text to speak aloud"}},"required":["text"],"additionalProperties":false}}})
 }

@@ -19,6 +19,7 @@ pub mod endpointer;
 pub mod gesture;
 pub(crate) use tts::kokoro;
 pub mod live;
+pub mod listener;
 pub(crate) mod process;
 pub mod speakable;
 pub mod stt;

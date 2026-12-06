@@ -751,16 +751,27 @@ onMounted(focus);
             @compact="engine.compact(snap)"
           />
           <button
-            v-if="voiceActive || (snap.connection.state === 'live' && !(snap.turnRunning && steering))"
+            v-if="voiceActive || snap.connection.state === 'live'"
             type="button"
             class="attach mic"
             :disabled="!voiceActive && snap.turnRunning"
             aria-label="Voice mode"
             :aria-pressed="voiceActive"
-            :title="voiceActive ? 'End voice mode' : snap.turnRunning ? 'Wait for Dial to finish, then talk' : 'Talk to Dial: speak, and hear the answer'"
+            :title="voiceActive ? 'End voice mode' : snap.turnRunning ? 'Wait for Dial to finish, then talk' : 'Talk to Dial using the microphone'"
             @click="voiceActive ? engine.voiceStop() : engine.voiceStart()"
           >
             <Icon name="mic" :size="16" />
+          </button>
+          <button
+            v-if="voiceActive || snap.connection.state === 'live'"
+            type="button"
+            class="attach speech-toggle"
+            aria-label="Speak replies in this chat"
+            :aria-pressed="!!snap.voice.spokenReplies"
+            :title="snap.voice.spokenReplies ? 'Turn off spoken replies for this chat' : 'Turn on spoken replies for this chat'"
+            @click="engine.voiceMute(snap, !!snap.voice.spokenReplies)"
+          >
+            <Icon :name="snap.voice.spokenReplies ? 'volume' : 'volumeOff'" :size="16" />
           </button>
           <button v-if="snap.turnRunning" class="send stop" title="Stop the running turn (Esc)" aria-label="Stop the running turn" @click.stop="stopTurn(snap)">
             <Icon name="stop" :size="14" />
@@ -1074,20 +1085,15 @@ onMounted(focus);
 .attach:disabled {
   opacity: 0.4;
 }
-/* Keep the active toggle visible even when the composer is not in use. */
-.mic {
+.mic, .speech-toggle {
   width: 32px;
   height: 32px;
   margin-right: 4px;
   border-radius: 50%;
-  transition: opacity 140ms var(--ease);
 }
-.mic[aria-pressed="true"] {
+.mic[aria-pressed="true"], .speech-toggle[aria-pressed="true"] {
   color: var(--accent);
   background: var(--active);
-}
-.composer:not(:hover):not(:focus-within) .mic[aria-pressed="false"] {
-  opacity: 0;
 }
 .slash {
   position: absolute;

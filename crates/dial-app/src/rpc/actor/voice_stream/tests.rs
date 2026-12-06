@@ -1,0 +1,518 @@
+use super::*;
+
+fn sender() -> Sender {
+    Sender {
+        output: Arc::new(Mutex::new(Output {
+            acp: None,
+            protocol: DEFAULT_PROTOCOL_VERSION,
+            interactive: false,
+            draft_review: false,
+            tree_events: true,
+            envelope: Envelope::default(),
+        })),
+        writer: crate::output::StdoutWriter::new().unwrap(),
+        failed: Arc::new(AtomicBool::new(false)),
+        failure: Arc::new(OnceLock::new()),
+    }
+}
+
+/// A recorder that never ends and a transcriber that is never reached: enough to open the
+/// session microphone without audio hardware.
+fn env(dir: &std::path::Path, talk_over: bool) -> crate::voice::VoiceEnv {
+    use crate::config::voice::{CaptureChoice, SttBackendChoice};
+    use std::os::unix::fs::PermissionsExt;
+    let whisper = dir.join("whisper");
+    std::fs::write(&whisper, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&whisper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let opened = dir.join("opened");
+    let mut env = crate::voice::VoiceEnv {
+        voice: Default::default(),
+        user_dir: dir.to_path_buf(),
+    };
+    env.voice.live.barge_in = talk_over;
+    env.voice.stt.enabled = true;
+    env.voice.stt.backend = SttBackendChoice::WhisperCpp;
+    env.voice.stt.whisper_cpp_program = whisper.clone();
+    env.voice.stt.whisper_cpp_model = Some(whisper);
+    env.voice.stt.capture = CaptureChoice::Command;
+    env.voice.stt.capture_command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "echo $$ >> \"$1\"; exec sleep 60".into(),
+        "mic".into(),
+        opened.display().to_string(),
+    ];
+    env
+}
+
+fn live_session(dir: &std::path::Path, talk_over: bool) -> Arc<Mutex<LiveState>> {
+    Arc::new(Mutex::new(LiveState {
+        session: Some(crate::voice::live::start(&env(dir, talk_over), None, None).unwrap()),
+        listening: true,
+        ..LiveState::default()
+    }))
+}
+
+/// Feed one listener event as the session microphone would.
+fn event(live: &Arc<Mutex<LiveState>>, busy: bool, event: ListenEvent) {
+    let generation = live_state(live).session_seq;
+    let ids = IDS.with(|ids| ids.clone());
+    heard(
+        live,
+        &sender(),
+        &AtomicBool::new(busy),
+        0,
+        generation,
+        &ids,
+        event,
+    );
+}
+
+thread_local! {
+    static IDS: Arc<Mutex<HashMap<u64, u64>>> = Arc::default();
+}
+
+fn say(live: &Arc<Mutex<LiveState>>, busy: bool, id: u64, text: &str) {
+    event(
+        live,
+        busy,
+        ListenEvent::Hearing {
+            id,
+            over_playback: None,
+        },
+    );
+    event(live, busy, ListenEvent::Heard { id });
+    event(
+        live,
+        busy,
+        ListenEvent::Transcript {
+            id,
+            text: Ok(text.into()),
+        },
+    );
+}
+
+fn queued(live: &Arc<Mutex<LiveState>>) -> Vec<String> {
+    live_state(live)
+        .utterances
+        .iter()
+        .map(|u| u.text.clone())
+        .collect()
+}
+
+fn playing(live: &Arc<Mutex<LiveState>>) -> Arc<Control> {
+    let control = Arc::new(Control::default());
+    live_state(live).speech = Some(control.clone());
+    control
+}
+
+#[test]
+fn speech_while_idle_or_busy_is_queued_in_order_and_sent_one_turn_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let out = sender();
+    say(&live, false, 1, "first");
+    // Back to back while the first turn runs: queued, never refused or dropped.
+    say(&live, true, 2, "second");
+    say(&live, true, 3, "third");
+    assert_eq!(queued(&live), ["first", "second", "third"]);
+    for (expected, id) in [("first", 1), ("second", 2), ("third", 3)] {
+        let turn = next_utterance(&live, &out).expect("queued speech becomes a turn");
+        assert_eq!(turn["method"], "live_listen");
+        assert_eq!(turn["_heard"], expected);
+        assert_eq!(turn["_utterance"], id);
+        assert_eq!(turn["id"], format!("utterance:{id}"));
+    }
+    assert!(next_utterance(&live, &out).is_none());
+}
+
+#[test]
+fn words_said_while_a_reply_or_report_plays_wait_for_it_and_talk_over_stops_only_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let out = sender();
+    // A delegation report (or reply) is being read aloud.
+    let report = playing(&live);
+    let trigger = BargeTrigger {
+        rms: 0.3,
+        threshold: 0.165,
+        voiced_ms: 300,
+    };
+    event(
+        &live,
+        false,
+        ListenEvent::Hearing {
+            id: 1,
+            over_playback: Some(trigger),
+        },
+    );
+    // Talking stopped the audio and nothing else: the microphone and queue are untouched.
+    assert!(report.stopped.load(Ordering::SeqCst));
+    assert_eq!(*live_state(&report.talk_over), Some(trigger));
+    assert!(live_state(&live).speech.is_none());
+    event(&live, false, ListenEvent::Heard { id: 1 });
+    event(
+        &live,
+        false,
+        ListenEvent::Transcript {
+            id: 1,
+            text: Ok("hold on".into()),
+        },
+    );
+    assert_eq!(queued(&live), ["hold on"]);
+
+    // With talk-over off the report plays on; the speech still queues behind it.
+    let quiet = live_session(dir.path(), false);
+    let report = playing(&quiet);
+    event(
+        &quiet,
+        false,
+        ListenEvent::Hearing {
+            id: 1,
+            over_playback: Some(trigger),
+        },
+    );
+    event(&quiet, false, ListenEvent::Heard { id: 1 });
+    event(
+        &quiet,
+        false,
+        ListenEvent::Transcript {
+            id: 1,
+            text: Ok("later".into()),
+        },
+    );
+    assert!(report.playing());
+    assert!(
+        next_utterance(&quiet, &out).is_none(),
+        "waits for the report"
+    );
+    report.finished.store(true, Ordering::SeqCst);
+    assert_eq!(next_utterance(&quiet, &out).unwrap()["_heard"], "later");
+}
+
+#[test]
+fn noise_without_words_and_failed_transcriptions_never_start_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    say(&live, false, 1, "  ");
+    event(
+        &live,
+        false,
+        ListenEvent::Hearing {
+            id: 2,
+            over_playback: None,
+        },
+    );
+    event(
+        &live,
+        false,
+        ListenEvent::Transcript {
+            id: 2,
+            text: Err("backend down".into()),
+        },
+    );
+    assert!(queued(&live).is_empty());
+}
+
+#[test]
+fn stopping_the_session_discards_queued_and_late_speech() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    say(&live, true, 1, "queued");
+    event(
+        &live,
+        true,
+        ListenEvent::Hearing {
+            id: 2,
+            over_playback: None,
+        },
+    );
+    let generation = live_state(&live).session_seq;
+    end_live(&mut live_state(&live), &sender(), "stopped");
+    assert!(queued(&live).is_empty());
+    // A transcript of the stopped session arrives late.
+    heard(
+        &live,
+        &sender(),
+        &AtomicBool::new(false),
+        0,
+        generation,
+        &IDS.with(|ids| ids.clone()),
+        ListenEvent::Transcript {
+            id: 2,
+            text: Ok("too late".into()),
+        },
+    );
+    assert!(queued(&live).is_empty());
+}
+
+/// Recorder processes started so far, and how many of them still run.
+fn captures(dir: &std::path::Path) -> (usize, usize) {
+    let pids: Vec<String> = std::fs::read_to_string(dir.join("opened"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let alive = pids
+        .iter()
+        .filter(|pid| {
+            std::process::Command::new("kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+        .count();
+    (pids.len(), alive)
+}
+
+fn wait_for(dir: &std::path::Path, expected: (usize, usize)) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while captures(dir) != expected {
+        assert!(
+            Instant::now() < deadline,
+            "{:?} != {expected:?}",
+            captures(dir)
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// One capture per live session: opening again is a no-op, muting replies keeps it, closing
+/// the microphone closes it, reopening starts it again, and stop ends it.
+#[test]
+fn the_session_owns_one_microphone_closed_only_by_mute_or_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let (out, busy) = (sender(), Arc::new(AtomicBool::new(true)));
+    assert!(open_mic(&live, &mut live_state(&live), &out, &busy).unwrap());
+    // A turn running, playback, or a second request never opens another capture.
+    assert!(open_mic(&live, &mut live_state(&live), &out, &busy).unwrap());
+    wait_for(dir.path(), (1, 1));
+    let mic = live_state(&live).mic.as_ref().map(|mic| mic.id);
+    assert_eq!(mic, Some(1));
+
+    // Muting replies keeps listening: there is no playback for the microphone to hear.
+    let session = live_state(&live).session.clone().unwrap();
+    session.mute(true);
+    assert!(open_mic(&live, &mut live_state(&live), &out, &busy).unwrap());
+    wait_for(dir.path(), (1, 1));
+
+    live_state(&live).mic_closed = true;
+    close_mic(&mut live_state(&live), &out, "muted");
+    wait_for(dir.path(), (1, 0));
+    assert!(!open_mic(&live, &mut live_state(&live), &out, &busy).unwrap());
+    assert!(live_state(&live).mic.is_none());
+
+    live_state(&live).mic_closed = false;
+    assert!(open_mic(&live, &mut live_state(&live), &out, &busy).unwrap());
+    wait_for(dir.path(), (2, 1));
+    end_live(&mut live_state(&live), &out, "stopped");
+    wait_for(dir.path(), (2, 0));
+    assert!(live_state(&live).mic.is_none());
+}
+
+/// A running turn that accepts steering, as the actor starts it. No conversation model, so no
+/// side reply is requested from a provider.
+fn running_turn(live: &Arc<Mutex<LiveState>>, stream: Option<&Stream>) -> Arc<Mutex<Steering>> {
+    let steering = Arc::new(Mutex::new(Steering::default()));
+    live_state(&steering).begin("session", json!(3));
+    let mut state = live_state(live);
+    state.turn_seq += 1;
+    state.turn = Some(TurnBrief {
+        id: state.turn_seq,
+        goal: "Check the build".into(),
+        step: None,
+        steering: steering.clone(),
+        model: None,
+        lane: stream.map(|stream| stream.lane.clone()),
+        steered: Vec::new(),
+        said: Vec::new(),
+    });
+    steering
+}
+
+#[test]
+fn speech_during_a_turn_steers_it_instead_of_waiting_and_nothing_is_aborted() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let stream = Stream::start(&live, &sender(), None).expect("live session");
+    let steering = running_turn(&live, Some(&stream));
+    say(&live, true, 1, "use the staging database instead");
+    // The turn sees it at its next model request; it is not a turn of its own.
+    assert_eq!(
+        live_state(&steering).spoken,
+        ["use the staging database instead"]
+    );
+    // Not typed steering: running tools and waits are not asked to step aside.
+    assert!(live_state(&steering).pending.is_empty());
+    assert!(queued(&live).is_empty());
+    // The turn and its playback lane go on.
+    assert!(stream.audible());
+    assert!(live_state(&live).speech.is_some());
+    // A second remark in the same turn steers it too, after the first.
+    say(&live, true, 2, "and skip the slow tests");
+    assert_eq!(
+        live_state(&steering).spoken,
+        [
+            "use the staging database instead",
+            "and skip the slow tests"
+        ]
+    );
+}
+
+#[test]
+fn talking_over_a_turns_playback_interrupts_it_but_keeps_the_final_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let stream = Stream::start(&live, &sender(), None).expect("live session");
+    let control = stream.lane.control.clone();
+    let (progress, attempt) = (control.progress(), control.attempt());
+    let acknowledgment = live_state(&control.acknowledgment).clone();
+    running_turn(&live, Some(&stream));
+    let trigger = BargeTrigger {
+        rms: 0.3,
+        threshold: 0.165,
+        voiced_ms: 300,
+    };
+    event(
+        &live,
+        true,
+        ListenEvent::Hearing {
+            id: 1,
+            over_playback: Some(trigger),
+        },
+    );
+    // What was playing stops at once...
+    assert!(progress.load(Ordering::SeqCst) && attempt.load(Ordering::SeqCst));
+    assert!(acknowledgment.load(Ordering::SeqCst));
+    assert_eq!(*live_state(&control.talk_over), Some(trigger));
+    // ...but the lane is not stopped, so the final reply still plays after.
+    assert!(!control.stopped.load(Ordering::SeqCst));
+    assert!(!control.progress().load(Ordering::SeqCst));
+    assert!(!control.attempt().load(Ordering::SeqCst));
+    assert!(stream.audible());
+    let next_ack = live_state(&control.acknowledgment).clone();
+    assert!(!next_ack.load(Ordering::SeqCst));
+
+    // A worker update that is not the turn's playback is stopped as before.
+    let report = playing(&live);
+    event(
+        &live,
+        true,
+        ListenEvent::Hearing {
+            id: 2,
+            over_playback: Some(trigger),
+        },
+    );
+    assert!(report.stopped.load(Ordering::SeqCst));
+    control.stop();
+    assert!(next_ack.load(Ordering::SeqCst));
+    assert!(!stream.audible());
+}
+
+#[test]
+fn steering_the_turn_never_took_is_sent_next_and_earlier_speech_keeps_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let steering = running_turn(&live, None);
+    say(&live, true, 1, "taken");
+    assert_eq!(std::mem::take(&mut live_state(&steering).spoken), ["taken"]);
+    say(&live, true, 2, "too late");
+    // The turn returns without reading the second remark: it becomes the next turn.
+    end_turn(&live, &sender());
+    assert!(live_state(&steering).spoken.is_empty());
+    assert_eq!(queued(&live), ["too late"]);
+    // With speech already waiting, new speech waits behind it rather than jumping ahead.
+    let steering = running_turn(&live, None);
+    say(&live, true, 3, "after that");
+    assert!(live_state(&steering).spoken.is_empty());
+    assert_eq!(queued(&live), ["too late", "after that"]);
+    // Without a running turn, speech is queued as before.
+    end_turn(&live, &sender());
+    say(&live, true, 4, "later still");
+    assert_eq!(queued(&live), ["too late", "after that", "later still"]);
+}
+
+#[test]
+fn side_replies_are_short_and_built_from_a_compact_turn_summary() {
+    assert_eq!(
+        brief_reply("Sure, I'll switch to staging. I'll finish this check first. Then more."),
+        "Sure, I'll switch to staging. I'll finish this check first."
+    );
+    assert_eq!(brief_reply("  Got it, v1.2 it is  "), "Got it, v1.2 it is");
+    let prompt = side_prompt(
+        "Check the build",
+        Some("shell: cargo test"),
+        &["I'll look at it.".into()],
+        "use staging",
+    );
+    assert!(prompt.contains("Their request: Check the build"));
+    assert!(prompt.contains("What you are doing right now: shell: cargo test"));
+    assert!(prompt.contains("You already said earlier in this task: I'll look at it."));
+    assert!(prompt.ends_with("What they just said: use staging"));
+    assert!(prompt.contains("one or two short sentences"));
+}
+
+#[test]
+fn typed_companion_reply_plays_when_speaker_is_enabled_with_mic_off() {
+    let config = Config::default();
+    let live = Arc::new(Mutex::new(LiveState::default()));
+    let stream = Stream::start(&live, &sender(), Some((Some("typed question"), &config))).unwrap();
+    assert!(!stream.audible());
+    assert!(live_state(&live).mic.is_none());
+    let (send, receive) = mpsc::channel();
+    *live_state(&stream.lane.queue) = Some(send);
+    set_spoken_replies(&mut live_state(&live), true);
+    assert!(stream.finish("Typed reply", &AtomicBool::new(false)));
+    assert_eq!(receive.try_recv().unwrap().text, "Typed reply");
+    assert!(live_state(&live).mic.is_none());
+}
+
+#[test]
+fn typed_companion_reply_queues_audio_without_a_microphone() {
+    let config = Config::default();
+    let live = Arc::new(Mutex::new(LiveState::default()));
+    set_spoken_replies(&mut live_state(&live), true);
+    let stream = Stream::start(&live, &sender(), Some((Some("typed question"), &config))).unwrap();
+    let (send, receive) = mpsc::channel();
+    *live_state(&stream.lane.queue) = Some(send);
+    assert!(stream.finish("Typed reply", &AtomicBool::new(false)));
+    assert_eq!(receive.try_recv().unwrap().text, "Typed reply");
+    assert!(live_state(&live).mic.is_none());
+}
+
+#[test]
+fn companion_with_speaker_off_and_mic_open_queues_no_reply_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let out = sender();
+    open_mic(&live, &mut live_state(&live), &out, &Arc::default()).unwrap();
+    let config = Config::default();
+    set_spoken_replies(&mut live_state(&live), true);
+    let stream = Stream::start(&live, &out, Some((Some("spoken question"), &config))).unwrap();
+    let (send, receive) = mpsc::channel();
+    *live_state(&stream.lane.queue) = Some(send);
+    set_spoken_replies(&mut live_state(&live), false);
+    assert!(!stream.finish("Text only", &AtomicBool::new(false)));
+    assert!(receive.try_recv().is_err());
+    assert!(live_state(&live).mic.is_some());
+    close_mic(&mut live_state(&live), &out, "test done");
+}
+
+#[test]
+fn closing_companion_mic_preserves_the_turns_reply_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = live_session(dir.path(), true);
+    let out = sender();
+    open_mic(&live, &mut live_state(&live), &out, &Arc::default()).unwrap();
+    let config = Config::default();
+    set_spoken_replies(&mut live_state(&live), true);
+    let stream = Stream::start(&live, &out, Some((Some("spoken question"), &config))).unwrap();
+    let (send, receive) = mpsc::channel();
+    *live_state(&stream.lane.queue) = Some(send);
+    end_listening(&mut live_state(&live), &out, "stopped");
+    assert!(live_state(&live).mic.is_none());
+    assert!(stream.finish("Finish the reply", &AtomicBool::new(false)));
+    assert_eq!(receive.try_recv().unwrap().text, "Finish the reply");
+}

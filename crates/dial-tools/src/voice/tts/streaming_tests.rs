@@ -53,30 +53,6 @@ fn openai_pcm_reaches_player_before_eof_and_a_stalled_stream_can_be_stopped() {
         let cancel = Arc::new(AtomicBool::new(false));
         let envelope = PlaybackEnvelope::default();
         let finished = AtomicBool::new(false);
-        if abort {
-            use crate::config::voice::{CaptureChoice, SttBackendChoice};
-            let speech = fixture.path().join("mic.pcm");
-            let whisper = fixture.path().join("whisper");
-            let mut pcm = [0x00, 0x30].repeat(8000);
-            // Trailing silence must outlast the default end-of-speech pause (1200 ms at 16 kHz).
-            pcm.resize(pcm.len() + 48_000, 0);
-            fs::write(&speech, pcm).unwrap();
-            fs::write(&whisper, "#!/bin/sh\nprintf 'Interrupt the stream.\\n'\n").unwrap();
-            fs::set_permissions(&whisper, fs::Permissions::from_mode(0o700)).unwrap();
-            env.voice.stt.backend = SttBackendChoice::WhisperCpp;
-            env.voice.stt.enabled = true;
-            env.voice.stt.whisper_cpp_program = whisper;
-            env.voice.stt.whisper_cpp_model = Some(speech.clone());
-            env.voice.stt.capture = CaptureChoice::Command;
-            env.voice.stt.capture_command = vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                "while [ ! -s \"$1\" ]; do sleep .01; done; cat \"$2\"; exec sleep 20".into(),
-                "mic".into(),
-                played.display().to_string(),
-                speech.display().to_string(),
-            ];
-        }
         thread::scope(|scope| {
             let watched = &played;
             let server = scope.spawn(move || {
@@ -120,29 +96,23 @@ fn openai_pcm_reaches_player_before_eof_and_a_stalled_stream_can_be_stopped() {
                 .arg(&played);
             let stream =
                 OpenAiStream::request(&env, "An early sentence.", &cancel, player).unwrap();
+            // Talk-over (or Stop) cancels the stream once audio has reached the player.
             let monitor = abort.then(|| {
-                scope.spawn(|| {
-                    let session = crate::voice::live::start(&env, None, None).unwrap();
-                    session.monitor_playback(
-                        &envelope,
-                        &finished,
-                        &cancel,
-                        |_| {
-                            cancel.store(true, Ordering::SeqCst);
-                            Some(Arc::default())
-                        },
-                        &mut |_| {},
-                    )
+                let cancel = &cancel;
+                scope.spawn(move || {
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    while fs::read(watched).unwrap_or_default().is_empty() {
+                        assert!(Instant::now() < deadline, "no audio reached the player");
+                        thread::sleep(POLL);
+                    }
+                    cancel.store(true, Ordering::SeqCst);
                 })
             });
             let result = stream.play(&cancel, Some(&envelope));
             finished.store(true, Ordering::SeqCst);
             assert_eq!(result.is_err(), abort);
             if let Some(monitor) = monitor {
-                assert_eq!(
-                    monitor.join().unwrap().unwrap().unwrap(),
-                    "Interrupt the stream."
-                );
+                monitor.join().unwrap();
             }
             server.join().unwrap();
         });

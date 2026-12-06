@@ -1,5 +1,7 @@
-//! Protocol-scoped live voice sessions: spoken replies, mute, and one-shot listening.
+//! Protocol-scoped live voice sessions: spoken replies, mute, and one-shot listening. The
+//! continuous session microphone is [`super::listener::Listener`].
 pub use super::barge_in::{BargeTrigger, PlaybackEnvelope};
+pub use super::listener::{ListenEvent, Listener, Playback};
 use super::{VoiceEnv, speakable, tts};
 use anyhow::{Result, ensure};
 use std::sync::{
@@ -91,19 +93,23 @@ impl LiveSession {
         audio.play_with_envelope(&self.env, cancel, envelope)
     }
 
-    pub fn barge_in_enabled(&self) -> bool {
-        self.env.voice.live.barge_in && self.env.voice.stt.enabled && !self.is_muted()
+    /// Speech recognition is configured; the session microphone can open.
+    pub fn can_listen(&self) -> bool {
+        self.env.voice.stt.enabled
     }
 
-    pub fn monitor_playback(
+    /// Speech over a reply stops it (`voice.live.barge_in`).
+    pub fn talk_over_enabled(&self) -> bool {
+        self.env.voice.live.barge_in
+    }
+
+    /// Open the one continuous microphone for this session (see [`Listener`]).
+    pub fn listen(
         &self,
-        envelope: &PlaybackEnvelope,
-        ended: &AtomicBool,
-        cancel: &AtomicBool,
-        confirm: impl FnOnce(BargeTrigger) -> Option<Arc<AtomicBool>>,
-        level: &mut dyn FnMut(super::dictation::Level),
-    ) -> Option<Result<String>> {
-        super::barge_in::monitor(&self.env, envelope, ended, cancel, confirm, level)
+        playback: Arc<Playback>,
+        events: super::listener::EventSink,
+    ) -> Result<Listener> {
+        Listener::start(&self.env, playback, events)
     }
 
     /// Records one utterance until trailing silence and returns its transcript, reporting the

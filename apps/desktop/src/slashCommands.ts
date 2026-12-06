@@ -115,13 +115,18 @@ function desktopAction(name: string, c: SlashContext): (() => void) | null | und
 
 /** Commands the desktop always has, even before the engine lists its own. */
 function localCommands(c: SlashContext): SlashCommand[] {
-  const live = c.snap.connection.state === "live";
+  const { snap } = c;
+  const live = snap.connection.state === "live";
   const list: SlashCommand[] = [
-    { name: "/clear", detail: "Start a fresh session", kind: "desktop", run: live ? () => void engine.newSession() : undefined },
+    { name: "/clear", detail: "Move this chat to Recently Deleted and start fresh", kind: "desktop", run: live ? () => {
+      const id = snap.sessionId;
+      if (id && id !== snap.collabSessionId) void engine.deleteSessions([{ id, title: snap.title }]);
+      else void engine.newSession();
+    } : undefined },
     { name: "/open", detail: "Open another project folder", kind: "desktop", run: () => void folders.choose() },
     { name: "/watch", detail: "Open Activity, with links to Workers and Peers", kind: "desktop", run: () => showPanel("activity") },
     { name: "/think", detail: "Model and reasoning level", kind: "desktop", run: () => (ui.modelPickerOpen = true) },
-    { name: "/voice", detail: "Talk to Dial and hear the answer (⇧⌘V)", kind: "desktop", run: live && !c.snap.turnRunning && c.snap.voice.phase === "off" ? () => void engine.voiceStart() : undefined },
+    { name: "/voice", detail: "Talk to Dial using the microphone (⇧⌘V)", kind: "desktop", run: live && !c.snap.turnRunning && c.snap.voice.phase === "off" ? () => void engine.voiceStart() : undefined },
   ];
   return list.filter((x) => x.run);
 }

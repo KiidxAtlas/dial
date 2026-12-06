@@ -70,9 +70,16 @@ the composer to type without raising the main Dial window, or use **Open Compani
 to switch to the full chat. Drag the handle to move the panel; its native background follows macOS
 Reduce Transparency.
 
-In Desktop, Companion shows **Microphone listening** while it records. When you pause and the
-recognizer finishes, **You said** shows the transcript while Companion works on its reply. The
-current recognizers return complete phrases, not words as you speak them.
+The Companion widget’s **Microphone** button controls listening. The **Spoken replies** button
+immediately to its right controls audio for typed replies, spoken replies, and delegation
+announcements. Turn spoken replies off for text only, even while the microphone is listening.
+The widget and the main-window Companion chat share this switch. It is off by default and is
+saved in Companion’s `prefs.json` across restarts.
+
+In Desktop, Companion shows **Microphone listening** while voice mode is on and **Hearing you…**
+while you talk. When you pause and the recognizer finishes, **You said** shows the transcript while
+Companion works on its reply. The current recognizers return complete phrases, not words as you
+speak them.
 
 If Companion misheard you, select **Edit in composer** to stop voice and add the phrase to
 your draft. Review it before sending; the edit does not send anything or abort a turn already
@@ -92,38 +99,47 @@ changing the voice settings.
 If Companion voice shows `identity_context.description exceeds 1024 bytes`, update Dial
 Desktop. This is a request-format error, not a microphone or speech backend problem.
 
-With **Talk over replies** (`voice.live.barge_in`) on, speak over a reply, progress update, or
-worker announcement in live voice. Dial stops the current audio and drops the speech queued behind
-it. You'll see **Microphone listening** without having to tap. Dial keeps roughly 420 ms of audio
-before the 300 ms confirmation window so it can recognize the first words. This does not stop the
-previous model turn or any delegated work. Muting or stopping live voice stops the monitor;
-tap-to-interrupt remains available with this setting off.
+Voice mode keeps one microphone open for the whole session, like a phone call. It opens when you
+start voice mode and closes only when you turn the microphone off, end voice mode, or the session
+ends. Nothing reopens it between turns, so you can talk at any time: while Dial is idle, while it
+works, while it reads a reply or a worker update, or several times in a row. Every utterance is
+kept. When Dial is free it is sent at once; otherwise it shows as **Queued** in the voice panel and
+is sent, in order, once the current turn and any reply being read finish. Speech is never refused
+or dropped while the microphone is open. See the
+[decision record](adr-voice-continuous-capture.md) for the design.
 
-On macOS, when the default microphone is a Bluetooth headset, Dial listens for talk-over through
-the built-in (or another wired or USB) microphone instead. Opening a headset's own microphone
-switches it to its hands-free profile, which makes the reply sound low quality and clips its start.
-If no other microphone exists, talk-over is skipped for that reply; tap-to-interrupt still works.
-Setting `voice.stt.input_device` explicitly keeps your choice.
+With **Talk over replies** (`voice.live.barge_in`) on, speaking over a reply, progress update, or
+worker update stops that audio and nothing else: the current turn, delegated work, and the
+microphone keep going, and what you said is queued like any other utterance. With it off, the audio
+plays on and your words wait for it to finish. Dial keeps roughly 420 ms of audio before the 300 ms
+confirmation window so it can recognize the first words.
 
-The microphone also stays open while Dial works on a spoken request, not only while it reads the
-reply. Speak at any time: Dial stops anything being read aloud but keeps working on the current
-request. What you said shows as **Queued** in the voice panel and is sent as the next spoken
-request once the current one finishes, in order. One utterance can wait at a time; the microphone
-closes after it until the queued request is sent. **Cancel** (or Stop) still stops the request and
-drops the queued speech, muting replies keeps the microphone closed while Dial works, and typing
-works as usual. This listening uses the same talk-over setting and microphone choice as above, so it
-is skipped when **Talk over replies** is off or only a Bluetooth headset microphone is available.
+Tap the orb while Dial is listening to turn the microphone off, and tap again to turn it back on.
+Anything you said before turning it off is still transcribed and sent. **Mute replies** only shows
+replies as text; the microphone keeps listening. **Cancel** stops a misheard request without
+closing the microphone. **End voice mode** closes the microphone and discards speech that was not
+sent yet. Typing works as usual.
 
-On macOS this is on by default. With native default-input capture, Dial uses Core Audio's
-echo-aware voice activity detector when available (it references the system output). Other routes
-and platforms can turn it on and use a conservative detector: sustained input must clear a raised
-threshold based on the available playback level. This fallback does not cancel echo; loud speakers
-can still trigger it and quiet speech can be missed. Headphones work best on fallback routes.
+During playback and for 250 ms afterward, Dial uses the actual reply audio to separate your voice
+from speaker leakage before it detects speech or sends audio for transcription. It converts the
+playback reference to the microphone's 16 kHz mono format and matches it against nearby capture
+audio to account for player buffering and room delay. This works with `say` (including PCM AIFF-C),
+eSpeak NG, Kokoro, Piper, and OpenAI (streamed PCM with ffplay or a WAV file otherwise), including
+Windows WAV playback. If Dial cannot read a playback reference, talk-over is unavailable for that
+clip; listening resumes after its echo tail. Extreme buffering, clipping, or room reverberation
+can still affect separation, especially at high speaker volume.
 
 On every route, only speech-like sound counts toward the 300 ms confirmation: frames must be loud
 enough and voiced (a low zero-crossing rate), and voiced frames must make up at least two thirds of
-the onset. A door slam, keyboard clatter, rustle, taps, or a noisy video reaching the microphone no
-longer stops a reply partway; a noise frame inside your speech does not restart the count.
+the onset. A door slam, keyboard clatter, rustle, taps, or a noisy video reaching the microphone
+does not stop a reply partway; a noise frame inside your speech does not restart the count.
+
+On macOS, when the default microphone is a Bluetooth headset, Dial listens through the built-in
+(or another wired or USB) microphone instead. Opening a headset's own microphone switches it to its
+hands-free profile, which makes replies sound low quality and clips their start. If no other
+microphone exists, Dial listens through the headset between replies and closes it while a reply
+plays, so you can't talk over replies on that route. Setting `voice.stt.input_device` explicitly
+keeps your choice.
 
 While the Companion widget is open, it can send a short message on its own if background research
 or a promised check-in turns up a useful result. It waits until the conversation is idle, doesn't
@@ -139,58 +155,96 @@ recognizer. **Settings → Health & setup → whisper.cpp** prepares the model a
 
 Protocol clients (not the TUI) run hands-free sessions over the RPC control channel:
 
-- `live_start` (optional `voice` and `instructions`) starts a session, replacing any previous one; `[voice.live]` supplies the defaults.
-- `live_mute` (`muted`) silences spoken replies. Muting also stops a reply that is being read.
-- `live_stop` ends the audio session, cancelling microphone capture and queued or playing audio. It does not abort a turn that has already accepted a transcript or stop any delegated sessions.
-- `live_speak` (`text`) reads `text` aloud, with the session's voice when one is active or the configured `voice.tts` voice otherwise, replacing any reply being read; it works outside a live session and while replies are muted, because the user asked for it. Without `text` it stops reading. Playback is bracketed by `live_speech` events like a spoken reply.
-- `live_listen` records one utterance (ends on silence; needs `voice.stt.enabled`), returns the `transcript`, and runs it as a turn. `abort` cancels the recording.
-- `live_listen` sent while a turn is running (with `barge_in_events` on, replies unmuted and `voice.live.barge_in` enabled) does not record a turn of its own and is not refused as busy. It replies `{"monitoring": true}` at once and keeps the microphone open until that turn ends. Speech is handled like barge-in: playback stops (the turn keeps running), the recording is identified by `barge_in_id`, `live_queued` (`barge_in_id`, `text`) reports its transcript while the turn still runs, and the engine sends it as the next turn after the current one. `live_monitor` (`listening: false`, `reason`: `turn_ended`, `stopped` or `unavailable`) reports that the microphone closed without hearing speech. `abort`, `live_mute` and `live_stop` close it and cancel a queued recording. Muted sessions are refused with `refused`; an already open microphone or turned-off talk-over gets `busy`.
-- When `ready.features.live_listen_images` is true, `live_listen` accepts `images`, `inline_images`, and `media` using the same validation as `send`. These are for that request only. Desktop also uses `live_images` to replace the pending list of `{id, path}` pairs before or during live voice, so automatic barge-in can use the same attachments. Staged images are used by the next accepted utterance unless it supplies explicit `images`. The `live_transcript.image_ids` acknowledgement lists only the staged images used; cancelled or empty recordings do not consume them.
+- `live_start` (optional `voice` and `instructions`) starts a session, replacing any previous one; `[voice.live]` supplies the defaults. With `listen: true` (needs `voice.stt.enabled`) the engine opens one session microphone and keeps it open until `live_mute` with `microphone: false`, `live_stop`, another `live_start`, or shutdown. It hears, endpoints and transcribes every utterance and runs each as a turn, in order: at once when the engine is idle and nothing is being read aloud, otherwise after the running turn and playback end. `client_context` and `identity_context` passed to `live_start` apply to every such turn. The response's `listening` says whether the microphone opened. Clients must not send `live_listen` in this mode; it is refused while the microphone is open. `barge_in_events` is accepted and ignored.
+  Set `muted: true` on `live_start` to keep replies silent from the start without closing the microphone.
+- `live_mute` takes `muted`, `microphone`, or both. `muted` silences spoken replies and stops one being read; the microphone keeps listening. In a Desktop chat or Companion conversation, `muted` changes the session's speaker switch even without an active microphone session. `microphone: false` closes the session microphone (speech already heard is still transcribed and stays queued); `microphone: true` reopens it. The response reports `muted` and `listening`.
+- `live_stop` ends the session: it closes the microphone, discards speech not yet sent, and stops queued or playing audio. It does not abort a turn that has already started or stop any delegated sessions. `abort` stops the running turn and its audio but leaves the session microphone open.
+- `live_speak` (`text`) reads `text` aloud, with the session's voice when one is active or the configured `voice.tts` voice otherwise, replacing any reply being read; it works outside a live session and while replies are muted, because the user asked for it. Without `text` it stops reading. Playback is bracketed by `live_speech` events like a spoken reply, and the session microphone stays open while it plays.
+- `live_listen` records one utterance (ends on silence; needs `voice.stt.enabled`), returns the `transcript`, and runs it as a turn. `abort` cancels the recording. It is for clients that start sessions without `listen`.
+- When `ready.features.live_listen_images` is true, `live_listen` accepts `images`, `inline_images`, and `media` using the same validation as `send`. These are for that request only. Desktop also uses `live_images` to replace the pending list of `{id, path}` pairs before or during live voice, so turns started from the session microphone can use the same attachments. Staged images are used by the next accepted utterance unless it supplies explicit `images`. The `live_transcript.image_ids` acknowledgement lists only the staged images used; cancelled or empty recordings do not consume them.
 
 `live_start` and explicit `live_speak` load the currently saved voice settings, including changes made in another client. A running live session keeps the settings it started with; stop and restart it to pick up changes. Explicit read-aloud events include `speech_request_id`, so clients can distinguish their completion or failure from automatic live replies.
 
-While a session is active, every `send` text is prefixed with the session `instructions`, and answers are read aloud. A new `send` or `live_listen` stops the reply being read. Speech failures arrive as `live_error` events. Live sessions are not available over ACP.
+While a live session is active, `send` text is prefixed with the session `instructions`, and answers are read aloud unless replies are muted. A new `send` or `live_listen` stops the reply being read; a turn started from the session microphone waits for it instead. Speech failures arrive as `live_error` events. Live sessions are not available over ACP.
 
 Desktop Companion stays available for conversation while its workers run. Ask for status to hear what is running or needs approval or input. **Stop voice** stops audio only. Set `[model_roles.companion]` for the conversation and `[model_roles.task]` for delegated work; see [model routing](model-routing.md#companion-conversation-and-workers).
 
-While Companion hands-free voice is on and replies are unmuted, the microphone reopens after an empty transcript or a temporary recognition failure. Setup problems still pause listening so you can fix them.
+An empty transcript or a recognition failure for one utterance starts nothing and leaves the microphone open. If the microphone itself fails (for example, no audio or a missing recognizer), voice mode pauses with the reason; tap to reopen it after fixing the problem.
 
 Paste or capture an image in Companion, or attach one in the main composer, then speak instead of pressing Send. The image stays visible while listening and leaves the tray only when Dial accepts it with a spoken prompt. Stopping before acceptance or getting no transcript leaves it attached. If the engine is too old, Dial keeps the images and asks you to update the engine.
 
-An active, unmuted live turn can use the `speech` tool with `action: "speak"` (internally `tts`) for short progress updates. It queues speech without waiting for synthesis or playback. Each update is limited to 200 characters and each live session accepts at most one update per five seconds. Progress plays in order; once the final reply is ready, it waits up to three seconds for progress, then cancels any remaining updates and plays the reply.
+The model can use `speech` with `action: "speak"` (internally `tts`) only in a user-facing
+Desktop chat or the Companion conversation with the speaker icon to the right of the mic on.
+This applies to typed and spoken turns, whether the mic is open or closed. With the speaker off,
+the tool is not offered. Delegated Companion jobs, subagents and background sessions never get it.
+Each update queues without waiting for playback, is limited to 200 characters, and is accepted at
+most once every five seconds. When the final reply is ready, it waits up to three seconds for
+progress, then cancels any remaining updates and plays the reply.
 
-When that tool is available, Companion is prompted to make a separate speech call before starting
-a longer tool step or handing off a job, then proceed without waiting for playback. It is also
-prompted to speak a newly reported completion or failure unless it was already announced. Quick
-steps and rate-limited updates are skipped, and the final reply does not repeat the progress line.
-Automatic delegation notices still use the existing read-aloud path when the microphone is free.
+For both typed and spoken Companion turns, the engine shows one short acknowledgment before
+the first tool batch or a delegation handoff. With **Speak replies** on, it also reads the line
+aloud. An opening `speech` call can supply the line; otherwise the engine uses the reply's lead
+text or a short line based on the request. Work doesn't wait for synthesis or playback. With the
+speaker off, the acknowledgment stays text-only. A simple answer without tools or a handoff has
+no separate acknowledgment. **Stop** cancels the turn and pending playback; talking over playback
+stops the audio, not the work. With spoken replies enabled, automatic delegation notices can be
+read once nothing is being heard, queued or read; the microphone stays open while they play.
 
-Live voice speaks the first complete sentence, then prepares the rest as one clip while the first
-plays. For a tool-free Companion reply, the first sentence can play while the model is still
-writing; the rest is prepared once the reply settles. Replies that cannot start early, progress
-updates, and worker announcements use the same two-clip playback once their text is available.
-Single-sentence messages need only one clip. The existing `voice.tts.auto_speak_max_chars` limit
-applies to the whole read-out. Piper reuses its process across clips; OpenAI streams PCM when
-`ffplay` is available and no custom player is configured. Barge-in, muting, stopping voice, and
-aborting stop current playback and discard pending clips.
+Live voice synthesizes each read-out whole and plays it as one continuous clip, so replies are
+never broken up at sentence boundaries. This applies to every TTS backend (`say`, eSpeak NG,
+Kokoro, Piper, OpenAI, and Windows playback), to final replies (including tool-free Companion
+replies), progress updates, side replies, and worker announcements. A reply starts playing as soon
+as its full clip is ready after the reply settles; nothing is spoken while the model is still
+writing. The existing `voice.tts.auto_speak_max_chars` limit applies to the whole read-out. Piper
+reuses its process across read-outs; OpenAI streams PCM when `ffplay` is available and no custom
+player is configured, so playback still starts before the whole clip has downloaded. Barge-in,
+muting, stopping voice, and aborting stop current playback and discard queued read-outs.
 For file playback, Dial enables `ffplay`'s `-autoexit` by default, whether it finds `ffplay`
-automatically or you name it in `voice.tts.player`. This lets the next clip play or the microphone
-reopen once audio ends. Other custom players and wrappers must exit when the file finishes.
+automatically or you name it in `voice.tts.player`. This lets the next queued read-out play, and
+queued speech be sent, once audio ends. Other custom players and wrappers must exit when the file
+finishes.
 
 These events let a client run a hands-free conversation without polling:
 
-- `live_transcript` (`text`) arrives as soon as `live_listen` has recognized the speech, before the turn it starts runs, so the client can show what was heard while Dial works.
-- `live_speech` (`speaking`) brackets each read-out: `true` when it starts, then `false` when it finishes, is stopped (`cancelled: true`), or fails. Tool-queued speech and its errors carry `phase: "progress"`; its ending event never reopens the mic. For final playback (no `phase`), wait for both the turn response and the ending event before listening again; if the turn reports no playback, wait only for the turn response.
-- `live_level` (`level`, `speech`) reports the microphone about ten times a second while `live_listen` records: `level` is the loudest RMS since the last report (0 is silence; speech is roughly 0.02 to 0.3), and `speech` is true while an utterance is being recorded.
-- Clients that support barge-in pass `barge_in_events: true` to `live_start`. A `live_speech`
-  ending with `cancelled: true` and `barge_in_id` means the mic is already recording; do not send
-  `live_listen`. Match subsequent levels, transcript and `live_barge_in_done` by that id. The
-  engine-owned turn uses `request_id: "barge-in:<id>"` and ends with the event's `result` or
-  `error`, not a separate RPC response. Clients that do not opt in retain turn-by-turn listening.
+- `live_listening` (`listening`) reports the session microphone opening (`listening: true`, with the capture `source` and whether `talk_over` is possible) or closing (`listening: false` with `reason`: `muted`, `stopped`, `restarted`, or `error` with a `message`).
+- `live_level` (`level`, `speech`) reports the microphone about ten times a second while it is open (or while `live_listen` records): `level` is the loudest RMS since the last report (0 is silence; speech is roughly 0.02 to 0.3), and `speech` is true while an utterance is being heard.
+- `live_hearing` (`utterance_id`, `hearing`) brackets each utterance the session microphone hears. `over_playback: true` marks speech that began over a read-out; with talk-over on, that read-out ends with `live_speech` `cancelled: true, talk_over: true`.
+- `live_utterance` (`utterance_id`, `text`, `queued`) reports what an utterance said. Non-empty text becomes a turn; `queued: true` means it waits for earlier speech or playback. Speech heard while a turn runs steers that turn instead and is marked `steered: true` (see "Speaking while Companion works" below). Empty text was noise. A failed transcription arrives as `live_error` with the `utterance_id` instead.
+- `live_side_reply` (`utterance_id`, `text`, `spoken`) is Companion's short answer to steering speech. `spoken: false` means it is shown as text only (muted or stopped). A failed side reply arrives as `live_error` with `phase: "side_reply"` and does not affect the turn.
+- `live_queue` (`queued`: `[{utterance_id, text}]`) lists heard speech not yet sent, oldest first, whenever it changes.
+- `live_transcript` (`text`) arrives as a turn starts from heard speech (with `utterance_id`) or as soon as `live_listen` has recognized the speech, before the turn runs, so the client can show what was heard while Dial works.
+- `live_turn_done` (`utterance_id`, `request_id: "utterance:<id>"`, then `result` or `error`) settles a turn started from the session microphone, in place of an RPC response. Its `result` has the same shape as a `live_listen` response.
+- `live_speech` (`speaking`) brackets each read-out: `true` when it starts, then `false` when it finishes, is stopped (`cancelled: true`, plus `talk_over: true` when the user's speech stopped it), or fails. Tool-queued speech and its errors carry `phase: "progress"`; side replies carry `phase: "side_reply"`. Clients using `live_listen` turn by turn should wait for both the turn response and the final ending event before listening again.
 - `live_playback` is a diagnostic record for each spoken clip: `reason` (`clip_end`, `barge_in`,
-  `stopped`, `superseded`, `error`, or `skipped`), `clip` (0 for the first sentence, 1 for the
-  remainder), `samples_played` of `samples_total` at `sample_rate`, and `underruns` for streamed
+  `stopped`, `superseded`, `error`, or `skipped`), `clip` (always 0: each read-out is one clip),
+  `samples_played` of `samples_total` at `sample_rate`, and `underruns` for streamed
   audio. A `barge_in` record also has the microphone `rms`, the `threshold` it cleared, and
   `voiced_ms`. Played samples are estimated from the wall clock; lengths are known only for linear
   PCM (WAV, AIFF, streamed PCM), otherwise they are null. Use it to tell talk-over from a
   stop, a failure, or a clip that ended normally when a reply sounds cut off.
+
+### Speaking while Companion works
+
+When the session microphone hears speech while Companion is busy (thinking, running tools, or
+speaking) and no earlier speech is waiting:
+
+1. Playback stops at once. Talk-over stops the clip as soon as speech starts; otherwise it stops
+   when the words are recognized. The running turn's playback lane stays open.
+2. The words arrive as `live_utterance` with `steered: true`. Desktop shows them right away as your
+   note in the running turn.
+3. The conversation model writes a short reply (at most two sentences) from your words and a
+   compact summary of the turn: its request, its current tool step, and side replies it already
+   gave. The reply arrives as `live_side_reply` and is read aloud in the turn's lane, usually within
+   a second or two depending on the model. It is not a canned acknowledgment. It is dropped if the
+   turn answers first or after 10 seconds. Configurations that must run every model request alone
+   (local models that hold the exclusive compute lock) skip side replies, so speech only steers.
+4. The turn keeps running. Tools and waits are not interrupted, and no generation is discarded.
+   At its next model-request boundary the turn reads your words as a user message, so a change of
+   plan changes what it does next. When a side reply was given, the message tells the model what was
+   already said so it does not repeat it.
+5. The turn's final reply still plays afterwards, read whole as one clip.
+
+Only Stop, mute, or abort cancel a turn; speech never does. When muted, the side reply is shown as
+text only. If the turn ends before reading the words, they become the next turn, ahead of anything
+heard later. Speech heard while a final reply is already playing, or while no turn runs, is queued
+as before.

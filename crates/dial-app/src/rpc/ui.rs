@@ -219,14 +219,12 @@ impl Ui for RpcUi {
         }
     }
     fn text_delta(&mut self, text: &str) {
-        if let Some(stream) = &mut self.voice_stream {
-            stream.push(text);
-        }
+        // Live speech waits for the settled reply and reads it as one clip.
         self.out.emit(json!({"event":"text","delta":text}));
     }
-    fn before_tool_batch(&mut self) {
+    fn before_tool_batch(&mut self, lead: &str, opening_speech: Option<&str>) {
         if let Some(stream) = &mut self.voice_stream {
-            stream.before_tool_batch();
+            stream.before_tool_batch(lead, opening_speech, &self.interrupt);
         }
     }
     fn queue_speech(&mut self, text: &str) -> Option<ToolOutput> {
@@ -239,10 +237,16 @@ impl Ui for RpcUi {
             .emit(json!({"event":"generated_image","image":reference}));
     }
     fn tool_call(&mut self, name: &str, summary: &str) {
+        if let Some(stream) = &self.voice_stream {
+            stream.step(name, summary);
+        }
         self.out
             .emit(json!({"event":"tool_call","name":name,"summary":summary}));
     }
     fn tool_call_with_id(&mut self, call_id: &str, name: &str, summary: &str) {
+        if let Some(stream) = &self.voice_stream {
+            stream.step(name, summary);
+        }
         self.out
             .emit(json!({"event":"tool_call","call_id":call_id,"name":name,"summary":summary}));
     }
@@ -379,6 +383,12 @@ impl Ui for RpcUi {
         self.steering
             .lock()
             .map(|mut q| q.take())
+            .unwrap_or_default()
+    }
+    fn take_boundary_steering(&mut self) -> Vec<String> {
+        self.steering
+            .lock()
+            .map(|mut q| std::mem::take(&mut q.spoken))
             .unwrap_or_default()
     }
     fn pending_input(&mut self) -> bool {

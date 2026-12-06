@@ -93,6 +93,8 @@ export const TAURI_COMMANDS = [
   "identities_import_doc",
   "identities_update_doc",
   "identities_remove_doc",
+  "identities_save_action",
+  "identities_remove_action",
   "snapshot",
   "set_answer_style",
   "refresh_settings",
