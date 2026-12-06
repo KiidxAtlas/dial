@@ -332,7 +332,7 @@ pub(super) fn set(app: &AppHandle, root: &str, enabled: bool) -> Result<bool, St
     let revision = widget.view.revision;
     widget.publish();
     drop(widget);
-    super::companion_opened(app, root);
+    super::companion_opened(app, root, speak_replies);
     if speak_replies && !voice_active {
         speak(app, root, revision, revision, greeting);
     }
@@ -756,7 +756,42 @@ pub(in crate::app) fn collab_widget_prefs(
 ) -> Result<(), String> {
     let root = owner(&webview, &app, generation)?;
     let shared = app.state::<Shared>();
-    let home = home_of(&shared);
+    let mut inner = shared.lock();
+    set_spoken_replies(
+        &app,
+        &shared,
+        &mut inner,
+        &root,
+        Some(generation),
+        speak_replies,
+    )?;
+    drop(inner);
+    shared.poke();
+    Ok(())
+}
+
+/// The widget and Companion's main-window composer control the same preference and engine.
+pub(in crate::app) fn set_spoken_replies(
+    app: &AppHandle,
+    shared: &Shared,
+    inner: &mut crate::app::Inner,
+    root: &str,
+    generation: Option<u32>,
+    speak_replies: bool,
+) -> Result<(), String> {
+    let state = app.try_state::<Widget>();
+    let mut widget = state.as_ref().map(|state| state.lock());
+    if let Some(generation) = generation {
+        let owner = widget
+            .as_ref()
+            .ok_or("No Companion widget")?
+            .owner(generation)?;
+        if owner != root {
+            return Err("This Companion widget is no longer active".into());
+        }
+    }
+    super::active_chat(inner, root)?;
+    let home = home_of(shared);
     super::save_prefs(
         home,
         super::Prefs {
@@ -764,17 +799,16 @@ pub(in crate::app) fn collab_widget_prefs(
             ..super::load_prefs(home)
         },
     )?;
-    let state = app.try_state::<Widget>().ok_or("No Companion widget")?;
-    let mut widget = state.lock();
-    widget.owner(generation)?;
-    widget.bump();
-    widget.view.speak_replies = speak_replies;
-    widget.publish();
-    drop(widget);
-    super::set_speech_output(&shared, &root, speak_replies, || {
-        let widget = state.lock();
-        widget.owner(generation).is_ok() && widget.view.speak_replies == speak_replies
-    })
+    let result = super::set_speech_output_locked(inner, root, speak_replies);
+    if let Some(widget) = widget
+        .as_mut()
+        .filter(|widget| widget.root.as_deref() == Some(root))
+    {
+        widget.bump();
+        widget.view.speak_replies = speak_replies;
+        widget.publish();
+    }
+    result
 }
 
 #[tauri::command]

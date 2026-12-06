@@ -276,8 +276,20 @@ export interface CollabDelegation {
 export interface CollabDelegationLiveness {
   /** Unix seconds of the last engine message or journal write. */
   lastActivityAt: number | null;
+  /** The running tool and its argument, or where the session's last turn ended. */
   step: string | null;
   journalLines: number | null;
+  /** What the session's journal shows it did; session text, so untrusted. Absent when empty. */
+  progress?: CollabDelegationProgress;
+}
+
+export interface CollabDelegationProgress {
+  recentTools: string[];
+  verdict: string | null;
+  filesModified: string[];
+  filesTotal: number;
+  pending: string | null;
+  lastText: string | null;
 }
 
 export interface CollabNote {
@@ -427,25 +439,27 @@ export interface TurnFiles { paths: string[]; incomplete: string | null; changes
 
 export type VoicePhase = "off" | "starting" | "listening" | "thinking" | "speaking" | "paused";
 
-/** Hands-free voice mode: Dial listens, works, then reads its answer aloud. */
+/** Hands-free voice mode and the current chat's automatic speech preference. */
 export interface VoiceView {
   phase: VoicePhase;
+  /** Replies are shown as text instead of read aloud; the microphone keeps listening. */
   muted: boolean;
-  /** What the microphone last heard. */
+  spokenReplies?: boolean;
+  /** What the microphone last heard and sent. */
   heard: string | null;
-  /** Why voice mode paused, when it was not the user's choice. */
+  /** Why the microphone closed, when it was not the user's choice. */
   problem: string | null;
   acceptedImages?: string[];
-  /** The microphone while listening, 0 to 100. */
+  /** The microphone level, 0 to 100. */
   level: number;
-  /** An utterance is being recorded. */
+  /** An utterance is being heard. */
   hearing: boolean;
   /** Something is being read aloud. */
   reading: boolean;
-  /** The microphone stays open while a turn runs; speech waits for the turn instead of stopping it. */
-  monitoring?: boolean;
-  /** What the user said during the turn, sent once it ends. */
-  queued?: string | null;
+  /** The session microphone is open: speech is heard at any time, including during a turn or a reply. */
+  listening: boolean;
+  /** What the user said that waits, in order, to be sent once Dial is free. */
+  queued: string[];
 }
 
 export interface ContextView {

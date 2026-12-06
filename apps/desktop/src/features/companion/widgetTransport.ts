@@ -34,6 +34,7 @@ export type Mind = {
 
 export type Live = {
   working: boolean;
+  reading?: boolean;
   activity: string | null;
   partial: string | null;
   transcript?: string | null;

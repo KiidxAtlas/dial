@@ -83,7 +83,6 @@ const autonomy = () => run(() => collabApi.setAutonomy(root.value, props.mind.he
         </span>
       </button>
     </div>
-    <div class="delegation-notice" role="status">{{ mind.delegationNotice }}</div>
     <div v-show="active" id="companion-board-panel" class="companion-board-panel" role="region"
       :aria-labelledby="active ? `companion-pill-${active}` : undefined">
       <p v-if="error" class="companion-action-error" role="alert">{{ error }}</p>
@@ -95,14 +94,3 @@ const autonomy = () => run(() => collabApi.setAutonomy(root.value, props.mind.he
 </template>
 
 <style src="./companionBoard.css"></style>
-<style scoped>
-.delegation-notice:not(:empty) {
-  padding: 0 clamp(10px, 3%, 24px) var(--space-sm);
-  max-height: 8rem;
-  overflow: auto;
-  overflow-wrap: anywhere;
-  white-space: pre-line;
-  color: var(--text-muted);
-  font-size: var(--text-sm);
-}
-</style>

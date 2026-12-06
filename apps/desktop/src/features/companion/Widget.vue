@@ -80,7 +80,7 @@ const foldedLine = computed(() => {
 const isResearching = computed(() => !!mind.value?.tasks.some((task) => task.state === 'running'));
 const canCapture = computed(() => !!view.value.canCapture && !!transport.capture);
 const busy = computed(() => live.value.working && !asking.value);
-const canStop = computed(() => busy.value || (!!view.value.voice && !asking.value));
+const canStop = computed(() => !asking.value && (busy.value || !!view.value.voice || !!live.value.reading));
 const primaryLabel = computed(() => stopping.value ? 'Stopping…' : canStop.value ? (view.value.voice ? 'Stop voice' : 'Stop') : asking.value ? 'Send answer' : 'Send');
 const canSend = computed(() => !sending.value && !stopping.value && (asking.value ? !!draft.value.trim() : !view.value.voice && !!(draft.value.trim() || images.value.length)));
 
@@ -675,8 +675,8 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         class="tool-btn mic"
         :aria-pressed="!!view.voice"
         :disabled="stopping || startingVoice"
-        :title="view.voice ? `${view.voice} · click to stop` : 'Voice mode'"
-        aria-label="Voice mode"
+        :title="view.voice ? `${view.voice} · Turn microphone off` : 'Turn microphone on'"
+        aria-label="Microphone"
         @click="toggleVoice"
       >
         <Icon name="mic" :size="14" />
@@ -685,8 +685,8 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         type="button"
         class="tool-btn"
         :aria-pressed="speaking"
-        :title="speaking ? 'Mute spoken replies' : 'Speak replies'"
-        aria-label="Speak replies"
+        :title="speaking ? 'Turn spoken replies off (text only)' : 'Turn spoken replies on (microphone not required)'"
+        aria-label="Spoken replies"
         @click="toggleSpeech"
       >
         <Icon :name="speaking ? 'volume' : 'volumeOff'" :size="14" />

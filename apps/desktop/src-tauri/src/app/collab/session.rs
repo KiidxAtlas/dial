@@ -225,6 +225,15 @@ pub(super) struct Voice {
     pending_images: Vec<crate::engine::LiveImage>,
 }
 
+impl Voice {
+    pub(super) fn with_spoken_replies(speak_replies: bool) -> Self {
+        Self {
+            speak_replies,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct VoiceView {
     pub label: Option<&'static str>,
@@ -232,10 +241,6 @@ pub(in crate::app) struct VoiceView {
 }
 
 impl Voice {
-    pub fn owns_session(&self) -> bool {
-        self.owns_voice
-    }
-
     pub fn retains_tab(&self) -> bool {
         self.requested || self.owns_voice
     }
@@ -255,7 +260,7 @@ impl Voice {
 
     pub fn toggle(&mut self, tab: &mut Tab) -> Result<(), String> {
         if self.requested || self.owns_voice {
-            self.stop(Some(tab));
+            self.stop_inner(Some(tab), true);
             return Ok(());
         }
         if tab.model.voice.active() {
@@ -273,13 +278,25 @@ impl Voice {
     }
 
     pub fn stop(&mut self, tab: Option<&mut Tab>) {
+        self.stop_inner(tab, false);
+    }
+
+    fn stop_inner(&mut self, tab: Option<&mut Tab>, keep_playback: bool) {
         self.requested = false;
         self.pending_images.clear();
         let owned = std::mem::take(&mut self.owns_voice);
         self.shown = None;
         if owned && let Some(tab) = tab {
+            let reading = tab.model.voice.reading;
             for command in tab.model.voice.stop() {
-                let _ = tab.enqueue(command);
+                let _ = tab.enqueue(if keep_playback {
+                    Command::LiveStopListening
+                } else {
+                    command
+                });
+            }
+            if keep_playback {
+                tab.model.voice.reading = reading;
             }
         }
     }
@@ -295,7 +312,11 @@ impl Voice {
         super::super::stage_voice_images(tab, std::mem::take(&mut self.pending_images))?;
         match tab.model.start_voice()? {
             Some(mut command) => {
-                tab.model.voice.mute(!self.speak_replies);
+                let muted = !self.speak_replies;
+                tab.model.voice.mute(muted);
+                if let Command::LiveStart { muted: initial, .. } = &mut command {
+                    *initial = Some(muted);
+                }
                 prepare(&mut command, tab);
                 match tab.enqueue(command) {
                     Ok(()) => {
@@ -341,21 +362,6 @@ impl Voice {
                 }
             }
         }
-        // The widget mic is a toggle: while it owns voice mode, a pause for silence listens
-        // again instead of waiting for a tap the widget has no control for.
-        if self.owns_voice
-            && ready
-            && allow_work
-            && let Some(tab) = tab.as_deref_mut()
-            && !tab.protects_work()
-            && tab.model.can_send()
-            && let Some(mut command) = tab.model.voice.listen_again()
-        {
-            prepare(&mut command, tab);
-            if let Err(error) = tab.enqueue(command) {
-                tab.model.voice.listen_not_sent(&error);
-            }
-        }
         let voice = tab.as_ref().map(|tab| &tab.model.voice);
         if self.owns_voice {
             problem = problem.or_else(|| voice.and_then(|voice| voice.problem.clone()));
@@ -389,7 +395,7 @@ impl Voice {
 /// Spoken widget replies share the Companion engine, but never start a live microphone session.
 #[derive(Default)]
 pub(super) struct Speech {
-    pending: Option<String>,
+    pending: std::collections::VecDeque<String>,
     playing: bool,
     request_id: Option<dial_client::RequestId>,
     problem: Option<String>,
@@ -398,12 +404,16 @@ pub(super) struct Speech {
 impl Speech {
     pub fn request(&mut self, text: String) {
         if !text.trim().is_empty() {
-            self.pending = Some(text);
+            self.pending.push_back(text);
         }
     }
 
     pub fn retains_tab(&self) -> bool {
-        self.pending.is_some() || self.playing
+        !self.pending.is_empty() || self.playing
+    }
+
+    pub fn playing(&self) -> bool {
+        self.playing
     }
 
     fn owns_event(&self, body: &serde_json::Value) -> bool {
@@ -458,7 +468,7 @@ impl Speech {
                 // `live_error`, if any, follows the ending event.
             }
             Update::ConnectFailed(_) | Update::Message(Message::Disconnected { .. }) => {
-                self.pending = None;
+                self.pending.clear();
                 self.playing = false;
                 self.request_id = None;
             }
@@ -467,12 +477,11 @@ impl Speech {
     }
 
     pub fn stop(&mut self, tab: Option<&mut Tab>) {
-        self.pending = None;
+        self.pending.clear();
         self.problem = None;
         self.request_id = None;
         if std::mem::take(&mut self.playing)
             && let Some(tab) = tab
-            && !tab.model.voice.active()
         {
             let _ = tab.enqueue(Command::LiveSpeak(None));
         }
@@ -483,20 +492,21 @@ impl Speech {
         tab: Option<&mut Tab>,
         ready: bool,
         allow_work: bool,
-        mic_requested: bool,
     ) -> Option<String> {
-        if mic_requested || tab.as_ref().is_some_and(|tab| tab.model.voice.active()) {
-            self.stop(tab);
-            return None;
-        }
         let problem = self.problem.take();
-        if !allow_work || self.pending.is_none() || self.playing {
+        if !allow_work || self.pending.is_empty() || self.playing {
             return problem;
         }
         self.request_id = None;
         match tab {
             Some(tab) if ready => {
-                let command = tab.model.read_aloud(self.pending.take());
+                if tab.protects_work()
+                    || tab.model.voice.reading
+                    || !tab.model.voice.idle_for_notice()
+                {
+                    return problem;
+                }
+                let command = tab.model.read_aloud(self.pending.pop_front());
                 match command.and_then(|command| tab.enqueue(command)) {
                     Ok(()) => {
                         self.playing = true;
@@ -512,7 +522,7 @@ impl Speech {
                 problem
             }
             _ => {
-                self.pending = None;
+                self.pending.clear();
                 Some("Could not open the Companion chat to speak".into())
             }
         }
@@ -553,6 +563,8 @@ pub(in crate::app) struct Approval {
 pub(in crate::app) struct Live {
     /// A turn runs (or the chat waits on the user); the primary button becomes Stop.
     pub working: bool,
+    /// Audio can be stopped even when no microphone session is active.
+    pub reading: bool,
     /// One line: the tool running, "Thinking…", "Writing…".
     pub activity: Option<String>,
     /// The answer text streamed so far in this turn.
@@ -743,6 +755,12 @@ impl Live {
             _ => None,
         });
         // The plan block at the end of a reply is for the host, not the user.
+        let acknowledgment = turn.iter().find_map(|entry| match entry {
+            Entry::Notice(notice) if notice.kind.as_deref() == Some("companion_ack") => {
+                Some(notice.message.as_str())
+            }
+            _ => None,
+        });
         let partial = turn.iter().find_map(|entry| match entry {
             Entry::Assistant(reply) if !reply.abandoned => {
                 let text = reply
@@ -754,7 +772,7 @@ impl Live {
                 (!text.is_empty()).then(|| tail(text, PARTIAL_LIMIT))
             }
             _ => None,
-        });
+        }).or_else(|| acknowledgment.map(str::to_owned));
         let activity = if approval.is_some() {
             Some("Waiting for your approval".to_owned())
         } else if question.is_some() {
@@ -786,6 +804,7 @@ impl Live {
         };
         Self {
             working,
+            reading: false,
             activity,
             partial,
             transcript,
@@ -883,6 +902,7 @@ mod tests {
     fn companion_reports_listening_instead_of_thinking_during_capture() {
         let mut model = Model::starting();
         model.voice.phase = crate::voice::Phase::Listening;
+        model.voice.listening = true;
         let live = super::Live::of(&model, true);
         assert!(live.working);
         assert_eq!(live.activity.as_deref(), Some("Microphone listening"));
@@ -895,23 +915,17 @@ mod tests {
 
     #[test]
     fn recognized_phrase_shows_before_the_reply_and_clears_on_voice_stop() {
-        use crate::engine::{Command, Update};
+        use crate::engine::Update;
         use dial_client::{Event, Message};
         use serde_json::json;
 
         let mut model = Model::starting();
         model.voice.phase = crate::voice::Phase::Listening;
+        model.voice.listening = true;
         let event = Event {
             kind: "live_transcript".into(),
-            body: json!({"text": "What did we decide?", "request_id": 5}),
+            body: json!({"text": "What did we decide?", "utterance_id": 5}),
         };
-        model.voice.requested(
-            &Command::LiveListen {
-                client_context: None,
-                identity_context: None,
-            },
-            event.request_id().unwrap(),
-        );
         model.apply(Update::Message(Message::Event(event)));
         let live = super::Live::of(&model, false);
         assert_eq!(live.transcript.as_deref(), Some("What did we decide?"));
@@ -1038,11 +1052,15 @@ mod tests {
     }
 
     #[test]
-    fn mic_ownership_cancels_queued_widget_playback() {
+    fn busy_microphone_defers_widget_playback_without_reordering_it() {
         let mut speech = super::Speech::default();
-        speech.request("Reply".into());
-        assert!(speech.observe(None, true, true, true).is_none());
-        assert!(!speech.retains_tab());
+        speech.request("First reply".into());
+        speech.request("Second reply".into());
+        let mut tab = Tab::new(Model::starting(), None);
+        tab.model.voice.start(None);
+        assert!(speech.observe(Some(&mut tab), true, true).is_none());
+        assert_eq!(speech.pending.pop_front().as_deref(), Some("First reply"));
+        assert_eq!(speech.pending.pop_front().as_deref(), Some("Second reply"));
     }
 
     #[test]

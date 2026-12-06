@@ -456,6 +456,7 @@ fn a_running_delegation_without_activity_wakes_once_without_stopping_the_worker(
         stall_check: None,
         activity_at: None,
         step: None,
+        waiting: None,
         journal_seen: None,
         stalled_at: None,
     });
@@ -526,6 +527,7 @@ fn track_worker(fixture: &mut WakeFixture, last: Instant) -> u64 {
         last_activity: Some(last),
         activity_at: Some(super::now() - last.elapsed().as_secs()),
         step: None,
+        waiting: None,
         journal_seen: None,
         stall_check: None,
         stalled_at: None,
@@ -675,7 +677,25 @@ fn a_refused_wake_turn_shows_the_raw_status_once() {
 }
 
 #[test]
-fn idle_hands_free_listening_speaks_a_finished_delegation_then_listens_once() {
+fn a_finished_delegation_speaks_with_the_mic_off_only_when_the_speaker_is_on() {
+    let mut fixture = WakeFixture::new();
+    fixture.set_state("done");
+    assert_eq!(fixture.wait_for_reply(), "Here is the delegation status.");
+    fixture.wait_until(|fixture| fixture.spoken().contains("Here is the delegation status."));
+    assert_eq!(fixture.live(), ["live_speak"]);
+    assert!(!fixture.tabs.active().model.voice.active());
+
+    let mut fixture = WakeFixture::new();
+    fixture.chat.voice.speak_replies = false;
+    fixture.set_state("done");
+    assert!(fixture.wait_for_reply().contains("Verify fixture: done."));
+    assert!(fixture.tick().is_none());
+    assert_eq!(fixture.spoken(), "");
+    assert_eq!(fixture.requests(), "");
+}
+
+#[test]
+fn idle_hands_free_listening_speaks_a_finished_delegation_without_closing_the_mic() {
     let mut fixture = WakeFixture::new();
     fixture.start_voice(false);
     fixture.set_state("done");
@@ -686,7 +706,8 @@ fn idle_hands_free_listening_speaks_a_finished_delegation_then_listens_once() {
     }
     assert_eq!(
         fixture.live(),
-        ["live_listen", "abort", "live_speak", "live_listen"]
+        ["live_start", "live_speak"],
+        "the update plays without closing the microphone"
     );
     assert!(fixture.spoken().contains("Here is the delegation status."));
     assert_eq!(fixture.requests().lines().count(), 1);
@@ -698,16 +719,20 @@ fn mid_speech_defers_the_delegation_update_then_speaks_it_after_the_turn() {
     let mut fixture = WakeFixture::new();
     fixture.start_voice(false);
     fixture.tabs.active_mut().model.voice.heard_level(0.2, true);
+    fixture.tabs.active_mut().model.voice.hearing_utterance(1);
     fixture.set_state("done");
     for _ in 0..3 {
         assert!(fixture.tick().is_none());
     }
-    assert_eq!(fixture.live(), ["live_listen"], "never cut the user off");
+    assert_eq!(fixture.live(), ["live_start"], "never cut the user off");
     assert_eq!(fixture.requests(), "");
     assert!(
         fixture.chat.has_delegation_follow_up(),
         "deferred, not dropped"
     );
+    fixture.tabs.active_mut().model.voice.hearing_changed(false);
+    assert!(fixture.tick().is_none(), "wait until the heard words become a turn");
+    assert_eq!(fixture.requests(), "");
 
     std::fs::write(fixture.dir.path().join("utterance"), "").unwrap();
     fixture
@@ -717,22 +742,12 @@ fn mid_speech_defers_the_delegation_update_then_speaks_it_after_the_turn() {
         .unwrap();
     assert_eq!(fixture.wait_for_reply(), "Next steps.");
     assert_eq!(fixture.wait_for_reply(), "Here is the delegation status.");
-    fixture.wait_listening(4);
+    fixture.wait_listening(2);
     for _ in 0..3 {
         assert!(fixture.tick().is_none());
     }
-    assert_eq!(
-        fixture.live(),
-        [
-            "live_listen",
-            // The microphone stays open while "What next?" runs.
-            "live_listen",
-            "live_listen",
-            "abort",
-            "live_speak",
-            "live_listen"
-        ]
-    );
+    // The microphone stayed open throughout: no listen requests, no abort.
+    assert_eq!(fixture.live(), ["live_start", "live_speak"]);
     assert!(fixture.spoken().contains("Here is the delegation status."));
     assert_eq!(fixture.requests().lines().count(), 1);
     assert!(!fixture.chat.has_delegation_follow_up());
@@ -748,9 +763,9 @@ fn muted_hands_free_voice_shows_the_delegation_update_as_text_only() {
     for _ in 0..3 {
         assert!(fixture.tick().is_none());
     }
-    assert_eq!(fixture.live(), ["live_listen"], "the mic stays open");
+    assert_eq!(fixture.live(), ["live_start"], "the mic stays open");
     assert_eq!(fixture.spoken(), "");
-    assert!(fixture.tabs.active().model.voice.listening_for_speech());
+    assert!(fixture.tabs.active().model.voice.listening);
     assert!(!fixture.chat.has_delegation_follow_up());
 }
 
@@ -784,26 +799,27 @@ while IFS= read -r line; do
     *'"method":"get_settings"'*) result='{"settings":[]}' ;;
     *'"method":"list_models"'*) result='{"models":[]}' ;;
     *'"method":"list_sessions"'*)
-      # The user finishes an utterance: it becomes a turn whose reply is read aloud.
-      if [ -f utterance ] && [ -n "$listen" ]; then
+      # The session microphone hears an utterance: it becomes a turn whose reply is read aloud.
+      if [ -f utterance ]; then
         rm utterance
-        printf '%s\n' '{"event":"live_transcript","text":"What next?"}'
-        printf '{"id":%s,"result":{"text":"Next steps.","playback_started":true}}\n' "$listen"
-        listen=
+        printf '%s\n' '{"event":"live_hearing","utterance_id":1,"hearing":false}'
+        printf '%s\n' '{"event":"live_utterance","utterance_id":1,"text":"What next?","queued":false}'
+        printf '%s\n' '{"event":"live_transcript","utterance_id":1,"text":"What next?"}'
+        printf '%s\n' '{"event":"live_turn_done","utterance_id":1,"request_id":"utterance:1","result":{"text":"Next steps.","playback_started":true}}'
         printf '%s\n' '{"event":"live_speech","speaking":true}' '{"event":"live_speech","speaking":false}'
       fi
       result='{"sessions":[]}' ;;
-    *'"method":"live_start"'*) result='{"muted":false}' ;;
+    *'"method":"live_start"'*)
+      printf 'live_start\n' >> live-requests
+      printf '{"id":%s,"result":{"live":true,"muted":false,"listening":true}}\n' "$n"
+      printf '%s\n' '{"event":"live_listening","listening":true,"source":"fixture","talk_over":true}'
+      continue ;;
     *'"method":"live_listen"'*)
       printf 'live_listen\n' >> live-requests
-      listen=$n
+      printf '{"id":%s,"error":{"code":"refused","message":"the session microphone is already listening"}}\n' "$n"
       continue ;;
     *'"method":"abort"'*)
       printf 'abort\n' >> live-requests
-      if [ -n "$listen" ]; then
-        printf '{"id":%s,"error":{"code":"aborted","message":"aborted"}}\n' "$listen"
-        listen=
-      fi
       result='{}' ;;
     *'"method":"live_speak"'*)
       printf 'live_speak %s\n' "$line" >> live-requests
@@ -832,6 +848,7 @@ done
             binding: Some(dir.path().join("binding.json")),
             ..Chat::default()
         };
+        chat.voice.speak_replies = true;
         chat.record_plan(HANDOFF.into());
         let id = chat.mind().unwrap().start_delegation().unwrap().unwrap().id;
         let mut fixture = Self {
@@ -970,20 +987,21 @@ done
         }
     }
 
-    fn wait_listening(&mut self, listens: usize) {
+    /// The session microphone is open, nothing is heard, queued or read aloud, and `requests`
+    /// live requests reached the engine.
+    fn wait_listening(&mut self, requests: usize) {
         self.wait_until(|fixture| {
-            fixture.tabs.active().model.voice.listening_for_speech()
-                && fixture
-                    .live()
-                    .iter()
-                    .filter(|m| *m == "live_listen")
-                    .count()
-                    == listens
+            let voice = &fixture.tabs.active().model.voice;
+            voice.listening
+                && voice.phase == crate::voice::Phase::Listening
+                && voice.idle_for_notice()
+                && fixture.live().len() == requests
         });
     }
 
     /// Hands-free voice in the Companion chat, listening with nothing heard yet.
     fn start_voice(&mut self, muted: bool) {
+        self.chat.voice.speak_replies = !muted;
         let tab = self.tabs.active_mut();
         let start = tab.model.start_voice().unwrap().unwrap();
         tab.enqueue(start).unwrap();
