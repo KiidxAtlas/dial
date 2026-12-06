@@ -1397,7 +1397,6 @@ fn live_reply_plays_as_one_clip_once_the_whole_reply_is_ready() {
 #[test]
 fn companion_uses_separate_models_and_speaks_the_settled_reply_as_one_clip() {
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
     let env = Env::new();
     let server = Server::new(vec![
         json!({"split_after_release":["First sentence. Later", " sentence.\n```collab\n{\"action\":\"answer\"}\n```"]}),
@@ -2462,7 +2461,7 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
     rpc.send(3, "send", json!({"text":"Check the build."}));
     let mut approvals = 100;
     let (mut tool_started, mut steered, mut side_reply) = (false, false, false);
-    let (mut tool_done, mut answered, mut final_played) = (false, false, false);
+    let (mut tool_done, mut answered) = (false, false);
     let mut seq = 0;
     loop {
         let event = rpc.next();
@@ -2530,7 +2529,6 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
                 if answered && event["phase"].is_null() && event["speaking"] == false =>
             {
                 assert_eq!(event["cancelled"], false, "{event}");
-                final_played = true;
                 break;
             }
             _ => {}
@@ -2548,7 +2546,6 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
             answered = true;
         }
     }
-    assert!(final_played);
     rpc.send(6, "live_stop", json!({}));
     assert_eq!(rpc.result(6)["live"], false);
     let played = std::fs::read_to_string(project.join("played.txt")).unwrap();
