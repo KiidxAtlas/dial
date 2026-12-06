@@ -2290,18 +2290,13 @@ fn submit_stop(
                 Some(tab) if tab.model.voice.active() => {
                     return Err("Stop voice mode in the Companion chat first".into());
                 }
-                Some(tab) => Some(
-                    tab.engine
-                        .as_ref()
-                        .ok_or("Dial is not connected")?
-                        .submit(
-                            if tab.model.voice.reading && !tab.model.conversation.turn_running() {
-                                Command::LiveSpeak(None)
-                            } else {
-                                Command::Abort
-                            },
-                        )?,
-                ),
+                Some(tab) => Some(tab.engine.as_ref().ok_or("Dial is not connected")?.submit(
+                    if tab.model.voice.reading && !tab.model.conversation.turn_running() {
+                        Command::LiveSpeak(None)
+                    } else {
+                        Command::Abort
+                    },
+                )?),
                 None => None,
             }
         }
@@ -2747,9 +2742,9 @@ impl Chat {
                         || matches!(tab.model.connection(), crate::model::Connection::Starting)
                         || (ready && !tab.model.can_send())
                 });
-                let capture_busy = tab
-                    .as_ref()
-                    .is_some_and(|tab| tab.model.voice.reading || !tab.model.voice.idle_for_notice());
+                let capture_busy = tab.as_ref().is_some_and(|tab| {
+                    tab.model.voice.reading || !tab.model.voice.idle_for_notice()
+                });
                 if opening || closing || capture_busy {
                     // Take the update once the conversation has settled. In voice mode that is
                     // once nothing is heard, queued or read aloud; the microphone stays open.
@@ -2797,7 +2792,11 @@ impl Chat {
         {
             if !self.voice.speak_replies {
                 self.unspoken_status.clear();
-            } else if self.announce(tab, &self.unspoken_status.join(" "), ready && host.allow_work) {
+            } else if self.announce(
+                tab,
+                &self.unspoken_status.join(" "),
+                ready && host.allow_work,
+            ) {
                 self.unspoken_status.clear();
             }
         }
@@ -2819,7 +2818,9 @@ impl Chat {
         );
         self.voice = voice_state;
         self.mark_delivered(&delivered);
-        let speech_problem = self.speech.observe(tab.as_deref_mut(), ready, host.allow_work);
+        let speech_problem = self
+            .speech
+            .observe(tab.as_deref_mut(), ready, host.allow_work);
         let chat_busy = chat_busy || tab.as_ref().is_some_and(|tab| tab.protects_work());
         let voice_busy = tab
             .as_ref()
@@ -2983,7 +2984,10 @@ impl Chat {
             // A user turn that finished before the wake-up still carries its own plan.
             if let Some(reply) = reply
                 && !restored
-                && self.last_reply.as_ref().is_some_and(|(index, _)| *index < start)
+                && self
+                    .last_reply
+                    .as_ref()
+                    .is_some_and(|(index, _)| *index < start)
             {
                 self.record_reply(reply);
             }
@@ -3090,9 +3094,10 @@ impl Chat {
             }
         }
         // Only trust the saved position while it still holds the reply it recorded.
-        let seen = self.last_reply.as_ref().and_then(|(index, text)| {
-            (finished(entries.get(*index)?)? == text).then_some(*index)
-        });
+        let seen = self
+            .last_reply
+            .as_ref()
+            .and_then(|(index, text)| (finished(entries.get(*index)?)? == text).then_some(*index));
         let index = match seen {
             Some(seen) => {
                 let mut latest = None;
@@ -3928,13 +3933,19 @@ done
             json!({"role":"assistant","content":"I’ll check. The notes are ready."}),
         ]);
         let mut entries = model.conversation.entries().to_vec();
-        entries.insert(1, Entry::Notice(NoticeEntry {
-            kind: Some("companion_ack".into()),
-            message: "I’ll check.".into(),
-            lane: None,
-        }));
+        entries.insert(
+            1,
+            Entry::Notice(NoticeEntry {
+                kind: Some("companion_ack".into()),
+                message: "I’ll check.".into(),
+                lane: None,
+            }),
+        );
         let mut chat = Chat::default();
-        assert_eq!(chat.take_reply(&entries).as_deref(), Some("The notes are ready."));
+        assert_eq!(
+            chat.take_reply(&entries).as_deref(),
+            Some("The notes are ready.")
+        );
         assert_eq!(chat.take_reply(&entries), None);
     }
 

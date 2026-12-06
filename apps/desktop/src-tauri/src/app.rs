@@ -408,7 +408,9 @@ esac
                 false,
             ),
             (
-                Some(r#"{"key":"mcp","value":{"dial_desktop":{"program":"/old/.tmp/cargo-target/session/debug/dial-desktop","args":["--browser-mcp"]}}}"#),
+                Some(
+                    r#"{"key":"mcp","value":{"dial_desktop":{"program":"/old/.tmp/cargo-target/session/debug/dial-desktop","args":["--browser-mcp"]}}}"#,
+                ),
                 false,
                 true,
             ),
@@ -2522,8 +2524,17 @@ async fn send_prompt<R: tauri::Runtime>(
         );
         let collab_mode = collab::is_active(&inner);
         if let Some(action) = identity_action {
-            if collab_mode || !inner.sessions.tabs().active().model.identity_context_supported {
-                return Err("Identity actions need a regular chat and an Identity-compatible engine".into());
+            if collab_mode
+                || !inner
+                    .sessions
+                    .tabs()
+                    .active()
+                    .model
+                    .identity_context_supported
+            {
+                return Err(
+                    "Identity actions need a regular chat and an Identity-compatible engine".into(),
+                );
             }
             if identity_id.as_deref() != Some(action.identity_id.as_str()) {
                 return Err("The active Identity changed. The action was not sent.".into());

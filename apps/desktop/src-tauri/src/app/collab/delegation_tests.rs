@@ -824,7 +824,10 @@ fn mid_speech_defers_the_delegation_update_then_speaks_it_after_the_turn() {
         "deferred, not dropped"
     );
     fixture.tabs.active_mut().model.voice.hearing_changed(false);
-    assert!(fixture.tick().is_none(), "wait until the heard words become a turn");
+    assert!(
+        fixture.tick().is_none(),
+        "wait until the heard words become a turn"
+    );
     assert_eq!(fixture.requests(), "");
 
     std::fs::write(fixture.dir.path().join("utterance"), "").unwrap();

@@ -659,11 +659,17 @@ impl Command {
                 (Purpose::LiveImages, "live_images", json!({"images":images}))
             }
             Self::LiveMute(muted) => (Purpose::LiveMute, "live_mute", json!({ "muted": muted })),
-            Self::LiveMicrophone(open) => {
-                (Purpose::LiveMute, "live_mute", json!({ "microphone": open }))
-            }
+            Self::LiveMicrophone(open) => (
+                Purpose::LiveMute,
+                "live_mute",
+                json!({ "microphone": open }),
+            ),
             Self::LiveStop => (Purpose::LiveStop, "live_stop", json!({})),
-            Self::LiveStopListening => (Purpose::LiveStop, "live_stop", json!({"keep_playback":true})),
+            Self::LiveStopListening => (
+                Purpose::LiveStop,
+                "live_stop",
+                json!({"keep_playback":true}),
+            ),
             Self::LiveSpeak(Some(text)) => (Purpose::Speak, "live_speak", json!({ "text": text })),
             Self::LiveSpeak(None) => (Purpose::Speak, "live_speak", json!({})),
         }

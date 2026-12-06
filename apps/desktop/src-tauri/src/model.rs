@@ -2076,8 +2076,10 @@ impl Model {
                 ),
                 "live_utterance" => {
                     if let Some(utterance) = event.body["utterance_id"].as_u64() {
-                        self.voice
-                            .utterance(utterance, event.body["queued"].as_bool().unwrap_or_default());
+                        self.voice.utterance(
+                            utterance,
+                            event.body["queued"].as_bool().unwrap_or_default(),
+                        );
                     }
                     // Speech that steers the running turn shows at once as the user's note in
                     // it; the turn goes on and reads it at its next step.
@@ -2087,7 +2089,10 @@ impl Model {
                     {
                         self.voice.utterance_resolved(id);
                     }
-                    if event.body["steered"] == true && !text.is_empty() && self.live_event_here(&event.body) {
+                    if event.body["steered"] == true
+                        && !text.is_empty()
+                        && self.live_event_here(&event.body)
+                    {
                         self.conversation.apply_event(&dial_client::Event {
                             kind: "notice".into(),
                             body: json!({"kind":"steer", "lane":"user", "message":text}),
@@ -2151,10 +2156,8 @@ impl Model {
                         } else {
                             Ok(event.body["result"].clone())
                         };
-                        self.voice.turn_done(
-                            utterance,
-                            result.as_ref().map_err(ToString::to_string),
-                        );
+                        self.voice
+                            .turn_done(utterance, result.as_ref().map_err(ToString::to_string));
                         self.message(
                             &Message::Response {
                                 id,

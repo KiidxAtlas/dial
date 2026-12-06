@@ -761,18 +761,21 @@ impl Live {
             }
             _ => None,
         });
-        let partial = turn.iter().find_map(|entry| match entry {
-            Entry::Assistant(reply) if !reply.abandoned => {
-                let text = reply
-                    .text
-                    .split("```collab")
-                    .next()
-                    .unwrap_or_default()
-                    .trim();
-                (!text.is_empty()).then(|| tail(text, PARTIAL_LIMIT))
-            }
-            _ => None,
-        }).or_else(|| acknowledgment.map(str::to_owned));
+        let partial = turn
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::Assistant(reply) if !reply.abandoned => {
+                    let text = reply
+                        .text
+                        .split("```collab")
+                        .next()
+                        .unwrap_or_default()
+                        .trim();
+                    (!text.is_empty()).then(|| tail(text, PARTIAL_LIMIT))
+                }
+                _ => None,
+            })
+            .or_else(|| acknowledgment.map(str::to_owned));
         let activity = if approval.is_some() {
             Some("Waiting for your approval".to_owned())
         } else if question.is_some() {
