@@ -1,4 +1,6 @@
 //! TTS backend resolution, safe command construction and audio playback.
+pub mod tool;
+
 use super::barge_in::PlaybackEnvelope;
 use crate::config::voice::TtsBackendChoice;
 use crate::voice::VoiceEnv;

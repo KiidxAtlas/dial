@@ -1,5 +1,6 @@
 //! Agent-facing text-to-speech tool.
-use super::{VoiceEnv, tts};
+use super::speak;
+use crate::voice::VoiceEnv;
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::sync::{Arc, atomic::AtomicBool};
@@ -21,7 +22,7 @@ pub fn execute(env: &VoiceEnv, args: &Value, cancel: &Arc<AtomicBool>) -> Result
     let text = args["text"].as_str().unwrap_or("").trim();
     ensure!(!text.is_empty(), "tts requires a non-empty text field");
     ensure!(text.len() <= 16_000, "tts text exceeds 16000 bytes");
-    tts::speak(env, text, cancel)?;
+    speak(env, text, cancel)?;
     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok("Speech was stopped before it finished.".into());
     }

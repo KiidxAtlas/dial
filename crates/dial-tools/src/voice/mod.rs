@@ -22,7 +22,7 @@ pub mod live;
 pub(crate) mod process;
 pub mod speakable;
 pub mod stt;
-pub mod tool;
+pub use tts::tool;
 pub mod tts;
 pub mod tui;
 pub mod wav;
