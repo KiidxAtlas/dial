@@ -257,16 +257,13 @@ watch([term, matches], ([q, list], [old]) => {
 
 const empty = computed(() => props.snap.entries.length === 0 && !props.snap.turnRunning);
 const progressState = computed(() => turnProgress(props.snap));
-const elapsedSecs = ref(0);
-watch([
-  () => progressState.value?.showElapsed ? progressState.value.label : null,
-  () => props.snap.workspace.root,
-  () => props.snap.sessionId,
-], ([label], _, onCleanup) => {
-  elapsedSecs.value = 0;
-  if (!label) return;
-  const started = performance.now();
-  const timer = setInterval(() => { elapsedSecs.value = (performance.now() - started) / 1000; }, 1000);
+const elapsedSecs = ref<number>();
+watch([() => props.snap.turnRunning && !progressState.value?.waiting, () => props.snap.turnStartedAtMs], ([show, started], _, onCleanup) => {
+  elapsedSecs.value = undefined;
+  if (!show || started == null) return;
+  const tick = () => { elapsedSecs.value = Math.max(0, (Date.now() - started) / 1000); };
+  tick();
+  const timer = setInterval(tick, 1000);
   onCleanup(() => clearInterval(timer));
 }, { immediate: true });
 const progress = computed(() => progressState.value?.showElapsed
@@ -969,7 +966,7 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
       <div v-if="reserveResultsSlot || (progress && !progress.waiting && !stalled)" class="transcript-footer">
         <RecordedTurns ref="recorded" v-if="resultsSlot && !snap.turnRunning && !snap.historyLoading" :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :root="snap.workspace.root" :session="resultsSlot" :engine-id="snap.engineId" />
         <!-- While Dial waits on you, the request card under the conversation says so. -->
-        <WorkingIndicator v-if="progress && !progress.waiting && !stalled" :key="positionKey ?? undefined" :label="progressLabel" :detail="progress.detail" :meta="progress.meta" :fraction="progress.fraction" :waiting="progress.waiting" :can-wrap-up="progress.thinking && snap.connection.state === 'live'" :wrapping-up="wrappingUp" :cache-state="progress.cacheState" @wrap-up="wrapUpThinking" />
+        <WorkingIndicator v-if="progress && !progress.waiting && !stalled" :key="positionKey ?? undefined" :label="progressLabel" :detail="progress.detail" :meta="progress.meta" :elapsed="progress.showElapsed ? undefined : elapsedSecs" :fraction="progress.fraction" :waiting="progress.waiting" :can-wrap-up="progress.thinking && snap.connection.state === 'live'" :wrapping-up="wrappingUp" :cache-state="progress.cacheState" @wrap-up="wrapUpThinking" />
       </div>
     </div>
     <div v-if="!pinned && !matches.length" class="jump">

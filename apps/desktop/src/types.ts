@@ -362,6 +362,8 @@ export interface Snapshot {
   historyLoading: boolean;
   showThinking: boolean;
   turnRunning: boolean;
+  turnStartedAtMs?: number | null;
+  waitingForBackground?: boolean;
   modelProgress?: ModelProgress | null;
   lastInference?: ModelProgress | null;
   canSend: boolean;

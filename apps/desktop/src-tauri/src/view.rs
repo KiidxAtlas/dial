@@ -865,6 +865,8 @@ pub struct Snapshot {
     /// Whether to expand reasoning by default, from this engine's effective UI settings.
     pub show_thinking: bool,
     pub turn_running: bool,
+    pub turn_started_at_ms: Option<u64>,
+    pub waiting_for_background: bool,
     pub model_progress: Option<crate::model::ModelProgress>,
     pub last_inference: Option<crate::model::ModelProgress>,
     pub loading_local_model: Option<String>,
@@ -1068,6 +1070,8 @@ impl Snapshot {
                 .and_then(|setting| setting.value.as_bool())
                 .unwrap_or(true),
             turn_running: conversation.turn_running(),
+            turn_started_at_ms: conversation.turn_started_at_ms(),
+            waiting_for_background: conversation.waiting_for_background(),
             model_progress: model.model_progress,
             last_inference: model.last_inference,
             loading_local_model: None,
@@ -1375,6 +1379,8 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
         history_loading,
         show_thinking,
         turn_running,
+        turn_started_at_ms,
+        waiting_for_background,
         model_progress,
         last_inference,
         loading_local_model,
@@ -1421,6 +1427,8 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     field!(history_loading, "historyLoading");
     field!(show_thinking, "showThinking");
     field!(turn_running, "turnRunning");
+    field!(turn_started_at_ms, "turnStartedAtMs");
+    field!(waiting_for_background, "waitingForBackground");
     field!(model_progress, "modelProgress");
     field!(last_inference, "lastInference");
     field!(loading_local_model, "loadingLocalModel");

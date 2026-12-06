@@ -8,6 +8,7 @@ const props = defineProps<{
   label: string;
   detail?: string;
   meta?: string;
+  elapsed?: number;
   fraction?: number;
   waiting?: boolean;
   canWrapUp?: boolean;
@@ -29,23 +30,17 @@ watch(() => props.label, () => {
   ], { duration: 180, easing: "ease-out" });
 }, { flush: "post" });
 
-// Keep animation updates local so they don't revisit the transcript's rows. The glyph steps
-// eight times a second; where it stands still (reduced motion, or waiting on the user) only the
-// elapsed time changes, so one update a second is enough.
+// Keep animation updates local so they don't revisit the transcript's rows.
 const GLYPHS = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
 const frame = ref(0);
-const elapsed = ref(0);
 // Read in `onMounted`: there is no window to ask while the transcript renders on a server.
 let still: MediaQueryList | undefined;
-const started = Date.now();
 let timer: ReturnType<typeof setInterval> | undefined;
 function tick() {
   clearInterval(timer);
-  const animated = !still?.matches && !props.waiting;
-  timer = setInterval(() => {
-    if (animated) frame.value = (frame.value + 1) % GLYPHS.length;
-    elapsed.value = Math.floor((Date.now() - started) / 1000);
-  }, animated ? 120 : 1000);
+  if (!still?.matches && !props.waiting) {
+    timer = setInterval(() => { frame.value = (frame.value + 1) % GLYPHS.length; }, 120);
+  }
 }
 watch(() => props.waiting, () => { if (still) tick(); });
 onMounted(() => {
@@ -59,7 +54,8 @@ onBeforeUnmount(() => {
 });
 
 const elapsedLabel = computed(() => {
-  const s = elapsed.value;
+  if (props.elapsed == null) return '';
+  const s = Math.floor(props.elapsed);
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 });
 </script>
@@ -86,7 +82,7 @@ const elapsedLabel = computed(() => {
       title="Stop deliberating and act immediately using what’s been reasoned so far"
       @click="emit('wrapUp')"
     >{{ wrappingUp ? "Wrapping up…" : "Wrap up & act" }}</button>
-    <span class="hint">{{ elapsedLabel }}<template v-if="!waiting"> · Esc to stop</template><template v-else> · answer below</template></span>
+    <span class="hint"><template v-if="elapsedLabel">{{ elapsedLabel }} · </template>{{ waiting ? 'answer below' : 'Esc to stop' }}</span>
   </div>
 </template>
 

@@ -709,6 +709,8 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
         snapshot.session_id = Some(id.to_owned());
         snapshot.startup_draft_key = snapshot.startup_draft_key.filter(|key| key == id);
         snapshot.turn_running = false;
+        snapshot.turn_started_at_ms = None;
+        snapshot.waiting_for_background = false;
         snapshot.plan.clear();
         snapshot.approvals.clear();
         snapshot.question = None;

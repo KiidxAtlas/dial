@@ -219,6 +219,25 @@ fn typed_notice_adds_lane_and_keeps_plain_text_and_tokens() {
 }
 
 #[test]
+fn typed_notice_preserves_background_wait_transitions() {
+    use crate::agent::ui::ui_event::{BackgroundWait, EventKind, UiEvent};
+    let notice = UiEvent::new(EventKind::Wait, "Waiting");
+    assert!(typed_notice(&notice).get("background_wait").is_none());
+    let started = typed_notice(&notice.clone().with_background_wait(BackgroundWait::Started {
+        jobs: vec!["bg1".into()],
+        workers: vec![],
+        questions: vec![],
+    }));
+    assert_eq!(started["background_wait"]["state"], "started");
+    assert_eq!(started["background_wait"]["jobs"], json!(["bg1"]));
+    let ended = typed_notice(&notice.with_background_wait(BackgroundWait::Ended {
+        reason: "settled".into(),
+        elapsed_ms: 42,
+    }));
+    assert_eq!(ended["background_wait"]["state"], "ended");
+}
+
+#[test]
 fn tool_result_event_retains_enough_context_for_a_smaller_render_budget() {
     use crate::agent::safety::guard::{clip_middle, clip_middle_with_source_len};
 

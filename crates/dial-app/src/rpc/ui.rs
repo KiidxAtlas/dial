@@ -583,6 +583,9 @@ pub(crate) fn typed_notice(event: &crate::agent::ui::ui_event::UiEvent) -> Value
     if let Some(detail) = &event.detail {
         value["detail"] = json!(detail);
     }
+    if let Some(wait) = &event.background_wait {
+        value["background_wait"] = json!(wait);
+    }
     value
 }
 

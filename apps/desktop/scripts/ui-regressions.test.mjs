@@ -760,6 +760,38 @@ test(`${browserName}: transcript glides on growth and holds position through lat
   } finally { await page.close(); }
 });
 
+test(`${browserName}: background wait and turn age survive reopening a running chat`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  try {
+    await page.goto(`${origin}/dev/ui-preview.html?state=idle`);
+    await page.locator('.scroller .row').first().waitFor();
+    await page.evaluate(() => {
+      const p = window.__preview;
+      window.runningChat = { sessionId: p.snap.sessionId, turnRunning: true,
+        waitingForBackground: true, turnStartedAtMs: Date.now() - 90_000,
+        approvals: [], question: null, modelProgress: null, stats: { ...p.snap.stats, running: 0 } };
+      p.patch(window.runningChat);
+    });
+    const indicator = page.locator('.working');
+    await indicator.getByText('Waiting for background work…', { exact: true }).waitFor();
+    const elapsed = () => indicator.locator('.meta').textContent().then(text => {
+      const match = /^(?:(\d+)m )?(\d+)s elapsed$/.exec(text.trim());
+      assert.ok(match, text);
+      return Number(match[1] ?? 0) * 60 + Number(match[2]);
+    });
+    const before = await elapsed();
+    assert.ok(before >= 90);
+    await page.evaluate(() => window.__preview.patch({ sessionId: 'other-session', turnRunning: false, waitingForBackground: false, turnStartedAtMs: null }));
+    await indicator.waitFor({ state: 'detached' });
+    await page.evaluate(() => window.__preview.patch(window.runningChat));
+    await indicator.getByText('Waiting for background work…', { exact: true }).waitFor();
+    assert.ok(await elapsed() >= before);
+    await page.evaluate(() => window.__preview.patch({ waitingForBackground: false }));
+    await indicator.getByText('Waiting for the model…', { exact: true }).waitFor();
+    assert.ok(await elapsed() >= before);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: sidebar drops chats anywhere in a folder and persists folder order`, { timeout: 30_000 }, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   try {
