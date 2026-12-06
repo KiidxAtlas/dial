@@ -169,13 +169,13 @@ impl ReasoningLoopDetector {
                 }
                 self.window.drain(..cut);
             }
-            if !observe_novelty || shadow_hit.is_none() {
-                if let Some(pct) = Self::novelty_collapse(&self.window) {
-                    if !observe_novelty {
-                        return Some(ReasoningLoopKind::NoveltyCollapse(pct));
-                    }
-                    *shadow_hit = Some(pct);
+            if (!observe_novelty || shadow_hit.is_none())
+                && let Some(pct) = Self::novelty_collapse(&self.window)
+            {
+                if !observe_novelty {
+                    return Some(ReasoningLoopKind::NoveltyCollapse(pct));
                 }
+                *shadow_hit = Some(pct);
             }
             if Self::paragraph_replay(&self.window) {
                 return Some(ReasoningLoopKind::ParagraphReplay);
