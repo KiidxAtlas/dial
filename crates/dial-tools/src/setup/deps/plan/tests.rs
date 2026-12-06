@@ -214,8 +214,22 @@ fn preview_accounts_for_uv_installed_first() {
     assert!(plan(whisper, &env).is_err());
     assert_eq!(setup_blocker(whisper, &env), None);
     let preview = super::super::run::preview_text(whisper.id, &env);
-    assert!(preview.contains("install uv"), "{preview}");
-    assert!(preview.contains("uv tool install mlx-whisper"), "{preview}");
+    let prerequisite = format!(
+        "Also sets up first: {}",
+        super::super::run::preview_text("uv", &env)
+    );
+    let prereq_start = preview
+        .find(&prerequisite)
+        .unwrap_or_else(|| panic!("missing uv prerequisite: {preview}"));
+    let install_start = preview
+        .lines()
+        .find(|line| line.starts_with("Runs: ") && line.ends_with(" tool install mlx-whisper"))
+        .and_then(|line| preview.find(line))
+        .unwrap_or_else(|| panic!("missing mlx-whisper install command: {preview}"));
+    assert!(
+        prereq_start + prerequisite.len() <= install_start,
+        "{preview}"
+    );
 }
 
 #[test]
