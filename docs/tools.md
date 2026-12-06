@@ -805,6 +805,18 @@ If `XDG_SESSION_TYPE` identifies a Wayland session, X11 still cannot observe glo
 On Windows, `computer.clipboard` preserves Unicode text and line endings. Embedded NUL is not
 representable in Windows clipboard text; writing it fails without replacing the clipboard.
 
+Dial uses an **observe → act → verify** loop when a window-scoped method fails. It checks
+whether the action already had an effect, then tries a different supported method. With
+approved task-scoped control, Dial can use a fresh desktop screenshot, mouse, and keyboard
+to navigate visible UI, then verify the exact target before sending app input. It does not
+guess at ambiguous controls or replay input that might already have landed.
+
+Windows can refuse to foreground a window even after you approve task-scoped control.
+For `win.raise()` or window input that needs foreground focus, Dial then flashes the target's
+taskbar button and waits up to 8 seconds. If that times out, the window-scoped action stops
+without sending input. Dial can try the authorized desktop route; selecting the flashing
+button yourself is still an option if Dial cannot reliably switch to the window.
+
 Background keystrokes on macOS are process-routed, not reliably window-routed. A non-minimized
 sibling (including a password-manager popup) therefore causes a safety refusal. Prefer an
 exact-window accessibility action; otherwise use authorized foreground input on the original
