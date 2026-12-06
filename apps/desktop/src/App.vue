@@ -39,6 +39,7 @@ import Icon from "./components/Icon.vue";
 import { followTypeSession, typeScopedSnapshot } from "./savedTypes";
 const IdentityEditor = defineAsyncComponent(() => import("./components/identities/IdentityEditor.vue"));
 import { closeIdentityEditor, initIdentities, syncSessionIdentity } from "./identities";
+import { startIdentityActions } from "./identityActions";
 import { AUTO_RECONNECT_SECONDS, initialReconnect, nextReconnect } from "./autoReconnect";
 import { turnAnnouncement, type TurnView } from "./turnAnnounce";
 const companionTabs = ref<InstanceType<typeof CompanionTabs>>();
@@ -437,6 +438,7 @@ let stopFollowing: (() => void) | null = null;
 let stopFollowingApp: (() => void) | null = null;
 let stopFollowingBoards: (() => void) | null = null;
 let stopFullscreen: (() => void) | null = null;
+let stopIdentityActions: (() => void) | undefined;
 function trackStop(promise: Promise<(() => void) | null>, assign: (stop: (() => void) | null) => void) {
   void promise.then((stop) => {
     if (unmounted) stop?.();
@@ -450,6 +452,7 @@ onMounted(() => {
   window.addEventListener("focus", scanOnReturn);
   restoreImage();
   initIdentities();
+  stopIdentityActions = startIdentityActions();
   startUpdateChecks();
   trackStop(followFullscreen(), (stop) => (stopFullscreen = stop));
   trackStop(followAgentBrowser(), (stop) => (stopFollowing = stop));
@@ -462,6 +465,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("keyup", onKeyUp);
   window.removeEventListener("blur", hideHints);
   window.removeEventListener("focus", scanOnReturn);
+  stopIdentityActions?.();
   fullscreenTimers.forEach(clearTimeout);
   stopFullscreen?.();
   stopFollowing?.();

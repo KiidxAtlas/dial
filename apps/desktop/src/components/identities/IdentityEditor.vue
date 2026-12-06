@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { confirmation } from "../../confirmation";
+import { identityActionTarget, runIdentityAction } from "../../identityActions";
 import { showToast, snapshot } from "../../bridge";
 import { ui } from "../../ui";
 import {
@@ -18,13 +19,15 @@ import {
   openIdentityEditor,
   refreshIdentities,
   setActiveIdentity,
+  type IdentityAction,
+  type IdentityActionDraft,
   type IdentityDocFull,
   type IdentityFile,
   type IdentityLinkFull,
 } from "../../identities";
 import Icon from "../Icon.vue";
 
-type Section = "agents" | "files" | "links" | "docs";
+type Section = "agents" | "files" | "links" | "docs" | "actions";
 
 const props = defineProps<{ id: string }>();
 
@@ -38,9 +41,59 @@ function openSection(section: Section, item?: string) {
   if (section === "docs" && item) expandedDocId.value = item;
 }
 
-function startNewDoc() {
-  focus.value = "docs";
-  showNewDoc.value = true;
+const actionDraft = ref<{ id: string | null; fields: IdentityActionDraft } | null>(null);
+const actionBusy = ref(false);
+const actions = computed(() => full.value?.def.actions ?? []);
+const canRunAction = computed(() => !!identityActionTarget(props.id));
+
+function editAction(action?: IdentityAction) {
+  actionDraft.value = {
+    id: action?.id ?? null,
+    fields: { name: action?.name ?? "", prompt: action?.prompt ?? "", onLoad: action?.onLoad ?? false, everyMinutes: action?.everyMinutes ?? null },
+  };
+  focus.value = "actions";
+}
+
+async function saveAction() {
+  const draft = actionDraft.value;
+  if (!draft || actionBusy.value) return;
+  const id = props.id;
+  actionBusy.value = true;
+  try {
+    await identityApi.saveAction(id, draft.id, { ...draft.fields, everyMinutes: draft.fields.everyMinutes || null });
+    await loadIdentity(id);
+    if (actionDraft.value === draft) {
+      actionDraft.value = null;
+      if (focus.value === "actions") focus.value = null;
+    }
+  } catch (error) {
+    showToast(String(error));
+  } finally { actionBusy.value = false; }
+}
+
+async function removeAction(actionId: string) {
+  const id = props.id;
+  actionBusy.value = true;
+  try {
+    await identityApi.removeAction(id, actionId);
+    await loadIdentity(id);
+    if (actionDraft.value?.id === actionId) {
+      actionDraft.value = null;
+      if (focus.value === "actions") focus.value = null;
+    }
+  } catch (error) {
+    showToast(String(error));
+  } finally { actionBusy.value = false; }
+}
+
+async function runAction(action: IdentityAction) {
+  actionBusy.value = true;
+  try { await runIdentityAction(props.id, action); }
+  finally { actionBusy.value = false; }
+}
+
+function actionTriggers(action: IdentityAction) {
+  return [action.onLoad && "On load", action.everyMinutes && `Every ${action.everyMinutes} min`].filter(Boolean).join(" · ") || "Manual";
 }
 
 /** The links card's "Add & internalize": submit a pasted URL, or put the cursor where one goes. */
@@ -72,9 +125,6 @@ function addDocOnLeave(event: FocusEvent) {
   if (leftGroup(event) && newDocTitle.value.trim() && newDocContent.value.trim()) void addDoc();
 }
 
-function firstLine(text: string): string {
-  return text.split("\n").map((line) => line.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "";
-}
 const styleOpen = ref(false);
 const savingMeta = ref(false);
 const savingAgents = ref(false);
@@ -517,6 +567,7 @@ watch(
     styleOpen.value = false;
     expandedLinkId.value = null;
     expandedDocId.value = null;
+    actionDraft.value = null;
     void loadIdentity(id);
   },
   { immediate: true },
@@ -631,6 +682,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
           >
             <Icon :name="isActive ? 'check' : 'identity'" :size="13" />
             {{ isActive ? "Active in session" : "Use in session" }}
+          </button>
+          <button type="button" class="icon-btn" title="Stack docs" aria-label="Stack docs" @click="openSection('docs')">
+            <Icon name="book" :size="15" />
           </button>
           <button type="button" class="icon-btn" title="Duplicate Identity" aria-label="Duplicate Identity" @click="doDuplicate">
             <Icon name="duplicate" :size="15" />
@@ -766,47 +820,27 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
           </footer>
         </section>
 
-        <!-- Stack docs -->
-        <section class="card" aria-label="Stack docs">
+        <section class="card" aria-label="Actions">
           <header class="card-head">
-            <Icon name="book" :size="13" />
-            <span class="card-title">Stack docs</span>
-            <span class="card-hint">your conventions</span>
-            <button type="button" class="card-open" title="Open docs full size" aria-label="Open docs full size" @click="openSection('docs')">
-              <Icon name="expand" :size="12" />
+            <Icon name="sparkle" :size="13" />
+            <span class="card-title">Actions</span>
+            <span class="card-hint">saved prompts</span>
+            <button type="button" class="card-open" title="Add action" aria-label="Add action" @click="editAction()">
+              <Icon name="plus" :size="14" />
             </button>
           </header>
-          <button v-if="!full.docs.length" type="button" class="card-empty" @click="startNewDoc">Architecture, APIs, patterns…</button>
-          <div v-else class="card-items">
-            <div v-for="doc in full.docs" :key="doc.id" class="card-item" :class="{ off: !doc.enabled }">
+          <button v-if="!actions.length" type="button" class="card-empty" @click="editAction()">Save a prompt to run now, on load, or on a schedule.</button>
+          <ul v-else class="card-items action-list">
+            <li v-for="action in actions" :key="action.id" class="card-item">
               <div class="card-item-top">
-                <button
-                  type="button"
-                  class="doc-check"
-                  :class="{ on: doc.enabled }"
-                  role="checkbox"
-                  :aria-checked="doc.enabled"
-                  :title="doc.enabled ? 'On: included while this Identity is active. Click to turn off' : 'Off: click to include it'"
-                  @click="toggleDocEnabled(doc)"
-                >
-                  <Icon v-if="doc.enabled" name="check" :size="10" />
+                <button type="button" class="card-item-col" @click="editAction(action)">
+                  <strong class="truncate">{{ action.name }}</strong>
+                  <span class="mono">{{ actionTriggers(action) }}</span>
                 </button>
-                <button type="button" class="card-item-name truncate" title="Edit doc" @click="openSection('docs', doc.id)">{{ doc.title }}</button>
-                <span v-if="doc.topic" class="topic-pill">{{ doc.topic }}</span>
-                <button type="button" class="card-x" title="Remove doc" aria-label="Remove doc" @click="removeDoc(doc)">
-                  <Icon name="cross" :size="11" />
-                </button>
+                <button type="button" class="btn btn-secondary btn-xs" :disabled="!canRunAction || actionBusy" :title="canRunAction ? 'Run this action' : 'Activate this Identity in a ready chat to run it'" @click="runAction(action)">Run now</button>
               </div>
-              <span v-if="firstLine(doc.content)" class="card-item-sub truncate">{{ firstLine(doc.content) }}</span>
-            </div>
-          </div>
-          <footer class="card-foot">
-            <span>{{ full.docs.length ? `${full.docs.length} ${full.docs.length === 1 ? "doc" : "docs"} · ${full.docs.filter((d) => d.enabled).length} on` : "none yet" }}</span>
-            <span class="card-add-pair">
-              <button type="button" class="card-add" @click="startNewDoc"><Icon name="plus" :size="11" /> Add doc</button>
-              <button type="button" class="card-add" @click="importDocs">Import .md</button>
-            </span>
-          </footer>
+            </li>
+          </ul>
         </section>
       </div>
 
@@ -1000,6 +1034,32 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
             </div>
           </div>
         </div>
+      </section>
+
+      <section v-else-if="focus === 'actions' && actionDraft" class="pane" aria-label="Action editor">
+        <div class="pane-head">
+          <div class="pane-copy">
+            <strong>{{ actionDraft.id ? "Edit action" : "Add action" }}</strong>
+            <span>Automatic actions run in the active Desktop chat and use its normal tool approvals.</span>
+          </div>
+        </div>
+        <form class="add-card" @submit.prevent="saveAction">
+          <label class="action-label">Name
+            <input v-model="actionDraft.fields.name" class="field-input" maxlength="80" required />
+          </label>
+          <label class="action-label">Prompt
+            <textarea v-model="actionDraft.fields.prompt" class="mini-area" rows="6" required />
+          </label>
+          <label><input v-model="actionDraft.fields.onLoad" type="checkbox" /> When Identity loads</label>
+          <label class="action-label">Repeat every (minutes)
+            <input v-model.number="actionDraft.fields.everyMinutes" class="field-input" type="number" min="1" max="10080" placeholder="Leave blank for no schedule" />
+          </label>
+          <div class="expand-actions">
+            <button v-if="actionDraft.id" type="button" class="btn btn-secondary" :disabled="actionBusy" @click="removeAction(actionDraft.id)">Remove action</button>
+            <button type="button" class="btn btn-secondary" :disabled="actionBusy" @click="focus = null">Cancel</button>
+            <button type="submit" class="btn btn-primary" :disabled="actionBusy || !actionDraft.fields.name.trim() || !actionDraft.fields.prompt.trim()">Save action</button>
+          </div>
+        </form>
       </section>
 
       <!-- TAB 4: STACK & PROJECT DOCS -->
@@ -1351,6 +1411,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   gap: 6px;
   overflow-y: auto;
 }
+.action-list { list-style: none; margin: 0; padding: 0; }
+.action-label { display: grid; gap: 5px; }
 .card-item {
   flex: none;
   display: flex;
@@ -1425,20 +1487,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   border: 1.5px solid currentColor;
   border-right-color: transparent;
   animation: spin 0.8s linear infinite;
-}
-.doc-check {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 15px;
-  height: 15px;
-  border-radius: 3px;
-  border: var(--edge) solid var(--ink);
-  color: var(--on-accent);
-}
-.doc-check.on {
-  border-color: var(--ink);
-  background: var(--id-accent);
 }
 .card-url { flex: none; }
 .card-url-input {

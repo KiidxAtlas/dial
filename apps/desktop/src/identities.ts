@@ -49,6 +49,18 @@ export interface IdentityDocFull extends IdentityDoc {
   content: string;
 }
 
+export interface IdentityActionDraft {
+  name: string;
+  prompt: string;
+  onLoad: boolean;
+  everyMinutes: number | null;
+}
+
+export interface IdentityAction extends IdentityActionDraft {
+  id: string;
+  revision: string;
+}
+
 export interface IdentityDef {
   version: number;
   id: string;
@@ -62,6 +74,7 @@ export interface IdentityDef {
   files: IdentityFile[];
   links: IdentityLink[];
   docs: IdentityDoc[];
+  actions: IdentityAction[];
 }
 
 export interface IdentitySummary {
@@ -250,6 +263,9 @@ export const identityApi = {
     }),
   duplicate: (id: string) => invoke<IdentityFull>("identities_duplicate", { id }),
   update: (id: string, patch: MetaPatch) => invoke<IdentityFull>("identities_update", { id, patch }),
+  saveAction: (id: string, actionId: string | null, draft: IdentityActionDraft) =>
+    invoke<IdentityAction>("identities_save_action", { id, actionId, draft }),
+  removeAction: (id: string, actionId: string) => invoke<void>("identities_remove_action", { id, actionId }),
   remove: (id: string) => invoke<void>("identities_delete", { id }),
   importAgentsMd: (id: string, path: string) => invoke<IdentityFull>("identities_import_agents_md", { id, path }),
   addFile: (id: string, path: string, note?: string) =>

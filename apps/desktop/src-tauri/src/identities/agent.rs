@@ -81,6 +81,16 @@ enum Action {
         id: String,
         doc_id: String,
     },
+    SaveAction {
+        id: String,
+        action_id: Option<String>,
+        name: String,
+        prompt: String,
+    },
+    RemoveAction {
+        id: String,
+        action_id: String,
+    },
     Switch {
         id: String,
     },
@@ -96,9 +106,10 @@ fn registration() -> Value {
     let parameters = json!({
             "type":"object", "required":["action"], "additionalProperties":false,
             "properties": {
-                "action":{"enum":["list","get","create","update","duplicate","add_file","update_file","remove_file","add_link","update_link","remove_link","add_doc","update_doc","remove_doc","switch","use_default"]},
+                "action":{"enum":["list","get","create","update","duplicate","add_file","update_file","remove_file","add_link","update_link","remove_link","add_doc","update_doc","remove_doc","save_action","remove_action","switch","use_default"]},
                 "id":string, "name":string, "description":string, "accent":string, "icon":string,
                 "file_id":string, "link_id":string, "doc_id":string,
+                "action_id":string, "prompt":string,
                 "content":{"type":"string","description":"Inline file bytes as UTF-8 (or base64 if set), or documentation text. No local paths."},
                 "base64":{"type":"boolean"}, "note":string, "url":string, "title":string, "usage":string, "topic":string,
                 "patch":patch
@@ -106,7 +117,7 @@ fn registration() -> Value {
     });
     json!({"tools":[{
         "name": TOOL,
-        "description": "Manage reusable Dial Desktop Identities after approval. Mutations and chat switching also require the user to unlock agent access in Identities. Use list/get for IDs and current metadata. Edits to identities selected in other chats are refused. Switch/use_default applies only to this chat, starting with its next request.",
+        "description": "Manage reusable Dial Desktop Identities after approval. Mutations and chat switching also require unlocked agent access. Use list/get for metadata and action IDs. save_action takes id, name, prompt and optional action_id to edit a manual action. Only users can configure automatic actions. Edits to identities selected in other chats are refused. Switch/use_default applies to this chat, starting with its next request.",
         "parameters": parameters
     }, {
         "name": DELETE_TOOL,
@@ -158,7 +169,9 @@ impl Action {
             | Self::RemoveLink { id, .. }
             | Self::AddDoc { id, .. }
             | Self::UpdateDoc { id, .. }
-            | Self::RemoveDoc { id, .. } => Some(id),
+            | Self::RemoveDoc { id, .. }
+            | Self::SaveAction { id, .. }
+            | Self::RemoveAction { id, .. } => Some(id),
             _ => None,
         }
     }
@@ -322,6 +335,28 @@ fn call(
             Action::RemoveDoc { id, doc_id } => {
                 actor.remove_doc(&id, &doc_id)?;
                 Ok(Effect::change(id, json!({"removedDoc": doc_id})))
+            }
+            Action::SaveAction {
+                id,
+                action_id,
+                name,
+                prompt,
+            } => {
+                let action = actor.save_action(
+                    &id,
+                    action_id.as_deref(),
+                    super::ActionDraft {
+                        name,
+                        prompt,
+                        on_load: false,
+                        every_minutes: None,
+                    },
+                )?;
+                Ok(Effect::change(id, json!({"savedAction": action.id})))
+            }
+            Action::RemoveAction { id, action_id } => {
+                actor.remove_action(&id, &action_id)?;
+                Ok(Effect::change(id, json!({"removedAction": action_id})))
             }
             Action::Switch { .. } | Action::UseDefault => {
                 let id = if let Action::Switch { id } = action {
