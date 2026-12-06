@@ -60,7 +60,7 @@ jobs:
             echo "run=$run" >> "$GITHUB_OUTPUT"
             echo "Pull request CI run $run tested and built this exact source tree; not waiting for main CI." >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Require successful push CI on main
+      - name: Require successful full push CI on main
         id: ci
         if: steps.pr.outputs.run == ''
         env:
@@ -72,12 +72,12 @@ jobs:
           while :; do
             gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --event push --branch main --json status,conclusion,event,headBranch,headSha,databaseId > "$RUNNER_TEMP/ci-runs.json"
             runs="$(cat "$RUNNER_TEMP/ci-runs.json")"
-            if python3 scripts/release-policy.py ci "$GITHUB_SHA" "$RUNNER_TEMP/ci-runs.json"; then
-              echo "run=$(python3 scripts/release-policy.py ci-run "$GITHUB_SHA" "$RUNNER_TEMP/ci-runs.json")" >> "$GITHUB_OUTPUT"
+            if run="$(scripts/release-main-ci-run.sh "$GITHUB_SHA" "$RUNNER_TEMP/ci-runs.json")"; then
+              echo "run=$run" >> "$GITHUB_OUTPUT"
               break
             fi
             if ! jq -e 'any(.[]; .status != "completed")' <<<"$runs" >/dev/null && { [ "$runs" != '[]' ] || [ "$waited" -ge 300 ]; }; then
-              echo "No successful main push CI for $GITHUB_SHA. Push to main and let CI pass before tagging." >&2
+              echo "No successful full main push CI for $GITHUB_SHA. Let full CI pass before tagging." >&2
               # List every failing job of the latest run so all blockers are visible at once.
               latest="$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --event push --branch main --limit 1 --json databaseId --jq '.[0].databaseId // empty' || true)"
               if [ -n "$latest" ]; then

@@ -1,4 +1,4 @@
-"""Select CI for the tested PR merge tree. Main pushes and manual full runs stay full."""
+"""Select lightweight CI for a verified README-only change to the tested tree."""
 import os
 import re
 import subprocess
@@ -22,11 +22,13 @@ def readme_only(diff):
     return True
 
 
-def route(event, base, head):
-    if event != 'pull_request' or not all(re.fullmatch(r'[0-9a-f]{40}', ref) for ref in (base, head)):
+def route(event, base, head, *, forced=False):
+    if (event not in ('pull_request', 'push') or (event == 'push' and forced)
+            or not all(re.fullmatch(r'[0-9a-f]{40}', ref) for ref in (base, head))):
         return 'full'
     try:
-        # Checkout is GitHub's synthetic merge commit. Don't classify a partial/stale diff.
+        # Compare a PR's tested merge tree or a main push whose old tip is HEAD's
+        # first parent. A batched push, stale checkout, or missing history stays full.
         parent = subprocess.check_output(['git', 'rev-parse', 'HEAD^1']).decode().strip()
         actual = subprocess.check_output(['git', 'rev-parse', 'HEAD']).decode().strip()
         if parent == base and actual == head:
@@ -47,7 +49,8 @@ def check_results(route, results):
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['select']:
-        print(route(os.environ['GITHUB_EVENT_NAME'], os.environ.get('BASE', ''), os.environ['GITHUB_SHA']))
+        print(route(os.environ['GITHUB_EVENT_NAME'], os.environ.get('BASE', ''), os.environ['GITHUB_SHA'],
+                    forced=os.environ.get('PUSH_FORCED') != 'false'))
     elif sys.argv[1:2] == ['result']:
         sys.exit(0 if check_results(sys.argv[2], sys.argv[3:]) else 1)
     else:

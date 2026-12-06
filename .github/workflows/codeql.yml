@@ -12,18 +12,25 @@ permissions:
   security-events: write
   actions: read
 
-concurrency:
-  group: codeql-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  route:
+    uses: ./.github/workflows/ci-route.yml
+    permissions:
+      contents: read
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: route
+    if: needs.route.outputs.scope == 'full'
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
         language: [actions, javascript-typescript, python, rust]
+    # A skipped README-only push must not cancel an active scan of a code change.
+    concurrency:
+      group: codeql-${{ github.ref }}-${{ matrix.language }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Linux dependencies for Rust analysis

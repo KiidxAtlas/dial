@@ -40,14 +40,24 @@ class RouteTests(unittest.TestCase):
                 git('commit', '-qm', 'docs')
                 docs = git('rev-parse', 'HEAD')
                 self.assertEqual(route('pull_request', base, docs), 'readme')
-                for event in ('push', 'workflow_dispatch', 'merge_group'):
+                self.assertEqual(route('push', base, docs), 'readme')
+                self.assertEqual(route('push', base, docs, forced=True), 'full')
+                for event in ('workflow_dispatch', 'merge_group', 'schedule'):
                     self.assertEqual(route(event, base, docs), 'full')
-                self.assertEqual(route('pull_request', '', docs), 'full')
-                self.assertEqual(route('pull_request', docs, base), 'full')
+                for event in ('pull_request', 'push'):
+                    self.assertEqual(route(event, '', docs), 'full')
+                    self.assertEqual(route(event, '0' * 40, docs), 'full')
+                    self.assertEqual(route(event, docs, base), 'full')
+                Path('README.md').write_text('# New intro\n')
+                git('commit', '-qam', 'more docs')
+                more_docs = git('rev-parse', 'HEAD')
+                self.assertEqual(route('push', docs, more_docs), 'readme')
+                self.assertEqual(route('push', base, more_docs), 'full')
                 Path('docs/images/readme').mkdir(parents=True)
                 git('mv', 'src.rs', 'docs/images/readme/moved.png')
                 git('commit', '-qm', 'move code')
-                self.assertEqual(route('pull_request', docs, git('rev-parse', 'HEAD')), 'full')
+                for event in ('pull_request', 'push'):
+                    self.assertEqual(route(event, more_docs, git('rev-parse', 'HEAD')), 'full')
             finally:
                 os.chdir(cwd)
 
