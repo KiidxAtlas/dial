@@ -12,18 +12,25 @@ permissions:
   security-events: write
   actions: read
 
-concurrency:
-  group: codeql-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  route:
+    uses: ./.github/workflows/ci-route.yml
+    permissions:
+      contents: read
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: route
+    if: needs.route.outputs.scope == 'full'
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
         language: [actions, javascript-typescript, python, rust]
+    # A skipped README-only push must not cancel an active scan of a code change.
+    concurrency:
+      group: codeql-${{ github.ref }}-${{ matrix.language }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Linux dependencies for Rust analysis
@@ -33,11 +40,11 @@ jobs:
           pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
           libasound2-dev libpipewire-0.3-dev libspa-0.2-dev
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           config-file: ./.github/codeql/codeql-config.yml
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:${{ matrix.language }}"
