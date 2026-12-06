@@ -1026,6 +1026,51 @@ fn lean_multi_slot_server_keeps_delegation_offered() {
     });
 }
 
+/// The lean local prompt gives key loadable tools a compact signature, purpose and exact load
+/// name; hosted routes keep the plain inventory. Watch operations never stand in for job control.
+#[test]
+fn lean_local_prompt_lists_key_loadable_signatures() {
+    let overlay = "integrations=['bg','web_search','web_fetch']\n[endpoint]\nbase_url='http://127.0.0.1:9/v1'\n[assistance]\nlean_local=true";
+    with_default_agent(overlay, |agent| {
+        assert!(agent.lean_local() && agent.stable_tool_offer());
+        let prompt = agent
+            .system_messages()
+            .iter()
+            .filter_map(|message| message["content"].as_str())
+            .collect::<String>();
+        assert!(
+            prompt.contains("  Key loadable tools (load first, then call):\n"),
+            "{prompt}"
+        );
+        let line = |name: &str| {
+            prompt
+                .lines()
+                .find(|line| line.starts_with(&format!("  - {name}(")))
+                .unwrap_or_else(|| panic!("no {name} signature: {prompt}"))
+                .to_owned()
+        };
+        let search = line("web_search");
+        assert!(
+            search.contains("query") && search.ends_with("Load names:[\"web_search\"]"),
+            "{search}"
+        );
+        let jobs = line("jobs");
+        assert!(
+            jobs.contains("output") && jobs.contains("wait") && jobs.contains("kill"),
+            "{jobs}"
+        );
+        assert!(
+            !jobs.contains("watch") && jobs.ends_with("Load names:[\"bg\"]"),
+            "{jobs}"
+        );
+    });
+    let hosted = "integrations=['bg','web_search','web_fetch']\n[endpoint]\nbase_url='https://api.example.com/v1'";
+    with_default_agent(hosted, |agent| {
+        let prompt = serde_json::to_string(&agent.system_messages()).unwrap();
+        assert!(!prompt.contains("Key loadable tools"), "{prompt}");
+    });
+}
+
 /// The small tier offers the minimal set up front on local routes at or under `small_window`;
 /// larger windows, `small_window = 0`, a disabled local profile, `lean_local = false` and hosted
 /// routes keep their offer.

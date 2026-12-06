@@ -102,6 +102,8 @@ jobs:
             guest_config: ''
     runs-on: ${{ matrix.os }}
     environment: ${{ startsWith(matrix.os, 'windows') && 'windows-signing' || '' }}
+    # A stuck signing or bundling step must not hold the release for the 6-hour default.
+    timeout-minutes: 60
     # Tauri uploads each platform's bundles to the same draft in this repository.
     permissions:
       contents: write
@@ -139,9 +141,12 @@ jobs:
           rustup show active-toolchain
           rustup target add "${{ matrix.target }}"
 
+      # Tag runs can only restore caches from main, which desktop-release-cache.yml keeps warm with
+      # this same key. A cache saved from a tag can't be restored by later tags, so only save on main.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: desktop-release-${{ matrix.target }}
+          shared-key: desktop-release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: macOS signing
         if: runner.os == 'macOS'
@@ -195,6 +200,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
           AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
+          # sign-windows.ps1 exchanges a fresh GitHub OIDC token for each file with these.
+          DIAL_AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          DIAL_AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:

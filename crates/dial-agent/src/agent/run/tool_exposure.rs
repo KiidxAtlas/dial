@@ -668,6 +668,113 @@ impl<'a> Agent<'a> {
             .collect()
     }
 
+    /// Loadable tools a small model should know how to reach before it needs them: public name,
+    /// the operations the purpose describes (`None` accepts any) and a short purpose. Rendered as
+    /// compact signatures on lean routes only; the full schema arrives when the tool is loaded.
+    const KEY_LOADABLE: &'static [(&'static str, Option<&'static [&'static str]>, &'static str)] =
+        &[
+            (
+                "web_search",
+                None,
+                "current information from the web (releases, versions, prices, news)",
+            ),
+            ("web_fetch", None, "read the content of one URL"),
+            (
+                "jobs",
+                // Job control only: the watch operations share the public name but not this purpose.
+                Some(&[
+                    "start",
+                    "list",
+                    "output",
+                    "wait",
+                    "input",
+                    "close_stdin",
+                    "resize",
+                    "kill",
+                ]),
+                "read output of, wait for, send input to or stop background shell jobs",
+            ),
+            ("browser", None, "open, click and screenshot real web pages"),
+            ("ask", None, "ask the user a question with answer options"),
+        ];
+
+    /// One line per [`Self::KEY_LOADABLE`] tool that is listed in `discoverable`: parameter names
+    /// (or the action list of a grouped tool), its purpose and the exact name to load.
+    pub(in crate::agent) fn loadable_signatures(
+        &self,
+        discoverable: &[(String, String)],
+    ) -> Vec<String> {
+        /// `query, limit?, …`: required parameters, then at most three optional ones.
+        fn parameter_names(schema: &Value) -> String {
+            let parameters = &schema["function"]["parameters"];
+            let required: Vec<&str> = parameters["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let optional: Vec<&String> = parameters["properties"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, _)| name)
+                .filter(|name| !required.contains(&name.as_str()))
+                .collect();
+            let mut names: Vec<String> = required.iter().map(|name| (*name).to_owned()).collect();
+            names.extend(optional.iter().take(3).map(|name| format!("{name}?")));
+            if optional.len() > 3 {
+                names.push("…".into());
+            }
+            names.join(", ")
+        }
+        let listed: BTreeSet<&str> = discoverable.iter().map(|(name, _)| name.as_str()).collect();
+        let entries = self.public_discovery(false);
+        let mut out = Vec::new();
+        for &(public, actions, purpose) in Self::KEY_LOADABLE {
+            let prefix = format!("{public}.");
+            let matched: Vec<_> = entries
+                .iter()
+                .filter(|(name, entry)| {
+                    listed.contains(name.as_str())
+                        && (name.as_str() == public || name.starts_with(&prefix))
+                        && actions.is_none_or(|actions| {
+                            entry
+                                .operation
+                                .is_some_and(|(_, action)| actions.contains(&action))
+                        })
+                })
+                .collect();
+            let Some((_, first)) = matched.first() else {
+                continue;
+            };
+            let parameters = if first.operation.is_some() {
+                let actions: Vec<&str> = matched
+                    .iter()
+                    .filter_map(|(_, entry)| entry.operation.map(|(_, action)| action))
+                    .collect();
+                format!("action: {}", actions.join("|"))
+            } else {
+                self.schemas(std::slice::from_ref(&first.owner))
+                    .ok()
+                    .and_then(|mut schemas| schemas.pop())
+                    .map(|schema| parameter_names(&schema))
+                    .unwrap_or_default()
+            };
+            let mut owners: Vec<&str> = matched.iter().map(|(_, e)| e.owner.as_str()).collect();
+            owners.sort();
+            owners.dedup();
+            let load = owners
+                .iter()
+                .map(|owner| format!("\"{owner}\""))
+                .collect::<Vec<_>>()
+                .join(",");
+            out.push(format!(
+                "{public}({parameters}): {purpose}. Load names:[{load}]"
+            ));
+        }
+        out
+    }
+
     /// Catalog tools not in the current offer, with the first sentence of each description, for
     /// the system prompt's loadable-tools list.
     pub(in crate::agent) fn discoverable_tools(&self, offered: &[String]) -> Vec<(String, String)> {

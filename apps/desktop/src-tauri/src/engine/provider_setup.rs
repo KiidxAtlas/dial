@@ -26,6 +26,16 @@ pub(crate) fn panel_event(update: super::Update) -> Option<serde_json::Value> {
     })
 }
 
+/// clap names the program from argv[0], so Windows prints `Usage: dial.exe rpc [OPTIONS]`.
+fn rpc_usage(line: &str) -> bool {
+    line.trim_end()
+        .strip_prefix("Usage: ")
+        .and_then(|rest| rest.strip_suffix(" rpc [OPTIONS]"))
+        .is_some_and(|program| {
+            program.eq_ignore_ascii_case("dial") || program.eq_ignore_ascii_case("dial.exe")
+        })
+}
+
 pub(crate) fn prepare(
     program: &Path,
     root: &Path,
@@ -42,7 +52,6 @@ pub(crate) fn prepare(
     )?;
     let stdout = String::from_utf8_lossy(&probe.stdout);
     let stderr = String::from_utf8_lossy(&probe.stderr);
-    let rpc_usage = |line: &str| line.trim_end() == "Usage: dial rpc [OPTIONS]";
     if probe.status.success()
         && stdout.lines().any(rpc_usage)
         && stdout
@@ -61,9 +70,23 @@ pub(crate) fn prepare(
     }
     if probe.status.code() == Some(2)
         && stderr.lines().any(rpc_usage)
-        && stderr.lines().next() == Some("error: unexpected argument '--provider-admin' found")
+        && stderr.lines().next().map(str::trim_end)
+            == Some("error: unexpected argument '--provider-admin' found")
     {
         return Ok(legacy());
     }
     Err("Could not verify that the selected Dial engine supports provider setup. Check the engine in Settings → Updates.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rpc_usage_accepts_the_windows_program_name() {
+        assert!(super::rpc_usage("Usage: dial rpc [OPTIONS]"));
+        assert!(super::rpc_usage("Usage: dial.exe rpc [OPTIONS]\r"));
+        assert!(super::rpc_usage("Usage: DIAL.EXE rpc [OPTIONS]"));
+        assert!(!super::rpc_usage("Usage: dial-desktop rpc [OPTIONS]"));
+        assert!(!super::rpc_usage("Usage: dial rpc"));
+        assert!(!super::rpc_usage("Usage: dial attach <SESSION>"));
+    }
 }

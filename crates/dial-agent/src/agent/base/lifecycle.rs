@@ -812,6 +812,11 @@ impl<'a> Agent<'a> {
         };
         // A window-overflow fallback needs the lean instructions as well as lean schemas.
         let lean = self.lean_tools || self.lean_local() || self.local_escalated();
+        let loadable_signatures = if lean && !self.lean_tools {
+            self.loadable_signatures(&discoverable)
+        } else {
+            Vec::new()
+        };
         let built = crate::agent::window::prompt::system_messages(
             crate::agent::window::prompt::Inputs {
                 cwd: self.workspace.root(),
@@ -884,6 +889,7 @@ impl<'a> Agent<'a> {
                 },
                 tools: &policy_tools,
                 discoverable: &discoverable,
+                loadable_signatures: &loadable_signatures,
                 template: self.parts.system_template.as_ref(),
                 lean,
                 context_overflow: self.lean_tools,
