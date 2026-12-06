@@ -12,6 +12,8 @@ This index explains ownership; existing paths remain stable for suites, CI and i
 | Scripted provider offers | `python3 examples/benchmarks/profile_offer_smoke.py --dial target/debug/dial` | Requires exact `read.file` offer and admitted call trace for the candidate as well as a checked answer. Measures compact UTF-8 JSON tools on lean and hosted requests; hosted policy runs through loopback, not a hosted model. Add `--before /path/to/previous/dial` to compare with a legacy artifact. |
 | Real terminal lifecycle | `interactive_smoke.py`, `interactive_surfaces.py`, `session_contention_smoke.py`, `side_lifecycle_smoke.py` | CI/preflight probes using an existing binary and terminal prerequisites such as tmux. Captures are text, not screenshot verification. |
 | Live-model evaluation | `dial benchmark <suite.toml> --profiles <profiles.toml> --report benchmarks/report.json` | Independently graded cases with supplied model/provider configuration; can consume quota. |
+| One-command suite report | `make bench-suite` (`bench_suite.py`; `DRY_RUN=1` runs nothing) | Runs the existing suites against one build and merges their reports into `summary.json`/`summary.md`; can consume quota, Harbor only with `HARBOR=1`. |
+| Local vs Sonnet | `make benchmark-local`, `make benchmark-sonnet`, `make benchmark-compare` (`bench_targets.py`) | The same suites on the loaded LM Studio model and on Anthropic Sonnet (default 5.5) with one shared profile; Sonnet spends Anthropic quota. |
 
 ## Directory map
 

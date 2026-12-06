@@ -37,7 +37,7 @@ HOST_RUN = $(PYTHON) scripts/embedded-host.py --cargo "$(CARGO)"
 
 
 .DEFAULT_GOAL := help
-.PHONY: help update install build check test test-logic test-behavior test-builds test-lib test-integration test-module test-nextest lint test-drivers test-python test-bench-offline bench-headline test-smoke preflight preflight-quick hooks
+.PHONY: help update install build check test test-logic test-behavior test-builds test-lib test-integration test-module test-nextest lint test-drivers test-python test-bench-offline bench-headline bench-suite benchmark-local benchmark-sonnet benchmark-compare test-smoke preflight preflight-quick hooks
 .PHONY: test-install test-packaging test-release-policy
 .PHONY: release-check lint-deps clean
 .PHONY: test-tool-audit audit-tools
@@ -164,6 +164,34 @@ bench-headline:
 		$(PYTHON) examples/benchmarks/compare.py "$(BASELINE)" "$(HEADLINE_REPORT)" || status=1; \
 	fi; \
 	exit $$status
+
+# One report across the existing suites for one build: see docs/benchmarks.md#one-command-suite-report.
+# PROFILE is Cargo's build profile here, so a `PROFILE=*.toml` value is taken as the benchmark
+# profile; BENCH_PROFILE is the unambiguous spelling. Harbor is opt-in (HARBOR=1, Claude quota).
+DIAL_BIN ?=
+BENCH_PROFILE ?= $(filter %.toml,$(PROFILE))
+MODEL ?=
+SUITES ?= local,efficiency,headline
+HARBOR ?= 0
+REPS ?=
+DRY_RUN ?= 0
+bench-suite:
+	DIAL_BIN="$(DIAL_BIN)" BENCH_PROFILE="$(BENCH_PROFILE)" MODEL="$(MODEL)" SUITES="$(SUITES)" \
+	HARBOR="$(HARBOR)" REPS="$(REPS)" BASELINE="$(BASELINE)" HEADLINE_PROFILES="$(HEADLINE_PROFILES)" \
+	$(PYTHON) examples/benchmarks/bench_suite.py $(if $(filter 1,$(DRY_RUN)),--dry-run)
+
+# Local LM Studio model vs Anthropic Sonnet on one shared profile (same suites, REPS, deadline and
+# context budget): see docs/benchmarks.md#local-vs-sonnet. MODEL picks the loaded LM Studio model
+# (local) or the Sonnet version/ID (sonnet, default 5.5). benchmark-sonnet spends Anthropic quota.
+benchmark-local benchmark-sonnet: benchmark-%:
+	DIAL_BIN="$(DIAL_BIN)" MODEL="$(MODEL)" SUITES="$(SUITES)" REPS="$(REPS)" BASELINE="$(BASELINE)" \
+	$(PYTHON) examples/benchmarks/bench_suite.py --target $* $(if $(filter 1,$(DRY_RUN)),--dry-run)
+
+# Side by side: the newest completed local and sonnet reports (LOCAL_REPORT=/SONNET_REPORT= pin dirs).
+LOCAL_REPORT ?=
+SONNET_REPORT ?=
+benchmark-compare:
+	LOCAL_REPORT="$(LOCAL_REPORT)" SONNET_REPORT="$(SONNET_REPORT)" $(PYTHON) examples/benchmarks/bench_targets.py compare
 
 test-install:
 	bash scripts/test-install.sh

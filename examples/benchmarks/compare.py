@@ -136,6 +136,43 @@ def checked_success(case):
     return case["passed"] and outcome_checks > 0 and "answer_requires_manual_review" not in categories
 
 
+# Per-case stall metrics recorded by `dial benchmark` (RunMetrics.stall). Null values and legacy
+# cases without the object are unknown and are counted, never folded into zeros.
+STALL_TIMES = ("first_tool_call_ms", "first_file_change_ms", "post_first_pass_ms")
+STALL_COUNTS = ("text_only_unfinished", "silent_unfinished", "announced_not_taken", "duplicate_tool_calls")
+STALL_SHARES = ("reasoning_token_share", "reasoning_byte_share", "reasoning_time_share", "repeated_shingle_share", "reasoning_recoveries_per_turn")
+LOOP_KINDS = ("exact_cycle", "novelty_collapse", "paragraph_replay", "other")
+
+
+def stall_summary(cases):
+    """Medians of per-case times/shares and totals of counts over the cases that recorded them."""
+    recorded = [case["metrics"].get("stall") for case in cases.values()]
+    present = [stall for stall in recorded if isinstance(stall, dict)]
+
+    def known(name):
+        values = [stall.get(name) for stall in present]
+        values = [value for value in values if isinstance(value, (int, float)) and not isinstance(value, bool)]
+        return values, len(recorded) - len(values)
+
+    summary = {"cases": len(recorded), "recorded": len(present), "complete": sum(stall.get("complete") is True for stall in present)}
+    for name in STALL_TIMES + STALL_SHARES:
+        values, unknown = known(name)
+        summary[name] = {"median": statistics.median(values) if values else None, "known": len(values), "unknown_or_none": unknown}
+    for name in STALL_COUNTS:
+        values, unknown = known(name)
+        summary[name] = {"total": sum(values) if values else None, "known": len(values), "unknown": unknown}
+    summary["lower_bound_duplicate_cases"] = sum(stall.get("duplicate_tool_calls_lower_bound") is True for stall in present)
+    summary["loop_hits"] = {kind: sum(int((stall.get("loop_hits") or {}).get(kind) or 0) for stall in present) if present else None for kind in LOOP_KINDS}
+    summary["reasoning_recoveries"] = sum(int(stall.get("reasoning_recoveries") or 0) for stall in present) if present else None
+    shadows = [stall.get("shadow_novelty") for stall in present if isinstance(stall.get("shadow_novelty"), dict)]
+    summary["shadow_novelty"] = None if not shadows else {
+        "cases": len(shadows),
+        "hits": sum(int(shadow.get("hits") or 0) for shadow in shadows),
+        "after_hit_ms": sum(int(shadow.get("after_hit_ms") or 0) for shadow in shadows),
+    }
+    return summary
+
+
 def totals(cases):
     successes = [case for case in cases.values() if checked_success(case)]
     elapsed = [case["metrics"]["elapsed_ms"] for case in successes]
@@ -146,6 +183,7 @@ def totals(cases):
         "tokens": sum(case["metrics"]["prompt_tokens"] + case["metrics"]["output_tokens"] for case in cases.values()) if all(case["metrics"].get("token_usage_observed") is True and not case["metrics"].get("token_usage_incomplete", False) for case in cases.values()) else None,
         "tool_calls": sum(case["metrics"]["tool_calls"] for case in cases.values()),
         "tool_errors": sum(case["metrics"]["tool_errors"] for case in cases.values()),
+        "stall": stall_summary(cases),
     }
 
 

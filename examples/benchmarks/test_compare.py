@@ -235,6 +235,32 @@ class ComparisonTests(unittest.TestCase):
                 valid["cases"][0]["metrics"]["runtime_usage"] = usage
                 self.assertTrue(compare(valid, valid)["correctness_nonregressing"])
 
+    def test_stall_metrics_keep_unknown_values_out_of_medians_and_totals(self):
+        from compare import stall_summary
+        cases = {
+            "a": {"metrics": {"stall": {"complete": True, "first_tool_call_ms": 100, "text_only_unfinished": 2,
+                                         "duplicate_tool_calls": None, "reasoning_time_share": 0.5,
+                                         "loop_hits": {"exact_cycle": 1, "novelty_collapse": 0, "paragraph_replay": 0, "other": 0},
+                                         "reasoning_recoveries": 1, "shadow_novelty": {"hits": 2, "after_hit_ms": 300}}}},
+            "b": {"metrics": {"stall": {"complete": False, "first_tool_call_ms": 300, "text_only_unfinished": 0,
+                                         "duplicate_tool_calls": 3, "duplicate_tool_calls_lower_bound": True,
+                                         "reasoning_time_share": None, "loop_hits": {"other": 2},
+                                         "reasoning_recoveries": 0, "shadow_novelty": None}}},
+            "legacy": {"metrics": {}},
+        }
+        summary = stall_summary(cases)
+        self.assertEqual((summary["cases"], summary["recorded"], summary["complete"]), (3, 2, 1))
+        self.assertEqual(summary["first_tool_call_ms"], {"median": 200, "known": 2, "unknown_or_none": 1})
+        self.assertEqual(summary["text_only_unfinished"], {"total": 2, "known": 2, "unknown": 1})
+        self.assertEqual(summary["duplicate_tool_calls"], {"total": 3, "known": 1, "unknown": 2})
+        self.assertEqual(summary["lower_bound_duplicate_cases"], 1)
+        self.assertEqual(summary["reasoning_time_share"]["median"], 0.5)
+        self.assertIsNone(summary["reasoning_token_share"]["median"])
+        self.assertEqual(summary["loop_hits"], {"exact_cycle": 1, "novelty_collapse": 0, "paragraph_replay": 0, "other": 2})
+        self.assertEqual(summary["shadow_novelty"], {"cases": 1, "hits": 2, "after_hit_ms": 300})
+        self.assertIsNone(stall_summary({"legacy": {"metrics": {}}})["loop_hits"]["exact_cycle"])
+        self.assertIn("stall", compare(report(), report())["candidate"])
+
 
 if __name__ == "__main__":
     unittest.main()
