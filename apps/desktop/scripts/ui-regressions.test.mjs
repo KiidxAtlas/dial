@@ -1746,7 +1746,9 @@ for (const [name, path, expected] of [
   ['toolOutcomeScenarios', '/dev/ui-preview.html?state=session', 1],
 ]) {
   test(`${browserName}: ${name}`, { timeout: 60_000 }, async t => {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    // Session actions are not a scroll test; the preview's initial animated scroll closes menus.
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 },
+      ...(name === 'sessionScenarios' ? { reducedMotion: 'reduce' } : {}) });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     try {
