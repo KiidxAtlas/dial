@@ -2463,13 +2463,14 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
     let (mut tool_started, mut steered, mut side_reply) = (false, false, false);
     let (mut tool_done, mut answered) = (false, false);
     let mut seq = 0;
-    loop {
-        let event = rpc.next();
+    let mut final_played = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !answered || !final_played {
+        let event = deadline.checked_duration_since(std::time::Instant::now())
+            .and_then(|remaining| rpc.events.recv_timeout(remaining).ok())
+            .unwrap_or_else(|| panic!("voice turn did not settle; tool started={tool_started}, steered={steered}, side reply={side_reply}, tool done={tool_done}, answered={answered}, final played={final_played}"));
         assert!(event["error"].is_null(), "{event}");
-        assert!(
-            event["event"] != "live_error" || event["phase"] == "side_reply",
-            "{event}"
-        );
+        assert_ne!(event["event"], "live_error", "{event}");
         if let Some(next) = event["seq"].as_u64() {
             assert!(next > seq, "events out of order: {event}");
             seq = next;
@@ -2525,11 +2526,10 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
             Some("live_transcript" | "live_turn_done") => {
                 panic!("steering never becomes a turn of its own: {event}")
             }
-            Some("live_speech")
-                if answered && event["phase"].is_null() && event["speaking"] == false =>
-            {
+            Some("live_speech") if event["phase"].is_null() && event["speaking"] == false => {
+                // Playback runs on a separate thread and can finish before the send response.
                 assert_eq!(event["cancelled"], false, "{event}");
-                break;
+                final_played = true;
             }
             _ => {}
         }
