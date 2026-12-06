@@ -17,6 +17,10 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-05
+
+- Interactive turns can finish while explicitly backgrounded shell jobs keep running. Desktop distinguishes waits for required background work from model activity and keeps the elapsed time when you reopen a running chat.
+
 - Desktop moves Types and Identities below Chats and just above Recently Deleted in the sidebar.
 - Desktop and Companion offer local dictation and spoken-reply setup at the controls that use them. Windows builds include native microphone capture and explicit window/installer icon configuration. Companion Research now launches with read-only approval and checks the worker's effective policy before sending the task.
 
@@ -3564,7 +3568,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.5...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -3625,3 +3629,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.2]: https://github.com/KiidxAtlas/dial/tree/v0.4.2
 [0.4.3]: https://github.com/KiidxAtlas/dial/tree/v0.4.3
 [0.4.4]: https://github.com/KiidxAtlas/dial/tree/v0.4.4
+[0.4.5]: https://github.com/KiidxAtlas/dial/tree/v0.4.5

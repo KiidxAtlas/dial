@@ -223,11 +223,15 @@ fn typed_notice_preserves_background_wait_transitions() {
     use crate::agent::ui::ui_event::{BackgroundWait, EventKind, UiEvent};
     let notice = UiEvent::new(EventKind::Wait, "Waiting");
     assert!(typed_notice(&notice).get("background_wait").is_none());
-    let started = typed_notice(&notice.clone().with_background_wait(BackgroundWait::Started {
-        jobs: vec!["bg1".into()],
-        workers: vec![],
-        questions: vec![],
-    }));
+    let started = typed_notice(
+        &notice
+            .clone()
+            .with_background_wait(BackgroundWait::Started {
+                jobs: vec!["bg1".into()],
+                workers: vec![],
+                questions: vec![],
+            }),
+    );
     assert_eq!(started["background_wait"]["state"], "started");
     assert_eq!(started["background_wait"]["jobs"], json!(["bg1"]));
     let ended = typed_notice(&notice.with_background_wait(BackgroundWait::Ended {
