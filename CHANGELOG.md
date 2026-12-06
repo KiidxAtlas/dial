@@ -17,6 +17,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- From a Dial checkout, `make cli` runs the local terminal build and `make gui` launches Desktop with the engine from the same checkout, without replacing an installed copy. See [Windows setup](docs/windows.md#run-an-unreleased-checkout).
 - Desktop Companion’s Conversation and Work model pickers save the chosen chat route without making a test request first.
 
 - The speech tool and automatic spoken acknowledgments now follow the session's speaker switch, not the microphone. Only Desktop chat and Companion conversations with spoken replies on can offer the speech tool; delegated workers and background sessions never get it.

@@ -145,6 +145,13 @@ its current client before resuming it in another; the saved conversation has one
 > Small local models (under about 7B parameters) often produce broken tool calls. If results are
 > poor, try a larger model.
 
+## Run from a checkout
+
+From the repository root, `make cli` builds and runs the terminal UI; `make gui` launches
+Desktop with the engine built from the same checkout. Neither replaces an installed copy.
+See [Windows setup](docs/windows.md#run-an-unreleased-checkout) or the
+[Desktop development prerequisites](apps/desktop/README.md#setup).
+
 ## Learn more
 
 | Guide | What's inside |

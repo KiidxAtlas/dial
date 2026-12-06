@@ -4,7 +4,8 @@ PROFILE ?= local
 # Keep builds and installation on the same persistent cache, including custom locations.
 CARGO_TARGET_DIR ?= target
 export CARGO_TARGET_DIR
-BUILD_DIR = $(CARGO_TARGET_DIR)/$(if $(filter dev,$(PROFILE)),debug,$(PROFILE))
+PROFILE_DIR = $(if $(filter dev,$(PROFILE)),debug,$(PROFILE))
+BUILD_DIR = $(CARGO_TARGET_DIR)/$(PROFILE_DIR)
 # Native Cargo emits dial.exe on Windows, including when Make runs under Git Bash/MSYS.
 DIAL_NAME = $(if $(filter Windows_NT,$(OS)),dial.exe,dial)
 # Slim omits optional integrations; FEATURES can add individual capabilities back.
@@ -20,6 +21,7 @@ KEEP_BACKUPS ?= 3
 # Checks never install dependencies or download models. Python tests report optional skips.
 PYTHON ?= python3
 NODE ?= node
+PNPM ?= pnpm
 TEST_PROFILE ?= dev
 # Nextest's reporting profile is independent of Cargo's optimization profile.
 NEXTEST_PROFILE ?= default
@@ -37,6 +39,7 @@ HOST_RUN = $(PYTHON) scripts/embedded-host.py --cargo "$(CARGO)"
 
 
 .DEFAULT_GOAL := help
+.PHONY: cli gui
 .PHONY: help update install build check test test-logic test-behavior test-builds test-lib test-integration test-module test-nextest lint test-drivers test-python test-bench-offline bench-headline bench-suite benchmark-local benchmark-sonnet benchmark-compare test-smoke preflight preflight-quick hooks
 .PHONY: test-install test-packaging test-release-policy
 .PHONY: release-check lint-deps clean
@@ -47,6 +50,8 @@ help:
 		'make update        Rebuild and replace the installed dial from this checkout (keeps KEEP_BACKUPS=3 backups)' \
 		'make install       Same as update' \
 		'make build         Build locally (SLIM=1 omits optional integrations; PROFILE=release for shipping; TIMINGS=1 writes a Cargo timing report)' \
+		'make cli           Build and run the checkout CLI (ARGS="--version" forwards CLI arguments)' \
+		'make gui           Build the checkout engine and launch Desktop in development mode' \
 		'make clean         Remove build output (target/, idle session build dirs); skips dirs in use (DRY_RUN=1 lists only)' \
 		'make check         Check Rust compilation' \
 		'make test-logic    Pillar 1: unified logic, contracts, frontend, SDK and Python tests' \
@@ -85,6 +90,16 @@ install: update
 
 build:
 	$(CARGO) build -p dial --bin dial --profile $(PROFILE) --locked $(TIMINGS_FLAG) $(CARGO_FEATURE_FLAGS)
+
+cli: build
+	"$(BUILD_DIR)/$(DIAL_NAME)" $(ARGS)
+
+# Resolve the shared target directory before Tauri changes the working directory.
+gui: build
+	$(PNPM) install --frozen-lockfile
+	@target_dir="$$(cd "$(CARGO_TARGET_DIR)" && pwd)" && cd apps/desktop && \
+		CARGO_TARGET_DIR="$$target_dir" $(NODE) packaging/macos-guest/tauri.mjs dev -- --locked -- \
+		--dial "$$target_dir/$(PROFILE_DIR)/$(DIAL_NAME)" "$(CURDIR)"
 
 # Remove build output (target/, idle per-session .tmp/cargo-target dirs, preflight's cache).
 # Directories used by a running Cargo build or live Dial session are skipped. DRY_RUN=1 lists only.

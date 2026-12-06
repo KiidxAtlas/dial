@@ -16,22 +16,14 @@ What changed in each release: [CHANGELOG](CHANGELOG.md). More documentation:
 
 ## Setup
 
-Needs Rust (see `edition` in `src-tauri/Cargo.toml`), Node 20+ and the
-[Tauri system prerequisites](https://tauri.app/start/prerequisites/) for your OS.
+Install Rust via rustup (the repository pins the version), Node.js 24 LTS, the pnpm version
+pinned in the root `package.json`, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/)
+for your OS. On Windows, follow the [native checkout setup](../../docs/windows.md#run-an-unreleased-checkout).
 
-```sh
-npm install
-```
-
-Or use the Makefile (`make` lists every target):
-
-```sh
-make run DIR=~/code/my-project       # live engine, hot reload
-make preview                          # design preview, no engine
-make preview-ui                       # the same fixtures in a browser (npm run preview:ui)
-make app && make open DIR=~/code/app  # debug build, then launch it
-make test                             # Rust tests and the type check
-```
+From the repository root, `make gui` builds the checkout engine, installs locked JS dependencies
+and launches Desktop with that engine. It opens the checkout as the workspace without replacing
+your installed app or engine. For manual development commands below, run `pnpm install --frozen-lockfile`
+from the repository root first, then `cd apps/desktop`.
 
 **Computer use:** In a connected project, open **Settings → Integrations → Computer use**.
 The switch updates the project’s integrations if it has its own list; otherwise it updates
@@ -55,15 +47,15 @@ During development (Vite hot reload for the UI, Rust rebuilt on change). Argumen
 after `-- -- --`:
 
 ```sh
-npm run dev -- -- -- ~/code/my-project                 # live engine (`dial` on PATH)
-npm run dev -- -- -- --dial /path/to/dial ~/code/app   # a specific engine build
-npm run dev -- -- -- ~/code/app -- --model local       # extra `dial rpc` flags after `--`
-npm run dev -- -- -- --preview                         # design preview, no engine needed
-npm run dev -- -- -- --preview=empty                   # the empty-session state
-npm run dev -- -- -- --preview=question                # the session waiting on a question
+pnpm run dev -- -- -- ~/code/my-project                # use the configured engine
+pnpm run dev -- -- -- --dial /path/to/dial ~/code/app   # a specific engine build
+pnpm run dev -- -- -- ~/code/app -- --model local       # extra `dial rpc` flags after `--`
+pnpm run dev -- -- -- --preview                         # design preview, no engine needed
+pnpm run dev -- -- -- --preview=empty                   # the empty-session state
+pnpm run dev -- -- -- --preview=question                # the session waiting on a question
 ```
 
-Under `npm run dev` the app runs from `src-tauri/`, so pass the workspace explicitly.
+Under `pnpm run dev` the app runs from `src-tauri/`, so pass the workspace explicitly.
 
 For layout work there is also a browser preview: `npm run preview:ui` writes the design-preview
 fixtures as JSON and serves the real UI with a stand-in backend at
@@ -74,7 +66,7 @@ another server. The preview takes `?state=session|idle|approvals|long|offline|em
 `&theme=light|dark`, and `&check`, which outlines anything running past the edge of its pane
 (`__uiCheck()` in the console returns the same list). It uses port 1420, so stop `npm run dev` first.
 
-Release build and install (from the umbrella directory that contains `dial/`):
+Release build and install (maintainer umbrella workspace only, not the repository root):
 
 ```sh
 make gui
@@ -101,8 +93,8 @@ Explicit `APPLE_SIGNING_IDENTITY` or `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_
 precedence. If no valid local identity is found, the build warns and falls back to ad-hoc signing;
 macOS may ask for permissions again after each rebuild. Self-signed and ad-hoc builds are not notarized.
 Open the installed `.app`, not the bare executable, before granting permissions in
-**System Settings → Privacy & Security**. On Linux and Windows, `make gui` builds the platform
-bundles (`.deb`/`.AppImage`, `.msi`) without installing them.
+**System Settings → Privacy & Security**. This umbrella target is separate from the checkout's
+`make gui`, which launches the development app directly without building an installer.
 
 `DIAL_BIN` also selects the engine binary.
 On macOS and Linux, automatic engine discovery skips files without an execute bit. Desktop stores private state only under an absolute per-user directory; empty or relative `XDG_CONFIG_HOME` (Linux) and `APPDATA` (Windows) fall back to the home directory, never the workspace.
