@@ -971,7 +971,7 @@ onMounted(focus);
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  /* The one bold block on the page: an ink outline. */
+  /* Keep the composer distinct without a solid black frame in Light mode. */
   border: var(--edge) solid var(--ink);
   cursor: text;
   transition:
@@ -1218,7 +1218,7 @@ onMounted(focus);
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .composer:focus-within {
-  border-color: var(--ink);
+  border-color: var(--composer-focus);
 }
 textarea {
   display: block;

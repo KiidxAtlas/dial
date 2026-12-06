@@ -44,6 +44,44 @@ test(`${browserName}: chat header icons stay visible next to New chat`, async ()
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Light and Dark theme the sidebar across color palettes`, async () => {
+  const page = await browser.newPage({ colorScheme: 'light' });
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const sidebar = page.locator('.sidebar');
+    await sidebar.getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await settings.getByRole('button', { name: 'Appearance', exact: true }).click();
+    const theme = settings.getByRole('radiogroup', { name: 'Theme', exact: true });
+    const palettes = settings.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio');
+    const colors = () => sidebar.evaluate(el => {
+      const rail = getComputedStyle(el);
+      const root = getComputedStyle(document.documentElement);
+      return [rail.backgroundColor, rail.color, rail.colorScheme, root.getPropertyValue('--sidebar'), root.getPropertyValue('--text')];
+    });
+    const check = async (mode) => {
+      const [background, text, scheme, sidebarToken, textToken] = await colors();
+      const rgb = hex => `rgb(${hex.trim().slice(1).match(/../g).map(pair => parseInt(pair, 16)).join(', ')})`;
+      assert.equal(background, rgb(sidebarToken));
+      assert.equal(text, rgb(textToken));
+      assert.equal(scheme, mode);
+      return background;
+    };
+    for (const palette of await palettes.all()) {
+      await palette.click();
+      await theme.getByRole('radio', { name: 'Dark', exact: true }).click();
+      const dark = await check('dark');
+      await theme.getByRole('radio', { name: 'Light', exact: true }).click();
+      assert.notEqual(await check('light'), dark);
+    }
+    await theme.getByRole('radio', { name: 'Match system' }).click();
+    await check('light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.locator('html[data-theme="dark"]').waitFor({ state: 'attached' });
+    await check('dark');
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: /clear moves only the current chat to Recently Deleted`, async () => {
   const page = await browser.newPage();
   try {

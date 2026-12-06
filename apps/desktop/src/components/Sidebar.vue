@@ -690,7 +690,6 @@ function resizeByKey(event: KeyboardEvent) {
   flex-direction: column;
   padding: 8px 12px 12px;
   background: var(--sidebar);
-  /* The rail keeps its dark palette in the light theme too, so text inherits its own ink. */
   color: var(--text);
   border-right: 1px solid var(--border);
 }

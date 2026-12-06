@@ -4,6 +4,9 @@ How the sidebar lists sessions and what happens when you open one.
 
 ## The sidebar
 
+The sidebar follows **Settings → Appearance → Theme** (Light, Dark, or Match system) and the
+selected color theme.
+
 Sessions are grouped, top to bottom. Filed chats appear in their folders instead of the status, pin or age groups.
 
 | Group | What is in it |
