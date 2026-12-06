@@ -905,6 +905,9 @@ impl<'a> Agent<'a> {
                         .is_some_and(|memory| memory.offers_tool()))
         });
         names.retain(|name| name != "ask" || self.config.ask.enabled);
+        if !self.spoken_replies_enabled() {
+            names.retain(|name| !crate::voice::tool::is_speech_tool(name));
+        }
         // Consolidated members are offered through their successor (`facade::GROUPS`).
         names.retain(|name| !self.ext.is_folded(name));
         // `verify` runs the verification gate's selection; `revert_edit` needs the checkpoint journal.

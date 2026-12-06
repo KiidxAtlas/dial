@@ -228,18 +228,21 @@ impl<'a> Agent<'a> {
             .collect()
     }
 
-    /// Live speech is a turn-local offer, still gated by the model profile and tool policy.
+    /// An opt-in spoken-reply offer, still gated by the model profile and tool policy.
     pub(in crate::agent) fn can_offer_live_speech(&self) -> bool {
         self.tool_eligible("tts") && self.catalog_owners().iter().any(|name| name == "tts")
     }
 
     /// Capability eligibility is independent of whether a tool's schema is loaded yet.
     pub(in crate::agent) fn tool_eligible(&self, name: &str) -> bool {
+        if crate::voice::tool::is_speech_tool(name) && !self.spoken_replies_enabled() {
+            return false;
+        }
         self.plan_tool_available(name)
             && self.modes.vibe_allows(name)
             && self.scoped_offer_candidate(name)
             && (self.modes.launch.allows_tool(name)
-                || (name == "tts" && self.live_speech && self.modes.launch.text_only)
+                || (name == "tts" && self.modes.launch.text_only)
                 || (!self.hermetic
                     && self
                         .modes
@@ -1037,7 +1040,7 @@ impl<'a> Agent<'a> {
             });
         }
         names.extend(self.context_recovery_tools(&catalog));
-        if self.live_speech && !selection_only && self.can_offer_live_speech() {
+        if !selection_only && self.can_offer_live_speech() {
             names.push("tts".into());
         }
         // The plan exit is a control operation, not an optional schema-budget candidate.
@@ -1173,10 +1176,9 @@ impl<'a> Agent<'a> {
             });
         }
         core.extend(recovery);
-        // Live speech is a turn-local addition like the plan exit: it is offered callable for the
-        // voice turn but never reserves the core budget, which would evict the very read, edit
-        // and shell tools a spoken request needs and churn the typed offer.
-        if self.live_speech && self.can_offer_live_speech() {
+        // Speech is a session opt-in like the plan exit: it never reserves the core budget,
+        // which would evict other tools and churn the offer when the speaker is turned off.
+        if self.can_offer_live_speech() {
             core.push("tts".into());
         }
         core.sort();

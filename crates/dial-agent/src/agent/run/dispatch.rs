@@ -1939,6 +1939,9 @@ impl<'a> Agent<'a> {
             return out;
         }
         if name == "tts" {
+            if !self.can_offer_live_speech() {
+                return ToolOutput::err("Speech is unavailable: spoken replies are off for this session.");
+            }
             if let Some(output) = ui.queue_speech(args["text"].as_str().unwrap_or_default().trim())
             {
                 return output;

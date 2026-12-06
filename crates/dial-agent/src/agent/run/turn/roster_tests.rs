@@ -187,11 +187,17 @@ fn public_roster_conforms_in_catalog_discovery_and_scripted_turns() {
                 "{FIXTURE_CONFIG}\n[improve]\nenabled=true\n[solve]\nenabled=true\n[escalation]\nenabled=true"
             ),
         ),
+        ("desktop speaker on", FIXTURE_CONFIG.to_owned()),
         ("plan mode", FIXTURE_CONFIG.to_owned()),
         ("goal mode", FIXTURE_CONFIG.to_owned()),
     ] {
         with_default_agent(&overlay, |agent| {
             match case {
+                "desktop speaker on" => {
+                    agent.set_spoken_replies(Some(Arc::new(std::sync::atomic::AtomicBool::new(
+                        true,
+                    ))));
+                }
                 "plan mode" => {
                     agent.set_plan_mode(true);
                     assert!(agent.plan_mode());
@@ -246,7 +252,11 @@ fn public_roster_conforms_in_catalog_discovery_and_scripted_turns() {
                 .expect("public catalog schemas must be valid");
             let catalog_actions =
                 advertised_actions(catalog.definitions().map(|def| &def.schema), &declared);
+            let spoken = case == "desktop speaker on";
+            assert_eq!(catalog_actions.contains("speech.speak"), spoken, "{case}");
+            assert_eq!(discovery.contains_key("speech.speak"), spoken, "{case}");
             let request = capture(agent);
+            assert_eq!(offers_action(&request, "speech", "speak"), spoken, "{case}");
             // Compare exact selectors, not just top-level names. Discovery can legitimately
             // list more operations than the current provider request can call.
             for action in advertised_actions(request["tools"].as_array().unwrap(), &declared) {

@@ -65,9 +65,19 @@ impl<'a> Agent<'a> {
     pub fn set_client_context(&mut self, context: Option<ClientContext>) {
         self.active_client_context = context.filter(|ctx| !ctx.is_empty());
     }
-    /// Set by RPC only while a turn has an active, unmuted speech lane.
-    pub fn set_live_speech(&mut self, active: bool) {
-        self.live_speech = active;
+    /// Attach the user-facing session's speaker switch for this turn. No switch means no speech.
+    pub fn set_spoken_replies(&mut self, flag: Option<Arc<AtomicBool>>) {
+        self.spoken_replies = flag;
+    }
+
+    pub(in crate::agent) fn spoken_replies_enabled(&self) -> bool {
+        !self.hermetic
+            && !self.modes.launch.unattended
+            && !self.modes.launch.shared_unattended
+            && self
+                .spoken_replies
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::SeqCst))
     }
     /// Set the active Identity persona for the active turn only, temporarily mounting its
     /// resource directory (if any) read-only for native file tools (`read`, `grep`, `glob`).

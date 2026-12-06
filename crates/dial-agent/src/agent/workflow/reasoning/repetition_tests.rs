@@ -112,3 +112,23 @@ fn reasoning_loop_detector_catches_paraphrase_spiral_and_interleaved_paragraph_r
     let mut healthy_gate = Gate::new();
     assert!(!healthy_gate.repeated(&healthy, true));
 }
+
+#[test]
+fn shadow_novelty_records_hit_without_tripping_and_preserves_exact_cycle_guard() {
+    let phrase = "the same seven word sequences appear repeatedly in this stream even though every sentence ends with a fresh numbered item that prevents exact byte cycles";
+    let spiral = (0..30)
+        .map(|i| format!("{phrase} item{i} "))
+        .collect::<String>();
+    let mut baseline = Gate::new();
+    assert!(baseline.repeated(&spiral, true));
+    assert!(baseline.hit.unwrap().contains("novelty collapsed"));
+
+    let mut shadow = Gate::new();
+    shadow.observe_novelty = true;
+    assert!(!shadow.repeated(&spiral, true));
+    assert!(shadow.shadow_hit.unwrap() >= ReasoningLoopDetector::NOVELTY_REPEAT_PCT);
+    assert!(shadow.shadow_at.is_some());
+    assert!(shadow.output(&ReasoningGuardConfig::default(), true));
+    assert!(shadow.repeated(&"A completely different exact cycle. ".repeat(100), true));
+    assert!(shadow.hit.unwrap().contains("exact cycle"));
+}

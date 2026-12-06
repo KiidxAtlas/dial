@@ -104,6 +104,7 @@ pub fn toolset(spec: &AgentSpec, enabled: &[String], ext: &Registry) -> Vec<Stri
         .tools
         .iter()
         .filter(|tool| enabled.iter().any(|e| e == **tool))
+        .filter(|tool| !crate::voice::tool::is_speech_tool(tool))
         .map(|tool| (*tool).to_owned());
     // A consultant answers from the quoted record and the files it can read: extension, artifact
     // and other tools are withheld whatever the harness enabled.
@@ -116,6 +117,7 @@ pub fn toolset(spec: &AgentSpec, enabled: &[String], ext: &Registry) -> Vec<Stri
     // Every actual call by a read-only child is still gated by `approval::needs_approval` in `child.rs`.
     let extra = ext
         .names()
+        .filter(|name| !crate::voice::tool::is_speech_tool(name))
         .filter(|name| {
             let probe = if *name == "git" {
                 json!({"action": "status"})

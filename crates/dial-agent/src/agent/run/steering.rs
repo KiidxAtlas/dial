@@ -26,8 +26,10 @@ impl<'a> Agent<'a> {
         messages
     }
 
+    /// Read steering at a model-request boundary, including input that waits for one.
     pub(in crate::agent) fn take_steering(&mut self, ui: &mut dyn Ui) -> Result<bool> {
-        let messages = self.drain_steering(ui);
+        let mut messages = self.drain_steering(ui);
+        messages.extend(ui.take_boundary_steering());
         self.accept_steering(messages, ui)
     }
 

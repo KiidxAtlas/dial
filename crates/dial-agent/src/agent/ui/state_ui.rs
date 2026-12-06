@@ -269,8 +269,8 @@ impl Ui for StateUi<'_> {
     fn result_node(&mut self, body: &Body) {
         self.publish(|ui| ui.result_node(body))
     }
-    fn before_tool_batch(&mut self) {
-        self.publish(|ui| ui.before_tool_batch());
+    fn before_tool_batch(&mut self, lead: &str, opening_speech: Option<&str>) {
+        self.publish(|ui| ui.before_tool_batch(lead, opening_speech));
     }
     fn queue_speech(&mut self, text: &str) -> Option<ToolOutput> {
         if let Err(error) = self.tree.check_persistence() {
@@ -606,6 +606,9 @@ impl Ui for StateUi<'_> {
     }
     fn take_steering(&mut self) -> Vec<String> {
         self.inner.take_steering()
+    }
+    fn take_boundary_steering(&mut self) -> Vec<String> {
+        self.inner.take_boundary_steering()
     }
     fn pending_input(&mut self) -> bool {
         self.inner.pending_input()
