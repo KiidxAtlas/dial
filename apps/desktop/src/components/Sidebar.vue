@@ -408,24 +408,13 @@ function resizeByKey(event: KeyboardEvent) {
     </div>
 
     <div class="sidebar-content">
-    <!-- Top to bottom: the project's Companion chat, Types, Identities, then the chats themselves.
-         Chats come last so their list can take whatever height is left and scroll. -->
+    <!-- Companion and chats lead; Types and Identities sit above Recently Deleted. -->
     <template v-if="sidebarSections.companion && collabAvailable">
       <button type="button" class="session collab-session" :class="{ selected: collabSelected }"
         :aria-current="collabSelected ? 'true' : undefined" :disabled="!live" title="This project's Companion chat · right-click to start fresh"
         @click="openCollabRow" @contextmenu.prevent.stop="collabMenu">
         <Icon name="chat" :size="17" class="chat-ico" /> Companion chat
       </button>
-      <hr class="rail-rule" />
-    </template>
-
-    <template v-if="sidebarSections.types">
-      <SidebarTypes />
-      <hr class="rail-rule" />
-    </template>
-
-    <template v-if="sidebarSections.identities">
-      <SidebarIdentities />
       <hr class="rail-rule" />
     </template>
 
@@ -556,8 +545,12 @@ function resizeByKey(event: KeyboardEvent) {
         <span class="truncate">Search all messages for “{{ ui.sessionFilter.trim() }}”</span>
       </button>
     </nav>
-    </div>
     <div class="rail-spacer" />
+    <hr v-if="sidebarSections.types || sidebarSections.identities" class="rail-rule" />
+    <SidebarTypes v-if="sidebarSections.types" />
+    <hr v-if="sidebarSections.types && sidebarSections.identities" class="rail-rule" />
+    <SidebarIdentities v-if="sidebarSections.identities" />
+    </div>
 
     <Transition name="pop">
       <div v-if="ui.picked.size" class="picking">
@@ -962,16 +955,16 @@ function resizeByKey(event: KeyboardEvent) {
 /* In a short window the optional sections scroll with the sessions instead of squeezing them. */
 @media (max-height: 520px) {
   .sidebar-content {
-    display: block;
+    display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
   }
-  .sidebar-content .list { overflow: visible; }
+  .sidebar-content .list { flex: none; overflow: visible; }
   .sidebar-content > :deep(section > .rows) { max-height: none; overflow: visible; }
 }
 .list {
-  /* Shrinks to its rows, so Identities and Types follow the chats instead of the window's foot. */
   flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -1093,9 +1086,8 @@ function resizeByKey(event: KeyboardEvent) {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
 }
-/* Room between the rail's sections and the project pill at its foot. */
+/* Push the bottom sections to the foot when the chat list leaves room. */
 .rail-spacer { flex: 1 1 0; min-height: 8px; }
-/* Divides Companion chat, Types, Identities and Chats. */
 .rail-rule {
   flex: none;
   height: 0;

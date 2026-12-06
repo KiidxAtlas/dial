@@ -77,6 +77,8 @@ opening a hit, `/search back` returns to the conversation you started from.
 After an interruption or failure, send a new message to continue with the saved session and
 its unfinished tasks. Tell Dial what to retry or change rather than starting over unnecessarily.
 
+In Desktop, **Types** and **Identities** are below **Chats**, just above **Recently Deleted** when it has entries.
+
 ## Settings and models
 
 Use `/settings` for preferences and the command palette (**Alt+K** or **F1**) to discover actions.
