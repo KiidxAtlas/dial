@@ -196,3 +196,10 @@ Not supported and rejected with an explanation before anything is downloaded:
   the Python environment, as with `dial setup -m`.
 - Downloaded files are kept in the standard Hugging Face cache and are reused on later runs; complete
   local copies are never fetched again.
+
+## Desktop Model Library
+
+Use **Search models** at the top of the library to filter the current category. In **Language
+models**, the same search filters suggestions, available models and cached downloads, and updates
+the Hugging Face results below. Public Hub browsing and file listings work without Python or `hf`;
+the download helper is still needed to fetch weights.

@@ -39,6 +39,14 @@ const SPECS: &[RuntimeSpec] = &[
         binary: "mlx-serve",
     },
     RuntimeSpec {
+        id: "sd-cpp",
+        label: "stable-diffusion.cpp",
+        recipe_id: "sd-cpp",
+        env_var: "DIAL_SD_SERVER",
+        install_dir: "sd-cpp",
+        binary: "sd-server",
+    },
+    RuntimeSpec {
         id: "vllm-mlx",
         label: "vLLM-MLX",
         recipe_id: "vllm-mlx",
@@ -332,6 +340,7 @@ mod tests {
         for id in [
             "mlx",
             "mlx-serve",
+            "sd-cpp",
             "vllm-mlx",
             "llama-cpp",
             "atomic",

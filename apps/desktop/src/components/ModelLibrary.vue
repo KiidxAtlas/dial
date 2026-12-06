@@ -23,8 +23,8 @@ import { MODEL_LIBRARY_SECTIONS, ui } from "../ui";
 import { discoverEmbeddingModels, embeddingCatalog, isOllamaModelListed, setupEmbeddingModel, type EmbeddingModel } from "../embeddingModels";
 import { readable } from "../engineTools";
 import { assignDecisionModel, assignListedRole, listDecisionModels, type DecisionModel } from "../roles";
-import { roleSelectable, verifyModelRole, withReadiness, type ModelRole } from "../roleInventory";
-import ModelReadiness from "./ModelReadiness.vue";
+import { libraryRoleOffered, prepareLibraryRole } from "../roleInventory";
+import { discoverImageModels } from "../imageModelDiscovery";
 import { displayModelName, modelRowName } from "../modelName";
 import AvailableModels from "./AvailableModels.vue";
 const props = defineProps<{ preview: boolean }>();
@@ -62,12 +62,6 @@ async function setupDownloads() {
       setupMessage.value =
         "Model downloads are ready. Choose a model to download.";
       error.value = "";
-      if (online.value) await searchHub();
-      else if (opened.value?.error) {
-        const repo = opened.value.repo;
-        opened.value = null;
-        await openRepo(repo);
-      }
     }
   } catch (e) {
     if (mounted) setupMessage.value = String(e);
@@ -137,9 +131,8 @@ const systemRam = computed(
   () => snapshot.value?.model?.systemMemoryBytes ?? hostRam.value,
 );
 const weightFit = (bytes: number) => fitFor(bytes, systemRam.value);
-// Hugging Face search: MLX, GGUF or image models matching the words typed.
-const hubQuery = ref(""),
-  hubFormat = ref<"MLX" | "GGUF">(
+// The shared library query also searches the Hub while browsing language models.
+const hubFormat = ref<"MLX" | "GGUF">(
     snapshot.value?.appleSilicon ? "MLX" : "GGUF",
   );
 const hubSort = ref<HubSort>("downloads");
@@ -159,19 +152,17 @@ const modelRoleRoot = computed(() =>
 const embeddingRoot = modelRoleRoot;
 const roleEngineId = computed(() => snapshot.value?.engineId);
 const roleSessionId = computed(() => snapshot.value?.sessionId);
-const decisionQuery = ref("");
 const decisionRows = ref<DecisionModel[]>([]);
 const decisionLoading = ref(false);
 const decisionError = ref("");
 const decisionNotice = ref("");
 const decisionBusy = ref(false);
-const roleVerifying = ref('');
 const embeddingNotice = ref('');
 let decisionVersion = 0;
-const decisionPicked = computed(() => decisionRows.value.find(m => m.current));
+const availableDecisions = computed(() => decisionRows.value.filter(model => libraryRoleOffered(model, 'decision')));
+const decisionPicked = computed(() => decisionRows.value.some(m => m.current));
 const visibleDecisions = computed(() => {
-  const filter = decisionQuery.value.trim().toLowerCase();
-  return decisionRows.value.filter(m => `${m.label} ${m.model_id} ${m.provider_label ?? m.provider}`.toLowerCase().includes(filter))
+  return availableDecisions.value.filter(m => matches(`${m.label} ${m.model_id} ${m.provider_label ?? m.provider}`))
     .sort((a, b) => Number(!!b.decision_service) - Number(!!a.decision_service));
 });
 async function loadDecisions(refresh = false) {
@@ -196,45 +187,29 @@ async function loadDecisions(refresh = false) {
 async function useDecision(model: DecisionModel) {
   const root = modelRoleRoot.value;
   if (!root || decisionBusy.value || snapshot.value?.turnRunning) return;
+  const version = decisionVersion;
+  const here = () => mounted && modelRoleRoot.value === root && version === decisionVersion;
   decisionBusy.value = true;
+  decisionError.value = '';
   try {
-    if (await assignDecisionModel(model, null, root) && mounted && modelRoleRoot.value === root)
-      await loadDecisions();
+    const ready = await prepareLibraryRole('decision', model, root);
+    if (ready && here() && await assignDecisionModel(ready, null, root) && here()) await loadDecisions();
+  } catch (e) {
+    if (here()) decisionError.value = readable(e);
   } finally {
     decisionBusy.value = false;
   }
 }
-
-async function verifyRole(role: Extract<ModelRole, 'embedding' | 'decision'>, model: EmbeddingModel | DecisionModel) {
-  const root = modelRoleRoot.value;
-  if (!root || roleVerifying.value || snapshot.value?.turnRunning) return;
-  const version = role === 'decision' ? decisionVersion : embeddingVersion;
-  const here = () => mounted && root === modelRoleRoot.value && version === (role === 'decision' ? decisionVersion : embeddingVersion);
-  const error = role === 'decision' ? decisionError : embeddingError;
-  roleVerifying.value = embeddingKey(model);
-  error.value = '';
-  try {
-    const readiness = await verifyModelRole(role, model, root);
-    if (!readiness || !here()) return;
-    if (role === 'decision') decisionRows.value = withReadiness(decisionRows.value, model, role, readiness);
-    else embeddingRows.value = withReadiness(embeddingRows.value, model, role, readiness);
-  } catch (e) {
-    if (here()) error.value = readable(e);
-  } finally {
-    roleVerifying.value = '';
-  }
-}
-const embeddingQuery = ref("");
 const embeddingRows = ref<EmbeddingModel[]>([]);
 const embeddingLoading = ref(false);
 const embeddingError = ref("");
 const embeddingBusy = ref("");
 const embeddingResult = ref("");
 let embeddingVersion = 0;
-const matchesEmbedding = (text: string) => text.toLowerCase().includes(embeddingQuery.value.trim().toLowerCase());
-const availableEmbeddings = computed(() => embeddingRows.value.filter((m) => matchesEmbedding(`${m.model_id} ${m.label} ${m.provider_label}`)));
+const offeredEmbeddings = computed(() => embeddingRows.value.filter(model => libraryRoleOffered(model, 'embedding')));
+const availableEmbeddings = computed(() => offeredEmbeddings.value.filter((m) => matches(`${m.model_id} ${m.label} ${m.provider_label}`)));
 const suggestedEmbeddings = computed(() => embeddingCatalog.filter((m) =>
-  matchesEmbedding(`${m.name} ${m.description} Ollama`) && !isOllamaModelListed(m.name, embeddingRows.value),
+  matches(`${m.name} ${m.description} Ollama`) && !isOllamaModelListed(m.name, embeddingRows.value),
 ));
 async function loadEmbeddings(refresh = false) {
   const root = embeddingRoot.value;
@@ -271,7 +246,7 @@ async function embeddingAction(key: string, run: (root: string) => Promise<void>
 }
 function downloadEmbedding(name: string) {
   return embeddingAction(name, async (root) => {
-    const result = await setupEmbeddingModel(name, root);
+    const result = await setupEmbeddingModel(name, root, { confirm: false });
     if (!result || !mounted || embeddingRoot.value !== root) return;
     embeddingResult.value = result;
     await loadEmbeddings(true);
@@ -279,28 +254,55 @@ function downloadEmbedding(name: string) {
 }
 function useEmbedding(model: EmbeddingModel) {
   return embeddingAction(embeddingKey(model), async (root) => {
-    if (!await assignListedRole("embedding", model, root)) return;
-    if (!mounted || embeddingRoot.value !== root) return;
-    await loadEmbeddings();
+    const version = embeddingVersion;
+    const here = () => mounted && embeddingRoot.value === root && version === embeddingVersion;
+    const ready = await prepareLibraryRole('embedding', model, root);
+    if (ready && here() && await assignListedRole('embedding', ready, root) && here()) await loadEmbeddings();
   });
 }
-// Offline starting points. Fetch the current file list and size before offering a download.
-const imagePicks = ["segmind/tiny-sd", "stabilityai/sdxl-turbo"];
-// Hub results replace the offline image picks only while a search is working or has results.
+// Offer the SDXL repository with the Diffusers safetensors layout the engine can load.
+const imagePicks = ["stabilityai/sdxl-turbo"];
+const imageInstall = ref<{ repo: string; root: string; stillHere: () => boolean } | null>(null);
+const suggestedImages = computed(() => imagePicks.filter(matches));
+const imageInstallResult = ref('');
+let imageOrigin = 0;
+watch([images, modelRoleRoot, roleEngineId, roleSessionId], () => {
+  imageOrigin++;
+  imageInstallResult.value = '';
+}, { flush: 'sync' });
+async function installImage(repo: string) {
+  const snap = snapshot.value;
+  const root = modelRoleRoot.value;
+  if (!root || !snap || snap.turnRunning || pending.value || settingUp.value || status.value?.running || imageInstall.value) return;
+  const origin = imageOrigin;
+  const stillHere = () => mounted && imageOrigin === origin;
+  imageInstallResult.value = '';
+  imageInstall.value = { repo, root, stillHere };
+  await downloadHub(repo, 0, undefined, async () => stillHere() && await engine.setupRuntime('sd-cpp') && stillHere());
+}
+
+async function finishImageDownload(install: NonNullable<typeof imageInstall.value>, done: DownloadStatus) {
+  try {
+    if (done.repo !== install.repo || !done.completed || !install.stillHere()) return;
+    const { root } = install;
+    const { rows, warning } = await discoverImageModels(root, true);
+    if (!install.stillHere()) return;
+    const model = rows.find(row => row.provider === 'mlx' && row.label === install.repo && row.sources?.includes('local') && libraryRoleOffered(row, 'image'));
+    if (!model) throw new Error(warning || 'The downloaded checkpoint is not usable by this engine.');
+    const ready = await prepareLibraryRole('image', model, root);
+    if (ready && install.stillHere() && !snapshot.value?.turnRunning && await assignListedRole('image', ready, root) && install.stillHere()) {
+      imageInstallResult.value = `${install.repo} is now assigned to the image role.`;
+    }
+  } catch (e) {
+    if (install.stillHere()) error.value = `Could not use ${install.repo}: ${readable(e)}`;
+  } finally {
+    imageInstall.value = null;
+    inventoryRevision.value++;
+  }
+}
+
 const hubShown = computed(() => online.value && !hubError.value);
-const hubRows = computed<HubModel[] | null>(() =>
-  hubShown.value
-    ? hub.value
-    : images.value
-      ? imagePicks.map((id) => ({
-          id,
-          downloads: 0,
-          likes: 0,
-          pipeline_tag: "text-to-image",
-          params: null,
-        }))
-      : null,
-);
+const hubRows = computed(() => hubShown.value ? hub.value : null);
 // File lists (and so download sizes) per repo, fetched a few at a time after each search. A lookup
 // that failed is marked so its row can say so, and is tried again whenever its repo is listed again.
 const sizes = ref<Record<string, HubFile[] | "error">>({});
@@ -328,7 +330,7 @@ async function sizeWorker() {
     sizeWorkers--;
   }
 }
-const ggufMode = computed(() => !images.value && hubFormat.value === "GGUF");
+const ggufMode = computed(() => hubFormat.value === "GGUF");
 const hubViewRows = computed(() =>
   (hubRows.value ?? []).map((model) => {
     const files = sizes.value[model.id];
@@ -381,7 +383,7 @@ watch(section, (next, previous) => {
   clearTimeout(typing);
   // Sizes still queued belong to the results being left.
   sizeQueue = [];
-  hubQuery.value = "";
+  query.value = "";
   hub.value = null;
   opened.value = null;
   hubError.value = "";
@@ -410,8 +412,8 @@ async function searchHub() {
   sizeQueue = [];
   try {
     const found = await modelDownloads.search(
-      hubQuery.value,
-      images.value ? "Images" : hubFormat.value,
+      query.value,
+      hubFormat.value,
       hubSort.value,
     );
     if (mounted && id === hubVersion) {
@@ -453,8 +455,9 @@ const openedOptions = computed(() =>
   hubDownloadOptions(opened.value?.files ?? [], ggufMode.value, systemRam.value),
 );
 const repoBytes = computed(() => openedOptions.value.pick?.bytes ?? 0);
-async function downloadHub(repo: string, bytes: number, file?: string) {
-  if (pending.value || settingUp.value) return;
+async function downloadHub(repo: string, bytes: number, file?: string, prepareImage?: () => Promise<boolean>) {
+  if (pending.value || (settingUp.value && !prepareImage)) return;
+  let started = false;
   pending.value = true;
   error.value = "";
   pollError.value = "";
@@ -466,17 +469,23 @@ async function downloadHub(repo: string, bytes: number, file?: string) {
       bytes ? size(bytes) : "unknown size",
       bytes,
       file,
+      prepareImage,
     );
     if (next) {
+      started = true;
       failedStart.value = null;
       status.value = next;
-      if (mounted && hubError.value) void searchHub();
+      if (prepareImage && !next.running && imageInstall.value) {
+        void finishImageDownload(imageInstall.value, next);
+        void loadCached();
+      }
     }
   } catch (e) {
     failedStart.value = { repo, bytes, file };
     error.value = String(e);
   } finally {
     pending.value = false;
+    if (prepareImage && !started) imageInstall.value = null;
     if (mounted) void refresh();
   }
 }
@@ -484,10 +493,9 @@ watch([hubFormat, hubSort], () => {
   if (online.value) void searchHub();
 });
 let typing: ReturnType<typeof setTimeout> | undefined;
-// Synchronous, so a query cleared by changeSection is seen while the Hub is still off and its one
-// search is not followed by a second.
+// Invalidate old Hub responses as soon as the shared search changes.
 watch(
-  hubQuery,
+  query,
   () => {
     if (!online.value) return;
     ++hubVersion;
@@ -560,16 +568,13 @@ async function act(model?: (typeof catalog)[number]) {
     if (mounted) void refresh();
   }
 }
-watch(
-  () => status.value?.running,
-  (now, was) => {
-    if (!was || now) return;
-    void loadCached();
-    inventoryRevision.value++;
-    if (snapshot.value?.connection.state === "live")
-      void engine.refreshModels();
-  },
-);
+watch(status, (next, previous) => {
+  if (!next || next.running || !previous?.running) return;
+  void loadCached();
+  if (imageInstall.value) void finishImageDownload(imageInstall.value, next);
+  else inventoryRevision.value++;
+  if (snapshot.value?.connection.state === "live") void engine.refreshModels();
+});
 onMounted(() => {
   void refresh();
   void loadCached();
@@ -632,9 +637,11 @@ onBeforeUnmount(() => {
         {{ s }}
       </button>
     </div>
-    <AvailableModels v-if="!preview && !embeddings && !decisions" :kind="images ? 'image' : 'chat'" :inventory-revision="inventoryRevision" />
+    <div class="filters">
+      <input type="search" v-model="query" aria-label="Search models" placeholder="Search models…" />
+    </div>
     <p v-if="images" class="note">
-      Select an available image generator above or download a compatible checkpoint below.
+      Choose an image generator to assign it to the image role.
       Your chat model stays unchanged.
     </p>
     <p v-else-if="embeddings" class="note">
@@ -658,32 +665,20 @@ onBeforeUnmount(() => {
         "
         class="btn btn-secondary"
         @click="
-          ui.modelPickerFilter = 'downloaded';
+          ui.modelPickerFilter = 'on-device';
           ui.settingsOpen = false;
           ui.modelPickerOpen = true;
         "
       >
-        Choose a downloaded model for this session…
+        Choose an on-device model for this session…
       </button>
-      <div class="filters">
-        <input
-          aria-label="Filter downloaded and suggested models"
-          placeholder="Filter downloaded and suggested models…"
-          v-model="query"
-        /><select aria-label="Suggested model format" v-model="format">
-          <option>All</option>
-          <option v-if="snapshot?.appleSilicon">MLX</option>
-          <option>GGUF</option>
-        </select>
-      </div>
     </template>
     <template v-if="!decisions">
     <p v-if="preview">
       Preview only. Open Desktop normally to download models.
     </p>
-    <p v-if="pending && !status?.running" role="status">
-      Preparing your download. If this is your first download, helper setup can
-      take a few minutes.
+    <p v-if="(pending || (images && settingUp)) && !status?.running" role="status">
+      Preparing your download, including any required local tools.
     </p>
     <aside v-if="status?.message && (!pending || status.running)">
       <strong>{{ status.repo }}</strong
@@ -716,42 +711,61 @@ onBeforeUnmount(() => {
     </aside>
     <aside v-if="error" role="alert">{{ error }}</aside>
     <button
-      v-if="retry && !status?.running"
+      v-if="retry && !status?.running && !images && !imagePicks.includes(retry.repo)"
       class="btn btn-secondary"
       :disabled="pending || settingUp"
       @click="downloadHub(retry.repo, retry.bytes, retry.file)"
     >
       Retry download · {{ retry.file || retry.repo }}
     </button>
+    <div
+      v-if="
+        !preview &&
+        (error || status?.retryable || settingUp || setupMessage)
+      "
+    >
+      <button
+        class="btn btn-secondary"
+        :disabled="settingUp || pending || status?.running"
+        @click="setupDownloads"
+      >
+        {{
+          settingUp ? "Setting up model downloads…" : "Set up model downloads"
+        }}
+      </button>
+      <p class="note" role="status">
+        {{
+          setupMessage ||
+          (settingUp
+            ? "This can take a few minutes."
+            : "Use this if the Hugging Face helper is missing or incompatible. No terminal or administrator access needed.")
+        }}
+      </p>
+    </div>
     </template>
     <template v-if="embeddings">
-      <div class="filters">
-        <input v-model="embeddingQuery" aria-label="Filter embedding models" placeholder="Filter embedding models…" />
-      </div>
       <p v-if="!preview && !embeddingRoot" class="note">Open a project with a connected Dial engine to find, download, or select embedding models.</p>
       <h3>
         Available embedding models
-        <button v-if="embeddingRoot" class="guide reload" :disabled="embeddingLoading || !!embeddingBusy || !!roleVerifying" @click="loadEmbeddings(true)">Refresh</button>
+        <button v-if="embeddingRoot" class="guide reload" :disabled="embeddingLoading || !!embeddingBusy" @click="loadEmbeddings(true)">Refresh</button>
       </h3>
       <aside v-if="embeddingError" role="alert">{{ embeddingError }}</aside>
       <p v-if="embeddingNotice" class="note">{{ embeddingNotice }}</p>
       <p v-if="embeddingLoading" role="status">Checking configured providers for embedding models…</p>
-      <p v-else-if="embeddingRoot && !embeddingError && !embeddingRows.length">No embedding models found. Download a suggested model below, or start a configured embedding server and refresh.</p>
-      <p v-else-if="embeddingRows.length && !availableEmbeddings.length">No available embedding models match.</p>
+      <p v-else-if="embeddingRoot && !embeddingError && !offeredEmbeddings.length">No embedding models available. Download a suggested model below.</p>
+      <p v-else-if="offeredEmbeddings.length && !availableEmbeddings.length">No available embedding models match.</p>
       <article v-for="model in availableEmbeddings" :key="embeddingKey(model)">
         <div>
           <strong :title="model.model_id">{{ modelRowName(model) }}</strong>
           <p>{{ model.provider_label }}<template v-if="displayModelName(model.model_id) !== modelRowName(model)"> · {{ displayModelName(model.model_id) }}</template></p>
-          <ModelReadiness :model="model" role="embedding" :disabled="embeddingLoading || !!embeddingBusy || !!roleVerifying || !!snapshot?.turnRunning"
-            :verifying="roleVerifying === embeddingKey(model)" @verify="verifyRole('embedding', model)" />
         </div>
-        <button v-if="model.current || roleSelectable(model, 'embedding')" class="btn btn-secondary" :disabled="model.current || embeddingLoading || !!embeddingBusy || !!roleVerifying"
+        <button class="btn btn-secondary" :disabled="model.current || embeddingLoading || !!embeddingBusy || snapshot?.turnRunning"
           :aria-label="model.current ? 'Current embedding model' : `Use ${model.label} for embeddings`" @click="useEmbedding(model)">
           {{ model.current ? "In use" : "Use for embeddings" }}
         </button>
       </article>
       <h3>Suggested Ollama models</h3>
-      <p class="note">Ollama downloads each model to its model store. Review the setup before downloading and assigning it.</p>
+      <p class="note">Downloads through Ollama, setting it up if needed, then sets the default embedding model for all projects.</p>
       <p v-if="embeddingBusy && suggestedEmbeddings.some(m => m.name === embeddingBusy)" role="status">Setting up {{ embeddingBusy }}. Downloads can take a few minutes.</p>
       <aside v-if="embeddingResult" class="embedding-result" role="status">{{ embeddingResult }}</aside>
       <article v-for="model in suggestedEmbeddings" :key="model.name">
@@ -759,40 +773,32 @@ onBeforeUnmount(() => {
           <strong>{{ model.name }}</strong>
           <p>{{ model.description }} · {{ model.dims }} dimensions · About {{ size(model.sizeMb * 1e6) }}</p>
         </div>
-        <button class="btn btn-secondary" :disabled="!embeddingRoot || embeddingLoading || !!embeddingBusy"
+        <button class="btn btn-secondary" :disabled="!embeddingRoot || embeddingLoading || !!embeddingBusy || snapshot?.turnRunning"
           :aria-label="`Download and use ${model.name}`" @click="downloadEmbedding(model.name)">
           {{ embeddingBusy === model.name ? "Setting up…" : "Download & use" }}
         </button>
       </article>
-      <p v-if="!suggestedEmbeddings.length">{{ embeddingQuery.trim() ? "No suggested models match." : "All suggested models are already available." }}</p>
+      <p v-if="!suggestedEmbeddings.length">{{ query.trim() ? "No suggested models match." : "All suggested models are already available." }}</p>
     </template>
     <template v-else-if="decisions">
       <p v-if="!modelRoleRoot" class="note">Open a project with a connected Dial engine to discover and select decision models.</p>
-      <div v-if="modelRoleRoot" class="filters">
-        <input v-model="decisionQuery" aria-label="Filter decision models" placeholder="Filter decision models…" />
-      </div>
       <h3>
         Available decision models
-        <button v-if="modelRoleRoot" class="guide reload" :disabled="decisionLoading || decisionBusy || !!roleVerifying" @click="loadDecisions(true)">Refresh</button>
+        <button v-if="modelRoleRoot" class="guide reload" :disabled="decisionLoading || decisionBusy" @click="loadDecisions(true)">Refresh</button>
       </h3>
       <aside v-if="decisionError" role="alert">{{ decisionError }}</aside>
       <p v-if="decisionNotice" class="note">{{ decisionNotice }}</p>
       <p v-if="decisionLoading" role="status">Checking configured providers for decision models…</p>
-      <p v-else-if="modelRoleRoot && !decisionError && !decisionRows.length">No decision models found. Set up a compatible provider and refresh.</p>
-      <p v-else-if="decisionRows.length && !visibleDecisions.length">No decision models match.</p>
+      <p v-else-if="modelRoleRoot && !decisionError && !availableDecisions.length">No decision models are available from your connected providers.</p>
+      <p v-else-if="availableDecisions.length && !visibleDecisions.length">No decision models match.</p>
       <article v-for="model in visibleDecisions" :key="`${model.provider}/${model.model_id}`">
         <div>
           <strong>{{ model.label }}</strong>
           <p>{{ model.provider_label ?? model.provider }} · {{ model.decision_service ? 'Dedicated decision service' : 'Chat model' }}</p>
-          <ModelReadiness :model="model" role="decision" :disabled="decisionLoading || decisionBusy || !!roleVerifying || !!snapshot?.turnRunning"
-            :verifying="roleVerifying === embeddingKey(model)" @verify="verifyRole('decision', model)" />
-          <template v-if="model.role_readiness === undefined">
-            <p v-if="model.provider === 'laya' && model.enabled">Checkpoint configured or installed. Service health not checked.</p>
-            <p v-if="model.provider === 'typesafe'">Supports shared judgments, not active-message steering.</p>
-          </template>
+          <p v-if="model.role_readiness?.decision?.capabilities?.active_message_steering === false || model.provider === 'typesafe'">Supports shared judgments, not active-message steering.</p>
         </div>
-        <button v-if="model.current || roleSelectable(model, 'decision')" class="btn btn-secondary"
-          :disabled="model.current || decisionLoading || decisionBusy || !!roleVerifying || snapshot?.turnRunning"
+        <button class="btn btn-secondary"
+          :disabled="model.current || decisionLoading || decisionBusy || snapshot?.turnRunning"
           :aria-label="model.current ? `Current decision model: ${model.label}` : `Use ${model.label} for decisions`"
           @click="useDecision(model)">
           {{ model.current ? "In use" : "Use for decisions" }}
@@ -800,90 +806,23 @@ onBeforeUnmount(() => {
       </article>
       <p v-if="modelRoleRoot && !decisionPicked && !decisionLoading && !decisionError" class="note">To review or clear your assignment, open Roles &amp; presets. Without an assignment Dial uses Small, then the conversation model.</p>
     </template>
+    <template v-else-if="images">
+      <h3>Suggested image models</h3>
+      <p class="note">Download a checkpoint, set up stable-diffusion.cpp if needed, and use it for images. Dial asks before installing local tools. Automatic setup isn't available on every system.</p>
+      <p v-if="!modelRoleRoot" class="note">Connect a project engine to download and use a local image generator.</p>
+      <p v-if="imageInstall && !status?.running && !pending" role="status">Checking the downloaded image generator…</p>
+      <p v-if="imageInstallResult" role="status">{{ imageInstallResult }}</p>
+      <article v-for="repo in suggestedImages" :key="repo">
+        <div><strong>{{ repo }}</strong></div>
+        <button v-if="!isCached(repo) || (status?.repo === repo && status.retryable)" class="btn btn-secondary"
+          :aria-label="`Download and use ${repo}`" :disabled="!modelRoleRoot || pending || settingUp || status?.running || !!imageInstall || snapshot?.turnRunning"
+          @click="installImage(repo)">Download &amp; use</button>
+        <p v-else>In your cache. If usable, it appears under Available image models.</p>
+      </article>
+      <p v-if="!suggestedImages.length">No suggested image models match.</p>
+      <AvailableModels v-if="!preview" kind="image" :query="query" :inventory-revision="inventoryRevision" />
+    </template>
     <template v-else>
-    <template v-if="!images">
-      <aside v-if="cacheError" role="alert">
-        Couldn’t read the local cache. {{ cacheError }}
-        <button class="guide" @click="loadCached">Retry cache scan</button>
-      </aside>
-      <template v-if="cached !== null">
-        <h3>
-          Downloaded
-          <span class="head-tools"
-            ><span v-if="cached.length"
-              >{{ cached.length }} · {{ size(cachedTotal) }}</span
-            ><button
-              class="guide reload"
-              title="Check the Hugging Face cache again"
-              @click="loadCached"
-            >
-              Reload
-            </button></span
-          >
-        </h3>
-        <p v-if="!cached.length">
-          Nothing in your Hugging Face cache yet. Choose a model below to
-          download it.
-        </p>
-        <p v-else-if="!downloaded.length">No downloaded model matches.</p>
-        <article
-          v-for="m in downloaded"
-          :key="'cached-' + m.repo"
-          class="hub-row"
-        >
-          <div class="hub-head">
-            <div>
-              <strong>{{ m.repo }}</strong>
-              <p>{{ size(m.bytes) }} cached</p>
-            </div>
-            <div class="row-actions">
-              <button
-                class="guide"
-                @click="openExternal(`https://huggingface.co/${m.repo}`)"
-              >
-                Model card ↗
-              </button>
-              <button
-                class="btn btn-secondary danger"
-                :disabled="
-                  !!removing || (status?.running && status.repo === m.repo)
-                "
-                @click="removeCached(m)"
-              >
-                Delete entire repo
-              </button>
-            </div>
-          </div>
-          <details v-if="m.files.length">
-            <summary>
-              {{ m.files.length }} cached GGUF
-              {{ m.files.length === 1 ? "file" : "files" }}
-            </summary>
-            <div
-              v-for="f in m.files"
-              :key="f.revision + '/' + f.path"
-              class="file"
-            >
-              <div>
-                {{ f.path }} · {{ size(f.bytes) }}
-                <p :title="f.revision">
-                  Revision {{ f.revision.slice(0, 12) }}
-                </p>
-              </div>
-              <button
-                class="btn btn-secondary danger"
-                :aria-label="`Remove ${f.path} at ${f.revision}`"
-                :disabled="
-                  !!removing || (status?.running && status.repo === m.repo)
-                "
-                @click="removeCached(m, f)"
-              >
-                Remove file
-              </button>
-            </div>
-          </details>
-        </article>
-      </template>
       <h3>
         Suggested
         <span v-if="systemRam" class="head-tools"
@@ -895,6 +834,13 @@ onBeforeUnmount(() => {
       <p class="note">
         Smallest downloads first. File size is not a memory requirement.
       </p>
+      <div v-if="snapshot?.appleSilicon" class="filters">
+        <select aria-label="Suggested model format" v-model="format">
+          <option>All</option>
+          <option>MLX</option>
+          <option>GGUF</option>
+        </select>
+      </div>
       <article v-for="m in results" :key="m.repo">
         <div>
           <strong
@@ -926,56 +872,57 @@ onBeforeUnmount(() => {
         </button>
       </article>
       <p v-if="!results.length">No matches. Try another name or format.</p>
+    <AvailableModels v-if="!preview" kind="chat" :query="query" :inventory-revision="inventoryRevision" />
+    <aside v-if="cacheError" role="alert">
+      Couldn’t read the local cache. {{ cacheError }}
+      <button class="guide" @click="loadCached">Retry cache scan</button>
+    </aside>
+    <template v-if="cached !== null">
+      <h3>
+        Downloaded
+        <span class="head-tools">
+          <span v-if="cached.length">{{ cached.length }} · {{ size(cachedTotal) }}</span>
+          <button class="guide reload" title="Check the Hugging Face cache again" @click="loadCached">Reload</button>
+        </span>
+      </h3>
+      <p v-if="!cached.length">Nothing in your Hugging Face cache yet.</p>
+      <p v-else-if="!downloaded.length">No downloaded model matches.</p>
+      <article v-for="m in downloaded" :key="'cached-' + m.repo" class="hub-row">
+        <div class="hub-head">
+          <div>
+            <strong>{{ m.repo }}</strong>
+            <p>{{ size(m.bytes) }} cached</p>
+          </div>
+          <div class="row-actions">
+            <button class="guide" @click="openExternal(`https://huggingface.co/${m.repo}`)">Model card ↗</button>
+            <button class="btn btn-secondary danger" :disabled="!!removing || (status?.running && status.repo === m.repo)" @click="removeCached(m)">
+              Delete entire repo
+            </button>
+          </div>
+        </div>
+        <details v-if="m.files.length">
+          <summary>{{ m.files.length }} cached GGUF {{ m.files.length === 1 ? "file" : "files" }}</summary>
+          <div v-for="f in m.files" :key="f.revision + '/' + f.path" class="file">
+            <div>
+              {{ f.path }} · {{ size(f.bytes) }}
+              <p :title="f.revision">Revision {{ f.revision.slice(0, 12) }}</p>
+            </div>
+            <button class="btn btn-secondary danger" :aria-label="`Remove ${f.path} at ${f.revision}`"
+              :disabled="!!removing || (status?.running && status.repo === m.repo)" @click="removeCached(m, f)">
+              Remove file
+            </button>
+          </div>
+        </details>
+      </article>
     </template>
-    <h3>
-      {{ images && !hubShown ? "Suggested image models" : "Browse Hugging Face" }}
-    </h3>
-    <p v-if="images" class="note">
-      Support depends on the model architecture. Whole repositories can include
-      several weight variants.
-    </p>
-    <p v-else-if="online" class="note">
+    <h3>Browse Hugging Face</h3>
+    <p v-if="online && ggufMode" class="note">
       Download gets the best fit for your RAM. To choose a different
       quantization, open Quants.
     </p>
-    <div
-      v-if="
-        !preview &&
-        (hubError || opened?.error || error || settingUp || setupMessage)
-      "
-    >
-      <button
-        class="btn btn-secondary"
-        :disabled="settingUp || pending || status?.running"
-        @click="setupDownloads"
-      >
-        {{
-          settingUp ? "Setting up model downloads…" : "Set up model downloads"
-        }}
-      </button>
-      <p class="note" role="status">
-        {{
-          setupMessage ||
-          (settingUp
-            ? "This can take a few minutes."
-            : "Use this if the Hugging Face helper is missing or incompatible. No terminal or administrator access needed.")
-        }}
-      </p>
-    </div>
     <form class="filters" @submit.prevent="searchHub">
-      <input
-        v-if="online"
-        aria-label="Search Hugging Face models"
-        :placeholder="
-          images
-            ? 'Search image generators…'
-            : 'Search by name, e.g. qwen coder…'
-        "
-        v-model="hubQuery"
-        :disabled="preview"
-      />
       <div
-        v-if="!images"
+        v-if="snapshot?.appleSilicon"
         class="segmented"
         role="radiogroup"
         aria-label="Model format"
@@ -1012,10 +959,10 @@ onBeforeUnmount(() => {
         Show models
       </button>
     </form>
-    <p v-if="!hubQuery.trim() && hub?.length" class="note">
+    <p v-if="!query.trim() && hub?.length" class="note">
       {{ SORTS.find((s) => s.value === hubSort)!.label }}
-      {{ images ? "image generation" : hubFormat }} models{{
-        !images && hubFormat === "MLX" ? " (Apple silicon)" : ""
+      {{ hubFormat }} models{{
+        hubFormat === "MLX" ? " (Apple silicon)" : ""
       }}<template v-if="systemRam"
         >, sized against your {{ Math.round(systemRam / 1024 ** 3) }} GB
         RAM</template
@@ -1024,10 +971,11 @@ onBeforeUnmount(() => {
     <p v-if="hubBusy && !hub" class="note">Loading models…</p>
     <aside v-if="hubError && hubError !== error" role="alert">
       {{ hubError }}
+      <button class="guide" :disabled="hubBusy" @click="searchHub">Retry Hugging Face search</button>
     </aside>
     <p v-if="hub && !hub.length">
-      No {{ images ? "image generation" : hubFormat }} models match “{{
-        hubQuery
+      No {{ hubFormat }} models match “{{
+        query
       }}”.
     </p>
     <div v-if="hubViewRows.length" class="hub">
@@ -1195,6 +1143,7 @@ article {
 }
 .filters {
   margin: 16px 0;
+  flex-wrap: wrap;
 }
 input,
 select {

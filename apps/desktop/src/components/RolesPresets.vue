@@ -2,16 +2,21 @@
 // Model roles and presets: the terminal's Roles tab and /modelpreset.
 import { computed, ref, watch } from "vue";
 import { ask } from "../confirmation";
-import type { OpenSnapshot } from "../types";
+import type { ModelOption, OpenSnapshot } from "../types";
+import { engine, models } from "../bridge";
 import { ui } from "../ui";
+import { isCurrentConversationModel } from "../conversationModelChoice";
+import { chatRoleChoices, chatRoleLabel, rolePickerOptions, savedRoleRoute, type ChatRoleChoice, type RolePickerOption } from "../modelPicker";
 import { readable } from "../engineTools";
 import { embeddingCatalog, isOllamaModelListed, setupEmbeddingModel } from "../embeddingModels";
 import { imageModelLabel, type RoleModel } from "../imageModels";
 import { readinessLabel, roleOffered, roleSelectable, verifyModelRole, withReadiness, type ModelRole, type Readiness } from "../roleInventory";
 import ModelReadiness from "./ModelReadiness.vue";
+import ModelPicker from "./ModelPicker.vue";
 import { displayModelName, modelRowName } from "../modelName";
 import {
-  ROLES, applyPreset, assignChatRole, assignDecisionModel, assignListedRole, deletePreset, loadRoleModels, presetsIn, readSettings, readinessRole, renamePreset, rolesIn, savePreset, unassignRole, validPresetName,
+  ROLES, applyPreset, assignChatRole, assignDecisionModel, assignListedRole, deletePreset, loadCompanionRoutes, loadRoleModels, presetsIn, readSettings, readinessRole, renamePreset, rolesIn, savePreset, unassignRole, validPresetName,
+  isCompanionChatRole,
   type DecisionModel, type ListedRoleModel, type Preset, type Selection,
 } from "../roles";
 import SPage from "./settings/SPage.vue";
@@ -32,6 +37,8 @@ const error = ref("");
 const roles = ref<Record<string, Selection>>({});
 const presets = ref<Preset[]>([]);
 const listed = ref<ListedRoleModel[]>([]);
+const companionRoutes = ref<ListedRoleModel[]>([]);
+const pickers = new Map<string, InstanceType<typeof ModelPicker>>();
 const forRole = ref<Record<string, RoleModel[]>>({});
 const busy = ref<string | symbol>("");
 const decision = ref<{ rows: DecisionModel[]; notice: string; error: string }>({ rows: [], notice: "", error: "" });
@@ -51,15 +58,19 @@ async function load(refresh = false) {
   loading.value = true;
   error.value = "";
   try {
-    const [flat, models] = await Promise.all([readSettings(project), loadRoleModels(refresh, project)]);
+    const [flat, models, exact] = await Promise.all([
+      readSettings(project), props.companion ? null : loadRoleModels(refresh, project),
+      props.companion ? loadCompanionRoutes(refresh, project) : [],
+    ]);
     if (version !== loadVersion) return;
     roles.value = rolesIn(flat);
     presets.value = presetsIn(flat);
-    listed.value = models.listed;
-    forRole.value = models.forRole;
-    decision.value = models.decision;
-    embeddingError.value = models.embeddingError;
-    inventoryNotice.value = models.notice;
+    listed.value = models?.listed ?? [];
+    companionRoutes.value = exact;
+    forRole.value = models?.forRole ?? {};
+    decision.value = models?.decision ?? { rows: [], notice: "", error: "" };
+    embeddingError.value = models?.embeddingError ?? "";
+    inventoryNotice.value = models?.notice ?? "";
     verificationError.value = null;
   } catch (e) {
     if (version === loadVersion) error.value = readable(e);
@@ -73,6 +84,7 @@ watch([live, root, () => props.snap.sessionId, () => props.snap.engineId], () =>
   roles.value = {};
   presets.value = [];
   listed.value = [];
+  companionRoutes.value = [];
   forRole.value = {};
   decision.value = { rows: [], notice: "", error: "" };
   embeddingError.value = "";
@@ -114,13 +126,45 @@ function browseEmbeddings() {
 const key = (provider: string, model: string) => JSON.stringify([provider, model]);
 /** Only models that suit the role and are reachable now: downloaded, installed or provider-listed. */
 const offered = <T extends RoleModel>(role: string, rows: T[]) => rows.filter(row => roleOffered(row, readinessRole(role)));
-const chatChoices = (role: string) => offered(role, role === "decision" ? decision.value.rows : listed.value);
+/**
+ * Chat helper roles offer the composer's models. The role listing adds exact routes and
+ * thinking levels for Companion without requiring a live probe on selection.
+ */
+const isConversation = (m: ModelOption) => isCurrentConversationModel(m, props.snap.model);
+const companionOptions = computed(() => rolePickerOptions(models.value, companionRoutes.value, isConversation));
+const companionSelection = (id: string) => savedRoleRoute(companionOptions.value, id, roles.value[id]);
+const companionLabel = (id: string) => {
+  const saved = roles.value[id];
+  const { selected } = companionSelection(id);
+  return saved ? [selected?.label ?? displayModelName(saved.model), saved.provider, selected?.routeLabel].filter(Boolean).join(' · ') : undefined;
+};
+const pickerDisabled = computed(() => !!busy.value || loading.value || !!verifying.value);
+async function refreshCompanion() {
+  const destination = props.snap;
+  await load(true);
+  if (root.value === destination.workspace.root && live.value) void engine.refreshModels(destination);
+}
+async function pickCompanion(id: string, option: RolePickerOption | null, level?: string) {
+  const project = root.value;
+  if (pickerDisabled.value) return;
+  verificationError.value = null;
+  if (!option) return roles.value[id] && busyWith(id, () => unassignRole(id, project));
+  const row = helperRow({ option, row: option.row });
+  const keep = roles.value[id]?.thinking;
+  const thinking = level === 'default' ? null : level ?? (keep && row.thinking_levels.includes(keep) ? keep : null);
+  return busyWith(id, () => assignChatRole(id, row, thinking ?? null, project));
+}
+const helperChoices = computed(() => chatRoleChoices(models.value, listed.value, isConversation));
+const helperRow = (c: Pick<ChatRoleChoice<ListedRoleModel>, 'option' | 'row'>): ListedRoleModel =>
+  c.row ?? { provider: c.option.provider, model_id: c.option.modelId, label: c.option.label, thinking_levels: [], sources: [] };
+const helperRows = computed(() => helperChoices.value.map(helperRow));
+const chatChoices = (role: string): ListedRoleModel[] => role === "decision" ? offered(role, decision.value.rows) : helperRows.value;
 function findChat(role: string, s?: Selection | null) {
   return s ? chatChoices(role).find(m => m.provider === s.provider && m.model_id === s.model) : undefined;
 }
 const levels = (role: string, s?: Selection | null) => {
   const row = findChat(role, s);
-  return row && roleSelectable(row, readinessRole(role)) ? (row.thinking_levels ?? []) : [];
+  return row && (isCompanionChatRole(role) || roleSelectable(row, readinessRole(role))) ? (row.thinking_levels ?? []) : [];
 };
 const shortName = (s?: Selection | null) => (s ? findChat("", s)?.label ?? findChat("decision", s)?.label ?? findFor(s)?.label ?? s.model : "");
 const statusRows = (role: string) => (role === 'image' || role === 'embedding' ? choicesFor(role) : chatChoices(role))
@@ -135,7 +179,8 @@ async function verify(role: ModelRole, row: RoleModel): Promise<Readiness | null
   try {
     const result = await verifyModelRole(role, row, root.value);
     if (!result || version !== loadVersion) return null;
-    if (role === 'chat') listed.value = withReadiness(listed.value, row, role, result);
+    if (role === 'chat' && props.companion) companionRoutes.value = withReadiness(companionRoutes.value, row, role, result);
+    else if (role === 'chat') listed.value = withReadiness(listed.value, row, role, result);
     else if (role === 'decision') decision.value.rows = withReadiness(decision.value.rows, row, role, result);
     else forRole.value[role] = withReadiness(forRole.value[role] ?? [], row, role, result);
     return result;
@@ -151,7 +196,11 @@ async function verify(role: ModelRole, row: RoleModel): Promise<Readiness | null
 async function readyToAssign<T extends RoleModel>(id: string, row: T): Promise<T | null> {
   const role = readinessRole(id);
   if (roleSelectable(row, role)) return row;
-  if (row.role_readiness?.[role]?.state !== "unverified") return null;
+  if (row.role_readiness?.[role]?.state !== "unverified") {
+    const detail = row.role_readiness?.[role]?.detail ?? row.setup_hint;
+    verificationError.value = { role, id, text: `${modelRowName(row)} needs setup before it can be the ${role} model${detail ? `: ${detail}` : "."}` };
+    return null;
+  }
   const result = await verify(role, row);
   if (!result) {
     if (verificationError.value?.role === role) verificationError.value.id = id;
@@ -203,17 +252,24 @@ function roleOptions(role: string, chat: boolean): ComboOption[] {
   const missing = s && (chat ? !findChat(role, s) : offList(role));
   const state = readinessRole(role);
   const detail = (m: RoleModel) => {
+    if (isCompanionChatRole(role)) return undefined;
     const label = readinessLabel(m.role_readiness?.[state]);
     return label === "Unverified" ? "Checks when picked" : label || undefined;
   };
+  const helper = chat && role !== "decision";
   return [
     ...(missing ? [{ value: savedModelKey(role), label: `${displayModelName(s.model)} (${s.provider}, not listed)` }] : []),
-    ...(chat ? groups(chatChoices(role)) : groupsFor(role)).flatMap(([group, list]) => list.map((m: RoleModel) => ({
+    ...(helper ? helperChoices.value.map((c) => ({
+      value: key(c.option.provider, c.option.modelId),
+      label: chatRoleLabel(c.option),
+      group: c.group,
+      detail: c.row ? detail(c.row) : undefined,
+    })) : (chat ? groups(chatChoices(role)) : groupsFor(role)).flatMap(([group, list]) => list.map((m: RoleModel) => ({
       value: key(m.provider, m.model_id),
       label: role === "image" ? imageModelLabel(m) : modelRowName(m),
       group,
       detail: detail(m),
-    }))),
+    })))),
   ];
 }
 /** The combo keeps showing the saved choice until the write and reload succeed. */
@@ -227,7 +283,7 @@ async function pickModel(role: string, value: string) {
   if (!value) return busyWith(role, () => unassignRole(role, project));
   const [provider, model] = JSON.parse(value) as [string, string];
   const found = findChat(role, { provider, model });
-  const row = found && await readyToAssign(role, found);
+  const row = found && (isCompanionChatRole(role) ? found : await readyToAssign(role, found));
   const current = roles.value[role];
   // A level only carries over when the new model offers it.
   if (!row || root.value !== project) return;
@@ -311,8 +367,9 @@ function inUse(p: Preset) {
 <template>
   <SPage :title="companion ? 'Companion' : 'Roles & presets'" :description="companion ? description : 'Dial hands background work to helper models. Pick one per role, then save the whole set as a preset to switch in one click.'">
     <template v-if="live" #actions>
-      <button class="btn btn-secondary" :disabled="loading || !!busy || !!verifying" @click="load(true)">{{ loading ? "Checking…" : "Check & refresh" }}</button>
+      <button class="btn btn-secondary" :disabled="loading || !!busy || !!verifying" @click="companion ? refreshCompanion() : load(true)">{{ loading ? "Checking…" : "Check & refresh" }}</button>
     </template>
+    <slot name="before-roles" />
 
     <SGroup v-if="!live"><div class="s-empty">Connect to the Dial engine to change roles.</div></SGroup>
     <SGroup v-else-if="error"><div class="s-empty bad">{{ error }}</div></SGroup>
@@ -327,12 +384,16 @@ function inUse(p: Preset) {
       <SGroup :title="companion ? 'Models' : 'Helper roles'">
         <p v-if="inventoryNotice" class="s-note inventory-notice">{{ inventoryNotice }}</p>
         <SRow v-for="r in shownRoles" :key="r.id" :label="r.label" :description="r.detail" :class="{ busy: busy === r.id }">
-          <template v-if="r.chat">
+          <ModelPicker v-if="companion" :snap="snap" :ref="el => { if (el) pickers.set(r.id, el as InstanceType<typeof ModelPicker>); else pickers.delete(r.id); }"
+            :role="{ label: r.label, options: companionOptions, selected: companionSelection(r.id).selected, savedLabel: companionLabel(r.id),
+              thinking: roles[r.id]?.thinking, disabled: pickerDisabled, choose: (option, level) => pickCompanion(r.id, option, level) }"
+            @refresh="refreshCompanion" />
+          <template v-else-if="r.chat">
             <SCombo
               collapsible
               :model-value="savedModelKey(r.id)"
               :options="roleOptions(r.id, true)"
-              :empty-label="companion ? 'Main model (fallback)' : r.id === 'decision' ? 'Unassigned (Small, then main)' : 'Unassigned'"
+              :empty-label="r.id === 'decision' ? 'Unassigned (Small, then main)' : 'Unassigned'"
               :disabled="!!busy || loading || !!verifying"
               :label="companion ? r.label : `${r.label} model`"
               @update:model-value="pickRole(r.id, $event, true)"
@@ -364,7 +425,11 @@ function inUse(p: Preset) {
             <span class="current">{{ roles[r.id] ? `${shortName(roles[r.id])} · ${roles[r.id].provider}` : "Unassigned" }}</span>
             <button v-if="roles[r.id]" class="s-link danger" :disabled="!!busy || loading" @click="busyWith(r.id, () => unassignRole(r.id, root))">Clear</button>
           </template>
-          <template v-if="showStatus(r.id) || verificationError?.id === r.id" #below-text>
+          <template v-if="showStatus(r.id) || verificationError?.id === r.id || (companion && companionSelection(r.id).ambiguous)" #below-text>
+            <p v-if="companion && companionSelection(r.id).ambiguous" class="s-desc bad" role="alert">
+              This saved model matches more than one provider, endpoint or account.
+              <button class="s-link" :disabled="pickerDisabled" @click="pickers.get(r.id)?.open(roles[r.id]?.model)">Choose exact route</button>
+            </p>
             <p v-if="r.id === 'embedding' && embeddingError" class="s-desc bad">Could not list embedding models: {{ embeddingError }}</p>
             <p v-if="r.id === 'decision' && decision.error" class="s-desc bad">Could not list decision models: {{ decision.error }}</p>
             <p v-if="r.id === 'decision' && decision.notice && decision.notice !== inventoryNotice" class="s-desc">{{ decision.notice }}</p>

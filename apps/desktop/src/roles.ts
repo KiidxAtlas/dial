@@ -73,13 +73,13 @@ export function assignListedRole(role: "embedding" | "image", model: RoleModel, 
 }
 
 async function saveListedRole(role: string, model: RoleModel, thinking: string | null, root: string) {
-  if (!roleSelectable(model, readinessRole(role))) return false;
+  if (!isCompanionChatRole(role) && !roleSelectable(model, readinessRole(role))) return false;
   const snap = snapshot.value;
   if (!snap || snap.workspace?.root !== root) return false;
   const scope = { sessionId: snap.sessionId, engineId: snap.engineId };
   try {
     await engineCall("set_role_model", { role, provider: model.provider, model_id: model.model_id, thinking,
-      ...(model.role_readiness !== undefined && { inventory: true }) }, root, scope);
+      ...(model.role_readiness !== undefined && { inventory: true }), ...(model.route_id && { route_id: model.route_id }) }, root, scope);
   } catch (error) {
     showToast(engineTooOld(readable(error)) ? "Update the Dial engine to assign discovered role models." : `Could not assign the role: ${readable(error)}`);
     return false;
@@ -101,11 +101,22 @@ export function readinessRole(role: string): ModelRole {
   return role === "image" || role === "embedding" || role === "decision" ? role : "chat";
 }
 
+export function isCompanionChatRole(role: string) {
+  return role === "companion" || role === "task";
+}
+
 export async function assignChatRole(role: string, model: ListedRoleModel, thinking: string | null, root: string) {
+  if (isCompanionChatRole(role)) return saveListedRole(role, model, thinking, root);
   if (!roleSelectable(model, "chat")) return false;
   return model.role_readiness === undefined
     ? assignRole(role, model.provider, model.model_id, thinking, root)
     : saveListedRole(role, model, thinking, root);
+}
+
+/** Use the exact chat inventory without replacing the legacy role catalog used elsewhere. */
+export async function loadCompanionRoutes(refresh: boolean, root: string) {
+  const reply = await requestInventory<ListedRoleModel>(root, "chat", refresh, true);
+  return reply?.inventory_version === 1 ? reply.models : [];
 }
 
 /** One provider scan for all roles. Older engines still use their purpose-specific cached listings. */
@@ -180,7 +191,16 @@ export function rolesIn(flat: Flat): Record<string, Selection> {
   const out: Record<string, Selection> = {};
   for (const [id, value] of Object.entries(nest(flat, "model_roles"))) {
     const s = selection(value);
+    if (s?.provider === 'inherit' && !s.model) continue;
     if (s) out[id] = s;
+    else if (id === 'task' || id === 'companion') {
+      const model = value?.model;
+      if (typeof model === 'string' && model) out[id] = { provider: '', model };
+    }
+  }
+  for (const id of ['task', 'companion']) {
+    const bare = flat.get(`model_roles.${id}`);
+    if (!out[id] && typeof bare === 'string' && bare) out[id] = { provider: '', model: bare };
   }
   return out;
 }

@@ -114,9 +114,12 @@ In the picker, `Tab` switches between the sidebar and list; `Enter` or `Right` e
 ### Companion conversation and workers
 
 In Desktop, open **Settings → Companion** and choose the **Conversation model** and **Work model**.
+Both roles use the chat model picker. Choosing a model saves its provider, endpoint and account
+when applicable, without requiring a test request first. If a previously saved name matches
+multiple routes, click **Choose exact route** to reopen the picker with that model in the search box.
 Work model uses the shared **Task** role. You can also assign **Companion conversation** and
 **Task workers** in `/roles`, or set `model_roles.companion` and `model_roles.task` using the
-provider/model format above. Each unassigned role follows the main model for its Companion engine.
+provider/model format above. Select **Main model (fallback)** to clear the assignment and follow the main model for that Companion engine.
 Assignments apply when that engine starts.
 
 The conversation engine has no tools. It picks one action: `answer` for simple conversation, `status` for live work, `ask` when scope or authorization is unclear, or `delegate` for clear work that needs tools, multiple steps, or code changes. A handoff starts a separate session on the task model, using that session’s normal approvals. Conversation and voice controls never wait for or cancel that worker.

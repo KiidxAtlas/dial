@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildPickerGroups, pickerProviders, usableModels } from "./modelPicker.ts";
+import { buildPickerGroups, chatRoleChoices, chatRoleLabel, pickerProviders, usableModels } from "./modelPicker.ts";
 
 function row(overrides) {
   return {
@@ -95,4 +95,65 @@ test("buildPickerGroups collapses large providers by default, expands on search 
   assert.equal(filtered.length, 1);
   assert.equal(filtered[0].rows.length, 20);
   assert.equal(filtered[0].hiddenCount, 0);
+});
+
+test("one on-device filter includes Apple, MLX, and downloads without separate provider pills", () => {
+  const apple = row({ provider: "apple", modelId: "foundation" });
+  const mlx = row({ provider: "mlx", modelId: "configured-mlx" });
+  const downloaded = row({ provider: "custom", modelId: "downloaded-gguf", local: true });
+  const remote = row({ provider: "custom", modelId: "remote" });
+  const ollama = row({ provider: "ollama", modelId: "ollama-model" });
+  const models = [apple, mlx, downloaded, remote, ollama];
+  const options = { filter: "on-device", query: "", isCurrent: () => false };
+
+  assert.deepEqual(pickerProviders(models), [
+    { provider: "custom", count: 1 },
+    { provider: "ollama", count: 1 },
+  ]);
+  assert.deepEqual(buildPickerGroups(models, options).flatMap((g) => g.rows), [apple, mlx, downloaded]);
+  assert.deepEqual(buildPickerGroups(models, { ...options, query: "configured" }).flatMap((g) => g.rows), [mlx]);
+  assert.deepEqual(buildPickerGroups([apple], options).flatMap((g) => g.rows), [apple]);
+  assert.deepEqual(buildPickerGroups([remote], options), []);
+});
+
+test("chat role pickers offer exactly the composer picker's models and keep each route's provider", () => {
+  const current = (m) => m.provider === "chatgpt" && m.modelId === "gpt-6.2-astra";
+  const models = [
+    row({ provider: "chatgpt", modelId: "gpt-6.2-astra", label: "GPT-6.2 Astra", configured: true }),
+    row({ provider: "chatgpt", modelId: "gpt-6.2-mini", label: "GPT-6.2 Mini", listed: true }),
+    row({ provider: "chatgpt", modelId: "gpt-5-legacy", catalogOnly: true }),
+    row({ provider: "claude", modelId: "claude-opus-5-5", label: "Claude Opus 5.5", listed: true }),
+    row({ provider: "openrouter", modelId: "openai/gpt-6.2-astra", label: "GPT-6.2 Astra", listed: true }),
+    row({ provider: "lmstudio", modelId: "qwen3-coder", label: "Qwen3 Coder", listed: true }),
+    row({ provider: "mlx", modelId: "/models/qwen-4bit", label: "qwen-4bit", local: true }),
+    row({ provider: "copilot", modelId: "gpt-4o", catalogOnly: true }),
+  ];
+  // The role inventory knows only part of the list, and one route the picker does not offer.
+  const listed = [
+    { provider: "openrouter", model_id: "openai/gpt-6.2-astra", label: "GPT-6.2 Astra", role_readiness: { chat: { state: "ready" } } },
+    { provider: "claude", model_id: "claude-opus-5-5", label: "Claude Opus 5.5", role_readiness: { chat: { state: "unverified" } } },
+    { provider: "copilot", model_id: "gpt-4o", label: "GPT-4o", role_readiness: { chat: { state: "ready" } } },
+  ];
+
+  const routes = (rows) => rows.map((m) => `${m.provider}/${m.modelId}`).sort();
+  const composer = buildPickerGroups(usableModels(models, current), { query: "", filter: "all", isCurrent: current, inlineLimit: Infinity })
+    .flatMap((g) => g.rows);
+  const choices = chatRoleChoices(models, listed, current);
+  // Companion's conversation and work models (and helper roles) share this one set.
+  assert.deepEqual(routes(choices.map((c) => c.option)), routes(composer));
+  assert.deepEqual(routes(choices.map((c) => c.option)), [
+    "chatgpt/gpt-6.2-astra", "chatgpt/gpt-6.2-mini", "claude/claude-opus-5-5",
+    "lmstudio/qwen3-coder", "mlx//models/qwen-4bit", "openrouter/openai/gpt-6.2-astra",
+  ]);
+  assert.deepEqual(choices.map((c) => c.group), ["Your models", "Downloaded models", "chatgpt", "claude", "openrouter", "lmstudio"]);
+
+  // Readiness attaches only to the identical provider route, never to a same-named model elsewhere.
+  const byRoute = new Map(choices.map((c) => [`${c.option.provider}/${c.option.modelId}`, c]));
+  assert.equal(byRoute.get("chatgpt/gpt-6.2-astra").row, undefined);
+  assert.equal(byRoute.get("openrouter/openai/gpt-6.2-astra").row, listed[0]);
+  assert.equal(byRoute.get("claude/claude-opus-5-5").row, listed[1]);
+
+  // Two routes with the same display name read differently in the closed picker.
+  assert.equal(chatRoleLabel(byRoute.get("chatgpt/gpt-6.2-astra").option), "GPT-6.2 Astra · chatgpt");
+  assert.equal(chatRoleLabel(byRoute.get("openrouter/openai/gpt-6.2-astra").option), "GPT-6.2 Astra · openrouter");
 });

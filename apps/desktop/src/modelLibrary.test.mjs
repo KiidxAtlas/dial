@@ -48,20 +48,24 @@ test('local suggestions and default Hub format follow the native host capability
     const firstDownload = html.match(/aria-label="Download ([^"]+)"/)[1];
     assert.equal(firstDownload, appleSilicon ? 'Qwen2.5 Coder 1.5B (MLX)' : 'SmolLM2 1.7B Instruct (GGUF)');
     assert.match(html, />\s*Show models\s*</); // Preview never contacts the Hub; the live library lists models on open.
-    assert.ok(!html.includes('aria-label="Search Hugging Face models"'), 'preview does not search the Hub');
-    assert.match(html, new RegExp(`aria-checked="true"[^>]*>${appleSilicon ? 'MLX' : 'GGUF'}</button>`));
+    assert.equal((html.match(/<input\b/g) ?? []).length, 1, platform);
+    assert.match(html, /aria-label="Search models".*<h3\b[^>]*>\s*Suggested\b/s);
+    if (appleSilicon) assert.match(html, /aria-checked="true"[^>]*>MLX<\/button>/);
+    else assert.doesNotMatch(html, /role="radiogroup"[^>]*aria-label="Model format"/);
   }
   ui.modelLibrarySection = 'Embedding models';
   const embeddings = await render();
   assert.match(embeddings, /aria-pressed="true"[^>]*>Embedding models<\/button>/);
   assert.match(embeddings, /Available embedding models/);
   assert.match(embeddings, /Suggested Ollama models/);
+  assert.equal((embeddings.match(/<input\b/g) ?? []).length, 1);
   assert.match(embeddings, /disabled[^>]*aria-label="Download and use embeddinggemma"/);
   assert.doesNotMatch(embeddings, /Browse Hugging Face|SmolLM2|Choose a downloaded model for this session/);
   ui.modelLibrarySection = 'Decision models';
   const decisions = await render();
   assert.match(decisions, /aria-pressed="true"[^>]*>Decision models<\/button>/);
   assert.match(decisions, /Available decision models/);
+  assert.equal((decisions.match(/<input\b/g) ?? []).length, 1);
   assert.match(decisions, /Open a project with a connected Dial engine/);
   assert.doesNotMatch(decisions, /Browse Hugging Face|embeddinggemma|Choose a downloaded model for this session/);
 });

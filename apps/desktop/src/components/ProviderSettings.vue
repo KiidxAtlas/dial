@@ -177,6 +177,7 @@ async function changeStored(a: StoredAccount, action: "select" | "remove") {
 // ── Connection tests ─────────────────────────────────────────────────────────
 
 /** The last test per `list_models` provider id; shown under the row that ran it. */
+const antigravityProvider = "antigravity-cli";
 const tests = ref<Record<string, { busy: boolean; result?: TestResult; error?: string }>>({});
 async function testConnection(provider: string, destination = props.snap) {
   if (tests.value[provider]?.busy || !destination.workspace || !stillHere(destination)) return;
@@ -359,7 +360,8 @@ async function removeEndpoint(p: { id: string; label: string }) {
         <button v-if="account.signed_in && hasProject" class="btn btn-secondary" :disabled="!!busy || tests[testProviderId(account.provider)]?.busy" @click="testConnection(testProviderId(account.provider))">Test connection</button>
         <button class="btn btn-secondary" :disabled="!!busy" @click="start(accountId, account.signed_in)">{{ account.signed_in ? 'Sign out' : 'Sign in' }}</button>
       </SRow>
-      <SRow v-else :label="loading ? 'Loading providers…' : 'Providers unavailable'" :description="loading ? undefined : 'Check the engine in Settings → Updates, then try again.'">
+      <SRow v-else-if="loaded" label="No subscription accounts available" description="This engine listed no providers that sign in through Dial. CLI providers and API keys are separate." />
+      <SRow v-else :label="loading ? 'Loading providers…' : 'Could not load provider accounts'" :description="loading ? undefined : 'Try again or check the engine in Settings → Updates.'">
         <button v-if="!loading" class="btn btn-secondary" @click="load">Try again</button>
       </SRow>
       <template v-if="loaded && account?.signed_in && stored.length">
@@ -372,6 +374,16 @@ async function removeEndpoint(p: { id: string; label: string }) {
         </SRow>
       </template>
       <template v-if="storedError" #after><p role="alert" class="s-note bad">{{ storedError }}</p></template>
+    </SGroup>
+    <SGroup title="CLI providers" description="These providers manage their own sign-in outside Dial." aria-label="CLI providers">
+      <SRow label="Antigravity CLI" description="Install Google’s Antigravity CLI, then run agy in a terminal to sign in. Check the CLI here to load its models." :status="testStatus(antigravityProvider)" stacked>
+        <template #below-text>
+          <p v-if="testText(antigravityProvider)" class="s-desc">{{ testText(antigravityProvider) }}</p>
+          <p v-else-if="!hasProject" class="s-desc">Open a project to check the CLI.</p>
+        </template>
+        <button class="btn btn-secondary" @click="openExternal('https://antigravity.google/cli')">Antigravity CLI setup</button>
+        <button class="btn btn-secondary" :disabled="!hasProject || snap.historyLoading || tests[antigravityProvider]?.busy" @click="testConnection(antigravityProvider)">Check CLI</button>
+      </SRow>
     </SGroup>
     <SGroup v-if="loaded" title="API key" description="Use a key instead of a subscription. Dial stores it on this computer.">
       <SRow v-if="keyProvider" label="Key provider" :description="[!keyProvider.key_saved ? 'No saved key' : canRemoveKey(keyProvider) ? 'Key saved' : 'Key saved. This engine does not support removing saved keys from Desktop.', keyProvider.key_saved && testText(testProviderId(keyProvider.provider))].filter(Boolean).join(' · ')" :status="keyProvider.key_saved ? testStatus(testProviderId(keyProvider.provider)) : null">
