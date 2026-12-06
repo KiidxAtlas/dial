@@ -126,6 +126,64 @@ fn saved(config: &Config) -> Config {
 }
 
 #[test]
+fn install_saves_and_reconnects_with_a_project_completed_mcp_entry() {
+    use settings_store::write_private;
+
+    let (project, user) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let layout = Layout::with_user_dir(project.path(), user.path().to_path_buf()).unwrap();
+    let [global, project_file] = layout.config_files();
+    crate::platform::atomic::private_dir(project_file.parent().unwrap()).unwrap();
+    write_private(&global, b"[mcp.existing]\nenabled = true\n").unwrap();
+    let project_bytes = b"[mcp.existing]\nprogram = 'existing.cmd'\n";
+    write_private(&project_file, project_bytes).unwrap();
+
+    let (url, requests) =
+        crate::tools::integrations::mcp::tests::http_server_with("test-grant", "");
+    write_private(
+        &user.path().join("mcp-oauth-notes.json"),
+        &serde_json::to_vec(&json!({
+            "access": "test-grant",
+            "expires_at_ms": u64::MAX,
+            "resource": url,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let config = settings_store::load_config(&layout, &toml::Table::new()).unwrap();
+    let out = install_at(
+        &Endpoints::at(&registry(&url)),
+        &config,
+        "io.github.acme/notes",
+    );
+    assert!(!out.is_error, "{}", out.text);
+    let data = out.data.expect("structured");
+    assert_eq!(data["status"], "installed");
+    assert_eq!(data["name"], "notes");
+    assert_eq!(data["tools"], 1);
+    assert_eq!(std::fs::read(&project_file).unwrap(), project_bytes);
+
+    let reloaded = saved(&config);
+    assert_eq!(reloaded.mcp["notes"].url.as_deref(), Some(url.as_str()));
+    assert_eq!(
+        reloaded.mcp["existing"].program,
+        std::path::Path::new("existing.cmd")
+    );
+    assert!(matches!(
+        catalog::check(&reloaded, "notes", &reloaded.mcp["notes"]),
+        Ok(1)
+    ));
+    assert_eq!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.starts_with("tools/list|"))
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn install_saves_a_server_that_asks_for_an_oauth_sign_in_and_points_to_mcp_login() {
     let (project, user) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let config = temp_config(&project, &user);

@@ -9,6 +9,15 @@ fn manifest_is_pinned_to_exact_versions() {
 }
 
 #[test]
+fn browser_lockfile_is_readable_by_the_minimum_supported_bun() {
+    // Bun 1.3.14 rejects lockfile version 2 before installing anything.
+    let version = LOCK
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("\"lockfileVersion\": "));
+    assert_eq!(version, Some("1,"));
+}
+
+#[test]
 fn digest_dir_is_stable_and_hex() {
     let first = digest_dir();
     assert_eq!(first, digest_dir());

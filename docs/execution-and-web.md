@@ -479,6 +479,8 @@ failed install reports the reason and names `/setup bun yes`. With `browser.allo
 Dial neither installs Bun nor fetches dependencies. Cached JavaScript dependencies can be used offline with an installed
 `[browser] chromium_executable` or CDP attach; those modes do not download private Chromium.
 Missing JavaScript dependencies still require registry access, even when attaching to a browser.
+The embedded lockfile uses format 1 so Bun 1.3.14, Dial setup's minimum supported version,
+can perform the frozen install. The package versions and integrity hashes remain pinned.
 Set `[browser] playwright_module` only to override with an operator-owned Playwright entry
 (absolute path, Playwright-core >=1.48). Workspace-owned entries (including symlink targets) are
 rejected before evaluation. Readability still comes from the built-in runtime. Approved browser `open`/`navigate`

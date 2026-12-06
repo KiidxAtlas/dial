@@ -386,6 +386,24 @@ fn the_mcp_entry_runs_this_binary_as_the_bridge() {
 }
 
 #[test]
+fn disposable_desktop_builds_do_not_contact_the_global_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing_engine = dir.path().join("missing-engine");
+    let disposable = dir
+        .path()
+        .join(".tmp/cargo-target/session-a/debug/dial-desktop");
+    assert!(!register(&missing_engine, &disposable).unwrap());
+
+    for stable in [
+        "Applications/Dial.app/Contents/MacOS/dial-desktop",
+        "target/debug/dial-desktop",
+        "workspace/cargo-target/debug/dial-desktop",
+    ] {
+        assert!(register(&missing_engine, &dir.path().join(stable)).is_err());
+    }
+}
+
+#[test]
 fn calls_are_described_for_the_user() {
     assert_eq!(
         describe_call("browser_open", &json!({"url": "localhost:3000"})),
