@@ -422,7 +422,7 @@ struct Worker {
 enum Stage {
     /// The engine is starting.
     Starting,
-    /// Read-only was requested; the task is sent only once the engine reports it.
+    /// The engine has not yet reported its launch policy.
     Arming,
     Running,
 }
@@ -1127,7 +1127,7 @@ impl Chat {
         let context = mind.worker_briefing().unwrap_or_else(|_| {
             "Saved context was unavailable. Do not claim to have audited it.\n\n".into()
         });
-        let Some(engine) = (host.spawn)("worker") else {
+        let Some(engine) = (host.spawn)("research") else {
             let _ = mind.requeue(task.id);
             return;
         };
@@ -1141,6 +1141,8 @@ impl Chat {
         });
         self.self_steps += 1;
         tabs.add_background(tab);
+        // A worker that reports the wrong policy may otherwise go quiet forever.
+        (host.wake_at)(now() + WORKER_STARTUP.as_secs() + 1);
     }
 
     /// Advance active delegated Dial sessions and spawn newly queued ones.
@@ -1545,21 +1547,17 @@ fn step_worker(worker: &mut Worker, tab: &mut Tab) -> Option<Result<String, Stri
         Stage::Starting | Stage::Arming if worker.since.elapsed() > WORKER_STARTUP => Some(Err(
             "the research worker could not start in read-only mode".into(),
         )),
-        Stage::Starting => {
-            let up = matches!(tab.model.connection(), Connection::Live { .. })
-                && tab.session().is_some()
-                && !tab.transitioning();
-            if up {
-                if let Err(error) = tab.enqueue(Command::SetApproval(READ_ONLY.into())) {
-                    return Some(Err(error));
-                }
-                worker.stage = Stage::Arming;
+        Stage::Starting | Stage::Arming => {
+            if !matches!(tab.model.connection(), Connection::Live { .. })
+                || tab.session().is_none()
+                || tab.transitioning()
+            {
+                return None;
             }
-            None
-        }
-        Stage::Arming => {
-            // The task goes out only after the engine itself reports read-only.
-            if read_only && !tab.transitioning() {
+            worker.stage = Stage::Arming;
+            // Ready and state may be received in the same batch. Don't require another
+            // engine event once both the connection and effective policy are confirmed.
+            if read_only {
                 if let Err(error) = tab.enqueue(text_command(worker.prompt.clone())) {
                     return Some(Err(error));
                 }
@@ -3619,7 +3617,8 @@ done
         let mut tabs = Tabs::new(Tab::new(Model::starting(), None));
         let spawned = Cell::new(0);
         let woken = Cell::new(None);
-        let spawn = |_| {
+        let spawn = |kind| {
+            assert_eq!(kind, "research", "research must launch with its own policy");
             spawned.set(spawned.get() + 1);
             None
         };

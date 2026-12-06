@@ -385,6 +385,99 @@ fn research_reports_started_once_its_worker_has_the_task_or_why_it_could_not() {
 }
 
 #[test]
+fn research_launch_waits_for_effective_policy_before_dispatching() {
+    use super::super::{SelectedEngine, Source, launcher, project_tests::test_shared};
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("dial");
+    std::fs::write(&program, r#"#!/usr/bin/env bash
+case "$*" in *--help*) exit 0;; esac
+[ "$DIAL_COMPANION_SESSION" = worker ] || exit 2
+case " $* " in *' --approval readonly '*) ;; *) exit 3;; esac
+cd "$(dirname "$0")"
+printf '%s\n' '{"event":"ready","session_id":"research","model":"fixture","supported_protocol_versions":[1],"methods":["state","send","shutdown"]}'
+n=0
+while IFS= read -r line; do
+  n=$((n+1))
+  case "$line" in
+    *'"method":"state"'*) result=$(cat policy);;
+    *'"method":"set_approval"'*) echo unexpected-mutation >> requests; result='{}';;
+    *'"method":"send"'*)
+      if [ "$(cat policy)" != '{"approval":"readonly"}' ]; then echo unsafe-dispatch >> requests; fi
+      echo "$line" >> requests; result='{"outcome":"completed","text":"Report"}';;
+    *) result='{}';;
+  esac
+  printf '{"id":%s,"result":%s}\n' "$n" "$result"
+  case "$line" in *'"method":"shutdown"'*) exit 0;; esac
+done
+"#).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let policy = dir.path().join("policy");
+    let requests = dir.path().join("requests");
+    std::fs::write(&policy, r#"{"approval":"ask"}"#).unwrap();
+    let shared = test_shared(Source::Engine {
+        program: program.clone(),
+        origin: launcher::EngineOrigin::Flag,
+        args: vec![],
+    });
+    *shared.selected.lock().unwrap() = Some(SelectedEngine {
+        program,
+        browser_warning: None,
+    });
+    let (wake, woken) = std::sync::mpsc::channel();
+    *shared.wake.lock().unwrap() = wake;
+    let mut chat = Chat {
+        binding: Some(dir.path().join("binding.json")),
+        ..Chat::default()
+    };
+    chat.mind()
+        .unwrap()
+        .queue_research(Some("Check recovery docs"), 1)
+        .unwrap();
+    let host = Host {
+        spawn: &|kind| shared.spawn_companion(dir.path(), kind),
+        wake_at: &|_| {},
+        allow_work: true,
+        identity_scope: None,
+    };
+    let mut tabs = Tabs::new(Tab::new(Model::starting(), None));
+    chat.drive_research(&mut tabs, &host);
+    let index = tabs
+        .position(|tab| tab.id == chat.worker.as_ref().unwrap().tab)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let next = |tabs: &mut Tabs| {
+        woken
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("research fixture stalled");
+        let tab = tabs.get_mut(index).unwrap();
+        for update in tab.engine.as_ref().unwrap().drain() {
+            for command in tab.apply(update) {
+                tab.engine.as_ref().unwrap().send(command);
+            }
+        }
+    };
+    while tabs.get_mut(index).unwrap().model.approval.as_deref() != Some("ask") {
+        next(&mut tabs);
+        chat.drive_research(&mut tabs, &host);
+    }
+    assert_eq!(chat.worker.as_ref().unwrap().stage, super::Stage::Arming);
+    assert!(!requests.exists());
+    std::fs::write(&policy, r#"{"approval":"readonly"}"#).unwrap();
+    tabs.get_mut(index)
+        .unwrap()
+        .engine
+        .as_ref()
+        .unwrap()
+        .send(super::Command::State);
+    while !std::fs::read_to_string(&requests).is_ok_and(|log| log.contains("Check recovery docs")) {
+        next(&mut tabs);
+        chat.drive_research(&mut tabs, &host);
+    }
+    let log = std::fs::read_to_string(requests).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+}
+
+#[test]
 fn finished_delegation_starts_one_wake_turn() {
     let mut fixture = WakeFixture::new();
     fixture.set_state("done");

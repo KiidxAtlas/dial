@@ -580,7 +580,15 @@ impl Shared {
     fn spawn_companion(&self, path: &Path, kind: &'static str) -> Option<Engine> {
         let launch = self.launch(path)?;
         Some(Engine::spawn_with(
-            move || launch().env("DIAL_COMPANION_SESSION", kind),
+            move || {
+                if kind == "research" {
+                    launch()
+                        .env("DIAL_COMPANION_SESSION", "worker")
+                        .args(["--approval", "readonly"])
+                } else {
+                    launch().env("DIAL_COMPANION_SESSION", kind)
+                }
+            },
             self.engine_waker(),
             None,
             true,
