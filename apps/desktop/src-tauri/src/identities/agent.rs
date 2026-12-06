@@ -81,13 +81,15 @@ enum Action {
         id: String,
         doc_id: String,
     },
-    SaveAction {
+    #[serde(rename = "save_action")]
+    SaveShortcut {
         id: String,
         action_id: Option<String>,
         name: String,
         prompt: String,
     },
-    RemoveAction {
+    #[serde(rename = "remove_action")]
+    RemoveShortcut {
         id: String,
         action_id: String,
     },
@@ -170,8 +172,8 @@ impl Action {
             | Self::AddDoc { id, .. }
             | Self::UpdateDoc { id, .. }
             | Self::RemoveDoc { id, .. }
-            | Self::SaveAction { id, .. }
-            | Self::RemoveAction { id, .. } => Some(id),
+            | Self::SaveShortcut { id, .. }
+            | Self::RemoveShortcut { id, .. } => Some(id),
             _ => None,
         }
     }
@@ -336,7 +338,7 @@ fn call(
                 actor.remove_doc(&id, &doc_id)?;
                 Ok(Effect::change(id, json!({"removedDoc": doc_id})))
             }
-            Action::SaveAction {
+            Action::SaveShortcut {
                 id,
                 action_id,
                 name,
@@ -354,7 +356,7 @@ fn call(
                 )?;
                 Ok(Effect::change(id, json!({"savedAction": action.id})))
             }
-            Action::RemoveAction { id, action_id } => {
+            Action::RemoveShortcut { id, action_id } => {
                 actor.remove_action(&id, &action_id)?;
                 Ok(Effect::change(id, json!({"removedAction": action_id})))
             }

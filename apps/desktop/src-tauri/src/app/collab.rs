@@ -2789,16 +2789,14 @@ impl Chat {
         // Live voice says only the failures; a started job needs no interruption.
         if !self.unspoken_status.is_empty()
             && let Some(tab) = tab.as_deref_mut()
+            && (!self.voice.speak_replies
+                || self.announce(
+                    tab,
+                    &self.unspoken_status.join(" "),
+                    ready && host.allow_work,
+                ))
         {
-            if !self.voice.speak_replies {
-                self.unspoken_status.clear();
-            } else if self.announce(
-                tab,
-                &self.unspoken_status.join(" "),
-                ready && host.allow_work,
-            ) {
-                self.unspoken_status.clear();
-            }
+            self.unspoken_status.clear();
         }
         let mut delivered = Vec::new();
         let mut voice_state = std::mem::take(&mut self.voice);

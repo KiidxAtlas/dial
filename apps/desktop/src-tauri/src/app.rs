@@ -1616,7 +1616,6 @@ async fn doctor_fix(
 #[tauri::command]
 async fn voice_setup(
     webview: tauri::Webview,
-    app: AppHandle,
     shared: State<'_, Shared>,
     generation: Option<u32>,
     workspace_root: Option<String>,
@@ -1625,7 +1624,7 @@ async fn voice_setup(
     choice: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let root = if let Some(generation) = generation {
-        collab::web::owner(&webview, &app, generation)?
+        collab::web::owner(&webview, webview.app_handle(), generation)?
     } else {
         main_only(&webview, "set up voice")?;
         let root = workspace_root.ok_or("Voice setup requires an open workspace")?;
