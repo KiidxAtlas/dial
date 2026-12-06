@@ -110,6 +110,19 @@ unless the archive's SHA-256 matches the digest pinned in `crates/dial-tools/src
 directory; entries with absolute paths, `..`, hard links, or symlinks that leave the directory are
 rejected. Nothing runs with sudo.
 
+Native Windows setup skips Homebrew. On Windows x64, standalone eSpeak NG and
+whisper.cpp use checksum-verified portable downloads in Dial’s tools directory.
+On glibc 2.29+ Linux x64, eSpeak NG also has a portable download if Homebrew is
+absent. Windows on Arm uses the same x64 eSpeak build under Windows 11 x64
+emulation, and setup says so. macOS without Homebrew, Linux arm64, musl Linux and
+older glibc build eSpeak NG 1.52.0 from its checksum-verified source with CMake
+(on `PATH`, or a pinned PyPI CMake run through an installed uv) and the system C
+and C++ compilers and a build tool. Whisper uses a pinned Linux archive on supported
+glibc hosts and a CMake source build on macOS without Homebrew, musl and older glibc.
+Whisper has a native Windows Arm64 download. Setup names missing prerequisites.
+Kokoro uses its own bundled pronunciation data; selecting it does not require the
+standalone eSpeak program.
+
 Prerequisites for private runtimes are installed first (for example uv for mlx-whisper or Piper).
 
 ### Automatic language servers
@@ -119,15 +132,16 @@ the file type and project markers, reuses an existing server, or installs a miss
 server with a known recipe. Startup and installation remain approval-gated; enabling the
 integration does not install every server at launch. Custom server commands are never replaced.
 
-Language servers use their package manager's normal locations, not the project or Dial storage:
+Package-manager installs use their normal locations, not the project or Dial storage:
 `npm install --global` respects npm's configured prefix, `uv tool install` respects uv's tool
 directories, `go install` respects `GOBIN`/`GOPATH`, rustup uses the selected Rust toolchain,
 and Homebrew uses its own prefix. Dial does not override these destinations or use sudo.
-An existing npm, uv, Go, rustup or Homebrew installation is required for the corresponding
-method; missing managers and unsupported recipes produce actionable errors instead of
-downloading a private language-server runtime. Bins outside `PATH` are resolved through the
-package manager after approval and used directly. Existing project-local and older Dial-managed
-servers remain usable; no existing installation is moved or removed.
+When Homebrew isn't available, LuaLS, ZLS, Marksman, TexLab, Gleam and helm-ls can use
+checksum-verified releases under Dial's tools directory on supported platforms. ZLS works
+best with a matching Zig version. JDT LS and ElixirLS also need their language runtimes.
+On Linux and macOS, nixd can use an existing Nix installation without changing the user's
+profile; native Windows users need a Linux environment for nixd. Setup explains unsupported
+targets. Existing installations remain usable and are not moved.
 
 Local model runtime (`dial setup -m`) and Hindsight are manual: Dial shows the hint, not an install.
 Ollama uses Homebrew when present and otherwise points to https://ollama.com/download.

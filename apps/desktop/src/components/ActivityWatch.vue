@@ -17,6 +17,8 @@ const rosterError = ref('');
 const selected = shallowRef<WatchTarget | null>(null), gone = ref(false);
 const current = computed(() => selected.value && !gone.value ? resolveRecipient(selected.value, workers.value, peers.value) : null);
 const detail = computed(() => current.value ?? selected.value);
+const detailWorkerStatus = computed(() => detail.value?.kind === 'worker' ? workerStatus(detail.value.row) : '');
+const workerWorking = (status: string) => status === 'running' && !rosterError.value;
 const draft = ref(''), sending = ref(false), queued = ref(false), sendError = ref('');
 const loading = ref(true), firstLoad = ref(true), backButton = ref<HTMLButtonElement>();
 const tooLong = computed(() => messageTooLong(draft.value));
@@ -106,7 +108,7 @@ async function send() {
         <p v-if="!rosterError && !workers.length">{{ firstLoad ? 'Loading workers…' : 'No workers in this session.' }}</p>
         <button v-for="w in workers" :key="w.id" class="row" :disabled="!!rosterError" @click="inspect({ kind: 'worker', row: w }, $event)">
           <span class="row-label"><b>{{ w.name || w.id }}</b><small>{{ w.id }}<template v-if="workerDraftDetail(w) || (w.phase && w.phase !== workerStatus(w))"> · {{ workerDraftDetail(w) || w.phase }}</template></small></span>
-          <span class="pill">{{ workerStatus(w) }}</span><Icon name="chevronRight" :size="12" />
+          <span class="pill" :class="{ 'working-label': workerWorking(workerStatus(w)) }">{{ workerWorking(workerStatus(w)) ? 'Working…' : workerStatus(w) }}</span><Icon name="chevronRight" :size="12" />
         </button>
       </template>
       <template v-else>
@@ -125,7 +127,7 @@ async function send() {
       <button ref="backButton" class="back" :disabled="sending" @click="back"><Icon name="chevronLeft" :size="12" /> All {{ group }}</button>
       <b>{{ label(detail) }}</b><small class="mono">{{ detail.row.id }}</small>
       <template v-if="detail.kind === 'worker'">
-        <p>{{ [workerStatus(detail.row), detail.row.phase !== workerStatus(detail.row) && detail.row.phase, detail.row.role || detail.row.agent, detail.row.model && displayModelName(detail.row.model)].filter(Boolean).join(' · ') }}<template v-if="detail.row.steps != null"> · {{ detail.row.steps }} steps</template></p>
+        <p><span :class="{ 'working-label': current && workerWorking(detailWorkerStatus) }">{{ current && workerWorking(detailWorkerStatus) ? 'Working…' : detailWorkerStatus }}</span><template v-if="detail.row.phase && detail.row.phase !== detailWorkerStatus"> · {{ detail.row.phase }}</template><template v-if="detail.row.role || detail.row.agent"> · {{ detail.row.role || detail.row.agent }}</template><template v-if="detail.row.model"> · {{ displayModelName(detail.row.model) }}</template><template v-if="detail.row.steps != null"> · {{ detail.row.steps }} steps</template></p>
         <p v-if="workerDraftDetail(detail.row)" role="status">{{ workerDraftDetail(detail.row) }}</p>
         <div v-if="detail.row.task"><h3>Assignment</h3><p class="block">{{ detail.row.task }}</p></div>
         <details v-if="detail.row.result"><summary>Worker result</summary><p class="block">{{ detail.row.result }}</p></details>
@@ -172,6 +174,13 @@ p { margin: 4px 0; color: var(--text-muted); }
 .row:hover:not(:disabled), .back:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .row-label { flex: 1; min-width: 0; } .row-label b, .row-label small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-label b, .detail > b { color: var(--text); font-weight: 500; } .pill { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.working-label { color: var(--text); }
+@media (prefers-reduced-motion: no-preference) {
+  .working-label { animation: working-pulse 1.6s ease-in-out infinite; }
+}
+@keyframes working-pulse {
+  50% { opacity: .65; }
+}
 .back { color: var(--text-muted); font-size: var(--text-xs); border-radius: var(--radius-sm); padding: 4px; margin-bottom: 6px; }
 .detail > b, .detail > small { display: block; } .detail form { display: grid; gap: 5px; margin: 10px 0; }
 textarea { width: 100%; min-width: 0; resize: vertical; min-height: 44px; max-height: 220px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg); color: var(--text); padding: 6px 8px; font: inherit; }

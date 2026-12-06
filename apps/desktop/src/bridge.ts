@@ -4,7 +4,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { downloadDir } from "@tauri-apps/api/path";
 import { listen } from "@tauri-apps/api/event";
-import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { ask } from "./confirmation";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check as checkAppUpdate, type Update } from "@tauri-apps/plugin-updater";
@@ -19,6 +20,7 @@ import { restartDone, settingOwner, trackSettingChange } from './settingsFeedbac
 import { ui } from './ui';
 import type { UndoReply } from './undoReport';
 import { activeIdentityId, recordIdentityTurn, settleIdentitySelection } from "./identities";
+import { useVoiceSetup, type VoiceTarget, type VoiceSetupReport } from './voiceSetup';
 import type {
   Answer,
   ApprovalMode,
@@ -114,6 +116,7 @@ export interface DownloadStatus {
   repo: string; file: string | null; expectedBytes: number; running: boolean; message: string;
   percent: number | null; receivedBytes: number | null; completedBytes: number | null; totalBytes: number | null;
   completedFiles: number | null; totalFiles: number | null; elapsedSecs: number; retryable: boolean;
+  completed?: boolean;
 }
 export interface CachedModelFile { revision: string; path: string; bytes: number }
 export interface CachedModel { repo: string; bytes: number; files: CachedModelFile[] }
@@ -128,9 +131,11 @@ export const modelDownloads = {
   search: (query: string, format: 'MLX' | 'GGUF' | 'Images', sort: HubSort = 'downloads') => invoke<HubModel[]>('model_hub_search', { query, format, sort }),
   hostMemory: () => invoke<number | null>('model_host_memory'),
   files: (repo: string) => invoke<HubFile[]>('model_hub_files', { repo }),
-  async start(repo: string, size: string, bytes: number, file?: string) {
+  async start(repo: string, size: string, bytes: number, file?: string, prepareImage?: () => Promise<boolean>) {
     const what = file ? `${file} from ${repo}` : repo;
-    if (!await ask(`Download ${what} (about ${size}) from Hugging Face to this computer? This does not switch your session model.`, { title: 'Download model?' })) return null;
+    const effect = prepareImage ? 'Dial will check the downloaded checkpoint and use it for the image role if it works.' : 'This does not switch your session model.';
+    if (!await ask(`Download ${what} (${bytes ? `about ${size}` : size}) from Hugging Face to this computer? ${effect}`, { title: 'Download model?' })) return null;
+    if (prepareImage && !await prepareImage()) return null;
     const start = () => invoke<DownloadStatus | null>('model_download_start', { repo, file: file ?? null, expectedBytes: bytes });
     const started = await start();
     if (started) return started;
@@ -363,15 +368,10 @@ function changeTrash(root: string, ids: string[], restore: boolean): boolean {
   } catch { showToast('Could not save Recently Deleted. No local change was made.'); return false; }
 }
 export function restoreSessions(root: string, ids: string[]) { return changeTrash(root, ids, true); }
-export const trashPrompt = shallowRef<{ title: string; message: string; action: string; finish: (yes: boolean) => void } | null>(null);
-export function confirmTrash(title: string, message: string, action: string): Promise<boolean> {
-  if (trashPrompt.value) return Promise.resolve(false);
-  return new Promise(resolve => { trashPrompt.value = { title, message, action, finish(yes) { trashPrompt.value = null; resolve(yes); } }; });
-}
 export async function purgeSessions(root: string, sessions: Deletable[]) {
   if (!sessions.length || snapshot.value?.workspace?.root !== root) return;
   const subject = sessions.length === 1 ? `“${sessions[0].title || 'Untitled session'}”` : `${sessions.length} sessions`;
-  if (!await confirmTrash('Delete permanently?', `${subject} and all associated history will be deleted. This cannot be undone.`, 'Delete permanently')) return;
+  if (!await ask(`${subject} and all associated history will be deleted. This cannot be undone.`, { title: 'Delete permanently?', okLabel: 'Delete permanently', kind: 'warning' })) return;
   for (const { id } of sessions) {
     if (snapshot.value?.workspace?.root !== root) break;
     if (!hiddenSessions.has(id)) continue;
@@ -418,7 +418,7 @@ function currentUiFocus() {
 type PromptScope = { workspaceRoot: string; sessionId: string | null; engineId: OpenSnapshot['engineId']; typeId?: string | null };
 
 export const engine = {
-  async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null }) {
+  async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null; identityAction?: { identityId: string; actionId: string; revision: string } }) {
     await settleIdentitySelection();
     const current = snapshot.value;
     if (!current || current.workspace?.root !== scope.workspaceRoot || current.sessionId !== scope.sessionId || current.engineId !== scope.engineId) {
@@ -431,6 +431,7 @@ export const engine = {
     try {
       const displayed = await invoke<string | null>('send_prompt', {
         workspaceRoot: scope.workspaceRoot, expectSession: { sessionId: scope.sessionId, engineId: scope.engineId }, typeId: scope.typeId, identityId, text, uiFocus,
+        identityAction: scope.identityAction,
         ...attachmentPayload(attachments, current.model?.acceptsImages, current.model),
       });
       settle?.(displayed ?? undefined);
@@ -490,10 +491,10 @@ export const engine = {
     const ids = sessions.map(s => s.id);
     const busy = () => snapshot.value?.sessions.some(s => ids.includes(s.id) && (s.running || s.waiting));
     if (busy()) { showToast('Stop the running session before moving it to Recently Deleted'); return false; }
-    if (ids.length > 1 && !await confirmTrash(`Move ${ids.length} sessions?`, 'You can restore these sessions from Recently Deleted in the sidebar.', 'Move sessions')) return false;
+    if (ids.length > 1 && !await ask('You can restore these sessions from Recently Deleted in the sidebar.', { title: `Move ${ids.length} sessions?`, okLabel: 'Move sessions' })) return false;
     if (snapshot.value?.workspace?.root !== root || busy()) return false;
     if (!changeTrash(root, ids, false)) return false;
-    if (snapshot.value.sessionId && ids.includes(snapshot.value.sessionId) && !await engine.newSession()) {
+    if (snapshot.value.sessionId && ids.includes(snapshot.value.sessionId) && !await engine.newSession(true)) {
       restoreSessions(root, ids);
       return false;
     }
@@ -597,16 +598,27 @@ export const engine = {
   /** Start voice mode, or talk again while it waits. */
   voiceStart: () => {
     const snap = snapshot.value;
-    if (snap?.workspace) return setVoiceImages({ ...snap, workspace: snap.workspace }, false);
+    if (!snap?.workspace) return;
+    const open = { ...snap, workspace: snap.workspace };
+    return snap.voice.phase === 'off'
+      ? checkVoiceSetup(open, 'microphone', () => setVoiceImages(open, false))
+      : setVoiceImages(open, false);
   },
   voiceImages: (snap: OpenSnapshot) => setVoiceImages(snap, true),
   /** Talk over the reply being read, or stop recording. */
   voiceTap: () => call("voice_tap", { identityId: activeIdentityId(), uiFocus: currentUiFocus() }),
   voiceCancel: () => call("voice_cancel"),
-  voiceMute: (muted: boolean) => call("voice_mute", { muted }),
+  voiceMute: (snap: OpenSnapshot, muted: boolean) => {
+    const change = () => call('voice_mute', { ...sessionDestination(snap), muted });
+    return muted ? change() : checkVoiceSetup(snap, 'speaker', change);
+  },
   voiceStop: () => call("voice_stop"),
   /** Read a reply aloud; with no text, stop reading. */
-  readAloud: (text: string | null) => call("read_aloud", { text }),
+  readAloud: (text: string | null) => {
+    const snap = snapshot.value;
+    const read = () => call('read_aloud', { text });
+    return text && snap?.workspace ? checkVoiceSetup({ ...snap, workspace: snap.workspace }, 'speaker', read) : read();
+  },
   refreshSessions: () => call("refresh_sessions"),
   refreshModels: (snap?: OpenSnapshot) => call("discover_models", { force: true, ...(snap && sessionDestination(snap)) }),
   discoverModels: () => call("discover_models"),
@@ -756,6 +768,24 @@ export async function restartForSettings(snap: OpenSnapshot) {
   const restarted = await call("reconnect", sessionDestination(snap));
   if (restarted) restartDone(settingOwner(snap));
   return restarted;
+}
+
+export const desktopVoiceSetup = useVoiceSetup();
+function checkVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget, resume: () => unknown) {
+  const destination = sessionDestination(snap);
+  return desktopVoiceSetup.check(kind, (kind, choice) => invoke<VoiceSetupReport>('voice_setup', { ...destination, kind, choice }), () => {
+    const current = snapshot.value;
+    if (current?.workspace?.root === snap.workspace.root && current.engineId === snap.engineId && current.sessionId === snap.sessionId) return resume();
+  });
+}
+watch(() => [snapshot.value?.workspace?.root, snapshot.value?.sessionId, snapshot.value?.engineId].join('\0'), desktopVoiceSetup.clear);
+
+export function repairDesktopMicrophone() {
+  const snap = snapshot.value;
+  if (!snap?.workspace) return;
+  return checkVoiceSetup({ ...snap, workspace: snap.workspace }, 'microphone', () => {
+    void engine.voiceTap();
+  });
 }
 
 let voiceImagesSent: Promise<unknown> = Promise.resolve();

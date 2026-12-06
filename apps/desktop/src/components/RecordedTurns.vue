@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { ask } from '@tauri-apps/plugin-dialog';
+import { ask } from "../confirmation";
 import { engineCall, readable } from '../engineTools';
 import { diffHunks } from '../diff';
 import { showToast } from '../bridge';

@@ -2,7 +2,7 @@
 // Storage & processes: the terminal's `dial gc`, `dial images`, `dial ps` and `dial rules`.
 // Works without a project. Cleanups show what they would remove before anything is deleted.
 import { computed, onMounted, ref } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
 import { setupApi, showToast, snapshot } from "../bridge";
 import Icon from "./Icon.vue";
 import SGroup from "./settings/SGroup.vue";

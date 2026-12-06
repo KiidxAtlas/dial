@@ -302,9 +302,9 @@ impl Agent<'_> {
             &self.ext,
         )?;
         self.last_trajectory = self.trajectory.as_ref().map(|(id, _, _)| *id);
-        let max_steps = if origin == TurnOrigin::CompanionNotice {
-            1
-        } else if !self.hermetic && self.config.harness.max_steps == 0 {
+        // Companion notice turns share the configured budget: they get tools to check a
+        // delegated job's real state, which a one-step cap would cut off after the first call.
+        let max_steps = if !self.hermetic && self.config.harness.max_steps == 0 {
             0
         } else {
             self.version.harness.max_steps

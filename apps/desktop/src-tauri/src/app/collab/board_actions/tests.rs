@@ -93,6 +93,7 @@ fn stopping_a_starting_worker_does_not_abort_the_companion_turn_or_another_job()
         stall_check: None,
         activity_at: None,
         step: None,
+        waiting: None,
         journal_seen: None,
         stalled_at: None,
     });

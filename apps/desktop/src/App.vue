@@ -15,7 +15,7 @@ import { stopTurn, syncQueue } from "./queue";
 import type { OpenSnapshot } from "./types";
 import { sidebarView, type SidebarView } from "./sidebarView";
 import Sidebar from "./components/Sidebar.vue";
-import TrashConfirmation from './components/TrashConfirmation.vue';
+import ConfirmationDialog from './components/ConfirmationDialog.vue';
 import TopBar from "./components/TopBar.vue";
 import Timeline from "./components/LiveTimeline.vue";
 import Composer from "./components/Composer.vue";
@@ -39,6 +39,7 @@ import Icon from "./components/Icon.vue";
 import { followTypeSession, typeScopedSnapshot } from "./savedTypes";
 const IdentityEditor = defineAsyncComponent(() => import("./components/identities/IdentityEditor.vue"));
 import { closeIdentityEditor, initIdentities, syncSessionIdentity } from "./identities";
+import { startIdentityActions } from "./identityActions";
 import { AUTO_RECONNECT_SECONDS, initialReconnect, nextReconnect } from "./autoReconnect";
 import { turnAnnouncement, type TurnView } from "./turnAnnounce";
 const companionTabs = ref<InstanceType<typeof CompanionTabs>>();
@@ -437,6 +438,7 @@ let stopFollowing: (() => void) | null = null;
 let stopFollowingApp: (() => void) | null = null;
 let stopFollowingBoards: (() => void) | null = null;
 let stopFullscreen: (() => void) | null = null;
+let stopIdentityActions: (() => void) | undefined;
 function trackStop(promise: Promise<(() => void) | null>, assign: (stop: (() => void) | null) => void) {
   void promise.then((stop) => {
     if (unmounted) stop?.();
@@ -450,6 +452,7 @@ onMounted(() => {
   window.addEventListener("focus", scanOnReturn);
   restoreImage();
   initIdentities();
+  stopIdentityActions = startIdentityActions();
   startUpdateChecks();
   trackStop(followFullscreen(), (stop) => (stopFullscreen = stop));
   trackStop(followAgentBrowser(), (stop) => (stopFollowing = stop));
@@ -462,6 +465,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("keyup", onKeyUp);
   window.removeEventListener("blur", hideHints);
   window.removeEventListener("focus", scanOnReturn);
+  stopIdentityActions?.();
   fullscreenTimers.forEach(clearTimeout);
   stopFullscreen?.();
   stopFollowing?.();
@@ -576,7 +580,7 @@ onBeforeUnmount(() => {
     <Logo :size="40" />
   </div>
   <Toasts />
-  <TrashConfirmation />
+  <ConfirmationDialog />
   <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
   <ContextMenu />
   <template v-if="opened">

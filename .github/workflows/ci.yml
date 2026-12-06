@@ -18,31 +18,59 @@ permissions:
 
 # A newer push to the same PR supersedes its running checks. Pushes to main each finish.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}-${{ inputs.scope == 'windows-review-smoke' && 'focused' || 'full' }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}-${{ inputs.scope == 'windows-review-smoke' && 'focused' || 'full' }}
   cancel-in-progress: true
 
 jobs:
   route:
     uses: ./.github/workflows/ci-route.yml
 
+  reuse:
+    name: Find same-tree PR checks
+    needs: route
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced && needs.route.outputs.scope == 'full'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+      macos: ${{ steps.find.outputs.macos }}
+      windows: ${{ steps.find.outputs.windows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.before }}
+        run: python3 scripts/ci_reuse.py
+
   readme:
     name: README links and screenshots
-    needs: route
-    if: inputs.scope != 'windows-review-smoke'
+    needs: [route, reuse]
+    if: ${{ !cancelled() && needs.route.result == 'success' && needs.reuse.outputs.run == '' && inputs.scope != 'windows-review-smoke' }}
     runs-on: ubuntu-22.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y python3-markdown-it python3-pil
-      - run: |
+      - name: Check README links and screenshots
+        run: |
           /usr/bin/python3 scripts/test-check-readme.py
           /usr/bin/python3 scripts/check-readme.py
 
   # Pillar 1: Unified OS-agnostic logic, contracts, frontend, SDK, and Python tests (runs once on Linux).
   logic:
     name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused mode (no logic checks)' || 'Logic & contracts' }}
-    needs: route
-    if: needs.route.outputs.scope == 'full' && inputs.scope != 'windows-review-smoke'
+    needs: [route, reuse]
+    if: ${{ !cancelled() && needs.route.outputs.scope == 'full' && needs.reuse.outputs.run == '' && inputs.scope != 'windows-review-smoke' }}
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -65,6 +93,8 @@ jobs:
         run: |
           corepack enable
           pnpm install --frozen-lockfile
+      - name: Check the Desktop and CLI compatibility inventory
+        run: node --test apps/desktop/scripts/compatibility.test.mjs
       - name: Install Python check dependencies
         run: python3 -m pip install --disable-pip-version-check --require-hashes -r scripts/requirements-ci.lock
       - name: Install pinned Rust, Clippy, and nextest
@@ -85,13 +115,16 @@ jobs:
           key: logic-ubuntu-22.04
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run web and Python checks
+        run: |
+          time cargo xtask test-logic --only web --profile ci --ci
+          time cargo xtask test-logic --only python --profile ci --ci
       - name: Run Pillar 1 (contracts, lint, Rust workspace, web, Python)
         run: |
-          cargo xtask test-logic --profile ci --ci
+          time cargo xtask test-logic --only contracts --profile ci --ci
+          time cargo xtask test-logic --only rust --profile ci --ci
           cargo xtask tool-audit --strict --ledger target/tool-audit-ledger.json
           cargo check --locked --manifest-path tests/client-smoke/Cargo.toml
-      - name: Check the Desktop and CLI compatibility inventory
-        run: node --test apps/desktop/scripts/compatibility.test.mjs
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check
@@ -105,29 +138,33 @@ jobs:
           if-no-files-found: warn
 
   # Pillar 2: Native cross-platform behavior verification (CLI + Desktop on Linux, macOS, Windows).
-  # Pull requests verify Linux natively. macOS and Windows hold the scarcest runners for about
-  # 40 minutes each, so they run on main pushes, manual runs, and PRs labelled `full-ci` (the label
-  # must be present when the PR is pushed; otherwise dispatch CI with scope `full` on the branch).
-  # On other PRs those matrix legs finish on a Linux runner without running checks, so their
-  # required check names still report, and the job summary says they were not run.
+  # Ordinary PRs defer macOS and Windows. Main also skips any native leg that
+  # really ran on the matching PR tree; skipped legs report why on a Linux runner.
   behavior:
     name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused Windows Desktop review smoke' || format('Behavior ({0})', matrix.label) }}
-    needs: route
-    if: needs.route.outputs.scope == 'full'
+    needs: [route, reuse]
+    if: ${{ !cancelled() && needs.route.outputs.scope == 'full' }}
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(inputs.scope == 'windows-review-smoke' && '[{"label":"windows","os":"windows-2025"}]' || '[{"label":"linux","os":"ubuntu-22.04"},{"label":"macos","os":"macos-15"},{"label":"windows","os":"windows-2025"}]') }}
     env:
-      NATIVE: ${{ github.event_name != 'pull_request' || matrix.label == 'linux' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+      REUSED: ${{ needs.reuse.outputs.run != '' && (matrix.label == 'linux' || needs.reuse.outputs[matrix.label] == 'true') }}
+      NATIVE: ${{ !(needs.reuse.outputs.run != '' && (matrix.label == 'linux' || needs.reuse.outputs[matrix.label] == 'true')) && (github.event_name != 'pull_request' || matrix.label == 'linux' || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: >-
-      ${{ github.event_name == 'pull_request' && matrix.label != 'linux' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'ubuntu-22.04' ||
+      ${{ (needs.reuse.outputs.run != '' && (matrix.label == 'linux' || needs.reuse.outputs[matrix.label] == 'true') || github.event_name == 'pull_request' && matrix.label != 'linux' && !contains(github.event.pull_request.labels.*.name, 'full-ci')) && 'ubuntu-22.04' ||
           github.event_name == 'push' && matrix.label == 'macos' && vars.DIAL_MACOS_RUNNER ||
           github.event_name == 'push' && matrix.label == 'windows' && vars.DIAL_WINDOWS_RUNNER ||
           matrix.os }}
+    timeout-minutes: 90
     steps:
+      - name: Reuse native ${{ matrix.label }} checks from the matching PR tree
+        if: env.REUSED == 'true'
+        env:
+          PR_RUN: ${{ needs.reuse.outputs.run }}
+        run: echo "Native ${{ matrix.label }} checks passed in PR CI run $PR_RUN." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Native ${{ matrix.label }} checks deferred to main
-        if: env.NATIVE != 'true'
+        if: env.NATIVE != 'true' && env.REUSED != 'true'
         run: |
           echo "Native ${{ matrix.label }} behavior was NOT run for this pull request. It runs on the main push, or here with the \`full-ci\` label." | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -181,6 +218,9 @@ jobs:
       - name: Verify CLI behavior (${{ matrix.label }})
         if: ${{ !cancelled() && steps.rust.outcome == 'success' && inputs.scope != 'windows-review-smoke' }}
         run: cargo xtask test-behavior --surface cli --os ${{ matrix.label }} --profile ci --with-installer
+      - name: Install and exercise native voices and language servers without Homebrew
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && inputs.scope != 'windows-review-smoke' && github.event_name == 'workflow_dispatch' }}
+        run: cargo test --locked --profile ci -p dial-tools --lib -- --ignored --nocapture native_voice_setup_round_trip_without_homebrew live_release_installs_pass_health_and_are_found_without_homebrew
       - name: Verify Desktop behavior (${{ matrix.label }})
         if: ${{ !cancelled() && steps.rust.outcome == 'success' && inputs.scope != 'windows-review-smoke' }}
         run: cargo xtask test-behavior --surface desktop --os ${{ matrix.label }} --profile ci
@@ -207,9 +247,10 @@ jobs:
   # Pillar 3: Linux cross-compile verification. Apple and MSVC checks run on native runners above.
   builds-cross:
     name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused mode (no cross checks)' || 'Build check (cross targets)' }}
-    needs: route
-    if: needs.route.outputs.scope == 'full' && inputs.scope != 'windows-review-smoke'
+    needs: [route, reuse]
+    if: ${{ !cancelled() && needs.route.outputs.scope == 'full' && needs.reuse.outputs.run == '' && inputs.scope != 'windows-review-smoke' }}
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install cross-compile toolchains
@@ -238,15 +279,21 @@ jobs:
   result:
     name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused smoke result' || 'CI result' }}
     if: always()
-    needs: [route, readme, logic, behavior, builds-cross]
+    needs: [route, reuse, readme, logic, behavior, builds-cross]
     runs-on: ubuntu-22.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - name: Report and enforce selected checks
         env:
           SELECTED: ${{ needs.route.outputs.scope }}
           SELECT_RESULT: ${{ needs.route.result }}
           FOCUSED: ${{ inputs.scope == 'windows-review-smoke' }}
+          PR_RUN: ${{ needs.reuse.outputs.run }}
+          REUSE_RESULT: ${{ needs.reuse.result }}
           README: ${{ needs.readme.result }}
           LOGIC: ${{ needs.logic.result }}
           BEHAVIOR: ${{ needs.behavior.result }}
@@ -254,6 +301,32 @@ jobs:
         run: |
           scope=$SELECTED
           if [[ $FOCUSED == true && $scope == full ]]; then scope=focused; fi
+          if [[ -n $PR_RUN && $scope == full ]]; then scope=reused; fi
+          if [[ $scope == reused ]]; then
+            echo "Reusing checks from [PR CI run $PR_RUN]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$PR_RUN) on the exact same tree." >> "$GITHUB_STEP_SUMMARY"
+            test "$REUSE_RESULT" = success
+          fi
           echo "Route: $scope ($SELECT_RESULT); README: $README; logic: $LOGIC; native behavior: $BEHAVIOR; cross builds: $CROSS" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$SELECT_RESULT" = success
           python3 scripts/ci_route.py result "$scope" "$README" "$LOGIC" "$BEHAVIOR" "$CROSS"
+      - name: Explain PR evidence on retries
+        if: github.event_name == 'pull_request' && needs.route.outputs.scope == 'full' && github.run_attempt > 1
+        run: |
+          echo 'Main only reuses an attempt with all required jobs and steps recorded together. If this was a partial retry, main may run the checks again. Choose **Re-run all jobs** to produce a complete attempt.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record full main CI coverage
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.route.outputs.scope == 'full'
+        run: echo 'All required checks passed on this tree, either here or in verified PR CI.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record tested PR tree
+        if: github.event_name == 'pull_request' && needs.route.outputs.scope == 'full'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          { printf '%s\n' "$PR_NUMBER"; git log -1 --format='%H%n%P%n%T'; } > "$RUNNER_TEMP/ci-tested-tree.txt"
+      - name: Upload tested PR tree
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request' && needs.route.outputs.scope == 'full'
+        with:
+          name: ci-tested-tree-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-tested-tree.txt
+          if-no-files-found: error
+          retention-days: 7

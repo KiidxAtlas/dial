@@ -53,7 +53,8 @@ pub trait Ui {
     /// Shared result body, delivered before its legacy display callback.
     fn result_node(&mut self, _body: &crate::runtime::Body) {}
     fn text_delta(&mut self, _text: &str) {}
-    fn before_tool_batch(&mut self) {}
+    /// A durable model batch is about to run. The first valid speech call can acknowledge it.
+    fn before_tool_batch(&mut self, _lead: &str, _opening_speech: Option<&str>) {}
     /// `None` means this turn is not attached to live voice; use ordinary read-aloud.
     fn queue_speech(&mut self, _text: &str) -> Option<ToolOutput> {
         None
@@ -279,6 +280,12 @@ pub trait Ui {
     /// Messages the user typed while the turn ran. Polled between steps; the agent appends them as user
     /// messages before the next model request so the model can change course without waiting for the turn to end.
     fn take_steering(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Input for the next model request that must not interrupt running work (such as speech
+    /// heard while the turn runs). Read only at request boundaries; running tools, waits and
+    /// in-flight generations are left alone.
+    fn take_boundary_steering(&mut self) -> Vec<String> {
         Vec::new()
     }
     /// Whether the user has typed input the agent has not taken yet (routable busy messages,

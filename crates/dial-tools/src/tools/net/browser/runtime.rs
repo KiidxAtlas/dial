@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const PACKAGE: &str = include_str!("../../../../../../runtimes/browser/package.json");
+// Keep the lockfile readable by setup's minimum supported Bun (1.3.14 accepts format 1).
 const LOCK: &str = include_str!("../../../../../../runtimes/browser/bun.lock");
 /// Upper bound for dependency installation.
 const INSTALL_CAP: Duration = Duration::from_secs(300);

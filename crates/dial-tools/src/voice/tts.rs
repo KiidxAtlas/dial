@@ -1,4 +1,6 @@
 //! TTS backend resolution, safe command construction and audio playback.
+pub mod tool;
+
 use super::barge_in::PlaybackEnvelope;
 use crate::config::voice::TtsBackendChoice;
 use crate::voice::VoiceEnv;
@@ -17,6 +19,15 @@ pub enum TtsBackend {
     Kokoro(PathBuf),
     Espeak(PathBuf),
     OpenAi,
+}
+
+/// Portable eSpeak bundles keep their dictionaries under <prefix>/share.
+pub(crate) fn espeak_data_dir(program: &Path) -> Option<PathBuf> {
+    let share = program.parent()?.parent()?.join("share");
+    share
+        .join("espeak-ng-data/phontab")
+        .is_file()
+        .then_some(share)
 }
 
 pub fn resolve_backend(env: &VoiceEnv) -> Result<TtsBackend> {
@@ -107,6 +118,9 @@ pub fn command(backend: &TtsBackend, env: &VoiceEnv, output: &Path) -> Result<Co
                 .arg(output)
                 .arg("-s")
                 .arg((super::clamp_speed(cfg.speed) * 175.0).round().to_string());
+            if let Some(data) = espeak_data_dir(program) {
+                spec = spec.arg("--path").arg(data);
+            }
             if !cfg.voice.is_empty() {
                 spec = spec.arg("-v").arg(&cfg.voice);
             }
@@ -132,85 +146,6 @@ pub(crate) mod kokoro;
 mod streaming;
 use streaming::OpenAiStream;
 pub(super) use streaming::Piper;
-
-/// Find one early sentence of plain prose. Hold ambiguous punctuation until a delimiter
-/// arrives and defer markup to the settled reply, which supplies the rest as one clip.
-pub struct FirstSentence {
-    pending: String,
-    prefix: String,
-    remaining: usize,
-    deferred: bool,
-}
-
-impl FirstSentence {
-    pub fn new(limit: usize) -> Self {
-        Self {
-            pending: String::new(),
-            prefix: String::new(),
-            remaining: limit,
-            deferred: false,
-        }
-    }
-
-    pub fn push(&mut self, delta: &str) -> Option<String> {
-        if self.deferred || !self.prefix.is_empty() || self.remaining == 0 {
-            return None;
-        }
-        let room = self.remaining.saturating_sub(self.pending.chars().count());
-        self.pending.extend(delta.chars().take(room));
-        let candidate = self
-            .pending
-            .split(['`', '~', '['])
-            .next()
-            .unwrap_or_default();
-        let Some(end) = first_sentence_end(candidate) else {
-            self.deferred = candidate.len() != self.pending.len()
-                || self.pending.chars().count() == self.remaining;
-            return None;
-        };
-        self.prefix = self.pending[..end].to_owned();
-        self.pending.clear();
-        self.remaining -= self.prefix.chars().count();
-        Some(self.prefix.clone())
-    }
-
-    /// Only speak a tail from the same accepted reply (not a retracted/retried prefix).
-    pub fn tail<'a>(&self, final_text: &'a str) -> Option<(&'a str, usize)> {
-        final_text
-            .strip_prefix(&self.prefix)
-            .map(|tail| (tail, self.remaining))
-    }
-}
-
-/// Split already sanitized, character-limited text into the first sentence and one tail.
-pub fn split_clips(text: &str) -> (&str, Option<&str>) {
-    match first_sentence_end(text) {
-        Some(end) => (
-            &text[..end],
-            Some(text[end..].trim_start()).filter(|tail| !tail.is_empty()),
-        ),
-        None => (text, None),
-    }
-}
-
-fn first_sentence_end(text: &str) -> Option<usize> {
-    text.char_indices().find_map(|(at, mark)| {
-        let end = at + mark.len_utf8();
-        if !matches!(mark, '.' | '?' | '!' | '。' | '？' | '！')
-            || !text[end..].starts_with(char::is_whitespace)
-        {
-            return None;
-        }
-        let word = text[..at]
-            .split_whitespace()
-            .next_back()
-            .unwrap_or_default();
-        let abbreviation = mark == '.'
-            && (word.chars().count() == 1
-                || matches!(word, "Mr" | "Mrs" | "Ms" | "Dr" | "vs" | "e.g" | "i.e"));
-        (!abbreviation).then_some(end)
-    })
-}
 
 pub fn speak(env: &VoiceEnv, text: &str, cancel: &Arc<AtomicBool>) -> Result<()> {
     match speak_inner(env, text, cancel) {
@@ -262,6 +197,7 @@ pub(super) fn synthesize(
     // `say -o` infers the container from the file extension, so each backend writes its real format.
     let audio = temp.path().join(match backend {
         TtsBackend::Say(_) => "speech.aiff",
+        TtsBackend::OpenAi if live_piper.is_some() => "speech.wav",
         TtsBackend::OpenAi => "speech.mp3",
         TtsBackend::Piper(_) | TtsBackend::Espeak(_) | TtsBackend::Kokoro(_) => "speech.wav",
     });
@@ -279,7 +215,9 @@ pub(super) fn synthesize(
             )?;
         }
         (TtsBackend::OpenAi, _) => {
-            let mut response = streaming::openai_request(env, text, cancel, "mp3")?;
+            // Live playback needs a waveform even without the streaming ffplay path.
+            let format = if live_piper.is_some() { "wav" } else { "mp3" };
+            let mut response = streaming::openai_request(env, text, cancel, format)?;
             let bytes = response
                 .body_mut()
                 .read_to_vec()
@@ -345,13 +283,18 @@ impl Audio {
                 path,
                 #[cfg(windows)]
                 kokoro_wav,
-            } => play_file(
-                env,
-                &path,
-                #[cfg(windows)]
-                kokoro_wav,
-                cancel,
-            ),
+            } => {
+                if let Some(envelope) = envelope {
+                    envelope.start_reference(std::time::Instant::now());
+                }
+                play_file(
+                    env,
+                    &path,
+                    #[cfg(windows)]
+                    kokoro_wav,
+                    cancel,
+                )
+            }
         }
     }
 

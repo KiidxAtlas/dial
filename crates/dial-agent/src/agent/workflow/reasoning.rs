@@ -141,7 +141,12 @@ impl ReasoningLoopDetector {
     const PARA_JACCARD_PCT: usize = 75;
     const MIN_REPLAYED_PARAS: usize = 2;
 
-    fn push(&mut self, text: &str) -> Option<ReasoningLoopKind> {
+    fn push(
+        &mut self,
+        text: &str,
+        observe_novelty: bool,
+        shadow_hit: &mut Option<usize>,
+    ) -> Option<ReasoningLoopKind> {
         let mut offset = 0;
         while offset < text.len() {
             let remaining_to_scan = Self::SCAN_CADENCE.saturating_sub(self.pending).max(1);
@@ -164,19 +169,17 @@ impl ReasoningLoopDetector {
                 }
                 self.window.drain(..cut);
             }
-            if let Some(hit) = self.inspect() {
-                return Some(hit);
+            if (!observe_novelty || shadow_hit.is_none())
+                && let Some(pct) = Self::novelty_collapse(&self.window)
+            {
+                if !observe_novelty {
+                    return Some(ReasoningLoopKind::NoveltyCollapse(pct));
+                }
+                *shadow_hit = Some(pct);
             }
-        }
-        None
-    }
-
-    fn inspect(&self) -> Option<ReasoningLoopKind> {
-        if let Some(pct) = Self::novelty_collapse(&self.window) {
-            return Some(ReasoningLoopKind::NoveltyCollapse(pct));
-        }
-        if Self::paragraph_replay(&self.window) {
-            return Some(ReasoningLoopKind::ParagraphReplay);
+            if Self::paragraph_replay(&self.window) {
+                return Some(ReasoningLoopKind::ParagraphReplay);
+            }
         }
         None
     }
@@ -295,6 +298,9 @@ struct Gate {
     user_wrap_up: bool,
     thinking_repetition: Repetition,
     thinking_loop: ReasoningLoopDetector,
+    observe_novelty: bool,
+    shadow_hit: Option<usize>,
+    shadow_at: Option<Duration>,
     text_repetition: Repetition,
     tools_started: bool,
 }
@@ -312,6 +318,9 @@ impl Gate {
             user_wrap_up: false,
             thinking_repetition: Repetition::default(),
             thinking_loop: ReasoningLoopDetector::default(),
+            observe_novelty: false,
+            shadow_hit: None,
+            shadow_at: None,
             text_repetition: Repetition::default(),
             tools_started: false,
         }
@@ -429,7 +438,10 @@ impl Gate {
             if self.thinking_repetition.push_mode(text, true) {
                 self.hit =
                     Some("stream repeated reasoning in an exact cycle (repeated block)".into());
-            } else if let Some(kind) = self.thinking_loop.push(text) {
+            } else if let Some(kind) =
+                self.thinking_loop
+                    .push(text, self.observe_novelty, &mut self.shadow_hit)
+            {
                 self.hit = Some(match kind {
                     ReasoningLoopKind::NoveltyCollapse(pct) => format!(
                         "stream repeated reasoning (novelty collapsed: {pct}% repeated phrasing)"
@@ -438,6 +450,9 @@ impl Gate {
                         "stream repeated reasoning (replayed paragraphs)".into()
                     }
                 });
+            }
+            if self.shadow_hit.is_some() && self.shadow_at.is_none() {
+                self.shadow_at = Some(self.started.elapsed());
             }
         } else if !self.tools_started && self.text_repetition.push(text) {
             self.hit = Some(
@@ -560,6 +575,9 @@ pub(in crate::agent) fn chat_with_wrap_up(
     let local = backend.local_inference();
     let mut gate = Gate::new();
     gate.preparing = local;
+    let observe_novelty =
+        local && std::env::var_os("DIAL_EXPERIMENT_NOVELTY_SHADOW").is_some_and(|v| v == "1");
+    gate.observe_novelty = observe_novelty;
     let state = Mutex::new(gate);
     let (done, wait) = mpsc::channel::<()>();
     let result = thread::scope(|scope| {
@@ -615,6 +633,7 @@ pub(in crate::agent) fn chat_with_wrap_up(
                             false
                         } else {
                             *gate = Gate::new();
+                            gate.observe_novelty = observe_novelty;
                             gate.preparing = *waiting || local;
                             true
                         }
@@ -674,6 +693,20 @@ pub(in crate::agent) fn chat_with_wrap_up(
     // A final reply can race the watchdog. Apply the deadline before releasing any of its calls.
     if result.is_ok() {
         gate.check(config);
+    }
+    if let (Some(pct), Some(at)) = (gate.shadow_hit, gate.shadow_at) {
+        let outcome = match (&gate.hit, &result) {
+            (Some(_), _) => "guard_stop",
+            (None, Ok(reply)) if !reply.tool_calls.is_empty() => "tool_call",
+            (None, Ok(reply)) if !reply.text.trim().is_empty() => "answer",
+            (None, Ok(_)) => "empty",
+            (None, Err(_)) => "request_error",
+        };
+        on_notice(&format!(
+            "Novelty shadow: repeated_pct={pct} hit_ms={} after_hit_ms={} outcome={outcome}",
+            at.as_millis(),
+            gate.started.elapsed().saturating_sub(at).as_millis()
+        ));
     }
     if gate.user_wrap_up {
         return Err(GateHit::user_wrap_up(gate.prefix_digest()).into());

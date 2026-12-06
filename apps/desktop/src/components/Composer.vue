@@ -2,7 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Decision, OpenSnapshot } from "../types";
-import { engine, files, showToast, snapshot, workspaceFiles } from "../bridge";
+import { desktopVoiceSetup, engine, files, showToast, snapshot, workspaceFiles } from "../bridge";
+import VoiceSetupPrompt from './VoiceSetupPrompt.vue';
 import * as attachments from "../attachments";
 import { clipboardAction, MAX_ATTACHMENTS, MAX_FILE_BYTES } from '../attachmentFormats';
 import { viewAttachment } from "../imageViewer";
@@ -645,6 +646,7 @@ onMounted(focus);
       <Transition name="pop">
         <VoicePanel v-if="snap.voice.phase !== 'off'" :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
       </Transition>
+      <VoiceSetupPrompt :setup="desktopVoiceSetup" />
       <section v-if="snap.localLoadFailure && snap.connection.state === 'live'" class="card" aria-label="Model load failed">
         <div class="card-head" role="alert"><Icon name="chip" :size="16" /><strong class="truncate" :title="snap.localLoadFailure.modelId">Couldn’t load {{ snap.localLoadFailure.modelId.split(/[\\/]/).pop() }}</strong></div>
         <pre class="summary">{{ snap.localLoadFailure.error }}</pre>
@@ -751,16 +753,27 @@ onMounted(focus);
             @compact="engine.compact(snap)"
           />
           <button
-            v-if="voiceActive || (snap.connection.state === 'live' && !(snap.turnRunning && steering))"
+            v-if="voiceActive || snap.connection.state === 'live'"
             type="button"
             class="attach mic"
             :disabled="!voiceActive && snap.turnRunning"
             aria-label="Voice mode"
             :aria-pressed="voiceActive"
-            :title="voiceActive ? 'End voice mode' : snap.turnRunning ? 'Wait for Dial to finish, then talk' : 'Talk to Dial: speak, and hear the answer'"
+            :title="voiceActive ? 'End voice mode' : snap.turnRunning ? 'Wait for Dial to finish, then talk' : 'Talk to Dial using the microphone'"
             @click="voiceActive ? engine.voiceStop() : engine.voiceStart()"
           >
             <Icon name="mic" :size="16" />
+          </button>
+          <button
+            v-if="voiceActive || snap.connection.state === 'live'"
+            type="button"
+            class="attach speech-toggle"
+            aria-label="Speak replies in this chat"
+            :aria-pressed="!!snap.voice.spokenReplies"
+            :title="snap.voice.spokenReplies ? 'Turn off spoken replies for this chat' : 'Turn on spoken replies for this chat'"
+            @click="engine.voiceMute(snap, !!snap.voice.spokenReplies)"
+          >
+            <Icon :name="snap.voice.spokenReplies ? 'volume' : 'volumeOff'" :size="16" />
           </button>
           <button v-if="snap.turnRunning" class="send stop" title="Stop the running turn (Esc)" aria-label="Stop the running turn" @click.stop="stopTurn(snap)">
             <Icon name="stop" :size="14" />
@@ -960,7 +973,7 @@ onMounted(focus);
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  /* The one bold block on the page: an ink outline. */
+  /* Keep the composer distinct without a solid black frame in Light mode. */
   border: var(--edge) solid var(--ink);
   cursor: text;
   transition:
@@ -1074,20 +1087,15 @@ onMounted(focus);
 .attach:disabled {
   opacity: 0.4;
 }
-/* Keep the active toggle visible even when the composer is not in use. */
-.mic {
+.mic, .speech-toggle {
   width: 32px;
   height: 32px;
   margin-right: 4px;
   border-radius: 50%;
-  transition: opacity 140ms var(--ease);
 }
-.mic[aria-pressed="true"] {
+.mic[aria-pressed="true"], .speech-toggle[aria-pressed="true"] {
   color: var(--accent);
   background: var(--active);
-}
-.composer:not(:hover):not(:focus-within) .mic[aria-pressed="false"] {
-  opacity: 0;
 }
 .slash {
   position: absolute;
@@ -1212,7 +1220,7 @@ onMounted(focus);
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .composer:focus-within {
-  border-color: var(--ink);
+  border-color: var(--composer-focus);
 }
 textarea {
   display: block;

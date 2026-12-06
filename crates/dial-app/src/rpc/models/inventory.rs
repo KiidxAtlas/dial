@@ -46,7 +46,7 @@ struct Candidate {
     ambiguous: bool,
 }
 
-type Candidates = BTreeMap<(String, String), Candidate>;
+type Candidates = BTreeMap<(String, String, String), Candidate>;
 
 fn candidates(
     config: &Config,
@@ -54,6 +54,7 @@ fn candidates(
     user_dir: &Path,
     provider: Option<&str>,
     discovered: Option<&[catalog::ModelEntry]>,
+    exact: bool,
 ) -> Candidates {
     let wanted = |id: &str| provider.is_none_or(|p| p == id) && !provider_disabled(config, id);
     let mut rows = Candidates::new();
@@ -62,7 +63,32 @@ fn candidates(
         if !wanted(&s.provider) || s.provider.trim().is_empty() || s.model.trim().is_empty() {
             return;
         }
-        let id = (s.provider.clone(), s.model.clone());
+        let explicit = s.base_url.is_some()
+            || s.account_id.is_some()
+            || s.api_key_env.is_some()
+            || s.headers.is_some()
+            || s.protocol.is_some()
+            || s.allow_insecure;
+        // Bare settings refer to a discovered route, not another endpoint or account.
+        if exact
+            && !discovered
+            && !explicit
+            && rows
+                .range((s.provider.clone(), s.model.clone(), String::new())..)
+                .next()
+                .is_some_and(|((p, m, _), _)| p == &s.provider && m == &s.model)
+        {
+            return;
+        }
+        let id = (
+            s.provider.clone(),
+            s.model.clone(),
+            if exact {
+                preference(config, s)
+            } else {
+                String::new()
+            },
+        );
         match rows.entry(id) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(Candidate {
@@ -79,15 +105,8 @@ fn candidates(
                 if !row.sources.iter().any(|prev| prev == source) {
                     row.sources.push(source.into());
                 }
-                // A bare configured identity is a reference to the discovered route, not another
-                // endpoint. Never alias an explicit endpoint/account to a different candidate.
-                let explicit = s.base_url.is_some()
-                    || s.account_id.is_some()
-                    || s.api_key_env.is_some()
-                    || s.headers.is_some()
-                    || s.protocol.is_some()
-                    || s.allow_insecure;
-                if (discovered || explicit)
+                if !exact
+                    && (discovered || explicit)
                     && preference(config, s) != preference(config, &row.entry.selection)
                 {
                     row.ambiguous = true;
@@ -501,6 +520,7 @@ pub(in crate::rpc) fn inventory_list(
     provider: Option<&str>,
     role: Option<Role>,
     scan: &ModelScan,
+    exact: bool,
 ) -> Vec<Value> {
     let discovered = scan.snapshot();
     let observations = scan
@@ -516,6 +536,7 @@ pub(in crate::rpc) fn inventory_list(
         &layout.user_dir,
         provider,
         discovered.as_deref(),
+        exact,
     )
     .into_values()
     .filter_map(|row| {
@@ -560,6 +581,10 @@ pub(in crate::rpc) fn inventory_list(
         } else {
             row.entry.display_provider()
         });
+        if exact {
+            value["route_id"] = json!(preference(config, selection));
+            value["account_id"] = json!(selection.account_id);
+        }
         value["base_url"] = json!(
             selection
                 .base_url
@@ -596,8 +621,7 @@ fn lookup(
     current: &ModelSelection,
     scan: &ModelScan,
     role: Role,
-    provider: &str,
-    model: &str,
+    (provider, model, route_id): (&str, &str, Option<&str>),
 ) -> Result<Candidate> {
     let discovered = scan.snapshot();
     candidates(
@@ -606,8 +630,13 @@ fn lookup(
         &layout.user_dir,
         Some(provider),
         discovered.as_deref(),
+        route_id.is_some(),
     )
-    .remove(&(provider.into(), model.into()))
+    .remove(&(
+        provider.into(),
+        model.into(),
+        route_id.unwrap_or_default().into(),
+    ))
     .filter(|row| preflight(config, row, role).is_some())
     .ok_or_else(|| {
         crate::rpc::coded(
@@ -626,24 +655,47 @@ pub(in crate::rpc) fn require_ready(
     provider: &str,
     model: &str,
 ) -> Result<ModelSelection> {
+    select_on_route(
+        layout,
+        config,
+        current,
+        scan,
+        role,
+        (provider, model, None),
+        true,
+    )
+}
+
+pub(super) fn select_on_route(
+    layout: &Layout,
+    config: &Config,
+    current: &ModelSelection,
+    scan: &ModelScan,
+    role: Role,
+    identity: (&str, &str, Option<&str>),
+    check_readiness: bool,
+) -> Result<ModelSelection> {
     let ticket = scan.0.lock().unwrap_or_else(|p| p.into_inner()).generation;
-    let row = lookup(layout, config, current, scan, role, provider, model)?;
-    let observations = scan
-        .1
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .results
-        .clone();
-    let ready = resolve_readiness(config, layout, &row, role, &observations, &cached(layout))
-        .expect("lookup checks applicability");
-    if ready.state != ReadinessState::Ready {
-        return Err(crate::rpc::coded(
-            ErrorCode::Refused,
-            ready
-                .detail
-                .as_deref()
-                .unwrap_or("Verify this model for the requested role first."),
-        ));
+    let row = lookup(layout, config, current, scan, role, identity)?;
+    // A route must be unambiguous even when the caller only wants to save a chat preference.
+    if check_readiness || row.ambiguous {
+        let observations = scan
+            .1
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .results
+            .clone();
+        let ready = resolve_readiness(config, layout, &row, role, &observations, &cached(layout))
+            .expect("lookup checks applicability");
+        if ready.state != ReadinessState::Ready {
+            return Err(crate::rpc::coded(
+                ErrorCode::Refused,
+                ready
+                    .detail
+                    .as_deref()
+                    .unwrap_or("Verify this model for the requested role first."),
+            ));
+        }
     }
     if scan.0.lock().unwrap_or_else(|p| p.into_inner()).generation != ticket {
         return Err(crate::rpc::coded(
@@ -653,8 +705,8 @@ pub(in crate::rpc) fn require_ready(
     }
     let mut selection = row.entry.selection;
     if let Some(endpoint) = config.selection_endpoint(&selection) {
-        // Bind the saved/switching selection to the same endpoint checked above even if the
-        // session's effective provider defaults have not been rebuilt yet.
+        // Bind to the resolved endpoint even if the session's effective provider defaults
+        // have not been rebuilt yet.
         selection.base_url = Some(endpoint.base_url);
         selection.protocol = endpoint.protocol;
         selection.headers = endpoint.headers;
@@ -671,6 +723,7 @@ struct VerifyChoice {
     role: Role,
     provider: String,
     model_id: String,
+    route_id: Option<String>,
 }
 
 fn registry() -> RoleVerifiers {
@@ -745,8 +798,11 @@ fn verify_with(
         current,
         scan,
         role,
-        &choice.provider,
-        &choice.model_id,
+        (
+            &choice.provider,
+            &choice.model_id,
+            choice.route_id.as_deref(),
+        ),
     )?;
     let base = preflight(config, &row, role).expect("lookup checks applicability");
     if base.state == ReadinessState::NeedsSetup {
@@ -812,8 +868,11 @@ fn verify_with(
         current,
         scan,
         role,
-        &choice.provider,
-        &choice.model_id,
+        (
+            &choice.provider,
+            &choice.model_id,
+            choice.route_id.as_deref(),
+        ),
     )
     .map_err(|_| stale())?;
     if preflight(&new_config, &new_row, role).is_none_or(|r| r.state == ReadinessState::NeedsSetup)

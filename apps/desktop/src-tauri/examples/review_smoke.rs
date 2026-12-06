@@ -1,4 +1,4 @@
-//! Native WebView + production Desktop bridge + real Engine. Only the confirmation sheet is stubbed.
+//! Native WebView + production Desktop bridge + real Engine and in-app confirmation.
 #[path = "../tests/fixtures/scripted_provider.rs"]
 mod provider;
 #[path = "../tests/fixtures/write_call.rs"]
@@ -15,19 +15,6 @@ use tauri::Manager;
 const FILE: &str = "notes 日本語.txt";
 const ORIGINAL: &[u8] = b"one\r\ntwo\r\n";
 const UPDATED: &[u8] = b"updated\n";
-
-// Replace only the in-app confirmation in this example, never grant a native OS permission.
-#[tauri::command]
-fn message(title: String, message: String) -> Result<&'static str, String> {
-    if title == "Restore checkpointed file"
-        && message
-            == format!("Restore {FILE} to its state before this turn? Only this file will change.")
-    {
-        Ok("Restore file")
-    } else {
-        Err(format!("Unexpected confirmation: {title}: {message}"))
-    }
-}
 
 #[cfg(target_os = "macos")]
 fn check_companion_panel(app: &tauri::AppHandle) -> Result<(), String> {
@@ -247,9 +234,6 @@ fn main() {
                     }
                 })
         }),
-        tauri::plugin::Builder::new("dialog")
-            .invoke_handler(tauri::generate_handler![message])
-            .build(),
     )
     .unwrap();
     assert_eq!(code, 0, "Desktop review smoke failed");

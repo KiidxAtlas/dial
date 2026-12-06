@@ -865,6 +865,8 @@ pub struct Snapshot {
     /// Whether to expand reasoning by default, from this engine's effective UI settings.
     pub show_thinking: bool,
     pub turn_running: bool,
+    pub turn_started_at_ms: Option<u64>,
+    pub waiting_for_background: bool,
     pub model_progress: Option<crate::model::ModelProgress>,
     pub last_inference: Option<crate::model::ModelProgress>,
     pub loading_local_model: Option<String>,
@@ -891,19 +893,21 @@ pub struct Snapshot {
 pub struct VoiceView {
     pub phase: crate::voice::Phase,
     pub muted: bool,
+    pub spoken_replies: bool,
     pub heard: Option<String>,
     pub problem: Option<String>,
     pub accepted_images: Vec<String>,
-    /// The microphone while listening, 0 to 100.
+    /// The microphone level, 0 to 100.
     pub level: u8,
-    /// An utterance is being recorded.
+    /// An utterance is being heard.
     pub hearing: bool,
     /// Something is being read aloud.
     pub reading: bool,
-    /// The microphone stays open while a turn runs; speech is queued, not an interruption.
-    pub monitoring: bool,
-    /// What the user said during the turn, sent once it ends.
-    pub queued: Option<String>,
+    /// The session microphone is open: speech is heard at any time, including during a turn
+    /// or a reply.
+    pub listening: bool,
+    /// What the user said that waits, in order, to be sent once Dial is free.
+    pub queued: Vec<String>,
 }
 
 /// The conversation's size against the model's context window.
@@ -1066,6 +1070,8 @@ impl Snapshot {
                 .and_then(|setting| setting.value.as_bool())
                 .unwrap_or(true),
             turn_running: conversation.turn_running(),
+            turn_started_at_ms: conversation.turn_started_at_ms(),
+            waiting_for_background: conversation.waiting_for_background(),
             model_progress: model.model_progress,
             last_inference: model.last_inference,
             loading_local_model: None,
@@ -1097,13 +1103,14 @@ impl Snapshot {
             voice: VoiceView {
                 phase: model.voice.phase,
                 muted: model.voice.muted,
+                spoken_replies: model.spoken_replies(),
                 heard: model.voice.heard.clone(),
                 problem: model.voice.problem.clone(),
                 accepted_images: model.accepted_voice_images.clone(),
                 level: model.voice.level,
                 hearing: model.voice.hearing,
                 reading: model.voice.reading,
-                monitoring: model.voice.monitoring,
+                listening: model.voice.listening,
                 queued: model.voice.queued.clone(),
             },
         }
@@ -1372,6 +1379,8 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
         history_loading,
         show_thinking,
         turn_running,
+        turn_started_at_ms,
+        waiting_for_background,
         model_progress,
         last_inference,
         loading_local_model,
@@ -1418,6 +1427,8 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     field!(history_loading, "historyLoading");
     field!(show_thinking, "showThinking");
     field!(turn_running, "turnRunning");
+    field!(turn_started_at_ms, "turnStartedAtMs");
+    field!(waiting_for_background, "waitingForBackground");
     field!(model_progress, "modelProgress");
     field!(last_inference, "lastInference");
     field!(loading_local_model, "loadingLocalModel");

@@ -12,12 +12,11 @@ VERSION="${2:-}"
 [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "version must be a stable version such as 0.4.3" >&2; exit 2; }
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-REPO="$ROOT/dial-$APP"
-cd "$REPO"
+cd "$ROOT"
 
 case "$APP" in
-  desktop) BRANCH="release/desktop-v${VERSION}"; NAME="Dial Desktop" ;;
-  engine)  BRANCH="release/engine-${VERSION}"; NAME="Dial Engine" ;;
+  desktop) TAG="desktop-v${VERSION}"; BRANCH="release/${TAG}"; NAME="Dial Desktop" ;;
+  engine)  TAG="v${VERSION}"; BRANCH="release/engine-${VERSION}"; NAME="Dial Engine" ;;
 esac
 
 # Check everything that can refuse the release before any file changes, so a refusal leaves the
@@ -40,4 +39,4 @@ git add -A
 git commit -m "Prepare ${NAME} v${VERSION}"
 
 echo "Prepared ${NAME} v${VERSION} on branch ${BRANCH}."
-echo "Next: review the commit, then push the branch and tag v${VERSION} to release."
+echo "Next: review the commit, then push the branch and tag ${TAG} to release."

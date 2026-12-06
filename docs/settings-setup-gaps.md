@@ -6,8 +6,8 @@ a pinned runtime and model, checks the SHA-256, runs a test synthesis and select
 typed path, environment variable or restart. Each item below is a place where Desktop asks the
 user to do more than that.
 
-This is a read-only review of the tree as it stands; no code was changed and nothing was run.
-Line numbers refer to the current working tree. "Frequency" is my estimate of how many users hit
+This review records the original gaps; the Homebrew entries below have been updated for the new setup routes.
+Line numbers otherwise refer to the reviewed tree. "Frequency" is an estimate of how many users hit
 the step, based on the default flows (sign-in, language servers, voice and local models), not on
 telemetry.
 
@@ -31,7 +31,7 @@ means `apps/desktop/src-tauri/src/`.
 |---|-----|-------|------------------------|
 | 1 | API keys and PATH from the shell profile are read only once, when the app launches. After editing the profile, the user must quit and reopen Desktop. Windows imports nothing. | `tauri/launcher.rs:100-129`, `:131-132` | "Reload shell environment" in Providers and Health. It reruns the import and restarts the engine. |
 | 2 | Global-npm language servers (typescript, pyright and 17 `npm_lsp!` recipes) say "needs npm on PATH", even though Dial can install Node itself. | `deps/plan.rs:102`, `deps/run.rs:255`, `deps/mod.rs:85,259,268` | Use `find_npm` (`plan.rs:145`) and make the recipes require `node`, or install them with `Method::Npm` into `tools/<id>`. |
-| 3 | Homebrew-only capabilities are blocked on Linux, on Windows, and on Macs without Homebrew. | `deps/mod.rs:115,191,216,289,298,381-387`, `plan.rs:110` | Add pinned `Method::Download` assets, as Node, uv, Bun and Kokoro already have. |
+| 3 | Some voice and language tools still need a compiler, language runtime or platform-specific prerequisite, rather than Homebrew itself. | `deps/mod.rs`, `deps/plan.rs` | Health offers a reviewed install when possible and names the actual prerequisite otherwise (see §2). |
 | 4 | A custom endpoint's "API key variable" asks for an environment variable the user must `export`. Older engines can only do it that way. | `ProviderSettings.vue:424-430`, `:287` | Hide the variable field under Advanced. After "Save endpoint", open the secure "Add key" prompt automatically. |
 | 5 | Custom endpoints and connection tests need an open project. | `ProviderSettings.vue:15`, `:395-396` | Run `set_setting`/`list_models` against a global (no-workspace) engine, as sign-in already does. |
 | 6 | uv-tool language servers (pylsp, basedpyright, ruff, ty) need `uv` on PATH, even though Dial installs uv itself. | `deps/plan.rs:106`, `deps/run.rs:264`, `deps/mod.rs:100,377-380` | Use `find_uv` and declare `requires: &["uv"]`. `preview_plan` already chains the uv install. |
@@ -60,13 +60,13 @@ means `apps/desktop/src-tauri/src/`.
 `HealthSettings.vue:238` labels every row whose `setupBlocker` is non-empty "Manual step needed"
 and shows no button (`:239`). The blocker text comes from `setup_blocker`
 (`deps/plan.rs:394-413`): either a `Method::Manual` hint (`plan.rs:93`) or
-`Blocked::NoPackageManager`, shown as "needs brew on PATH…" (`plan.rs:61-65`).
+`Blocked::NoPackageManager`, which names applicable managers rather than suggesting Homebrew on Windows.
 
 | Rank | File:line | What the user does today | Smallest one-click fix |
 |------|-----------|--------------------------|------------------------|
 | High | `deps/plan.rs:102`; `deps/run.rs:254-262`; recipes `deps/mod.rs:85` (`npm_lsp!`), `:259`, `:268` | Installs Node/npm system-wide so `npm` is on PATH, then clicks "Check again". `Method::Npm` uses `find_npm`, which also finds the npm from Dial's own Node install (`plan.rs:94`, `:145-151`). `NpmGlobal` uses only `env.find("npm")`. | Call `find_npm` in the `NpmGlobal` branches too and add `requires: &["node"]`. Or switch these recipes to `Method::Npm`: their `artifact` is already `node_modules/.bin/<program>`. |
 | High | `deps/plan.rs:106`; `deps/run.rs:263-266`; recipes `deps/mod.rs:100`, `:377-380` | Installs uv system-wide. `Method::Uv` uses `find_uv`, which includes Dial's uv (`plan.rs:98`, `:154`). `UvTool` does not. | Same as above: use `find_uv`, add `requires: &["uv"]`, and let `preview_plan` chain it. |
-| High | `deps/mod.rs:191` (espeak-ng), `:216` (whisper.cpp), `:289` (lua-language-server), `:298` (zls), `:381-387` (marksman, texlab, jdtls, elixir-ls, gleam, helm-ls, nixd) | On Linux or Windows, or a Mac without Homebrew: installs Homebrew or the tool by hand. | Add a `Method::Download` with pinned, SHA-checked release assets where upstream publishes them (whisper.cpp, zls, marksman, lua-language-server, texlab, helm-ls). |
+| Updated | `deps/mod.rs`, `deps/prebuilt.rs`, `deps/lsp_prebuilt.rs`, `deps/source_build.rs` | Standalone eSpeak NG and whisper.cpp have private install routes; Kokoro bundles its own pronunciation engine. The previously Brew-only language servers have platform-specific setup or prerequisite guidance. In particular, nixd needs Nix on a supported OS, not Homebrew on Windows. | Keep unavailable platform builds distinct from missing prerequisites and exercise native installs on the desktop matrix. |
 | High | `deps/mod.rs:429`, `setup/embeddings.rs:44`, `:518-523` | Downloads Ollama from ollama.com (needed for local embeddings too). | A pinned Ollama download per platform, then rerun embeddings setup. |
 | Med | `deps/mod.rs:226-229` | Installs FFmpeg from ffmpeg.org (needed by the `read`, `video` and `audio` tools). | A pinned static FFmpeg download. |
 | Med | `deps/mod.rs:247-249` (rust-analyzer), `:277-279` (gopls), `:396-399` (dlv) | Installs rustup, Go or Homebrew first. | rust-analyzer: a pinned GitHub release download. gopls and dlv: offer a pinned Go toolchain download as a prerequisite. |

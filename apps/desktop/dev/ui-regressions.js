@@ -27,6 +27,8 @@ async function click(root, text) {
   (await until(() => button(root, text), text)).click();
 }
 // Settings opens from the gear in the sidebar's window bar, which has no visible label.
+const confirmation = () => until(() => document.querySelector('dialog[aria-labelledby="confirmation-title"][open]'), 'Dial confirmation');
+const accept = panel => panel.querySelector('footer button:last-child').click();
 const openSettings = async () => (await until(() => document.querySelector('.sidebar button[aria-label="Settings"]'), 'Settings')).click();
 
 export async function providerScenarios() {
@@ -41,7 +43,6 @@ export async function providerScenarios() {
   ipc.invoke = (command, args) => {
     calls.push({ command, args });
     const next = () => original(command, args);
-    if (command === 'plugin:dialog|message') return Promise.resolve(args.buttons.OkCancelCustom[0]);
     return intercept ? intercept(command, args, next) : next();
   };
   const row = (id, scope) => [...document.querySelectorAll('.s-label[title]')]
@@ -53,7 +54,10 @@ export async function providerScenarios() {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await click(document, 'Save changes');
   };
-  const remove = async (id, scope) => click(await until(() => row(id, scope), `${id} (${scope})`), 'Remove');
+  const remove = async (id, scope) => {
+    await click(await until(() => row(id, scope), `${id} (${scope})`), 'Remove');
+    await click(await confirmation(), 'Remove');
+  };
   const note = text => [...document.querySelectorAll('.s-note[role=status]')].find(el => el.textContent.includes(text))?.textContent;
   const confirmNote = text => until(() => note(text), text);
   const count = method => calls.filter(c => c.args?.method === method || c.command === method).length;
@@ -189,26 +193,26 @@ export async function sessionScenarios() {
   try {
     document.querySelector('button[aria-label="Close settings"]')?.click();
     for (const [label, dialogCommand, action, feedback] of [
-      ['Undo last turn', 'plugin:dialog|message', 'undo_turn', 'Nothing was undone.'],
+      ['Undo last turn', null, 'undo_turn', 'Nothing was undone.'],
       ['Export as Markdown…', 'plugin:dialog|save', 'export_session', 'Nothing was exported.'],
     ]) {
       dialog = { command: dialogCommand, reply: Promise.withResolvers() };
       await fromMenu(label);
-      const args = await until(() => dialog.args, `${label} dialog`);
+      const panel = dialogCommand ? null : await confirmation();
+      const args = panel ? null : await until(() => dialog.args, `${label} dialog`);
       replace();
-      dialog.reply.resolve(args.buttons?.OkCancelCustom[0] ?? args.options.defaultPath);
+      if (panel) accept(panel); else dialog.reply.resolve(args.options.defaultPath);
       await until(() => document.body.innerText.includes(feedback), feedback);
       assert(!calls.some(c => c.command === action), `${label} reached the replacement worker`);
       results.push(`${label}: no stale IPC`);
     }
 
     for (const [text, title, method] of [['/undo 2', 'Undo', 'undo'], ['/branch 1', 'Branch', 'branch_session']]) {
-      dialog = { command: 'plugin:dialog|message', reply: Promise.withResolvers() };
       const worker = state.snap.engineId;
       await type(text);
-      const args = await until(() => dialog.args, `${text} confirmation`);
+      const panel = await confirmation();
       replace();
-      dialog.reply.resolve(args.buttons.OkCancelCustom[0]);
+      accept(panel);
       await result(title, 'The active session changed');
       const request = calls.findLast(c => c.args?.method === method);
       assert(request.args.expectSession.engineId === worker && request.args.expectSession.sessionId === journal, `${text} lost its original scope`);
@@ -263,18 +267,14 @@ export async function sessionScenarios() {
     results.push('compact and handoff options/results; late success or failure cannot replace or reopen a panel');
 
     const prefix = state.snap.entries.slice(0, state.snap.entries.findLastIndex(entry => entry.kind === 'user'));
-    dialog = { command: 'plugin:dialog|message', reply: Promise.withResolvers() };
     await fromMenu('Undo last turn');
-    const cancelled = await until(() => dialog.args, 'cancel undo confirmation');
-    dialog.reply.resolve(cancelled.buttons.OkCancelCustom[1]);
+    await click(await confirmation(), 'Cancel');
     await new Promise(resolve => requestAnimationFrame(resolve));
     assert(!calls.some(c => c.command === 'undo_turn') && JSON.stringify(state.snap.entries) === entries, 'Cancel changed the conversation');
     results.push('cancel undo keeps the turn and sends no IPC');
 
-    dialog = { command: 'plugin:dialog|message', reply: Promise.withResolvers() };
     await fromMenu('Undo last turn');
-    const confirmed = await until(() => dialog.args, 'accept undo confirmation');
-    dialog.reply.resolve(confirmed.buttons.OkCancelCustom[0]);
+    await click(await confirmation(), 'Undo');
     await until(() => state.snap.entries.length === prefix.length, 'undo removed exactly the last turn');
     const undos = calls.filter(c => c.command === 'undo_turn');
     assert(undos.length === 1 && undos[0].args.workspaceRoot === state.snap.workspace.root
@@ -395,7 +395,9 @@ export async function companionScenarios() {
     send: async (...args) => { controls.push(['send', ...args]); },
     expand: async (_generation, expanded) => publish({ expanded }),
     voice: async (...args) => { controls.push(['voice', ...args]); },
-    drag: noop, research: noop, autonomy: noop, prefs: noop, openUrl: noop,
+    voiceSetup: async () => ({ ready: true, options: [] }),
+    drag: noop, research: noop, autonomy: noop, openUrl: noop,
+    prefs: async (generation, speakReplies) => { controls.push(['prefs', generation, speakReplies]); publish({ speakReplies }); },
     open: async generation => { controls.push(['open', generation]); },
     close: async generation => { controls.push(['close', generation]); publish({ generation: null, live: idle }); },
     abort: async generation => { controls.push(['abort', generation]); publish({ live: idle }); },
@@ -416,6 +418,20 @@ export async function companionScenarios() {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pXkAAAAASUVORK5CYII=';
   try {
     assert(!captures.length && !controls.length, 'Opening the companion performed an action');
+    const mic = host.querySelector('[aria-label="Microphone"]');
+    const speaker = host.querySelector('[aria-label="Spoken replies"]');
+    assert(mic.nextElementSibling === speaker, 'Speaker is not next to the microphone');
+    await named('Spoken replies');
+    await until(() => speaker.getAttribute('aria-pressed') === 'true', 'speaker on');
+    same(controls.pop(), ['prefs', 1, true], 'Speaker did not save the preference');
+    assert(mic.getAttribute('aria-pressed') === 'false', 'Speaker opened the microphone');
+    publish({ voice: 'Microphone listening' });
+    await named('Spoken replies');
+    await until(() => speaker.getAttribute('aria-pressed') === 'false', 'speaker off');
+    same(controls.pop(), ['prefs', 1, false], 'Speaker did not save mute');
+    assert(mic.getAttribute('aria-pressed') === 'true', 'Muting replies closed the microphone');
+    publish({ voice: null });
+    await nextTick();
     draft('Keep this draft');
     await named('Attach a screenshot');
     await click(host, 'Select region');
@@ -449,7 +465,8 @@ export async function companionScenarios() {
     publish({ live: idle });
     answers[2].resolve();
     await until(() => field().value === '' && screenshot(), 'typed answer retained attachment');
-    await named('Voice mode');
+    await named('Microphone');
+    await until(() => controls.at(-1)?.[0] === 'voice', 'voice start after readiness check');
     const [method, generation, images] = controls.pop();
     assert(method === 'voice' && generation === 1 && images?.[0]?.data === png, 'Voice start omitted the screenshot');
     publish({ voice: 'Microphone listening', live: { ...idle, working: true, activity: 'Microphone listening' } });
@@ -458,7 +475,8 @@ export async function companionScenarios() {
     publish({ voice: null, live: idle });
     await nextTick();
     assert(screenshot(), 'Aborted capture cleared the screenshot');
-    await named('Voice mode');
+    await named('Microphone');
+    await until(() => controls.at(-1)?.[0] === 'voice', 'voice retry after readiness check');
     same(controls.pop(), ['voice', 1, images], 'Retry did not carry the same attachment');
     publish({ voice: 'Voice paused', live: idle });
     await nextTick();
@@ -524,16 +542,11 @@ export async function checkpointScenarios() {
   const path = 'nested/日本語 notes.txt', other = 'other.txt';
   const turn = { id: 'review', label: 'Fixture turn', outcome: 'complete', step_limit: false, turn: 7, files: [path, other], details: [] };
   const patch = '@@ -1 +1 @@\n-before\n+after\n';
-  const operations = [], dialogs = [], reads = [];
+  const operations = [], reads = [];
   let mode = 'unsafe';
   let held;
   const result = (file, token = 'review-token', safe = true) => ({ path: file, turn: 7, token, diff: patch, safe_restore: safe, conflict: 'The file changed on disk' });
   ipc.invoke = async (command, args) => {
-    if (command === 'plugin:dialog|message') {
-      const pending = Promise.withResolvers();
-      dialogs.push({ args, ...pending });
-      return pending.promise;
-    }
     if (command !== 'engine_call') return original(command, args);
     const { method, params } = args;
     if (method === 'evidence' && params.action === 'turns') return { session_id: state.snap.sessionId, turns: [turn] };
@@ -557,8 +570,6 @@ export async function checkpointScenarios() {
     const summary = await until(() => panel()?.querySelector('summary'), 'Turn results');
     if (!panel().open) summary.click();
   };
-  const dialog = index => until(() => dialogs[index], `confirmation ${index + 1}`);
-  const accept = pending => pending.resolve(pending.args.buttons.OkCancelCustom[0]);
   try {
     // The preview may have mounted RecordedTurns before the test installed its IPC fixture.
     state.patch({ historyLoading: true });
@@ -572,14 +583,14 @@ export async function checkpointScenarios() {
     mode = 'safe';
     await click(panel(), path);
     await click(panel(), restore);
-    const first = await dialog(0);
+    const first = await confirmation();
     assert(!button(panel(), restore) && !button(panel(), 'Undo hunk'), 'Confirmation did not disable competing restores');
-    first.resolve(first.args.buttons.OkCancelCustom[1]);
+    await click(first, 'Cancel');
     await until(() => button(panel(), restore), 'restore re-enabled after cancellation');
     assert(!operations.length, 'A cancelled dialog dispatched a write');
 
     await click(panel(), 'Undo hunk');
-    accept(await dialog(1));
+    accept(await confirmation());
     await until(() => operations.length === 1 && button(panel(), 'Undo hunk') && reads.length === 3, 'hunk restore and refreshed review');
     const hunk = operations[0];
     assert(hunk.workspaceRoot === root && hunk.method === 'restore_checkpoint_hunk'
@@ -590,14 +601,14 @@ export async function checkpointScenarios() {
     mode = 'conflict';
     await click(panel(), path);
     await click(panel(), restore);
-    accept(await dialog(2));
+    accept(await confirmation());
     await contains('Preserved later local edits');
     assert(!button(panel(), restore) && operations[1].params.files[0].token === 'stale-token', 'Conflict retained a stale Restore button or used the wrong token');
 
     mode = 'safe';
     await click(panel(), path);
     await click(panel(), restore);
-    accept(await dialog(3));
+    accept(await confirmation());
     await until(() => document.body.innerText.includes(`Restored ${path}`), 'successful restore feedback');
     const whole = operations[2];
     assert(whole.workspaceRoot === root && whole.method === 'restore_checkpoint_files'
@@ -614,8 +625,8 @@ export async function checkpointScenarios() {
     await frame();
     assert(!panel().innerText.includes('stale result'), 'Old diff replaced the current file');
     await click(panel(), restore);
-    const old = await dialog(4);
-    assert(old.args.message.includes(other), 'Confirmation targeted a stale file');
+    const old = await confirmation();
+    assert(old.textContent.includes(other), 'Confirmation targeted a stale file');
     state.patch({ sessionId: 'replacement-review-session' });
     await until(() => panel() && !panel().open, 'replacement session mounted');
     accept(old);
@@ -625,7 +636,7 @@ export async function checkpointScenarios() {
     await open();
     await click(panel(), other);
     await click(panel(), restore);
-    const staleWorker = await dialog(5);
+    const staleWorker = await confirmation();
     state.patch({ engineId: state.snap.engineId + 1 }); // Same journal, different worker.
     await until(() => panel() && !panel().open, 'replacement worker mounted a fresh review');
     accept(staleWorker);

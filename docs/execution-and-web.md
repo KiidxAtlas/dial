@@ -55,8 +55,9 @@ retention caps can remove the middle of a stream even when capture reached EOF.
 
 At a tool-free yield or `finish completed`, the foreground harness waits for completion-blocking
 background work without asking the model to poll. New input, cancellation and turn limits
-remain responsive. Explicit `bg start` services are not automatically awaited. For an earlier
-output condition, use the existing `bg wait` `until` regex or approved readiness conditions;
+remain responsive. Explicit `bg start` command services and, in attended sessions, commands
+launched with `bash background: true` are not automatically awaited. For an earlier output
+condition, use the existing `bg wait` `until` regex or approved readiness conditions;
 ending a wait never establishes that the command passed. See
 [event-driven continuation](agent-loop.md#event-driven-continuation).
 
@@ -479,6 +480,8 @@ failed install reports the reason and names `/setup bun yes`. With `browser.allo
 Dial neither installs Bun nor fetches dependencies. Cached JavaScript dependencies can be used offline with an installed
 `[browser] chromium_executable` or CDP attach; those modes do not download private Chromium.
 Missing JavaScript dependencies still require registry access, even when attaching to a browser.
+The embedded lockfile uses format 1 so Bun 1.3.14, Dial setup's minimum supported version,
+can perform the frozen install. The package versions and integrity hashes remain pinned.
 Set `[browser] playwright_module` only to override with an operator-owned Playwright entry
 (absolute path, Playwright-core >=1.48). Workspace-owned entries (including symlink targets) are
 rejected before evaluation. Readability still comes from the built-in runtime. Approved browser `open`/`navigate`

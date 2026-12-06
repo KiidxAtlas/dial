@@ -1,7 +1,7 @@
 // Everything the palette (⌘K) can do, and the shortcut list. Keys here are the ones App.vue handles.
 
 import { ref } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./confirmation";
 import { collabApi, engine, files, folders, showToast } from "./bridge";
 import { aiReviewView, experienceView, gitLogView, importSessions, learningStatus, runInTerminal, runTyped, sessionTreeView, shareView, understandingView, worktreesView } from "./commandRunner";
 import { addToPrompt } from "./workspace";

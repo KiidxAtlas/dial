@@ -163,6 +163,10 @@ export function testResult(reply: ListedReply, provider: string): TestResult {
   const status = (reply.checked?.provider_status ?? [])
     .filter((s) => s.id === provider)
     .reduce<ProviderStatus | undefined>((best, s) => (!best || rank(s) > rank(best) ? s : best), undefined);
+  // An agy model can be saved in config even when the engine cannot find the binary.
+  if (!status && provider === "antigravity-cli" && Array.isArray(reply.checked?.provider_status)) {
+    return { ok: false, text: "The engine did not report Antigravity CLI. Check that agy is installed and visible to Dial, and that the engine supports it." };
+  }
   if (!status && Array.isArray(reply.checked?.provider_status) && !(reply.models ?? []).some((m) => m.provider === provider)) {
     return { ok: false, text: "Dial did not check this provider. If you just added it, restart the engine (Settings › Updates) and test again." };
   }

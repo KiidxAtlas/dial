@@ -385,6 +385,99 @@ fn research_reports_started_once_its_worker_has_the_task_or_why_it_could_not() {
 }
 
 #[test]
+fn research_launch_waits_for_effective_policy_before_dispatching() {
+    use super::super::{SelectedEngine, Source, launcher, project_tests::test_shared};
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("dial");
+    std::fs::write(&program, r#"#!/usr/bin/env bash
+case "$*" in *--help*) exit 0;; esac
+[ "$DIAL_COMPANION_SESSION" = worker ] || exit 2
+case " $* " in *' --approval readonly '*) ;; *) exit 3;; esac
+cd "$(dirname "$0")"
+printf '%s\n' '{"event":"ready","session_id":"research","model":"fixture","supported_protocol_versions":[1],"methods":["state","send","shutdown"]}'
+n=0
+while IFS= read -r line; do
+  n=$((n+1))
+  case "$line" in
+    *'"method":"state"'*) result=$(cat policy);;
+    *'"method":"set_approval"'*) echo unexpected-mutation >> requests; result='{}';;
+    *'"method":"send"'*)
+      if [ "$(cat policy)" != '{"approval":"readonly"}' ]; then echo unsafe-dispatch >> requests; fi
+      echo "$line" >> requests; result='{"outcome":"completed","text":"Report"}';;
+    *) result='{}';;
+  esac
+  printf '{"id":%s,"result":%s}\n' "$n" "$result"
+  case "$line" in *'"method":"shutdown"'*) exit 0;; esac
+done
+"#).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let policy = dir.path().join("policy");
+    let requests = dir.path().join("requests");
+    std::fs::write(&policy, r#"{"approval":"ask"}"#).unwrap();
+    let shared = test_shared(Source::Engine {
+        program: program.clone(),
+        origin: launcher::EngineOrigin::Flag,
+        args: vec![],
+    });
+    *shared.selected.lock().unwrap() = Some(SelectedEngine {
+        program,
+        browser_warning: None,
+    });
+    let (wake, woken) = std::sync::mpsc::channel();
+    *shared.wake.lock().unwrap() = wake;
+    let mut chat = Chat {
+        binding: Some(dir.path().join("binding.json")),
+        ..Chat::default()
+    };
+    chat.mind()
+        .unwrap()
+        .queue_research(Some("Check recovery docs"), 1)
+        .unwrap();
+    let host = Host {
+        spawn: &|kind| shared.spawn_companion(dir.path(), kind),
+        wake_at: &|_| {},
+        allow_work: true,
+        identity_scope: None,
+    };
+    let mut tabs = Tabs::new(Tab::new(Model::starting(), None));
+    chat.drive_research(&mut tabs, &host);
+    let index = tabs
+        .position(|tab| tab.id == chat.worker.as_ref().unwrap().tab)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let next = |tabs: &mut Tabs| {
+        woken
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("research fixture stalled");
+        let tab = tabs.get_mut(index).unwrap();
+        for update in tab.engine.as_ref().unwrap().drain() {
+            for command in tab.apply(update) {
+                tab.engine.as_ref().unwrap().send(command);
+            }
+        }
+    };
+    while tabs.get_mut(index).unwrap().model.approval.as_deref() != Some("ask") {
+        next(&mut tabs);
+        chat.drive_research(&mut tabs, &host);
+    }
+    assert_eq!(chat.worker.as_ref().unwrap().stage, super::Stage::Arming);
+    assert!(!requests.exists());
+    std::fs::write(&policy, r#"{"approval":"readonly"}"#).unwrap();
+    tabs.get_mut(index)
+        .unwrap()
+        .engine
+        .as_ref()
+        .unwrap()
+        .send(super::Command::State);
+    while !std::fs::read_to_string(&requests).is_ok_and(|log| log.contains("Check recovery docs")) {
+        next(&mut tabs);
+        chat.drive_research(&mut tabs, &host);
+    }
+    let log = std::fs::read_to_string(requests).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+}
+
+#[test]
 fn finished_delegation_starts_one_wake_turn() {
     let mut fixture = WakeFixture::new();
     fixture.set_state("done");
@@ -456,6 +549,7 @@ fn a_running_delegation_without_activity_wakes_once_without_stopping_the_worker(
         stall_check: None,
         activity_at: None,
         step: None,
+        waiting: None,
         journal_seen: None,
         stalled_at: None,
     });
@@ -526,6 +620,7 @@ fn track_worker(fixture: &mut WakeFixture, last: Instant) -> u64 {
         last_activity: Some(last),
         activity_at: Some(super::now() - last.elapsed().as_secs()),
         step: None,
+        waiting: None,
         journal_seen: None,
         stall_check: None,
         stalled_at: None,
@@ -675,7 +770,25 @@ fn a_refused_wake_turn_shows_the_raw_status_once() {
 }
 
 #[test]
-fn idle_hands_free_listening_speaks_a_finished_delegation_then_listens_once() {
+fn a_finished_delegation_speaks_with_the_mic_off_only_when_the_speaker_is_on() {
+    let mut fixture = WakeFixture::new();
+    fixture.set_state("done");
+    assert_eq!(fixture.wait_for_reply(), "Here is the delegation status.");
+    fixture.wait_until(|fixture| fixture.spoken().contains("Here is the delegation status."));
+    assert_eq!(fixture.live(), ["live_speak"]);
+    assert!(!fixture.tabs.active().model.voice.active());
+
+    let mut fixture = WakeFixture::new();
+    fixture.chat.voice.speak_replies = false;
+    fixture.set_state("done");
+    assert!(fixture.wait_for_reply().contains("Verify fixture: done."));
+    assert!(fixture.tick().is_none());
+    assert_eq!(fixture.spoken(), "");
+    assert_eq!(fixture.requests(), "");
+}
+
+#[test]
+fn idle_hands_free_listening_speaks_a_finished_delegation_without_closing_the_mic() {
     let mut fixture = WakeFixture::new();
     fixture.start_voice(false);
     fixture.set_state("done");
@@ -686,7 +799,8 @@ fn idle_hands_free_listening_speaks_a_finished_delegation_then_listens_once() {
     }
     assert_eq!(
         fixture.live(),
-        ["live_listen", "abort", "live_speak", "live_listen"]
+        ["live_start", "live_speak"],
+        "the update plays without closing the microphone"
     );
     assert!(fixture.spoken().contains("Here is the delegation status."));
     assert_eq!(fixture.requests().lines().count(), 1);
@@ -698,16 +812,23 @@ fn mid_speech_defers_the_delegation_update_then_speaks_it_after_the_turn() {
     let mut fixture = WakeFixture::new();
     fixture.start_voice(false);
     fixture.tabs.active_mut().model.voice.heard_level(0.2, true);
+    fixture.tabs.active_mut().model.voice.hearing_utterance(1);
     fixture.set_state("done");
     for _ in 0..3 {
         assert!(fixture.tick().is_none());
     }
-    assert_eq!(fixture.live(), ["live_listen"], "never cut the user off");
+    assert_eq!(fixture.live(), ["live_start"], "never cut the user off");
     assert_eq!(fixture.requests(), "");
     assert!(
         fixture.chat.has_delegation_follow_up(),
         "deferred, not dropped"
     );
+    fixture.tabs.active_mut().model.voice.hearing_changed(false);
+    assert!(
+        fixture.tick().is_none(),
+        "wait until the heard words become a turn"
+    );
+    assert_eq!(fixture.requests(), "");
 
     std::fs::write(fixture.dir.path().join("utterance"), "").unwrap();
     fixture
@@ -717,22 +838,12 @@ fn mid_speech_defers_the_delegation_update_then_speaks_it_after_the_turn() {
         .unwrap();
     assert_eq!(fixture.wait_for_reply(), "Next steps.");
     assert_eq!(fixture.wait_for_reply(), "Here is the delegation status.");
-    fixture.wait_listening(4);
+    fixture.wait_listening(2);
     for _ in 0..3 {
         assert!(fixture.tick().is_none());
     }
-    assert_eq!(
-        fixture.live(),
-        [
-            "live_listen",
-            // The microphone stays open while "What next?" runs.
-            "live_listen",
-            "live_listen",
-            "abort",
-            "live_speak",
-            "live_listen"
-        ]
-    );
+    // The microphone stayed open throughout: no listen requests, no abort.
+    assert_eq!(fixture.live(), ["live_start", "live_speak"]);
     assert!(fixture.spoken().contains("Here is the delegation status."));
     assert_eq!(fixture.requests().lines().count(), 1);
     assert!(!fixture.chat.has_delegation_follow_up());
@@ -748,9 +859,9 @@ fn muted_hands_free_voice_shows_the_delegation_update_as_text_only() {
     for _ in 0..3 {
         assert!(fixture.tick().is_none());
     }
-    assert_eq!(fixture.live(), ["live_listen"], "the mic stays open");
+    assert_eq!(fixture.live(), ["live_start"], "the mic stays open");
     assert_eq!(fixture.spoken(), "");
-    assert!(fixture.tabs.active().model.voice.listening_for_speech());
+    assert!(fixture.tabs.active().model.voice.listening);
     assert!(!fixture.chat.has_delegation_follow_up());
 }
 
@@ -784,26 +895,27 @@ while IFS= read -r line; do
     *'"method":"get_settings"'*) result='{"settings":[]}' ;;
     *'"method":"list_models"'*) result='{"models":[]}' ;;
     *'"method":"list_sessions"'*)
-      # The user finishes an utterance: it becomes a turn whose reply is read aloud.
-      if [ -f utterance ] && [ -n "$listen" ]; then
+      # The session microphone hears an utterance: it becomes a turn whose reply is read aloud.
+      if [ -f utterance ]; then
         rm utterance
-        printf '%s\n' '{"event":"live_transcript","text":"What next?"}'
-        printf '{"id":%s,"result":{"text":"Next steps.","playback_started":true}}\n' "$listen"
-        listen=
+        printf '%s\n' '{"event":"live_hearing","utterance_id":1,"hearing":false}'
+        printf '%s\n' '{"event":"live_utterance","utterance_id":1,"text":"What next?","queued":false}'
+        printf '%s\n' '{"event":"live_transcript","utterance_id":1,"text":"What next?"}'
+        printf '%s\n' '{"event":"live_turn_done","utterance_id":1,"request_id":"utterance:1","result":{"text":"Next steps.","playback_started":true}}'
         printf '%s\n' '{"event":"live_speech","speaking":true}' '{"event":"live_speech","speaking":false}'
       fi
       result='{"sessions":[]}' ;;
-    *'"method":"live_start"'*) result='{"muted":false}' ;;
+    *'"method":"live_start"'*)
+      printf 'live_start\n' >> live-requests
+      printf '{"id":%s,"result":{"live":true,"muted":false,"listening":true}}\n' "$n"
+      printf '%s\n' '{"event":"live_listening","listening":true,"source":"fixture","talk_over":true}'
+      continue ;;
     *'"method":"live_listen"'*)
       printf 'live_listen\n' >> live-requests
-      listen=$n
+      printf '{"id":%s,"error":{"code":"refused","message":"the session microphone is already listening"}}\n' "$n"
       continue ;;
     *'"method":"abort"'*)
       printf 'abort\n' >> live-requests
-      if [ -n "$listen" ]; then
-        printf '{"id":%s,"error":{"code":"aborted","message":"aborted"}}\n' "$listen"
-        listen=
-      fi
       result='{}' ;;
     *'"method":"live_speak"'*)
       printf 'live_speak %s\n' "$line" >> live-requests
@@ -832,6 +944,7 @@ done
             binding: Some(dir.path().join("binding.json")),
             ..Chat::default()
         };
+        chat.voice.speak_replies = true;
         chat.record_plan(HANDOFF.into());
         let id = chat.mind().unwrap().start_delegation().unwrap().unwrap().id;
         let mut fixture = Self {
@@ -970,20 +1083,21 @@ done
         }
     }
 
-    fn wait_listening(&mut self, listens: usize) {
+    /// The session microphone is open, nothing is heard, queued or read aloud, and `requests`
+    /// live requests reached the engine.
+    fn wait_listening(&mut self, requests: usize) {
         self.wait_until(|fixture| {
-            fixture.tabs.active().model.voice.listening_for_speech()
-                && fixture
-                    .live()
-                    .iter()
-                    .filter(|m| *m == "live_listen")
-                    .count()
-                    == listens
+            let voice = &fixture.tabs.active().model.voice;
+            voice.listening
+                && voice.phase == crate::voice::Phase::Listening
+                && voice.idle_for_notice()
+                && fixture.live().len() == requests
         });
     }
 
     /// Hands-free voice in the Companion chat, listening with nothing heard yet.
     fn start_voice(&mut self, muted: bool) {
+        self.chat.voice.speak_replies = !muted;
         let tab = self.tabs.active_mut();
         let start = tab.model.start_voice().unwrap().unwrap();
         tab.enqueue(start).unwrap();

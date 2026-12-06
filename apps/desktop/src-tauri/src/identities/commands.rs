@@ -9,6 +9,35 @@ use std::path::Path;
 use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
+pub fn identities_save_action(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    action_id: Option<String>,
+    draft: super::ActionDraft,
+) -> Result<super::actions::IdentityAction, String> {
+    crate::app::main_only(&webview, "save an Identity action")?;
+    let action = store.save_action(&id, action_id.as_deref(), draft)?;
+    changed(&app, Some(&id));
+    Ok(action)
+}
+
+#[tauri::command]
+pub fn identities_remove_action(
+    webview: tauri::Webview,
+    app: AppHandle,
+    store: State<'_, Store>,
+    id: String,
+    action_id: String,
+) -> Result<(), String> {
+    crate::app::main_only(&webview, "remove an Identity action")?;
+    store.remove_action(&id, &action_id)?;
+    changed(&app, Some(&id));
+    Ok(())
+}
+
+#[tauri::command]
 pub fn identities_list(
     webview: tauri::Webview,
     store: State<'_, Store>,

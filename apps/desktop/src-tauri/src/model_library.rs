@@ -1,7 +1,8 @@
-//! Explicit weight downloads and Hub search through the official Hugging Face CLI (`hf`). Hugging
-//! Face owns caching, authentication, integrity checks and retries.
+//! Public Hub browsing over HTTPS and explicit weight downloads through the official `hf` CLI.
+//! The CLI owns download caching, authentication, integrity checks and retries.
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -29,6 +30,7 @@ pub async fn model_hub_setup(app: tauri::AppHandle) -> Result<bool, String> {
     setup::setup(app).await
 }
 
+const HF_MODELS_API: &str = "https://huggingface.co/api/models";
 const HF_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 const HF_MAX_OUTPUT: u64 = 4 << 20;
 #[derive(Deserialize)]
@@ -155,27 +157,63 @@ fn run_bounded(
     Ok((output.status, output.stdout, output.stderr))
 }
 
-/// Run `hf` with `args` and parse its JSON output.
-fn hf_json<T: DeserializeOwned>(program: &Path, args: &[String]) -> Result<T, String> {
-    let cache = hub_cache().ok_or("No absolute Hugging Face cache folder; set HF_HUB_CACHE")?;
-    let mut cmd = hf(program, &cache);
-    cmd.args(args);
-    let (status, stdout, stderr) = run_bounded(cmd, HF_QUERY_TIMEOUT)?;
-    if !status.success() {
-        let err = String::from_utf8_lossy(&stderr);
-        let line = err
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("no details");
-        return Err(format!("Hugging Face search failed: {}", line.trim()));
+fn hub_client() -> Result<reqwest::blocking::Client, String> {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
     }
-    serde_json::from_slice(&stdout).map_err(|e| format!("Unexpected Hugging Face output: {e}"))
+    reqwest::blocking::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("Could not initialize Hugging Face connection: {e}"))
 }
 
-/// `hf models list` arguments: `format` (MLX, GGUF or Images) models matching `query`, ordered
-/// by `sort`, with the metadata the library shows (parameter count, context length, age).
-fn search_args(query: &str, format: &str, sort: &str) -> Result<Vec<String>, String> {
+fn hub_page<T: DeserializeOwned>(
+    request: reqwest::blocking::RequestBuilder,
+) -> Result<(T, Option<String>), String> {
+    let response = request
+        .send()
+        .map_err(|e| format!("Could not reach Hugging Face: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Hugging Face returned HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    let next = response
+        .headers()
+        .get(reqwest::header::LINK)
+        .and_then(|link| link.to_str().ok())
+        .and_then(next_link)
+        .map(str::to_owned);
+    let mut bytes = Vec::new();
+    response
+        .take(HF_MAX_OUTPUT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Could not read Hugging Face response: {e}"))?;
+    if bytes.len() as u64 > HF_MAX_OUTPUT {
+        return Err("Hugging Face response exceeds the size limit".into());
+    }
+    let page = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Unexpected Hugging Face response: {e}"))?;
+    Ok((page, next))
+}
+
+fn next_link(header: &str) -> Option<&str> {
+    header.split(',').find_map(|link| {
+        let (url, attributes) = link.trim().strip_prefix('<')?.split_once('>')?;
+        attributes
+            .split(';')
+            .any(|attr| attr.trim() == "rel=\"next\"")
+            .then_some(url)
+    })
+}
+
+fn search_params<'a>(
+    query: &'a str,
+    format: &str,
+    sort: &str,
+) -> Result<Vec<(&'static str, &'a str)>, String> {
     let filter = match format {
         "MLX" => "mlx",
         "GGUF" => "gguf",
@@ -184,40 +222,54 @@ fn search_args(query: &str, format: &str, sort: &str) -> Result<Vec<String>, Str
     };
     let sort = match sort {
         "" | "downloads" => "downloads",
-        "trending" => "trending_score",
+        "trending" => "trendingScore",
         "likes" => "likes",
-        "recent" => "last_modified",
+        "recent" => "lastModified",
         _ => return Err("Sort by downloads, trending, likes or recent".into()),
     };
-    let mut args = vec!["models".to_string(), "list".into()];
+    let mut params = vec![
+        ("filter", filter),
+        ("sort", sort),
+        ("direction", "-1"),
+        ("limit", "40"),
+    ];
+    params.extend(
+        [
+            "downloads",
+            "likes",
+            "pipeline_tag",
+            "lastModified",
+            "safetensors",
+            "gguf",
+        ]
+        .map(|field| ("expand", field)),
+    );
     if !query.trim().is_empty() {
-        args.push(format!("--search={}", query.trim()));
+        params.push(("search", query.trim()));
     }
-    for a in [
-        "--filter",
-        filter,
-        "--sort",
-        sort,
-        "--limit",
-        "40",
-        "--expand",
-        "downloads,likes,pipeline_tag,lastModified,safetensors,gguf",
-        "--format",
-        "json",
-    ] {
-        args.push(a.into());
-    }
-    Ok(args)
+    Ok(params)
 }
 
-/// `safetensors` or `gguf` metadata from `--expand`; only the fields shown are read.
+fn search_url(query: &str, format: &str, sort: &str) -> Result<reqwest::Url, String> {
+    let params = search_params(query, format, sort)?;
+    reqwest::Url::parse_with_params(HF_MODELS_API, params).map_err(|e| e.to_string())
+}
+
+fn search_hub(query: &str, format: &str, sort: &str) -> Result<Vec<HubModel>, String> {
+    let url = search_url(query, format, sort)?;
+    let (found, _): (Vec<HubListing>, _) =
+        hub_page(hub_client()?.get(url).timeout(HF_QUERY_TIMEOUT))?;
+    Ok(found.into_iter().map(HubModel::from).collect())
+}
+
+/// `safetensors` or `gguf` metadata from the Hub; only the fields shown are read.
 #[derive(Deserialize, Default)]
 struct WeightInfo {
     total: Option<u64>,
     context_length: Option<u64>,
 }
 
-/// One search result as `hf models list --format json` prints it.
+/// One model from the Hub search API.
 #[derive(Deserialize)]
 struct HubListing {
     id: String,
@@ -227,7 +279,7 @@ struct HubListing {
     likes: u64,
     #[serde(default)]
     pipeline_tag: Option<String>,
-    #[serde(default)]
+    #[serde(rename = "lastModified", default)]
     last_modified: Option<String>,
     #[serde(default)]
     safetensors: Option<WeightInfo>,
@@ -279,18 +331,15 @@ impl From<HubListing> for HubModel {
 /// Search the Hub for MLX, GGUF or image models.
 #[tauri::command]
 pub async fn model_hub_search(
-    app: tauri::AppHandle,
     query: String,
     format: String,
     sort: Option<String>,
 ) -> Result<Vec<HubModel>, String> {
-    let program = setup::hf_program(&app)?;
-    let args = search_args(&query, &format, sort.as_deref().unwrap_or(""))?;
-    let found: Vec<HubListing> =
-        tauri::async_runtime::spawn_blocking(move || hf_json(&program, &args))
-            .await
-            .map_err(|e| e.to_string())??;
-    Ok(found.into_iter().map(HubModel::from).collect())
+    tauri::async_runtime::spawn_blocking(move || {
+        search_hub(&query, &format, sort.as_deref().unwrap_or(""))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// A file in a Hub repo.
@@ -303,24 +352,68 @@ pub struct HubFile {
     split: bool,
 }
 
-/// The files in `repo` on the Hub, with sizes, so a download can be sized before it starts.
-#[tauri::command]
-pub async fn model_hub_files(app: tauri::AppHandle, repo: String) -> Result<Vec<HubFile>, String> {
-    let program = setup::hf_program(&app)?;
-    if !valid_repo(&repo) {
+#[derive(Deserialize)]
+struct TreeEntry {
+    #[serde(rename = "type")]
+    kind: String,
+    path: String,
+    #[serde(default)]
+    size: u64,
+}
+
+fn next_tree_page(endpoint: &reqwest::Url, next: &str) -> Result<reqwest::Url, String> {
+    let url = endpoint
+        .join(next)
+        .map_err(|_| "Invalid Hugging Face pagination link")?;
+    if url.origin() != endpoint.origin()
+        || url.path() != endpoint.path()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Invalid Hugging Face pagination link".into());
+    }
+    Ok(url)
+}
+
+fn hub_files(repo: &str) -> Result<Vec<HubFile>, String> {
+    if !valid_repo(repo) {
         return Err("Not a Hugging Face model id".into());
     }
-    let args: Vec<String> = ["models", "list", &repo, "--recursive", "--format", "json"]
-        .map(String::from)
-        .to_vec();
-    let mut files: Vec<HubFile> =
-        tauri::async_runtime::spawn_blocking(move || hf_json(&program, &args))
-            .await
-            .map_err(|e| e.to_string())??;
-    for file in &mut files {
-        file.split = split_gguf(&file.path);
+    let endpoint = reqwest::Url::parse(&format!("{HF_MODELS_API}/{repo}/tree/main?recursive=true"))
+        .map_err(|_| "Not a Hugging Face model id")?;
+    let client = hub_client()?;
+    let deadline = Instant::now() + HF_QUERY_TIMEOUT;
+    let mut url = endpoint.clone();
+    let mut files = Vec::new();
+    // Bound the total time and number of pages, including a malformed repeating cursor.
+    for _ in 0..32 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("Hugging Face file listing timed out".into());
+        }
+        let (entries, next): (Vec<TreeEntry>, _) = hub_page(client.get(url).timeout(remaining))?;
+        files.extend(
+            entries
+                .into_iter()
+                .filter(|entry| entry.kind == "file" && valid_file(&entry.path))
+                .map(|entry| HubFile {
+                    split: split_gguf(&entry.path),
+                    path: entry.path,
+                    size: entry.size,
+                }),
+        );
+        let Some(next) = next else { return Ok(files) };
+        url = next_tree_page(&endpoint, &next)?;
     }
-    Ok(files)
+    Err("Hugging Face file listing exceeds the page limit".into())
+}
+
+/// The files in `repo` on the Hub, with sizes, so a download can be sized before it starts.
+#[tauri::command]
+pub async fn model_hub_files(repo: String) -> Result<Vec<HubFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || hub_files(&repo))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Physical memory on this computer, so the library can judge model fit before any engine runs.
@@ -406,6 +499,7 @@ pub struct Status {
     progress: progress::Metrics,
     elapsed_secs: u64,
     retryable: bool,
+    completed: bool,
 }
 impl Job {
     fn refresh(&mut self) -> Result<(), String> {
@@ -435,6 +529,7 @@ impl Job {
             self.cache_lock = None;
             self.status.running = false;
             self.started = None;
+            self.status.completed = exit.success();
             self.status.message = if exit.success() {
                 "Download complete. Open the session model picker to use it.".into()
             } else {
@@ -819,36 +914,57 @@ mod tests {
     }
 
     #[test]
-    fn search_passes_the_query_as_a_value_never_an_option() {
-        let args = search_args(" --token x ", "GGUF", "").unwrap();
-        assert_eq!(args[2], "--search=--token x");
-        assert!(args.windows(2).any(|w| w == ["--filter", "gguf"]));
-        assert!(args.windows(2).any(|w| w == ["--sort", "downloads"]));
-        assert!(
-            search_args("", "Images", "")
-                .unwrap()
-                .windows(2)
-                .any(|w| w == ["--filter", "text-to-image"])
-        );
-        assert!(
-            search_args("", "MLX", "recent")
-                .unwrap()
-                .windows(2)
-                .any(|w| w == ["--sort", "last_modified"])
-        );
-        assert!(
-            !search_args("", "MLX", "")
-                .unwrap()
+    fn search_encodes_the_query_and_uses_hub_sort_names() {
+        let url = search_url(" --token x &sort=likes ", "GGUF", "trending").unwrap();
+        let pairs: Vec<_> = url.query_pairs().collect();
+        let values = |key: &str| {
+            pairs
                 .iter()
-                .any(|a| a.starts_with("--search"))
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.as_ref())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values("search"), ["--token x &sort=likes"]);
+        assert_eq!(values("filter"), ["gguf"]);
+        assert_eq!(values("sort"), ["trendingScore"]);
+        assert_eq!(values("expand").len(), 6);
+        let browse = search_params(" ", "MLX", "recent").unwrap();
+        assert!(browse.contains(&("sort", "lastModified")));
+        assert!(!browse.iter().any(|(k, _)| *k == "search"));
+        assert!(
+            search_params("", "Images", "")
+                .unwrap()
+                .contains(&("filter", "text-to-image"))
         );
-        assert!(search_args("q", "exe", "").is_err());
-        assert!(search_args("q", "GGUF", "--token").is_err());
+        assert!(search_params("q", "exe", "").is_err());
+        assert!(search_params("q", "GGUF", "--token").is_err());
+    }
+
+    #[test]
+    fn pagination_follows_only_the_same_repo_tree() {
+        let endpoint =
+            reqwest::Url::parse("https://huggingface.co/api/models/a/b/tree/main?recursive=true")
+                .unwrap();
+        let link =
+            next_link(r#"<?cursor=old>; rel="prev", <?recursive=true&cursor=more>; rel="next""#)
+                .unwrap();
+        assert_eq!(
+            next_tree_page(&endpoint, link).unwrap().query(),
+            Some("recursive=true&cursor=more")
+        );
+        assert!(next_link(r#"<?cursor=old>; rel="prev""#).is_none());
+        for link in [
+            "//other.example/api/models/a/b/tree/main",
+            "/api/models/a/c/tree/main",
+            "http://huggingface.co/api/models/a/b/tree/main",
+        ] {
+            assert!(next_tree_page(&endpoint, link).is_err());
+        }
     }
 
     #[test]
     fn search_results_carry_size_metadata_from_gguf_or_safetensors() {
-        let raw = r#"[{"id":"a/gguf","downloads":3,"gguf":{"total":3075098624,"context_length":65536,"chat_template":"x"},"last_modified":"2025-07-08T23:42:28+00:00"},
+        let raw = r#"[{"id":"a/gguf","downloads":3,"gguf":{"total":3075098624,"context_length":65536,"chat_template":"x"},"lastModified":"2025-07-08T23:42:28+00:00"},
             {"id":"b/mlx","safetensors":{"parameters":{"BF16":5},"total":27356728560}},{"id":"c/none"}]"#;
         let found: Vec<HubModel> = serde_json::from_str::<Vec<HubListing>>(raw)
             .unwrap()
@@ -892,28 +1008,9 @@ mod tests {
     #[test]
     #[ignore]
     fn live_hub_search() {
-        let found: Vec<HubModel> = hf_json::<Vec<HubListing>>(
-            Path::new("hf"),
-            &search_args("qwen coder", "GGUF", "").unwrap(),
-        )
-        .unwrap()
-        .into_iter()
-        .map(HubModel::from)
-        .collect();
+        let found = search_hub("qwen coder", "GGUF", "").unwrap();
         assert!(found.len() > 4, "only {} results", found.len());
-        let files: Vec<HubFile> = hf_json(
-            Path::new("hf"),
-            &[
-                "models",
-                "list",
-                &found[0].id,
-                "--recursive",
-                "--format",
-                "json",
-            ]
-            .map(String::from),
-        )
-        .unwrap();
+        let files = hub_files(&found[0].id).unwrap();
         let gguf: Vec<_> = files.iter().filter(|f| f.path.ends_with(".gguf")).collect();
         println!(
             "HUB {} results; {} has {} gguf files",

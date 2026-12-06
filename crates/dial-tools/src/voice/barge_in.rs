@@ -1,50 +1,42 @@
-//! Monitor a single playback, handing the very same capture to dictation on confirmation.
-use super::{
-    VoiceEnv,
-    capture::{Capture, Chunk},
-    dictation::{self, EndRule, Level},
-    endpointer::{Endpointer, EndpointerConfig},
-    stt, wav,
-};
-#[cfg(all(feature = "voice", target_os = "macos"))]
-use crate::config::voice::CaptureChoice;
-use anyhow::Result;
+//! Playback reference and talk-over onset detection for the continuous listener.
+mod reference;
+
+use super::endpointer::{Endpointer, EndpointerConfig};
+use reference::Reference;
 use std::{
     collections::VecDeque,
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
-        mpsc::{Receiver, RecvTimeoutError},
+        Mutex,
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
 #[cfg(all(feature = "voice", target_os = "macos"))]
-mod macos;
+pub(super) mod macos;
 
-/// Maximum short-time RMS sent to the player so far. External players don't expose a
-/// playout clock, so use a peak envelope (not a guessed alignment to the microphone).
-/// It also meters the clip for playback diagnostics: its length in samples once known
-/// (streams: received so far), its sample rate, and estimated stream underruns.
+/// Playback PCM in the listener's sample rate, plus clip diagnostics.
 #[derive(Default)]
 pub struct PlaybackEnvelope {
-    peak: AtomicU32,
+    reference: Mutex<Reference>,
     samples: AtomicU64,
     rate: AtomicU32,
     underruns: AtomicU32,
 }
 
 impl PlaybackEnvelope {
-    pub(super) fn observe(&self, rms: f32) {
-        self.peak
-            .fetch_max(rms.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    pub(super) fn start_reference(&self, at: Instant) {
+        self.reference
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .start(at);
     }
 
-    fn threshold(&self) -> f32 {
-        let peak = f32::from_bits(self.peak.load(Ordering::Relaxed));
-        // Unknown/encoded audio uses a conservative reference. These are not AEC gains;
-        // loud speakers or microphone AGC can invalidate the assumed acoustic attenuation.
-        0.065_f32.max(if peak == 0.0 { 0.30 } else { peak } * 0.55)
+    pub(super) fn subtract_echo(&self, mic: &mut [f32], at: Instant) -> Option<f32> {
+        self.reference
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .subtract(mic, at)
     }
 
     fn set_length(&self, samples: u64, rate: u32) {
@@ -108,38 +100,54 @@ pub(super) fn copy_pcm(
         }
         let start = len;
         len += n;
-        if len == frame.len() {
-            observe_pcm(&frame, false, envelope);
-            len = 0;
+        // Forward each read immediately, including a short prefix on a stalled stream.
+        // Retain the same complete samples for matching, even across odd-byte reads.
+        envelope.start_reference(Instant::now());
+        let complete = len & !1;
+        if complete > 0 {
+            append_pcm(&frame[..complete], false, 1, STREAM_RATE, envelope);
         }
-        writer.write_all(&frame[start..start + n])?;
+        writer.write_all(&frame[start..len])?;
+        frame.copy_within(complete..len, 0);
+        len -= complete;
         started.get_or_insert_with(Instant::now);
         total += n as u64;
         envelope.set_length(total / 2, STREAM_RATE);
     }
 }
 
-fn observe_pcm(bytes: &[u8], big_endian: bool, envelope: &PlaybackEnvelope) {
-    let mean = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|s| {
-            let pair = [s[0], s[1]];
-            let sample = if big_endian {
-                i16::from_be_bytes(pair)
-            } else {
-                i16::from_le_bytes(pair)
-            };
-            (f32::from(sample) / 32768.0).powi(2)
-        })
-        .sum::<f32>()
-        / (bytes.len() / 2).max(1) as f32;
-    envelope.observe(mean.sqrt());
+fn append_pcm(
+    bytes: &[u8],
+    big_endian: bool,
+    channels: usize,
+    rate: u32,
+    envelope: &PlaybackEnvelope,
+) {
+    let mut mono = Vec::with_capacity(bytes.len() / (channels * 2));
+    for frame in bytes.chunks_exact(channels * 2) {
+        let sum: f32 = frame
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| {
+                let sample = if big_endian {
+                    i16::from_be_bytes(pair)
+                } else {
+                    i16::from_le_bytes(pair)
+                };
+                f32::from(sample) / 32768.0
+            })
+            .sum();
+        mono.push(sum / channels as f32);
+    }
+    envelope
+        .reference
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .append(&mono, rate);
 }
 
-/// Inspect linear PCM WAV/AIFF before starting the player. Unknown codecs retain
-/// the conservative fallback; this is deliberately not an audio decoder.
+/// Inspect the same PCM WAV/AIFF that the external player will receive.
 pub(super) fn file_envelope(path: &std::path::Path, envelope: &PlaybackEnvelope) {
     use std::io::{BufReader, Read, Seek, SeekFrom};
     let _ = (|| -> std::io::Result<()> {
@@ -148,9 +156,11 @@ pub(super) fn file_envelope(path: &std::path::Path, envelope: &PlaybackEnvelope)
         file.read_exact(&mut header)?;
         let ai = match (&header[..4], &header[8..]) {
             (b"RIFF", b"WAVE") => false,
-            (b"FORM", b"AIFF") => true,
+            (b"FORM", b"AIFF" | b"AIFC") => true,
             _ => return Ok(()),
         };
+        let aifc = &header[8..] == b"AIFC";
+        let mut big_endian = ai;
         let number = |bytes: [u8; 4]| {
             if ai {
                 u32::from_be_bytes(bytes)
@@ -180,6 +190,15 @@ pub(super) fn file_envelope(path: &std::path::Path, envelope: &PlaybackEnvelope)
                     pcm16 = format[6..8] == [0, 16];
                     channels = u16::from_be_bytes([format[0], format[1]]).max(1);
                     rate = aiff_rate(format[8..18].try_into().expect("ten bytes"));
+                    if aifc {
+                        let mut codec = [0; 4];
+                        if len < 22 {
+                            return Ok(());
+                        }
+                        file.read_exact(&mut codec)?;
+                        pcm16 &= matches!(&codec, b"NONE" | b"twos" | b"sowt");
+                        big_endian = &codec != b"sowt";
+                    }
                 }
                 (b"data", false) | (b"SSND", true) if pcm16 => {
                     let mut len = u64::from(len);
@@ -190,19 +209,19 @@ pub(super) fn file_envelope(path: &std::path::Path, envelope: &PlaybackEnvelope)
                         len = len.saturating_sub(8 + u64::from(skip));
                         file.seek_relative(i64::from(skip))?;
                     }
-                    if rate > 0 {
-                        envelope.set_length(len / 2 / u64::from(channels), rate);
+                    if !(8_000..=192_000).contains(&rate) || channels > 32 {
+                        return Ok(());
                     }
-                    // Bound inspection; very long files fall back rather than estimating from a prefix.
+                    let stride = usize::from(channels) * 2;
+                    envelope.set_length(len / stride as u64, rate);
+                    // Do not use a truncated reference: it would leave later audio ungated.
                     if len > 16 * 1024 * 1024 {
                         return Ok(());
                     }
-                    let mut frame = [0; 960];
-                    while len >= 2 {
-                        let n = len.min(frame.len() as u64) as usize;
-                        file.read_exact(&mut frame[..n])?;
-                        observe_pcm(&frame[..n], ai, envelope);
-                        len -= n as u64;
+                    let mut pcm = vec![0; len as usize];
+                    file.read_exact(&mut pcm)?;
+                    for frame in pcm.chunks((960 / stride) * stride) {
+                        append_pcm(frame, big_endian, usize::from(channels), rate, envelope);
                     }
                     break;
                 }
@@ -224,17 +243,20 @@ fn aiff_rate(bytes: [u8; 10]) -> u32 {
     (mantissa >> (63 - exponent)) as u32
 }
 
-const FRAME: usize = 480; // 30 ms at 16 kHz
+pub(super) const FRAME: usize = 480; // 30 ms at 16 kHz
 const PREROLL: usize = FRAME * 24; // 420 ms before the 300 ms decision window
 
-struct Onset {
+/// Confirms speech over playback: 300 ms of voiced frames above the echo threshold. On
+/// confirmation it hands over everything retained (pre-roll and the rest of the chunk), so the
+/// first word is kept.
+pub(super) struct Onset {
     endpointer: Endpointer,
     retained: VecDeque<f32>,
     frame: Vec<f32>,
 }
 
 impl Onset {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             endpointer: Endpointer::new(EndpointerConfig::default()),
             retained: VecDeque::with_capacity(PREROLL),
@@ -242,7 +264,7 @@ impl Onset {
         }
     }
 
-    fn push(
+    pub(super) fn push(
         &mut self,
         mut samples: &[f32],
         threshold: f32,
@@ -279,93 +301,6 @@ impl Onset {
         }
         None
     }
-}
-
-fn detect(
-    rx: &Receiver<Chunk>,
-    playback_ended: &AtomicBool,
-    cancel: &AtomicBool,
-    mut gate: impl FnMut() -> (f32, bool),
-) -> Option<(Vec<f32>, BargeTrigger)> {
-    let mut onset = Onset::new();
-    while !cancel.load(Ordering::SeqCst) && !playback_ended.load(Ordering::SeqCst) {
-        match rx.recv_timeout(Duration::from_millis(20)) {
-            Ok(Ok(samples)) => {
-                let (threshold, voice_allowed) = gate();
-                if let Some(pre_roll) = onset.push(&samples, threshold, voice_allowed) {
-                    return Some(pre_roll);
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            _ => break,
-        }
-    }
-    None
-}
-
-pub(super) fn monitor(
-    env: &VoiceEnv,
-    envelope: &PlaybackEnvelope,
-    playback_ended: &AtomicBool,
-    playback_cancel: &AtomicBool,
-    confirm: impl FnOnce(BargeTrigger) -> Option<Arc<AtomicBool>>,
-    level: &mut dyn FnMut(Level),
-) -> Option<Result<String>> {
-    if playback_ended.load(Ordering::SeqCst) || playback_cancel.load(Ordering::SeqCst) {
-        return None;
-    }
-    let backend = stt::resolve_backend(env).ok()?;
-    #[cfg_attr(not(all(feature = "voice", target_os = "macos")), allow(unused_mut))]
-    let mut config = std::borrow::Cow::Borrowed(&env.voice.stt);
-    #[cfg(all(feature = "voice", target_os = "macos"))]
-    let uses_default = config.capture != CaptureChoice::Command
-        && config.capture_command.is_empty()
-        && config.input_device.trim().is_empty();
-    // A Bluetooth headset's microphone forces the headset into its hands-free profile,
-    // degrading and clipping the reply being monitored. Listen through another microphone,
-    // or skip barge-in for this playback when there is none.
-    #[cfg(all(feature = "voice", target_os = "macos"))]
-    if uses_default {
-        match macos::monitor_input() {
-            macos::MonitorInput::Default => {}
-            macos::MonitorInput::Other(name) => config.to_mut().input_device = name,
-            macos::MonitorInput::Unavailable => return None,
-        }
-    }
-    let capture = Capture::start(&config, playback_ended).ok()?;
-    #[cfg(all(feature = "voice", target_os = "macos"))]
-    let native =
-        (uses_default && config.input_device.trim().is_empty() && config_is_native(&capture.0))
-            .then(macos::Detector::start)
-            .flatten();
-    let (pre_roll, trigger) = detect(&capture.1, playback_ended, playback_cancel, || {
-        #[cfg(all(feature = "voice", target_os = "macos"))]
-        if let Some(detector) = &native {
-            return (0.012, detector.voice().unwrap_or(false));
-        }
-        (envelope.threshold(), true)
-    })?;
-    let abort = confirm(trigger)?;
-    #[cfg(all(feature = "voice", target_os = "macos"))]
-    drop(native);
-    let source = capture.0.source().to_owned();
-    debug_assert!(pre_roll.len() >= FRAME * 10 && wav::SAMPLE_RATE == 16_000);
-    Some(dictation::record_capture(
-        env,
-        &backend,
-        capture,
-        &source,
-        &pre_roll,
-        &AtomicBool::new(false),
-        &abort,
-        EndRule::Silence,
-        level,
-    ))
-}
-
-#[cfg(all(feature = "voice", target_os = "macos"))]
-fn config_is_native(capture: &Capture) -> bool {
-    capture.is_native()
 }
 
 #[cfg(test)]

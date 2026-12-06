@@ -105,7 +105,11 @@ struct SelectedEngine {
 
 impl SelectedEngine {
     fn prepare(program: PathBuf) -> Self {
-        let browser_warning = std::env::current_exe()
+        Self::prepare_for_desktop(program, std::env::current_exe())
+    }
+
+    fn prepare_for_desktop(program: PathBuf, exe: std::io::Result<PathBuf>) -> Self {
+        let browser_warning = exe
             .map_err(|error| error.to_string())
             .and_then(|exe| crate::agent_browser::register(&program, &exe))
             .err()
@@ -376,7 +380,9 @@ mod project_tests {
 
         let dir = tempfile::tempdir().unwrap();
         let dial = dir.path().join("new engine");
-        let prepare = || SelectedEngine::prepare(dial.clone());
+        // The test harness itself can run from a disposable Cargo target directory.
+        let exe = dir.path().join("installed/dial-desktop");
+        let prepare = || SelectedEngine::prepare_for_desktop(dial.clone(), Ok(exe.clone()));
         assert!(prepare().browser_warning.is_some()); // No engine on first launch.
         fs::write(
             &dial,
@@ -401,6 +407,13 @@ esac
                 false,
                 false,
             ),
+            (
+                Some(
+                    r#"{"key":"mcp","value":{"dial_desktop":{"program":"/old/.tmp/cargo-target/session/debug/dial-desktop","args":["--browser-mcp"]}}}"#,
+                ),
+                false,
+                true,
+            ),
             (Some(r#"{"key":"mcp","value":{}}"#), false, true),
         ] {
             if let Some(reply) = reply {
@@ -408,15 +421,18 @@ esac
             }
             assert_eq!(prepare().browser_warning.is_some(), warning, "{reply:?}");
             assert_eq!(written.exists(), write, "{reply:?}");
+            if written.exists() {
+                assert_eq!(
+                    fs::read_to_string(&written).unwrap(),
+                    crate::agent_browser::mcp_entry(&exe)
+                );
+                fs::remove_file(&written).unwrap();
+            }
         }
         let project = fs::read_to_string(dial.with_extension("cwd")).unwrap();
         assert!(
             !Path::new(project.trim_end()).exists(),
             "the temporary config project was cleaned up"
-        );
-        assert_eq!(
-            fs::read_to_string(written).unwrap(),
-            crate::agent_browser::mcp_entry(&std::env::current_exe().unwrap())
         );
     }
 }
@@ -566,7 +582,15 @@ impl Shared {
     fn spawn_companion(&self, path: &Path, kind: &'static str) -> Option<Engine> {
         let launch = self.launch(path)?;
         Some(Engine::spawn_with(
-            move || launch().env("DIAL_COMPANION_SESSION", kind),
+            move || {
+                if kind == "research" {
+                    launch()
+                        .env("DIAL_COMPANION_SESSION", "worker")
+                        .args(["--approval", "readonly"])
+                } else {
+                    launch().env("DIAL_COMPANION_SESSION", kind)
+                }
+            },
             self.engine_waker(),
             None,
             true,
@@ -580,7 +604,7 @@ impl Shared {
     ) -> Option<Engine> {
         let launch = self.launch(path)?;
         Some(Engine::spawn_with(
-            launch,
+            move || launch().env("DIAL_COMPANION_SESSION", "chat"),
             self.engine_waker(),
             previous,
             true,
@@ -695,6 +719,8 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
         snapshot.session_id = Some(id.to_owned());
         snapshot.startup_draft_key = snapshot.startup_draft_key.filter(|key| key == id);
         snapshot.turn_running = false;
+        snapshot.turn_started_at_ms = None;
+        snapshot.waiting_for_background = false;
         snapshot.plan.clear();
         snapshot.approvals.clear();
         snapshot.question = None;
@@ -710,6 +736,9 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
         .and_then(|w| inner.collab_chats.get(&w.root))
     {
         snapshot.collab_sessions = chat.hidden_sessions();
+        if chat.matches(tab) {
+            snapshot.voice.spoken_replies = chat.spoken_replies();
+        }
     }
     if let Some(chat) = inner
         .sessions
@@ -1583,6 +1612,39 @@ async fn doctor_fix(
     .map_err(|error| error.to_string())?
 }
 
+/// Scoped voice-only setup, shared by the main window and the current Companion widget.
+#[tauri::command]
+async fn voice_setup(
+    webview: tauri::Webview,
+    shared: State<'_, Shared>,
+    generation: Option<u32>,
+    workspace_root: Option<String>,
+    expect_session: Option<SessionScope>,
+    kind: String,
+    choice: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let root = if let Some(generation) = generation {
+        collab::web::owner(&webview, webview.app_handle(), generation)?
+    } else {
+        main_only(&webview, "set up voice")?;
+        let root = workspace_root.ok_or("Voice setup requires an open workspace")?;
+        let scope = expect_session.ok_or("Voice setup requires an open session")?;
+        check_settings_destination(&shared.lock(), &root, &scope).map_err(|err| err.to_string())?;
+        root
+    };
+    let program = engine_program(&shared)?;
+    let home = shared.dial_home.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = Path::new(&root);
+        if !root.is_dir() {
+            return Err("The voice setup workspace is no longer available".into());
+        }
+        crate::engine_cli::voice_setup(&program, root, home.as_deref(), &kind, choice.as_deref())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
 /// Download/install a local inference runtime on demand when the user selects it.
 #[tauri::command]
 async fn runtime_setup(
@@ -2314,10 +2376,18 @@ fn attach_turn_contexts(
     identity: &dyn Fn() -> Option<crate::engine::IdentityContext>,
 ) {
     for command in commands {
-        if let Command::LiveListen {
-            client_context,
-            identity_context,
-        } = command
+        let (client_context, identity_context) = match command {
+            Command::LiveListen {
+                client_context,
+                identity_context,
+            }
+            | Command::LiveStart {
+                client_context,
+                identity_context,
+                ..
+            } => (client_context, identity_context),
+            _ => continue,
+        };
         {
             if client_supported && client_context.is_none() {
                 *client_context = build_client_context(true, ui_focus.cloned(), browser.clone());
@@ -2400,6 +2470,7 @@ async fn send_prompt<R: tauri::Runtime>(
     type_id: Option<String>,
     identity_id: Option<String>,
     ui_focus: Option<UiFocus>,
+    identity_action: Option<crate::identities::ActionRun>,
 ) -> Result<Option<String>, String> {
     if webview.label() != "main" {
         return Err("Only the app UI can submit attachments".into());
@@ -2451,6 +2522,24 @@ async fn send_prompt<R: tauri::Runtime>(
             identity_id,
         );
         let collab_mode = collab::is_active(&inner);
+        if let Some(action) = identity_action {
+            if collab_mode
+                || !inner
+                    .sessions
+                    .tabs()
+                    .active()
+                    .model
+                    .identity_context_supported
+            {
+                return Err(
+                    "Identity actions need a regular chat and an Identity-compatible engine".into(),
+                );
+            }
+            if identity_id.as_deref() != Some(action.identity_id.as_str()) {
+                return Err("The active Identity changed. The action was not sent.".into());
+            }
+            identities.check_action_run(action, &text)?;
+        }
         let tab = inner.sessions.tabs_mut().active_mut();
         let type_context =
             crate::types::type_scope(&store, type_id.as_deref(), tab.model.type_context_supported);
@@ -2479,6 +2568,7 @@ async fn send_prompt<R: tauri::Runtime>(
             identity_context,
         };
         let reported = if collab_mode {
+            collab::sync_active_spoken_replies(&mut inner)?;
             collab::prepare_active_commands(
                 &mut inner,
                 &identities,
@@ -3289,6 +3379,7 @@ async fn retry_turn(
             }
         }
         let reported = if collab_mode {
+            collab::sync_active_spoken_replies(&mut inner)?;
             collab::prepare_active_commands(
                 &mut inner,
                 &identities,
@@ -3411,6 +3502,8 @@ async fn voice_start(
         identity_id,
     );
     let collab_mode = collab::is_active(&inner);
+    let spoken_replies = collab::active_spoken_replies(&inner)
+        .unwrap_or_else(|| inner.sessions.tabs().active().model.spoken_replies());
     let tab = inner.sessions.tabs_mut().active_mut();
     if tab.transitioning() {
         return Err("Wait for the session to finish opening".into());
@@ -3423,7 +3516,11 @@ async fn voice_start(
         };
     }
     stage_voice_images(tab, images)?;
-    let mut commands: Vec<Command> = tab.model.start_voice()?.into_iter().collect();
+    let mut commands: Vec<Command> = tab
+        .model
+        .start_chat_voice(spoken_replies)?
+        .into_iter()
+        .collect();
     let active_identity = || {
         identity_id
             .as_deref()
@@ -3508,11 +3605,33 @@ fn voice_cancel(app: AppHandle, shared: State<'_, Shared>) {
 }
 
 #[tauri::command]
-fn voice_mute(app: AppHandle, shared: State<'_, Shared>, muted: bool) {
-    let mut inner = shared.lock();
-    let tab = inner.sessions.tabs_mut().active_mut();
-    let command = tab.model.voice.mute(muted);
-    dispatch(&app, tab.engine.as_ref(), command.into_iter().collect());
+fn voice_mute(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    expect_session: SessionScope,
+    muted: bool,
+) -> Result<(), String> {
+    {
+        let mut inner = shared.lock();
+        check_scope(&inner, &workspace_root, &expect_session).map_err(|error| error.to_string())?;
+        if collab::is_active(&inner) {
+            collab::web::set_spoken_replies(
+                &app,
+                &shared,
+                &mut inner,
+                &workspace_root,
+                None,
+                !muted,
+            )?;
+        } else {
+            let tab = inner.sessions.tabs_mut().active_mut();
+            let command = tab.model.set_spoken_replies(!muted);
+            dispatch(&app, tab.engine.as_ref(), command.into_iter().collect());
+        }
+    }
+    publish(&app);
+    Ok(())
 }
 
 /// End voice mode; a turn already running carries on.
@@ -3520,7 +3639,14 @@ fn voice_mute(app: AppHandle, shared: State<'_, Shared>, muted: bool) {
 fn voice_stop(app: AppHandle, shared: State<'_, Shared>) {
     let mut inner = shared.lock();
     let tab = inner.sessions.tabs_mut().active_mut();
-    let commands = tab.model.voice.stop();
+    let mut commands = tab.model.voice.stop();
+    if tab.model.spoken_replies_supported || tab.model.companion_ack_supported {
+        for command in &mut commands {
+            if matches!(command, Command::LiveStop) {
+                *command = Command::LiveStopListening;
+            }
+        }
+    }
     dispatch(&app, tab.engine.as_ref(), commands);
 }
 
@@ -4131,11 +4257,7 @@ type ConfigureWindow = Box<
         ) -> WebviewWindowBuilder<'a, tauri::Wry, tauri::App>
         + Send,
 >;
-type ReviewSmoke = (
-    PathBuf,
-    ConfigureWindow,
-    tauri::plugin::TauriPlugin<tauri::Wry>,
-);
+type ReviewSmoke = (PathBuf, ConfigureWindow);
 
 #[cfg(feature = "review-smoke")]
 #[doc(hidden)]
@@ -4144,13 +4266,12 @@ pub fn run_review_smoke(
     workspace: PathBuf,
     app_data: PathBuf,
     configure: ConfigureWindow,
-    dialog: tauri::plugin::TauriPlugin<tauri::Wry>,
 ) -> tauri::Result<i32> {
     run_app(
         source,
         Some(workspace),
         Recents::load(None),
-        Some((app_data, configure, dialog)),
+        Some((app_data, configure)),
     )
 }
 
@@ -4162,14 +4283,14 @@ fn run_app(
 ) -> tauri::Result<i32> {
     let is_review_smoke = smoke.is_some();
     let mut context = context();
-    let (configure, dialog) = match smoke {
-        Some((app_data, configure, dialog)) => {
+    let configure = match smoke {
+        Some((app_data, configure)) => {
             // Windows resolves known folders independently of the fixture's environment.
             context.config_mut().app.app_directories_override =
                 Some(tauri::utils::config::AppDirectoriesOverride::Root(app_data));
-            (Some(configure), dialog)
+            Some(configure)
         }
-        None => (None, tauri_plugin_dialog::init()),
+        None => None,
     };
     let selected = match &source {
         Source::Engine { program, .. } => Some(SelectedEngine::prepare(program.clone())),
@@ -4197,7 +4318,7 @@ fn run_app(
     let app = builder
         // Links in answers open in the system browser, never in the app window.
         .plugin(tauri_plugin_opener::init())
-        .plugin(dialog)
+        .plugin(tauri_plugin_dialog::init())
         // The app's own signed updates, verified with `plugins.updater.pubkey` from the config;
         // checked only when `app_updates_enabled`.
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -4299,6 +4420,8 @@ fn run_app(
             crate::identities::identities_import_doc,
             crate::identities::identities_update_doc,
             crate::identities::identities_remove_doc,
+            crate::identities::identities_save_action,
+            crate::identities::identities_remove_action,
             snapshot,
             set_answer_style,
             refresh_settings,
@@ -4318,6 +4441,7 @@ fn run_app(
             engine_validate,
             doctor_report,
             doctor_fix,
+            voice_setup,
             auth_accounts,
             cli_link_status,
             cli_link_set,
@@ -4564,6 +4688,14 @@ fn run_app(
                 .min_inner_size(window::MIN_WIDTH, window::MIN_HEIGHT)
                 .visible(false)
                 .background_color(tauri::window::Color(0x0E, 0x0E, 0x11, 0xFF));
+            #[cfg(windows)]
+            let builder = if app.default_window_icon().is_none() {
+                builder.icon(tauri::image::Image::from_bytes(include_bytes!(
+                    "../icons/128x128.png"
+                ))?)?
+            } else {
+                builder
+            };
             // A unified window: content runs under the macOS title bar, like native editors.
             #[cfg(target_os = "macos")]
             let builder = builder

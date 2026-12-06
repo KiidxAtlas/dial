@@ -7,6 +7,8 @@ export interface RoleModel {
   model_id: string;
   label: string;
   base_url?: string | null;
+  account_id?: string | null;
+  route_id?: string;
   image_api?: unknown;
   image_capability?: "capable" | "candidate" | "incapable";
   image_capability_source?: "verified" | "metadata" | "documented" | "candidate";

@@ -557,9 +557,14 @@ pub struct Model {
     /// Whether the engine accepts `identity_context` on `send`/`retry`/`live_listen` (`ready.features`).
     pub identity_context_supported: bool,
     pub companion_notice_supported: bool,
+    pub companion_ack_supported: bool,
+    /// This engine handles typed playback and speech-tool access using the speaker toggle.
+    pub spoken_replies_supported: bool,
     pub live_images_supported: bool,
     /// Image IDs acknowledged by accepted voice transcripts, including after a late stop.
     pub accepted_voice_images: Vec<String>,
+    /// Automatic speech is opt-in and bound to this model's current chat, not to the mic.
+    spoken_reply_sessions: HashSet<String>,
     /// Whether a model switch can ask the engine to start its own local inference server.
     pub prepare_local_model_supported: bool,
     /// The settings reference (`settings_schema`'s `settings`), once loaded.
@@ -738,9 +743,48 @@ impl Model {
         Some(command)
     }
 
+    pub fn spoken_replies(&self) -> bool {
+        self.conversation
+            .session_id()
+            .is_some_and(|id| self.spoken_reply_sessions.contains(id))
+    }
+
+    pub fn set_spoken_replies(&mut self, enabled: bool) -> Option<Command> {
+        let id = self.conversation.session_id()?;
+        let changed = if enabled {
+            self.spoken_reply_sessions.insert(id.to_owned())
+        } else {
+            self.spoken_reply_sessions.remove(id)
+        };
+        if self.voice.active() {
+            self.voice.mute(!enabled)
+        } else if changed && self.spoken_replies_supported {
+            Some(Command::LiveMute(!enabled))
+        } else if changed && !enabled {
+            Some(Command::LiveSpeak(None))
+        } else {
+            None
+        }
+    }
+
+    /// The Desktop composer starts the microphone silently unless this chat opted in.
+    pub fn start_chat_voice(&mut self, spoken_replies: bool) -> Result<Option<Command>, String> {
+        let muted = !spoken_replies;
+        let mut command = self.start_voice_with_output(Some(muted))?;
+        if let Some(Command::LiveStart { muted: initial, .. }) = &mut command {
+            *initial = Some(muted);
+            self.voice.mute(muted);
+        }
+        Ok(command)
+    }
+
     /// Start voice mode, or talk again while it waits. Replies are asked to suit speech unless
     /// the user set their own `voice.live.instructions`.
     pub fn start_voice(&mut self) -> Result<Option<Command>, String> {
+        self.start_voice_with_output(None)
+    }
+
+    fn start_voice_with_output(&mut self, muted: Option<bool>) -> Result<Option<Command>, String> {
         if !matches!(self.connection(), Connection::Live { .. }) {
             return Err("Dial is not connected".into());
         }
@@ -753,13 +797,13 @@ impl Model {
             .and_then(|s| s.get("voice.live.instructions"))
             .and_then(|s| s.value.as_str())
             .is_some_and(|text| !text.trim().is_empty());
-        let instructions = (!custom).then(|| voice::SPOKEN_STYLE.to_owned());
+        let instructions = (!custom && muted != Some(true)).then(|| voice::SPOKEN_STYLE.to_owned());
         Ok(self.voice.start(instructions))
     }
 
-    /// The voice panel's main control: talk over a reply, or stop recording.
+    /// The voice panel's main control: stop what is being read aloud, or reopen the microphone.
     pub fn voice_tap(&mut self) -> Option<Command> {
-        self.voice.tap(self.conversation.turn_running())
+        self.voice.tap()
     }
 
     /// Stop the turn voice mode started from a misheard request.
@@ -842,6 +886,13 @@ impl Model {
             return Err("The conversation is already reloading".into());
         }
         Ok(Command::Recover)
+    }
+
+    /// A live voice event that belongs to the shown conversation (no `session_id` means this one).
+    fn live_event_here(&self, body: &Value) -> bool {
+        body["session_id"]
+            .as_str()
+            .is_none_or(|s| Some(s) == self.conversation.session_id())
     }
 
     /// The request that adds `text` to the running turn; refused when no turn runs.
@@ -1036,6 +1087,9 @@ impl Model {
         match update {
             Update::Connected(ready) => {
                 self.connect(&ready);
+                if self.spoken_replies_supported && self.spoken_replies() {
+                    follow.push(Command::LiveMute(false));
+                }
                 follow.extend([Command::ListSessions, Command::State]);
                 follow.push(Command::GetSettings);
                 self.discovering = false;
@@ -1114,7 +1168,6 @@ impl Model {
                 if purpose == Purpose::ApplySettings {
                     self.applying_settings = true;
                 }
-                self.voice.requested(&command, id);
                 self.pending.insert(id, purpose);
             }
             Update::RequestFailed { command, error } => {
@@ -1125,8 +1178,12 @@ impl Model {
                     Command::LiveStart { .. } => {
                         self.voice.started(Err(error.clone()));
                     }
-                    Command::LiveListen { .. } => self.voice.listen_not_sent(&error),
-                    Command::LiveStop => self.voice.stopped(),
+                    Command::LiveMute(_) | Command::LiveMicrophone(_)
+                        if self.voice.active() || self.spoken_replies_supported =>
+                    {
+                        self.toast = Some(format!("Voice: {error}"));
+                    }
+                    Command::LiveStop | Command::LiveStopListening => self.voice.stopped(),
                     _ => {}
                 }
                 if matches!(command, Command::DiscoverModels | Command::RefreshModels) {
@@ -1282,6 +1339,8 @@ impl Model {
         self.identity_context_supported =
             ready.raw["features"]["identity_context"].as_bool() == Some(true);
         self.companion_notice_supported = ready.raw["features"]["companion_notice"] == true;
+        self.companion_ack_supported = ready.raw["features"]["companion_ack"] == true;
+        self.spoken_replies_supported = ready.raw["features"]["spoken_replies"] == true;
         self.live_images_supported =
             ready.raw["features"]["live_listen_images"].as_bool() == Some(true);
         self.prepare_local_model_supported = crate::engine::supports_local_preparation(ready);
@@ -1295,12 +1354,7 @@ impl Model {
     }
 
     fn message(&mut self, message: &Message, follow: &mut Vec<Command>) {
-        // A recording that failed before any speech was heard is the voice panel's to show,
-        // not a failed turn.
-        let failed_listen = matches!(message, Message::Response { id, result, .. }
-            if self.voice.owns_failed_listen(*id, result.is_err()));
-        if !failed_listen
-            && self.conversation.apply(message)
+        if self.conversation.apply(message)
             && matches!(message, Message::Event(e) if e.kind == "active_session")
         {
             self.received_from.clear();
@@ -1533,23 +1587,15 @@ impl Model {
                         }
                         follow.extend(self.voice.started(result));
                     }
-                    (Purpose::Listen, result) if self.voice.owns_monitor(*id) => {
-                        self.voice.monitor_replied(*id, result.is_ok());
-                    }
-                    (Purpose::Listen, result) => {
-                        let result = result
-                            .as_ref()
-                            .map_err(|error| (error.code.as_deref(), error.to_string()));
-                        follow.extend(self.voice.listened(*id, result));
-                        if !failed_listen {
-                            follow.push(Command::ListSessions);
-                            self.apply_after_turn(follow);
-                        }
+                    // A turn started from heard speech finished (`live_turn_done`).
+                    (Purpose::Listen, _) => {
+                        follow.push(Command::ListSessions);
+                        self.apply_after_turn(follow);
                     }
                     (Purpose::LiveImages | Purpose::LiveMute | Purpose::Speak, Ok(_)) => {}
                     // A spoken worker update could not start; let the microphone carry on.
                     (Purpose::Speak, Err(error)) if self.voice.active() => {
-                        follow.extend(self.voice.announcement_speech(false));
+                        self.voice.announcement_speech(false);
                         self.toast = Some(format!("Could not read aloud: {error}"));
                     }
                     (Purpose::SessionMessages, Ok(read)) => {
@@ -1745,7 +1791,19 @@ impl Model {
                             .any(|purpose| *purpose == Purpose::ApplySettings);
                         follow.push(Command::State);
                     }
-                    (Purpose::Turn, Ok(_)) => {
+                    (Purpose::Turn, Ok(result)) => {
+                        // Live voice already owns playback of both typed and heard turns.
+                        if self.spoken_replies()
+                            && !self.spoken_replies_supported
+                            && !self.voice.active()
+                            && result["interrupted"] != true
+                            && result["session_id"].as_str() == self.conversation.session_id()
+                            && let Some(text) = result["text"]
+                                .as_str()
+                                .filter(|text| !text.trim().is_empty())
+                        {
+                            follow.push(Command::LiveSpeak(Some(text.to_owned())));
+                        }
                         follow.push(Command::ListSessions);
                         // Keep the session's preview copy current.
                         if self.session_messages_supported
@@ -1981,121 +2039,125 @@ impl Model {
                     self.model_progress = None;
                     self.last_inference = None;
                     self.reset_history_pages();
+                    if self.spoken_replies_supported {
+                        follow.push(Command::LiveMute(!self.spoken_replies()));
+                    }
                 }
                 "live_transcript" => {
-                    let text = event.body["text"].as_str().unwrap_or_default();
-                    let turn = if let Some(id) = event.body["barge_in_id"]
-                        .as_u64()
-                        .and_then(RequestId::for_voice_turn)
-                    {
-                        if event.body["session_id"]
-                            .as_str()
-                            .is_some_and(|s| Some(s) != self.conversation.session_id())
-                        {
-                            return;
-                        }
-                        self.voice.barge_transcript(id, text)
-                    } else {
-                        self.voice.transcript(text)
+                    // Desktop never records one-shot; only speech the session microphone
+                    // heard (identified by `utterance_id`) starts a voice turn here.
+                    let Some(utterance) = event.body["utterance_id"].as_u64() else {
+                        return;
                     };
-                    if let Some((id, repeated)) = turn {
-                        if let Some(ids) = event.body["image_ids"].as_array() {
-                            self.accepted_voice_images
-                                .extend(ids.iter().filter_map(|id| id.as_str().map(str::to_owned)));
-                        }
-                        if !event.body["barge_in_id"].is_null() {
-                            self.pending.insert(id, Purpose::Listen);
-                        }
-                        self.conversation.push_turn(text, 0, id);
-                        if repeated {
-                            follow.push(Command::Abort);
-                        } else {
-                            // Keep the microphone open while this turn runs.
-                            follow.extend(self.voice.keep_listening());
-                        }
-                    }
-                }
-                // Said while a turn ran: shown as queued, sent once the turn ends.
-                "live_queued" => {
-                    if let Some(id) = event.body["barge_in_id"]
-                        .as_u64()
-                        .and_then(RequestId::for_voice_turn)
-                        && event.body["session_id"]
-                            .as_str()
-                            .is_none_or(|s| Some(s) == self.conversation.session_id())
-                    {
-                        let text = event.body["text"].as_str().unwrap_or_default();
-                        self.voice.queued_speech(id, text);
-                    }
-                }
-                "live_monitor" => self.voice.monitor_ended(),
-                "live_level" => {
-                    if let Some(id) = event.body["barge_in_id"]
-                        .as_u64()
-                        .and_then(RequestId::for_voice_turn)
-                        && (!self.voice.owns_barge_capture(id)
-                            || event.body["session_id"]
-                                .as_str()
-                                .is_some_and(|s| Some(s) != self.conversation.session_id()))
+                    let Some(id) = RequestId::for_voice_turn(utterance) else {
+                        return;
+                    };
+                    if event.body["session_id"]
+                        .as_str()
+                        .is_some_and(|s| Some(s) != self.conversation.session_id())
                     {
                         return;
                     }
+                    let text = event.body["text"].as_str().unwrap_or_default();
+                    if let Some(ids) = event.body["image_ids"].as_array() {
+                        self.accepted_voice_images
+                            .extend(ids.iter().filter_map(|id| id.as_str().map(str::to_owned)));
+                    }
+                    self.pending.insert(id, Purpose::Listen);
+                    self.conversation.push_turn(text, 0, id);
+                    if self.voice.transcript(utterance, text) {
+                        follow.push(Command::Abort);
+                    }
+                }
+                "live_listening" => self.voice.listening_changed(
+                    event.body["listening"].as_bool().unwrap_or_default(),
+                    event.body["reason"].as_str(),
+                    event.body["message"].as_str(),
+                ),
+                "live_utterance" => {
+                    if let Some(utterance) = event.body["utterance_id"].as_u64() {
+                        self.voice.utterance(
+                            utterance,
+                            event.body["queued"].as_bool().unwrap_or_default(),
+                        );
+                    }
+                    // Speech that steers the running turn shows at once as the user's note in
+                    // it; the turn goes on and reads it at its next step.
+                    let text = event.body["text"].as_str().unwrap_or_default().trim();
+                    if (text.is_empty() || event.body["steered"] == true)
+                        && let Some(id) = event.body["utterance_id"].as_u64()
+                    {
+                        self.voice.utterance_resolved(id);
+                    }
+                    if event.body["steered"] == true
+                        && !text.is_empty()
+                        && self.live_event_here(&event.body)
+                    {
+                        self.conversation.apply_event(&dial_client::Event {
+                            kind: "notice".into(),
+                            body: json!({"kind":"steer", "lane":"user", "message":text}),
+                        });
+                    }
+                }
+                // Companion's short spoken answer to that speech, while the turn goes on.
+                "live_side_reply" => {
+                    let text = event.body["text"].as_str().unwrap_or_default().trim();
+                    if !text.is_empty() && self.live_event_here(&event.body) {
+                        self.conversation.apply_event(&dial_client::Event {
+                            kind: "notice".into(),
+                            body: json!({"kind":"side_reply", "lane":"assistant", "message":text}),
+                        });
+                    }
+                }
+                "live_hearing" => {
+                    let hearing = event.body["hearing"].as_bool().unwrap_or_default();
+                    if hearing && let Some(id) = event.body["utterance_id"].as_u64() {
+                        self.voice.hearing_utterance(id);
+                    }
+                    self.voice.hearing_changed(hearing);
+                }
+                "live_queue" => {
+                    let queued = event.body["queued"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|item| item["text"].as_str().map(str::to_owned))
+                        .collect();
+                    self.voice.queue_changed(queued);
+                }
+                "live_level" => {
                     let level = event.body["level"].as_f64().unwrap_or_default();
                     let speech = event.body["speech"].as_bool().unwrap_or_default();
                     self.voice.heard_level(level, speech);
                 }
                 "live_speech" => {
                     let speaking = event.body["speaking"].as_bool().unwrap_or_default();
-                    if let Some(id) = event.body["barge_in_id"]
-                        .as_u64()
-                        .and_then(RequestId::for_voice_turn)
-                    {
-                        if !speaking
-                            && event.body["session_id"]
-                                .as_str()
-                                .is_none_or(|s| Some(s) == self.conversation.session_id())
-                        {
-                            self.voice.barged_in(id);
-                        }
-                    } else if matches!(
-                        event.body["phase"].as_str(),
-                        Some("acknowledgment" | "progress")
-                    ) {
-                        // This is inside the turn, not the final reply. Never relisten here.
-                        if self.voice.active() && self.voice.phase != voice::Phase::Listening {
-                            self.voice.reading = speaking;
-                        }
-                    } else if !self.voice.active() || event.body["speech_request_id"].is_null() {
-                        follow.extend(
-                            self.voice
-                                .speech(speaking, self.conversation.turn_running()),
-                        );
+                    if !self.voice.active() || event.body["speech_request_id"].is_null() {
+                        self.voice.speech(speaking);
                     } else {
-                        // Explicit speech in voice mode: a worker update read between utterances.
-                        follow.extend(self.voice.announcement_speech(speaking));
+                        // Explicit speech in voice mode: a worker update.
+                        self.voice.announcement_speech(speaking);
+                        self.voice.speech(speaking);
                     }
                 }
-                "live_barge_in_done" => {
-                    if let Some(id) = event.body["barge_in_id"]
-                        .as_u64()
-                        .and_then(RequestId::for_voice_turn)
-                        && event.body["session_id"]
-                            .as_str()
-                            .is_none_or(|s| Some(s) == self.conversation.session_id())
-                        && self.voice.settle_barge_capture(id)
+                "live_turn_done" => {
+                    if let Some(utterance) = event.body["utterance_id"].as_u64()
+                        && let Some(id) = RequestId::for_voice_turn(utterance)
+                        && self.pending.contains_key(&id)
                     {
                         let result = if let Some(error) = event.body.get("error") {
                             Err(dial_client::RpcError {
                                 code: error["code"].as_str().map(str::to_owned),
                                 message: error["message"]
                                     .as_str()
-                                    .unwrap_or("voice recording failed")
+                                    .unwrap_or("voice turn failed")
                                     .to_owned(),
                             })
                         } else {
                             Ok(event.body["result"].clone())
                         };
-                        self.pending.insert(id, Purpose::Listen);
+                        self.voice
+                            .turn_done(utterance, result.as_ref().map_err(ToString::to_string));
                         self.message(
                             &Message::Response {
                                 id,
@@ -2108,8 +2170,11 @@ impl Model {
                 }
                 // A read-out failed, in voice mode or one asked for with "Read aloud".
                 "live_error" => {
+                    if let Some(id) = event.body["utterance_id"].as_u64() {
+                        self.voice.utterance_resolved(id);
+                    }
                     if self.voice.active() && !event.body["speech_request_id"].is_null() {
-                        follow.extend(self.voice.announcement_speech(false));
+                        self.voice.announcement_speech(false);
                     }
                     let message = event.body["message"].as_str().unwrap_or("speech failed");
                     self.toast = Some(format!("Voice: {message}"));
@@ -2285,7 +2350,8 @@ fn describe(command: &Command) -> &'static str {
         Command::LiveListen { .. } => "listen",
         Command::LiveImages(_) => "attach images to voice",
         Command::LiveMute(_) => "mute voice replies",
-        Command::LiveStop => "end voice mode",
+        Command::LiveMicrophone(_) => "turn the microphone on or off",
+        Command::LiveStop | Command::LiveStopListening => "end voice mode",
         Command::LiveSpeak(_) => "read aloud",
     }
 }

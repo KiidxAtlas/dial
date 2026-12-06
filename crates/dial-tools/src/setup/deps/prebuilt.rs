@@ -26,6 +26,12 @@ pub enum Format {
     Zip,
     /// `.zip` with the files at its root and no top-level folder (llama.cpp's Windows builds).
     FlatZip,
+    /// `.tar.gz` with the files at its root and no top-level folder.
+    FlatTarGz,
+    /// `.tar.xz` with the files at its root and no top-level folder (zls).
+    FlatTarXz,
+    /// The download is the executable itself, saved under this plain file name.
+    Binary(&'static str),
 }
 
 /// One release archive for one platform.
@@ -81,6 +87,83 @@ fn platform_key(os: &str, arch: &str, target_env: &str) -> Option<&'static str> 
         _ => None,
     }
 }
+
+// Portable CPU builds from rhasspy/espeak-ng. Keep the DLLs and voice data beside the executables,
+// rather than running a machine-wide installer or relying on a refreshed PATH. The release's
+// `linux_aarch64.tar.gz` holds x86-64 binaries, so Linux arm64 (like macOS and musl) builds from
+// source instead (`super::espeak::SOURCE`). Linux x64 needs glibc 2.29+; Windows needs the MSVC
+// runtime (VCRUNTIME140.dll).
+pub const ESPEAK_NG: Prebuilt = Prebuilt {
+    version: "2023.9.7-4",
+    // Linux speak-ng links the engine into the executable; no LD_LIBRARY_PATH needed.
+    binary: if cfg!(windows) {
+        "bin/espeak-ng.exe"
+    } else {
+        "bin/speak-ng"
+    },
+    assets: &[
+        Asset {
+            platform: "linux-x64",
+            url: "https://github.com/rhasspy/espeak-ng/releases/download/2023.9.7-4/linux_x64.tar.gz",
+            sha256: "dc550db64afba38cb4fe551ee85c2b15947ae729faa837c2399bea5864e507cb",
+            format: Format::TarGz,
+        },
+        Asset {
+            platform: "win32-x64",
+            url: "https://github.com/rhasspy/espeak-ng/releases/download/2023.9.7-4/windows_amd64.zip",
+            sha256: "c0cd643e0e67973d26449433855cce17b39ac8b87a5c0ce72fb59b9f0cf29f46",
+            format: Format::Zip,
+        },
+        // No Arm64 Windows build exists: the same x64 archive, run through Windows 11 x64
+        // emulation (Windows 10 on Arm cannot run it). Setup says so; the health probe proves it.
+        Asset {
+            platform: "win32-arm64",
+            url: "https://github.com/rhasspy/espeak-ng/releases/download/2023.9.7-4/windows_amd64.zip",
+            sha256: "c0cd643e0e67973d26449433855cce17b39ac8b87a5c0ce72fb59b9f0cf29f46",
+            format: Format::Zip,
+        },
+    ],
+};
+
+/// whisper.cpp 1.9.5 (`whisper-cli`), from CI build b5454: the exact commit tagged v1.9.5, whose
+/// release page carries no binaries. Digests are the release's asset digests. Linux builds keep
+/// the CPU libraries beside the CLI (RUNPATH `$ORIGIN`, relative `.so` symlinks) and need glibc
+/// 2.34+; Windows builds keep their DLLs in `Release/` and need the MSVC runtime. whisper.cpp
+/// publishes no macOS or musl CLI, so those platforms use Homebrew or a manual build.
+pub const WHISPER_CPP: Prebuilt = Prebuilt {
+    version: "1.9.5",
+    binary: if cfg!(windows) {
+        "whisper-cli.exe"
+    } else {
+        "whisper-cli"
+    },
+    assets: &[
+        Asset {
+            platform: "linux-x64",
+            url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-ubuntu-x64.tar.gz",
+            sha256: "a72becf15d7917f990f6313867a52638b82b7f9ef237fb0c980dac56a135781c",
+            format: Format::TarGz,
+        },
+        Asset {
+            platform: "linux-arm64",
+            url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-ubuntu-arm64.tar.gz",
+            sha256: "6b95ebfc60447df48e70ef00a73bdc3f41679ed2d01ef465827206a2ff325149",
+            format: Format::TarGz,
+        },
+        Asset {
+            platform: "win32-x64",
+            url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-x64.zip",
+            sha256: "6ba69e3482d7826214f90a6a9c84ca07782aec1e1d0c6a7c30c994fd5d816ccb",
+            format: Format::Zip,
+        },
+        Asset {
+            platform: "win32-arm64",
+            url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-win-cpu-arm64.zip",
+            sha256: "28c37e7b598c3d9bbfef94f3bd67f2ee6f12b7c86f3da5edcf5e4308d615ff6d",
+            format: Format::Zip,
+        },
+    ],
+};
 
 /// Node.js 22 LTS (arm64 musl from Node unofficial-builds); both sources publish SHASUMS256.txt.
 /// Its `bin/npm` is a relative symlink, so links are kept.
@@ -328,6 +411,65 @@ pub const MLX_SERVE: Prebuilt = Prebuilt {
     }],
 };
 
+/// Every platform key; for archives that hold no native code and run on all of them.
+macro_rules! portable_assets {
+    ($url:literal, $sha256:literal, $format:expr) => {
+        &[
+            portable_assets!(@one "darwin-arm64", $url, $sha256, $format),
+            portable_assets!(@one "darwin-x64", $url, $sha256, $format),
+            portable_assets!(@one "linux-x64", $url, $sha256, $format),
+            portable_assets!(@one "linux-arm64", $url, $sha256, $format),
+            portable_assets!(@one "linux-x64-musl", $url, $sha256, $format),
+            portable_assets!(@one "linux-arm64-musl", $url, $sha256, $format),
+            portable_assets!(@one "win32-x64", $url, $sha256, $format),
+            portable_assets!(@one "win32-arm64", $url, $sha256, $format),
+        ]
+    };
+    (@one $platform:literal, $url:literal, $sha256:literal, $format:expr) => {
+        Asset {
+            platform: $platform,
+            url: $url,
+            sha256: $sha256,
+            format: $format,
+        }
+    };
+}
+
+/// Eclipse JDT LS 1.63.0 from download.eclipse.org; the digest matches the milestone's published
+/// `.sha256`. One Java archive for every platform, files at its root (`bin/`, `plugins/`,
+/// `config_*`). Its upstream launcher is `bin/jdtls` (Python 3, `#!/usr/bin/env python3`) or
+/// `bin/jdtls.bat` (runs `python`); both start Java 21+ from `JAVA_HOME` or `PATH`.
+pub const JDTLS: Prebuilt = Prebuilt {
+    version: "1.63.0",
+    binary: if cfg!(windows) {
+        "bin/jdtls.bat"
+    } else {
+        "bin/jdtls"
+    },
+    assets: portable_assets!(
+        "https://download.eclipse.org/jdtls/milestones/1.63.0/jdt-language-server-1.63.0-202610191322.tar.gz",
+        "b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4",
+        Format::FlatTarGz
+    ),
+};
+
+/// ElixirLS 0.31.1 from its GitHub release (the release's asset digest). The zip holds only the
+/// launcher scripts and a Mix installer, files at its root; the installer builds ElixirLS with the
+/// user's Elixir (1.16+) and Erlang/OTP, fetching it with git, into Mix's install cache.
+pub const ELIXIR_LS: Prebuilt = Prebuilt {
+    version: "0.31.1",
+    binary: if cfg!(windows) {
+        "language_server.bat"
+    } else {
+        "language_server.sh"
+    },
+    assets: portable_assets!(
+        "https://github.com/elixir-lsp/elixir-ls/releases/download/v0.31.1/elixir-ls-v0.31.1.zip",
+        "bac08322ea3698157eb2373bb5b65e38c15df9dd41e1c06f142f874367fa472f",
+        Format::FlatZip
+    ),
+};
+
 /// Downloads `asset` into `dest` (the install directory). The archive goes to a `.download` file
 /// beside `dest`, is checked against its pinned digest, unpacked into `<dest>.part`, and only then
 /// replaces `dest`. Any failure leaves no partial install behind.
@@ -358,12 +500,7 @@ pub fn fetch(
         progress("archive verified (sha256 ok)");
         let _ = fs::remove_dir_all(&staging);
         fs::create_dir_all(&staging)?;
-        match asset.format {
-            Format::TarGz => extract_tar_gz(&archive, &staging)?,
-            Format::TarBz2 => extract_tar_bz2(&archive, &staging)?,
-            Format::Zip => extract_zip(&archive, &staging, true)?,
-            Format::FlatZip => extract_zip(&archive, &staging, false)?,
-        }
+        unpack(&archive, asset.format, &staging)?;
         let _ = fs::remove_dir_all(dest);
         fs::rename(&staging, dest).with_context(|| format!("installing {}", dest.display()))?;
         Ok(())
@@ -419,12 +556,7 @@ pub(super) fn stage_update(
 ) -> Result<()> {
     let unpacked = staging.path().join("unpacked");
     fs::create_dir(&unpacked)?;
-    match format {
-        Format::TarGz => extract_tar_gz(archive, &unpacked)?,
-        Format::TarBz2 => extract_tar_bz2(archive, &unpacked)?,
-        Format::Zip => extract_zip(archive, &unpacked, true)?,
-        Format::FlatZip => extract_zip(archive, &unpacked, false)?,
-    }
+    unpack(archive, format, &unpacked)?;
     let expected = unpacked.join(binary);
     ensure!(
         crate::platform::fs::is_executable(&expected)
@@ -504,21 +636,100 @@ fn link_stays_inside(link_at: &Path, target: &Path) -> bool {
     true
 }
 
+/// Unpacks a verified download in `format` into the existing directory `dest`.
+pub(super) fn unpack(archive: &Path, format: Format, dest: &Path) -> Result<()> {
+    match format {
+        Format::TarGz => extract_tar_gz(archive, dest),
+        Format::TarBz2 => extract_tar_bz2(archive, dest),
+        Format::Zip => extract_zip(archive, dest, true),
+        Format::FlatZip => extract_zip(archive, dest, false),
+        Format::FlatTarGz => extract_tar(
+            flate2::read::GzDecoder::new(File::open(archive)?),
+            dest,
+            false,
+        ),
+        Format::FlatTarXz => extract_tar_xz(archive, dest),
+        Format::Binary(name) => install_binary(archive, dest, name),
+    }
+}
+
 fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<()> {
-    extract_tar(flate2::read::GzDecoder::new(File::open(archive)?), dest)
+    extract_tar(
+        flate2::read::GzDecoder::new(File::open(archive)?),
+        dest,
+        true,
+    )
 }
 
 pub(super) fn extract_tar_bz2(archive: &Path, dest: &Path) -> Result<()> {
-    extract_tar(bzip2_rs::DecoderReader::new(File::open(archive)?), dest)
+    extract_tar(
+        bzip2_rs::DecoderReader::new(File::open(archive)?),
+        dest,
+        true,
+    )
 }
 
-fn extract_tar(reader: impl Read, dest: &Path) -> Result<()> {
+/// A file writer that refuses to grow past [`MAX_EXTRACTED_BYTES`].
+struct CappedFile {
+    file: File,
+    written: u64,
+}
+
+impl io::Write for CappedFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.written + buf.len() as u64 > MAX_EXTRACTED_BYTES {
+            return Err(io::Error::other(format!(
+                "archive expands beyond {MAX_EXTRACTED_BYTES} bytes"
+            )));
+        }
+        let n = self.file.write(buf)?;
+        self.written += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// lzma-rs has no streaming reader, so the tar is decompressed to a bounded temporary file first.
+fn extract_tar_xz(archive: &Path, dest: &Path) -> Result<()> {
+    let parent = archive
+        .parent()
+        .context("archive has no parent directory")?;
+    let tar = tempfile::NamedTempFile::new_in(parent)?;
+    let mut out = CappedFile {
+        file: tar.reopen()?,
+        written: 0,
+    };
+    lzma_rs::xz_decompress(&mut io::BufReader::new(File::open(archive)?), &mut out)
+        .map_err(|error| anyhow::anyhow!("invalid xz archive: {error}"))?;
+    extract_tar(File::open(tar.path())?, dest, false)
+}
+
+/// Saves a verified single-file download as the executable `name` inside `dest`.
+fn install_binary(archive: &Path, dest: &Path, name: &str) -> Result<()> {
+    ensure!(
+        inside_top(Path::new(name), false)?.is_some_and(|rel| rel.components().count() == 1),
+        "unsafe executable name: {name}"
+    );
+    let target = dest.join(name);
+    fs::copy(archive, &target).with_context(|| format!("creating {}", target.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+fn extract_tar(reader: impl Read, dest: &Path, top_folder: bool) -> Result<()> {
     let mut tar = tar::Archive::new(reader.take(MAX_EXTRACTED_BYTES));
     tar.set_preserve_permissions(true);
     for entry in tar.entries().context("reading the runtime archive")? {
         let mut entry = entry?;
         let raw = entry.path()?.into_owned();
-        let Some(rel) = inside_top(&raw, true)? else {
+        let Some(rel) = inside_top(&raw, top_folder)? else {
             continue;
         };
         let target = dest.join(&rel);

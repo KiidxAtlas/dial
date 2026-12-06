@@ -2,7 +2,7 @@
 // The session's persistent goal (`/goal` in the terminal) as a title-bar pill: shown only while
 // a goal exists, with pause, resume, budget and drop in its menu.
 import { computed, watch } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
 import type { OpenSnapshot } from "../types";
 import { openMenu, type MenuItem } from "../ui";
 import { goal, goalAction, loadGoal } from "../engineTools";

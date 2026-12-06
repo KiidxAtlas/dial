@@ -52,8 +52,12 @@ fn install_hint(command: &str) -> &'static str {
         "pylsp" => "run `pip install python-lsp-server`",
         "gopls" => "run `go install golang.org/x/tools/gopls@latest`",
         "clangd" => "install clangd (it ships with LLVM and the Xcode command line tools)",
-        "lua-language-server" => "install lua-language-server",
-        "zls" => "install zls",
+        "lua-language-server" => "run `/setup lua-language-server`",
+        "zls" => "run `/setup zls` (zls must match your Zig version)",
+        "marksman" => "run `/setup marksman`",
+        "texlab" => "run `/setup texlab`",
+        "gleam" => "run `/setup gleam`",
+        "helm_ls" => "run `/setup helm_ls`",
         _ => "install it",
     }
 }
@@ -239,7 +243,9 @@ pub fn path_dirs() -> Vec<PathBuf> {
 }
 
 /// Bin directories under Dial's install root for `user_dir`; empty when nothing is installed.
-fn installed_dirs(user_dir: &Path) -> Vec<PathBuf> {
+/// Besides `bin` and `node_modules/.bin`, a tool's pinned release download may keep its program
+/// at the install root (texlab, zls, marksman, ...), so that directory is searched too.
+pub(crate) fn installed_dirs(user_dir: &Path) -> Vec<PathBuf> {
     if user_dir.as_os_str().is_empty() {
         return Vec::new();
     }
@@ -248,11 +254,30 @@ fn installed_dirs(user_dir: &Path) -> Vec<PathBuf> {
     };
     let mut tools: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
     tools.sort();
-    tools
-        .into_iter()
-        .flat_map(|tool| [tool.join("bin"), tool.join("node_modules/.bin")])
-        .filter(|dir| dir.is_dir())
-        .collect()
+    let mut dirs = Vec::new();
+    for tool in tools {
+        let release = tool
+            .file_name()
+            .and_then(OsStr::to_str)
+            .and_then(crate::setup::deps::recipe)
+            .and_then(|recipe| {
+                recipe.methods.iter().find_map(|method| match method {
+                    crate::setup::deps::Method::Download(prebuilt) => {
+                        tool.join(prebuilt.binary).parent().map(Path::to_path_buf)
+                    }
+                    _ => None,
+                })
+            });
+        for dir in [tool.join("bin"), tool.join("node_modules/.bin")]
+            .into_iter()
+            .chain(release)
+        {
+            if dir.is_dir() && !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs
 }
 
 /// `*` matches any run of characters, `?` one; used for root markers such as `*.cabal`.

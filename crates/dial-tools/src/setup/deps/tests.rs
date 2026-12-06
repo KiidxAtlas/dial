@@ -116,6 +116,16 @@ fn settings_map_to_config_keys() {
         settings_for("node", path),
         vec![("eval.node".into(), "/x/bun".into())]
     );
+    // Pinned launcher downloads are not on PATH under the built-in command, so their location
+    // is saved under the built-in server name.
+    assert_eq!(
+        settings_for("jdtls", path),
+        vec![("lsp.jdtls.program".into(), "/x/bun".into())]
+    );
+    assert_eq!(
+        settings_for("elixir-ls", path),
+        vec![("lsp.elixirls.program".into(), "/x/bun".into())]
+    );
 }
 
 #[test]

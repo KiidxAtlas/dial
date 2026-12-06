@@ -128,16 +128,7 @@ pub(super) fn install(
     if let Some(root) = kokoro::installed(home) {
         return Ok(root);
     }
-    ensure!(
-        !dest.join("verified").exists(),
-        "the verified Kokoro installation is incomplete"
-    );
     let temp = tempfile::tempdir_in(parent)?;
-    if dest.try_exists()? {
-        // A previous process may have stopped between moving the files and verifying them.
-        fs::rename(&dest, temp.path().join("interrupted"))
-            .context("moving interrupted Kokoro setup")?;
-    }
     let root = temp.path().join("install");
     let model = root.join("model");
     let archive = temp.path().join("download");
@@ -163,12 +154,41 @@ pub(super) fn install(
         progress,
     )?;
     ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
-    fs::rename(&root, &dest).context("moving Kokoro into place")?;
-    // sherpa-onnx remembers the first eSpeak data directory for the process. Probe at its
-    // final path, but don't expose the installation to playback until verification succeeds.
-    progress("Testing local Kokoro synthesis");
-    kokoro::probe(&dest, &temp.path().join("probe.wav"), cancel)?;
-    ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
-    fs::File::create_new(dest.join("verified"))?;
+    // Probe at the final path: sherpa-onnx remembers its first eSpeak data path. Keep
+    // the old cache intact until staging is complete and restore it if the probe fails.
+    let previous = temp.path().join("previous");
+    let had_previous = dest.try_exists()?;
+    if had_previous {
+        fs::rename(&dest, &previous).context("moving incomplete Kokoro setup")?;
+    }
+    let mut published = false;
+    let result = (|| -> Result<()> {
+        fs::rename(&root, &dest).context("moving Kokoro into place")?;
+        published = true;
+        progress("Testing local Kokoro synthesis");
+        kokoro::probe(&dest, &temp.path().join("probe.wav"), cancel)?;
+        ensure!(!cancel.load(Ordering::Acquire), "Kokoro setup cancelled");
+        fs::File::create_new(dest.join("verified"))?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let rollback = (|| -> Result<()> {
+            if published {
+                fs::rename(&dest, &root)?;
+            }
+            if had_previous {
+                fs::rename(&previous, &dest)?;
+            }
+            Ok(())
+        })();
+        if let Err(rollback) = rollback {
+            let kept = temp.keep();
+            return Err(error.context(format!(
+                "Could not restore the previous Kokoro cache ({rollback}); staging kept at {}",
+                kept.display()
+            )));
+        }
+        return Err(error);
+    }
     Ok(dest)
 }

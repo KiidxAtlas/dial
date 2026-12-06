@@ -24,6 +24,38 @@ fn feed(view: &mut Conversation, frames: Vec<Value>) {
 }
 
 #[test]
+fn background_wait_lives_with_the_running_turn_not_the_transcript() {
+    let mut view = Conversation::new();
+    view.apply(&event(json!({"event":"ready", "session_id":"s1"})));
+    view.push_turn("work", 0, RequestId(1));
+    let started_at = view.turn_started_at_ms().expect("running turn has a start");
+    let wait = |session: &str, request, state: &str| {
+        event(json!({
+            "event":"notice", "kind":"wait", "session_id":session, "request_id":request,
+            "background_wait":{"state":state}
+        }))
+    };
+    view.apply(&wait("s2", 1, "started"));
+    view.apply(&wait("s1", 2, "started"));
+    assert!(!view.waiting_for_background());
+    view.apply(&wait("s1", 1, "started"));
+    assert!(view.waiting_for_background());
+    assert!(view.load_snapshot(&json!({
+        "session_id":"s1", "seq":1, "messages":[], "busy":true,
+        "pending_approvals":[], "question":null, "todo":[]
+    })));
+    assert!(view.waiting_for_background());
+    assert_eq!(view.turn_started_at_ms(), Some(started_at));
+    view.apply(&wait("s1", 1, "ended"));
+    assert!(!view.waiting_for_background());
+    assert_eq!(view.turn_started_at_ms(), Some(started_at));
+    view.apply(&wait("s1", 1, "started"));
+    view.apply(&response("send", json!({})));
+    assert!(!view.waiting_for_background());
+    assert_eq!(view.turn_started_at_ms(), None);
+}
+
+#[test]
 fn a_streamed_turn_becomes_user_assistant_and_tool_rows() {
     let mut view = Conversation::new();
     view.push_user("fix it", 1);

@@ -204,8 +204,9 @@ pub(super) fn record_capture(
             break;
         }
         match rx.recv_timeout(Duration::from_millis(40)) {
-            Ok(Ok(samples)) => {
-                let samples = &samples[..samples.len().min(sample_limit - sample_count)];
+            Ok(Ok(chunk)) => {
+                let samples =
+                    &chunk.samples[..chunk.samples.len().min(sample_limit - sample_count)];
                 sample_count += samples.len();
                 loudest = loudest.max(super::wav::rms(samples));
                 for event in endpointer.push(samples) {
@@ -238,8 +239,9 @@ pub(super) fn record_capture(
             if completed || sample_count == sample_limit {
                 return Ok(());
             }
-            let samples =
-                chunk.map_err(|error| anyhow::anyhow!("microphone capture failed: {error}"))?;
+            let samples = chunk
+                .map_err(|error| anyhow::anyhow!("microphone capture failed: {error}"))?
+                .samples;
             let samples = &samples[..samples.len().min(sample_limit - sample_count)];
             sample_count += samples.len();
             for event in endpointer.push(samples) {

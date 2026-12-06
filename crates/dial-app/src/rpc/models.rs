@@ -560,19 +560,22 @@ pub(super) fn set_role_model_for_scan(
         model_id: String,
         thinking: Option<String>,
         inventory: Option<bool>,
+        route_id: Option<String>,
     }
 
     let choice: Choice =
         serde_json::from_value(params.clone()).map_err(|e| coded(ErrorCode::InvalidParams, e))?;
+    let companion_chat = matches!(choice.role.as_str(), "task" | "companion");
     let purpose = match choice.role.as_str() {
         "image" => Some(Purpose::Image),
         "embedding" => Some(Purpose::Embedding),
         "decision" => Some(Purpose::Decision),
-        "small" | "task" | "coach" | "tester" | "memory" if choice.inventory == Some(true) => None,
+        "task" | "companion" => None,
+        "small" | "coach" | "tester" | "memory" if choice.inventory == Some(true) => None,
         _ => {
             return Err(coded(
                 ErrorCode::InvalidParams,
-                "role must be image, embedding or decision",
+                "role must be image, embedding, decision, companion, task, or an inventory chat helper",
             ));
         }
     };
@@ -585,7 +588,7 @@ pub(super) fn set_role_model_for_scan(
     }
     let (mut selection, supports_thinking) = if choice.inventory == Some(true) {
         let role = purpose.map_or(catalog::readiness::Role::Chat, Into::into);
-        let selection = require_ready(
+        let selection = inventory::select_on_route(
             layout,
             config,
             &config.selection(),
@@ -596,8 +599,8 @@ pub(super) fn set_role_model_for_scan(
                 )
             })?,
             role,
-            p,
-            m,
+            (p, m, choice.route_id.as_deref()),
+            !companion_chat,
         )?;
         (
             selection,
@@ -608,6 +611,24 @@ pub(super) fn set_role_model_for_scan(
                         crate::config::laya::PROVIDER
                             | crate::config::selection::TYPESAFE_JUDGE_PROVIDER
                     )),
+        )
+    } else if companion_chat {
+        if choice.route_id.is_some() {
+            return Err(coded(
+                ErrorCode::InvalidParams,
+                "route_id requires inventory: true",
+            ));
+        }
+        (
+            select_chat(
+                config,
+                &config.selection(),
+                &layout.user_dir,
+                p,
+                m,
+                discovered,
+            )?,
+            true,
         )
     } else if purpose == Some(Purpose::Decision) {
         if let Some((provider, model, _, enabled, hint)) = decision_services(config)
@@ -661,12 +682,12 @@ pub(super) fn set_role_model_for_scan(
     }
     use crate::config::settings_store::Scope;
     let key = format!("model_roles.{}", choice.role);
-    // Reassigning an embedding role after a project-only clear replaces its project marker,
-    // not the global role that the marker intentionally kept intact.
-    let scope = if purpose == Some(Purpose::Embedding)
+    // Replace an existing project role (including an inherited-role marker) at its source.
+    let scope = if (purpose == Some(Purpose::Embedding)
+        || matches!(choice.role.as_str(), "companion" | "task"))
         && crate::config::settings_store::load_layer(layout, Scope::Project)?
             .get("model_roles")
-            .and_then(|roles| roles.get("embedding"))
+            .and_then(|roles| roles.get(&choice.role))
             .is_some()
     {
         Scope::Project

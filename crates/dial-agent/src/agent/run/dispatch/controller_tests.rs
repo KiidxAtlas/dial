@@ -294,21 +294,19 @@ fn live_tts_dispatch_returns_queue_receipt_and_a_text_only_launch_stays_otherwis
         agent.set_approval(Approval::Auto);
         agent.modes.launch.text_only = true;
         assert!(agent.offered().is_empty());
-        agent.set_live_speech(true);
+        agent.set_spoken_replies(Some(Arc::new(AtomicBool::new(true))));
         assert_eq!(agent.offered(), ["tts"]);
         let output = run(agent, "tts", json!({"text":" Checking now. "}), &mut Voice);
         assert!(!output.is_error, "{}", output.text);
         assert_eq!(output.text, "Queued for speech.");
-        agent.set_live_speech(false);
+        agent.set_spoken_replies(None);
         assert!(agent.offered().is_empty());
     });
 }
 
-/// A Desktop Companion conversation launches with the normal tool policy (only its model role
-/// differs), so a hands-free voice turn adds the speech tool without losing read, edit or run
-/// tools and without changing approvals.
+/// A Desktop text or spoken turn adds the speech tool without changing its usual tool policy.
 #[test]
-fn live_speech_adds_tts_to_the_normal_offer_without_changing_approvals() {
+fn spoken_replies_add_tts_to_the_normal_offer_without_changing_approvals() {
     with_default_agent("", |agent| {
         assert!(!agent.modes.launch.text_only);
         let approval = agent.approval();
@@ -316,14 +314,51 @@ fn live_speech_adds_tts_to_the_normal_offer_without_changing_approvals() {
         for tool in ["read", "edit", "bash"] {
             assert!(typed.iter().any(|name| name == tool), "{typed:?}");
         }
-        agent.set_live_speech(true);
+        let speaker = Arc::new(AtomicBool::new(true));
+        agent.set_spoken_replies(Some(speaker.clone()));
         let spoken = agent.offered();
         assert!(spoken.iter().any(|name| name == "tts"), "{spoken:?}");
         for tool in &typed {
             assert!(spoken.contains(tool), "voice dropped {tool}: {spoken:?}");
         }
         assert!(agent.approval() == approval);
-        agent.set_live_speech(false);
+        speaker.store(false, Ordering::SeqCst);
         assert_eq!(agent.offered(), typed);
+    });
+}
+
+#[test]
+fn speaker_off_withholds_even_explicitly_selected_speech() {
+    with_default_agent("", |agent| {
+        agent.modes.launch.tools = Some(["tts".to_owned()].into());
+        assert!(!agent.tool_eligible("tts"));
+        assert!(agent.activate_tools(&["tts".to_owned()]).is_err());
+        assert!(!agent.offered().iter().any(|name| name == "tts"));
+        assert!(
+            !agent
+                .mode_notice()
+                .unwrap_or_default()
+                .contains("speech tool call")
+        );
+    });
+}
+
+#[test]
+fn a_subagent_does_not_inherit_its_parents_speech_offer() {
+    use crate::{
+        agent::workers::subagents::toolset,
+        config::subagents::{AgentSpec, builtin},
+    };
+
+    with_default_agent("", |agent| {
+        agent.set_spoken_replies(Some(Arc::new(AtomicBool::new(true))));
+        let enabled = agent.offered();
+        assert!(enabled.iter().any(|name| name == "tts"));
+        let spec = AgentSpec {
+            tools: &["read", "tts"],
+            ..*builtin("worker").unwrap()
+        };
+        let offered = toolset(&spec, &enabled, &agent.ext);
+        assert_eq!(offered, ["read"]);
     });
 }

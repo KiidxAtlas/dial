@@ -20,8 +20,9 @@ fn provider_setup_worker_selects_its_authority_before_auth_and_never_retries_it(
 mode=${0##*/}
 if [ "$*" = 'rpc --provider-admin --help' ]; then
     case "$mode" in
-        modern|workspace|failed_auth|close_pending) printf 'Usage: dial rpc [OPTIONS]\n\n  --provider-admin\n'; exit 0 ;;
-        legacy) printf "error: unexpected argument '--provider-admin' found\n\nUsage: dial rpc [OPTIONS]\n" >&2; exit 2 ;;
+        modern|failed_auth|close_pending) printf 'Usage: dial rpc [OPTIONS]\n\n  --provider-admin\n'; exit 0 ;;
+        workspace) printf 'Usage: dial.exe rpc [OPTIONS]\r\n\r\n  --provider-admin\r\n'; exit 0 ;;
+        legacy) printf "error: unexpected argument '--provider-admin' found\r\n\r\nUsage: dial.exe rpc [OPTIONS]\r\n" >&2; exit 2 ;;
         ambiguous) printf 'Usage: dial rpc [OPTIONS]\n'; exit 0 ;;
     esac
 fi

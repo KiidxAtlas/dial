@@ -1,5 +1,5 @@
 // Pure logic for Settings › Updates › Runtime updates. The engine owns checks, reviews and receipts
-// (dial-engine/crates/dial-tools/src/setup/deps/updates.rs); this shapes what the page shows and
+// (crates/dial-tools/src/setup/deps/updates.rs); this shapes what the page shows and
 // drives one scope's check, review and confirm against an injected `runtime_update` call.
 
 export type RuntimeStatus = 'Available' | 'Current' | 'Manual' | 'Failed';

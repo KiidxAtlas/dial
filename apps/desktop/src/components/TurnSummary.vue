@@ -2,7 +2,7 @@
 // What a finished turn did, in one card under it: the files it changed, how its verification
 // calls ended, and the next steps (review, undo). The recorded receipts open beneath.
 import { computed, ref } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
 import { showToast } from "../bridge";
 import { diffHunks } from "../diff";
 import { engineCall, readable } from "../engineTools";

@@ -57,6 +57,15 @@
       return visible(patch) && patch.textContent.includes('-one') && patch.textContent.includes('+updated');
     });
     await click('.recorded button', 'Restore this file to before the turn');
+    const dialog = await wait('restore confirmation', () => {
+      const panel = document.querySelector('dialog[aria-labelledby="confirmation-title"][open]');
+      return panel?.querySelector('#confirmation-title')?.textContent === 'Restore checkpointed file'
+        && panel.querySelector('#confirmation-message')?.textContent === `Restore ${file} to its state before this turn? Only this file will change.`
+        && panel;
+    });
+    const confirm = await wait('Restore file', () => [...dialog.querySelectorAll('footer button')]
+      .find(button => visible(button) && !button.disabled && button.textContent.trim() === 'Restore file'));
+    confirm.click();
     await wait('restore receipt with chat retained', () => contains(`Restored ${file}`) && contains('Approved turn finished.'));
     document.title = 'review-smoke:after-restore';
   } catch (error) {

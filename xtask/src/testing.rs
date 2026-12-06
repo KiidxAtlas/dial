@@ -5,6 +5,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 #[cfg(test)]
 mod tests;
@@ -90,12 +91,14 @@ fn has_command(program: &str, args: &[&str]) -> bool {
 
 fn run_cmd(cmd: &mut Command, label: &str) -> Result<()> {
     eprintln!("==> {label}");
+    let start = Instant::now();
     let status = cmd
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status()
-        .with_context(|| format!("failed to spawn {label}"))?;
+        .status();
+    eprintln!("<== {label}: {:.2}s", start.elapsed().as_secs_f64());
+    let status = status.with_context(|| format!("failed to spawn {label}"))?;
     if !status.success() {
         bail!("{label} failed with status {status}");
     }

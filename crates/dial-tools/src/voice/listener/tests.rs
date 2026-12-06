@@ -1,0 +1,363 @@
+use super::*;
+
+/// A voiced 150 Hz source with two harmonics and a syllable-rate level contour.
+fn voiced(len: usize, amplitude: f32) -> Vec<f32> {
+    use std::f32::consts::TAU;
+    (0..len)
+        .map(|i| {
+            let t = i as f32 / 16_000.0;
+            let contour = 0.8 + 0.2 * (TAU * 4.0 * t).sin();
+            let wave = (TAU * 150.0 * t).sin()
+                + 0.5 * (TAU * 300.0 * t).sin()
+                + 0.25 * (TAU * 450.0 * t).sin();
+            amplitude * contour * wave
+        })
+        .collect()
+}
+
+fn silence(ms: usize) -> Vec<f32> {
+    vec![0.0; ms * 16]
+}
+
+fn pipeline() -> Pipeline {
+    Pipeline::new(&SttConfig::default())
+}
+
+/// Push in 30 ms chunks (as a microphone delivers) and collect the steps.
+fn run(pipeline: &mut Pipeline, samples: &[f32], gate: Gate) -> Vec<Step> {
+    samples
+        .chunks(FRAME)
+        .flat_map(|chunk| pipeline.push(chunk, gate))
+        .collect()
+}
+
+fn utterances(steps: &[Step]) -> usize {
+    steps
+        .iter()
+        .filter(|step| matches!(step, Step::Utterance(_)))
+        .count()
+}
+
+const PLAYING: Gate = Gate::Playback {
+    threshold: 0.165, // a 0.30 peak clip
+    voice: true,
+};
+
+#[test]
+fn quiet_speech_with_nothing_playing_is_one_utterance() {
+    let mut pipeline = pipeline();
+    let mut mic = silence(600);
+    let speech = voiced(16_000, 0.05);
+    assert!(wav::rms(&speech) < 0.065, "below any playback reference");
+    mic.extend(&speech);
+    mic.extend(silence(2_000));
+    let steps = run(&mut pipeline, &mic, Gate::Open);
+    assert_eq!(steps.first(), Some(&Step::Hearing(None)));
+    let Some(Step::Utterance(pieces)) = steps.last() else {
+        panic!("{steps:?}")
+    };
+    assert_eq!(steps.len(), 2);
+    let total: usize = pieces.iter().map(Vec::len).sum();
+    assert!(total >= speech.len(), "the whole utterance is kept");
+    assert!(!pipeline.hearing());
+}
+
+#[test]
+fn back_to_back_utterances_are_each_reported_in_order() {
+    let mut pipeline = pipeline();
+    let mut mic = silence(600);
+    for _ in 0..3 {
+        mic.extend(voiced(8_000, 0.2));
+        mic.extend(silence(1_400)); // just past the default end-of-speech pause
+    }
+    let steps = run(&mut pipeline, &mic, Gate::Open);
+    assert_eq!(utterances(&steps), 3, "{steps:?}");
+    // Hearing, Utterance, Hearing, Utterance, ...
+    for pair in steps.chunks(2) {
+        assert!(matches!(pair, [Step::Hearing(None), Step::Utterance(_)]));
+    }
+}
+
+#[test]
+fn our_own_reply_heard_through_the_speakers_never_opens_an_utterance() {
+    let mut pipeline = pipeline();
+    let mut echo = silence(600);
+    // The reply's echo: voiced, sustained, but under the output-relative threshold.
+    echo.extend(voiced(48_000, 0.12));
+    assert!(wav::rms(&echo[9_600..]) < 0.165);
+    let steps = run(&mut pipeline, &echo, PLAYING);
+    assert!(steps.is_empty(), "{steps:?}");
+    // The echo-cancelled detector rejects even loud echo.
+    let loud = voiced(48_000, 0.6);
+    let native = Gate::Playback {
+        threshold: RESIDUAL_GATE,
+        voice: false,
+    };
+    assert!(run(&mut pipeline, &loud, native).is_empty());
+    // Playback ends: the echo heard so far is discarded, not transcribed afterwards.
+    assert!(run(&mut pipeline, &silence(3_000), Gate::Open).is_empty());
+}
+
+#[test]
+fn sustained_speaker_leak_above_the_playback_peak_gate_is_not_a_turn() {
+    let (mut pipeline, playback, start, mut mic) = fake_speaker();
+    let steps = feed_speaker(&mut pipeline, &playback, start, &mut mic);
+    assert!(
+        steps.is_empty(),
+        "speaker leak opened a turn or reached transcription"
+    );
+    assert!(pipeline.flush().is_empty());
+}
+
+#[test]
+fn speech_mixed_with_louder_playback_still_barges_in_once() {
+    let (mut pipeline, playback, start, mut mic) = fake_speaker();
+    for (i, sample) in mic[6_400..19_200].iter_mut().enumerate() {
+        *sample += 0.08 * (std::f32::consts::TAU * 231.0 * i as f32 / 16_000.0).sin();
+    }
+    let steps = feed_speaker(&mut pipeline, &playback, start, &mut mic);
+    assert!(
+        matches!(
+            steps.as_slice(),
+            [Step::Hearing(Some(_)), Step::Utterance(_)]
+        ),
+        "expected one barge-in and one transcription job, got {} steps",
+        steps.len()
+    );
+    assert!(wav::rms(&mic[8_000..16_000]) > 0.04, "kept near-end speech");
+    assert!(
+        wav::rms(&mic[24_000..25_600]) < 0.012,
+        "removed speaker tail after confirmation"
+    );
+}
+
+fn fake_speaker() -> (Pipeline, Playback, Instant, Vec<f32>) {
+    // 24 kHz playback into a 16 kHz microphone, with a non-frame-aligned 113 ms delay.
+    let source: Vec<_> = (0..36_000)
+        .map(|i| {
+            let t = i as f32 / 24_000.0;
+            let phase = std::f32::consts::TAU * (143.0 * t + 52.0 * t * t + 2.0 * (8.0 * t).sin());
+            (0.22 + 0.05 * (30.0 * t).sin()) * (phase.sin() + 0.35 * (2.0 * phase).sin())
+        })
+        .collect();
+    let mut mic = vec![0.0; 1808];
+    wav::Resampler::new(24_000, 16_000).process(&source, &mut mic);
+    mic[1808..].iter_mut().for_each(|sample| *sample *= 0.85);
+    mic.extend(silence(2_000));
+    let playback = Playback::default();
+    let start = Instant::now();
+    let envelope = playback.begin_at(start);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), wav::encode_pcm16(&source, 24_000)).unwrap();
+    super::super::barge_in::file_envelope(file.path(), &envelope);
+    envelope.start_reference(start);
+    playback.end_at(start + Duration::from_millis(1500));
+    (pipeline(), playback, start, mic)
+}
+
+fn feed_speaker(
+    pipeline: &mut Pipeline,
+    playback: &Playback,
+    start: Instant,
+    mic: &mut [f32],
+) -> Vec<Step> {
+    let mut end = 0;
+    mic.chunks_mut(960)
+        .flat_map(|chunk| {
+            end += chunk.len();
+            let at = start + Duration::from_secs_f64(end as f64 / 16_000.0);
+            pipeline.capture(chunk, at, playback)
+        })
+        .collect()
+}
+
+#[test]
+fn missing_reference_blocks_playback_but_not_the_next_utterance() {
+    let mut pipeline = pipeline();
+    let playback = Playback::default();
+    let start = Instant::now();
+    playback.begin_at(start);
+    assert!(
+        pipeline
+            .capture(
+                &mut voiced(16_000, 0.5),
+                start + Duration::from_secs(1),
+                &playback
+            )
+            .is_empty()
+    );
+    playback.end_at(start + Duration::from_secs(1));
+    let mut mic = silence(600);
+    mic.extend(voiced(16_000, 0.12));
+    mic.extend(silence(2000));
+    let steps = feed_speaker(
+        &mut pipeline,
+        &playback,
+        start + Duration::from_secs(2),
+        &mut mic,
+    );
+    assert!(matches!(
+        steps.as_slice(),
+        [Step::Hearing(None), Step::Utterance(_)]
+    ));
+}
+
+#[test]
+fn speech_over_playback_stops_it_and_keeps_the_first_word() {
+    let mut pipeline = pipeline();
+    let mut mic = silence(300);
+    let speech = voiced(16_000, 0.45);
+    mic.extend(&speech);
+    let steps = run(&mut pipeline, &mic, PLAYING);
+    let Some(Step::Hearing(Some(trigger))) = steps.first() else {
+        panic!("{steps:?}")
+    };
+    assert!(trigger.rms > trigger.threshold && trigger.voiced_ms == 300);
+    assert!(pipeline.hearing());
+    // Playback was stopped; the rest of the utterance and its pause arrive ungated.
+    let steps = run(&mut pipeline, &silence(2_000), Gate::Open);
+    let [Step::Utterance(pieces)] = steps.as_slice() else {
+        panic!("{steps:?}")
+    };
+    let total: usize = pieces.iter().map(Vec::len).sum();
+    assert!(total >= speech.len(), "pre-roll keeps the onset: {total}");
+}
+
+#[test]
+fn an_utterance_under_way_when_playback_starts_keeps_recording() {
+    let mut pipeline = pipeline();
+    let mut mic = silence(600);
+    mic.extend(voiced(8_000, 0.2));
+    let steps = run(&mut pipeline, &mic, Gate::Open);
+    assert_eq!(steps, vec![Step::Hearing(None)]);
+    let mut rest = voiced(8_000, 0.2);
+    rest.extend(silence(1_500));
+    let steps = run(&mut pipeline, &rest, PLAYING);
+    assert_eq!(utterances(&steps), 1, "{steps:?}");
+}
+
+#[test]
+fn closing_the_microphone_commits_speech_in_progress() {
+    let mut pipeline = pipeline();
+    let mut mic = silence(600);
+    mic.extend(voiced(8_000, 0.2));
+    run(&mut pipeline, &mic, Gate::Open);
+    assert_eq!(utterances(&pipeline.flush()), 1);
+    assert!(pipeline.flush().is_empty());
+}
+
+#[test]
+fn speech_longer_than_the_recording_cap_is_split_without_loss() {
+    let mut pipeline = Pipeline::new(&SttConfig {
+        max_recording_secs: 2,
+        ..SttConfig::default()
+    });
+    let mut mic = silence(600);
+    mic.extend(voiced(16_000 * 5, 0.2));
+    mic.extend(silence(2_000));
+    let steps = run(&mut pipeline, &mic, Gate::Open);
+    assert!(utterances(&steps) >= 2, "{steps:?}");
+    let total: usize = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Utterance(pieces) => Some(pieces.iter().map(Vec::len).sum::<usize>()),
+            Step::Hearing(_) => None,
+        })
+        .sum();
+    assert!(total >= 16_000 * 5 - FRAME * 2, "{total}");
+}
+
+#[test]
+fn playback_reports_echo_through_its_tail() {
+    let playback = Playback::default();
+    let start = Instant::now();
+    assert!(playback.echo(start)[0].is_none());
+    let envelope = playback.begin_at(start);
+    let echo = playback.echo(start)[0].clone().expect("playing");
+    assert!(Arc::ptr_eq(&envelope, &echo));
+    playback.end_at(start);
+    assert!(
+        !playback.playing() && playback.echo(start)[0].is_some(),
+        "decaying"
+    );
+    assert!(playback.echo(start + ECHO_TAIL)[0].is_none());
+}
+
+/// End to end through a recorder program and a transcription program: one microphone, opened
+/// once, reports every utterance in order and closes on stop.
+#[cfg(unix)]
+#[test]
+fn one_capture_hears_consecutive_utterances_and_closes_on_stop() {
+    use crate::config::voice::SttBackendChoice;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut pcm = Vec::new();
+    let mut push = |samples: &[f32]| {
+        for s in samples {
+            pcm.extend_from_slice(&((s * 32767.0) as i16).to_le_bytes());
+        }
+    };
+    push(&silence(600));
+    for _ in 0..2 {
+        push(&voiced(8_000, 0.2));
+        push(&silence(1_500));
+    }
+    let speech = dir.path().join("mic.pcm");
+    std::fs::write(&speech, pcm).unwrap();
+    let opened = dir.path().join("opened");
+    let whisper = dir.path().join("whisper");
+    let count = dir.path().join("count");
+    std::fs::write(
+        &whisper,
+        format!(
+            "#!/bin/sh\nn=$(cat '{0}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{0}'; printf 'utterance %s\\n' $n\n",
+            count.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&whisper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut env = VoiceEnv::default();
+    env.voice.stt.enabled = true;
+    env.voice.stt.backend = SttBackendChoice::WhisperCpp;
+    env.voice.stt.whisper_cpp_program = whisper;
+    env.voice.stt.whisper_cpp_model = Some(speech.clone());
+    env.voice.stt.capture = CaptureChoice::Command;
+    env.voice.stt.capture_command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "echo x >> \"$1\"; cat \"$2\"; exec sleep 30".into(),
+        "mic".into(),
+        opened.display().to_string(),
+        speech.display().to_string(),
+    ];
+    let (send, events) = mpsc::channel();
+    let send = Mutex::new(send);
+    let listener = Listener::start(
+        &env,
+        Arc::default(),
+        Arc::new(move |event| {
+            let _ = send.lock().unwrap().send(event);
+        }),
+    )
+    .unwrap();
+    let mut transcripts = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while transcripts.len() < 2 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(left).expect("transcripts arrive") {
+            ListenEvent::Transcript { id, text } => transcripts.push((id, text.unwrap())),
+            ListenEvent::Closed { error } => panic!("closed early: {error:?}"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        transcripts,
+        vec![(1, "utterance 1".to_owned()), (2, "utterance 2".to_owned())]
+    );
+    listener.stop();
+    let closed = events
+        .try_iter()
+        .any(|event| event == ListenEvent::Closed { error: None });
+    assert!(closed, "stop reports the microphone closed");
+    assert_eq!(std::fs::read_to_string(&opened).unwrap().lines().count(), 1);
+}

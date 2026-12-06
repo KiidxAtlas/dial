@@ -3,8 +3,8 @@
 /* Design tokens. Every colour, radius, spacing step and type size comes from here.
    The default colour theme is "Graphite": neutral greys with one amber accent. Chrome is organized
    into bold, clearly bounded blocks (2px ink outlines, small radii, a hard offset shadow on
-   whatever is focused or picked) with mono, upper-case labels naming each block. The sidebar and
-   code are always dark, in both themes, so the window reads as a dark rail beside a light page.
+   whatever is focused or picked) with mono, upper-case labels naming each block. The sidebar
+   follows the selected theme; code blocks keep their dark palette.
    Colours come in a dark and a light set (`appearance.ts` sets `data-theme` on <html>); other
    colour themes (`data-palette`) override both sets in palettes.css. In the
    light theme, an empty pane over background artwork keeps the dark set so its title reads on
@@ -12,7 +12,6 @@
    too, so the whole window follows the theme. */
 :root,
 :root[data-theme="light"] .has-backdrop:not(.conversing),
-:root[data-theme="light"] .sidebar,
 :root[data-theme="light"] .code-block {
   --bg: #161616;
   --sidebar: #111111;
@@ -41,6 +40,7 @@
   --teal: #6cc4b8;
   /* Bold outlines around blocks (composer, cards, sheets). */
   --ink: rgb(235 235 235 / 32%);
+  --composer-focus: var(--ink);
   --glyph-shade: 0%;
   --user-bubble: #303030;
   --shadow-pop: 0 10px 30px rgb(0 0 0 / 40%), 0 0 0 1.5px var(--ink);
@@ -55,8 +55,8 @@
   --bubble: #dcdcd8;
   --hover: rgb(22 22 22 / 5%);
   --active: rgb(22 22 22 / 9%);
-  --border: rgb(0 0 0 / 20%);
-  --border-strong: rgb(0 0 0 / 30%);
+  --border: rgb(22 22 22 / 14%);
+  --border-strong: rgb(22 22 22 / 24%);
   --focus-border: rgb(22 22 22 / 45%);
   --text: #161616;
   --text-muted: #4a4a4a;
@@ -73,7 +73,8 @@
   --info: #3f63b8;
   --violet: #6f55b5;
   --teal: #217267;
-  --ink: #161616;
+  --ink: rgb(22 22 22 / 34%);
+  --composer-focus: var(--focus-border);
   /* Identity accents are user-picked; on paper their glyphs take this much ink to stay legible. */
   --glyph-shade: 30%;
   --user-bubble: #e2dccb;

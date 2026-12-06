@@ -853,10 +853,7 @@ impl ActorRuntime<'_> {
             self.worker_closing.store(false, Ordering::SeqCst);
         }
         self.refresh_sides();
-        let barge_id = request["_barge_in"].as_u64();
-        if let Some(barge_id) = barge_id {
-            voice_stream::settle_listen(&self.worker_live, barge_id);
-        }
+        let utterance_id = request["_utterance"].as_u64();
         {
             let mut projection = self
                 .worker_query_cache
@@ -868,8 +865,8 @@ impl ActorRuntime<'_> {
                 self.active.store(false, Ordering::SeqCst);
             }
         }
-        if let Some(barge_id) = barge_id {
-            voice_stream::emit_listen_done(self.worker_out, barge_id, result);
+        if let Some(utterance_id) = utterance_id {
+            voice_stream::emit_turn_done(self.worker_out, utterance_id, result);
         } else if request["_collaboration"] == true {
             match result {
                 Ok(result) => {
@@ -2097,9 +2094,10 @@ impl ActorRuntime<'_> {
         let identity_context = super::identity_context::parse(params)
             .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
         let (spoken, transcript) = if request["method"] == "live_listen" {
-            let barge_id = request["_barge_in"].as_u64();
-            let heard = if let Some(id) = barge_id {
-                voice_stream::heard(&self.worker_live, id)?
+            let utterance_id = request["_utterance"].as_u64();
+            let heard = if utterance_id.is_some() {
+                // Heard by the session microphone; the controller queued it in order.
+                request["_heard"].as_str().unwrap_or_default().to_owned()
             } else {
                 self.record_live(params)?
             };
@@ -2139,8 +2137,8 @@ impl ActorRuntime<'_> {
                 state.accepted_image_ids.extend(image_ids.iter().cloned());
             }
             let mut event = json!({"event":"live_transcript","text":heard});
-            if let Some(id) = barge_id {
-                event["barge_in_id"] = json!(id);
+            if let Some(id) = utterance_id {
+                event["utterance_id"] = json!(id);
             }
             if !image_ids.is_empty() {
                 event["image_ids"] = json!(image_ids);
@@ -2229,10 +2227,11 @@ impl ActorRuntime<'_> {
         let (session, audio) = {
             let mut state = live_state(&self.worker_live);
             anyhow::ensure!(!self.flag.load(Ordering::SeqCst), "voice capture cancelled");
-            // A turn's open microphone yields to this recording.
-            stop_turn_monitor(&mut state);
-            if state.barge_in.is_some() {
-                return Err(coded(ErrorCode::Busy, "barge-in is already recording"));
+            if state.mic.is_some() {
+                return Err(coded(
+                    ErrorCode::Refused,
+                    "the session microphone is already listening; speech arrives as live_utterance",
+                ));
             }
             let session = state
                 .session
@@ -2273,6 +2272,7 @@ impl ActorRuntime<'_> {
         print: Option<print::Request<'_>>,
     ) -> Result<Value> {
         let started = Instant::now();
+        let goal = spoken.clone();
         let companion_notice = params["companion_notice"] == true;
         let prompt = if companion_notice {
             None
@@ -2304,15 +2304,42 @@ impl ActorRuntime<'_> {
             }
         }
         if !companion_notice && print.is_none() && !self.acp {
-            let early = std::env::var("DIAL_COMPANION_SESSION").as_deref() == Ok("conversation");
-            self.ui.voice_stream =
-                voice_stream::Stream::start(&self.worker_live, self.worker_out, early);
-            self.agent.set_live_speech(
+            let (surface, live_mic) = {
+                let state = live_state(&self.worker_live);
+                (state.reply_surface, state.session.is_some())
+            };
+            // A background worker never gets model speech, even if live_start was requested.
+            if surface != ReplySurface::Worker {
+                // Like live_start, use current saved voice settings without a session restart.
+                let saved = (surface.speaker_toggle() && !live_mic)
+                    .then(|| {
+                        crate::config::settings_store::load_config(self.layout, self.overlay).ok()
+                    })
+                    .flatten();
+                let desktop = surface.speaker_toggle().then_some((
+                    (surface == ReplySurface::Companion).then_some(goal.as_str()),
+                    saved
+                        .as_ref()
+                        .unwrap_or_else(|| self.agent.effective_config()),
+                ));
+                self.ui.voice_stream =
+                    voice_stream::Stream::start(&self.worker_live, self.worker_out, desktop);
+            }
+            self.agent.set_spoken_replies(
                 self.ui
                     .voice_stream
                     .as_ref()
-                    .is_some_and(voice_stream::Stream::audible),
+                    .and_then(voice_stream::Stream::speaker_flag),
             );
+            if live_mic && surface != ReplySurface::Worker {
+                voice_stream::begin_turn(
+                    &self.worker_live,
+                    self.ui.voice_stream.as_ref(),
+                    &goal,
+                    self.agent.effective_config(),
+                    &self.ui.steering,
+                );
+            }
         }
         let turn = if companion_notice {
             self.agent.turn_companion_notice(&text, &mut self.ui)
@@ -2344,7 +2371,9 @@ impl ActorRuntime<'_> {
             self.agent.turn_preserving_interrupt(&text, &mut self.ui)
         };
         let voice_stream = self.ui.voice_stream.take();
-        self.agent.set_live_speech(false);
+        // Before the reply is handed to playback: a side reply must not follow the answer.
+        voice_stream::end_turn(&self.worker_live, self.worker_out);
+        self.agent.set_spoken_replies(None);
         self.ui.publish_live_feed(|layout, session| {
             let outcome = match &turn {
                 Ok(report) if report.interrupted => crate::agent::TurnOutcome::Interrupted,
@@ -2368,7 +2397,7 @@ impl ActorRuntime<'_> {
         };
         let playback_started = !report.interrupted
             && !self.flag.load(Ordering::SeqCst)
-            && voice_stream.is_some_and(|stream| stream.finish(&report.text));
+            && voice_stream.is_some_and(|stream| stream.finish(&report.text, &self.flag));
         // The turn spent its whole step budget; clients need that distinct from other incomplete turns.
         let step_limit = report.reached_step_limit(self.config.harness.max_steps);
         let mut result = json!({"text":report.text,"outcome":report.outcome,"steps":report.steps,"interrupted":report.interrupted,"duration_ms":started.elapsed().as_millis(),"session_id":self.agent.session().id(),"plan_mode":self.agent.plan_mode(),"metrics":self.agent.metrics(),"efficiency":self.agent.efficiency_report(),"speculation":self.agent.speculation_stats()});

@@ -69,8 +69,9 @@ fn press(terminal: &mut Session, keys: &[u8]) -> Result<()> {
 }
 
 fn choose(terminal: &mut Session, key: &[u8]) -> Result<()> {
-    // Answer only after the presenter's intentional type-ahead fence has elapsed.
-    std::thread::sleep(Duration::from_millis(350));
+    // The PTY can receive the welcome text before the presenter finishes painting and
+    // starts its 350 ms type-ahead fence. Leave margin after seeing those bytes.
+    std::thread::sleep(Duration::from_millis(600));
     press(terminal, key)
 }
 
@@ -123,7 +124,9 @@ fn empty_home_can_defer_setup_without_inference() -> Result<()> {
         wait_for(&mut terminal, WELCOME, 0)?;
         ensure!(provider.requests.lock().is_empty());
         choose(&mut terminal, defer)?;
-        wait_for(&mut terminal, b"No model selected.", 0)?;
+        wait_for(&mut terminal, b"No model selected.", 0).with_context(|| {
+            format!("deferring setup with {defer:?}, saved={saved:?}, flags={flags:?}")
+        })?;
         press(&mut terminal, b"/status\r")?;
         super::wait_for_pty_screen(&mut terminal, "status and approval mode", |screen| {
             screen.contains("EXTENSIONS") && screen.contains(effective)

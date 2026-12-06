@@ -1,6 +1,6 @@
 import type { ModelProgress, Snapshot, ToolEntry } from './types';
 
-type Turn = Pick<Snapshot, 'turnRunning' | 'approvals' | 'question' | 'entries' | 'modelProgress' | 'stats'>;
+type Turn = Pick<Snapshot, 'turnRunning' | 'waitingForBackground' | 'approvals' | 'question' | 'entries' | 'modelProgress' | 'stats'>;
 /** `waiting`: the turn is paused on the user, not working (so Esc-to-stop is not the next step).
  * `tool`: the newest call still running, so the view can name its phase ("Reading", "Editing").
  * `fraction`: determinate 0..1 prefill ratio when processed and prompt token counts are both known.
@@ -54,6 +54,8 @@ export function turnProgress(snap: Turn, elapsedSecs?: number): Progress | null 
   if (!snap.turnRunning) return null;
   if (snap.approvals.length) return { label: 'Waiting for your approval', waiting: true };
   if (snap.question) return { label: 'Waiting for your answer', waiting: true };
+  const elapsed = elapsedSecs == null ? undefined : formatElapsed(elapsedSecs);
+  if (snap.waitingForBackground) return { label: 'Waiting for background work…', showElapsed: true, meta: elapsed };
   if (snap.stats.running) {
     let tool: ToolEntry | undefined;
     for (let i = snap.entries.length - 1; i >= 0 && !tool; i--) {
@@ -63,7 +65,6 @@ export function turnProgress(snap: Turn, elapsedSecs?: number): Progress | null 
     return { label: snap.stats.running === 1 ? 'Running a tool…' : 'Running tools…', tool };
   }
 
-  const elapsed = elapsedSecs == null ? undefined : formatElapsed(elapsedSecs);
   const p = snap.modelProgress;
   const last = snap.entries.at(-1);
   const reply = last?.kind === 'assistant' && last.streaming ? last : null;

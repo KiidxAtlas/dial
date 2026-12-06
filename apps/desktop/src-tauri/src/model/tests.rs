@@ -35,11 +35,18 @@ fn voice_dispatch_refusals_dont_leave_a_dead_microphone_active() {
     assert_eq!(model.voice.problem.as_deref(), Some("unsupported"));
 
     model.start_voice().unwrap().unwrap();
-    let listen = model.voice.started(Ok(&json!({}))).pop().unwrap();
-    model.apply(Update::RequestFailed {
-        command: listen,
-        error: "no microphone audio".into(),
-    });
+    assert!(
+        model
+            .voice
+            .started(Ok(&json!({"listening":true})))
+            .is_empty()
+    );
+    assert_eq!(model.voice.phase, Phase::Listening);
+    // The session microphone fails: voice pauses with a hint and a tap reopens it.
+    model.apply(Update::Message(dial_client::Message::Event(dial_client::Event {
+        kind: "live_listening".into(),
+        body: json!({"event":"live_listening","listening":false,"reason":"error","message":"no microphone audio"}),
+    })));
     assert_eq!(model.voice.phase, Phase::Paused);
     assert!(
         model
@@ -51,7 +58,7 @@ fn voice_dispatch_refusals_dont_leave_a_dead_microphone_active() {
     );
     assert!(matches!(
         model.voice_tap(),
-        Some(Command::LiveListen { .. })
+        Some(Command::LiveMicrophone(true))
     ));
 }
 
