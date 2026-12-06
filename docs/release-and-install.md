@@ -149,7 +149,7 @@ The supported release installer is the asset `install.sh` on macOS and Linux.
 `dial.rootatlas.dev/install` gives terminal clients (curl, wget) the website's own installer script,
 not that asset. The website's script downloads the latest release's `install.sh` and runs it, so the
 CLI is installed and verified exactly as described below. Unless told otherwise it then installs
-the [Dial Desktop](https://github.com/KiidxAtlas/dial-desktop) app as well:
+the [Dial Desktop](https://dial.rootatlas.dev/desktop) app as well:
 
 ```sh
 # The CLI, plus Dial Desktop on macOS and graphical Linux:
@@ -568,12 +568,40 @@ from an older run tests that older commit. Regular CI runs the Linux, macOS, and
 Windows behavior jobs alongside logic and cross-build checks. Within a platform job,
 a failed CLI check does not hide Desktop failures if setup succeeded.
 
-Only PRs changing the root `README.md` or regular PNG files directly under
-`docs/images/readme/` can take the README route. That route checks local references
-and decodes the screenshots. Mixed changes, generated docs, uncertain diffs, pushes
-to main and manual full runs keep the full suite. For branch protection, require
-**CI result**, not the conditional jobs or **Focused smoke result**. The result
-summary says which checks ran; an unexpected skip fails it.
+Only changes to the root `README.md` or regular PNG files directly under `docs/images/readme/`
+can take the README route. That route checks local references and decodes screenshots; it skips
+builds, native tests, and push-triggered CodeQL. It applies to PRs and main pushes where GitHub's
+previous tip matches the checked-out commit's first parent (including merge and squash commits).
+Mixed changes, batched or forced pushes, uncertain diffs, and manual full runs do not take the README route.
+Scheduled and manual CodeQL still run. README-only CI is not evidence for a release.
+
+On other pushes to `main`, CI looks for a successful run of this workflow on the merged PR's
+test merge commit. It verifies both parents and the exact Git tree, then reuses the README,
+logic, Linux behavior, and cross-build checks. It also reuses macOS or Windows behavior only
+if that platform's test steps ran and passed; otherwise it runs them on `main`. The **CI result**
+summary links to the reused run. Missing or expired evidence, a different tree or base, a forced
+push, or a change to the workflow falls back to running checks. Same-repository PRs qualify;
+fork PRs and ambiguous matches keep the full main checks. CodeQL runs independently.
+An exact-commit main CI result with verified reused coverage still qualifies for release; this
+does not make PR build artifacts eligible for release signing.
+
+On `main`, CI runs rather than reuses pre-merge checks when Rust manifests, lockfiles, Cargo
+configuration, or the Rust toolchain change. This refreshes the shared Rust caches; PRs only
+restore them. To refresh stale caches on demand, run `gh workflow run ci.yml --ref main -f scope=full`.
+Manual runs cannot cancel push CI and do not substitute for release-required push evidence.
+If a PR needed a partial retry, `main` may rerun its checks; use **Re-run all jobs** for a
+complete attempt that can be reused. Web and Python checks run before the broader Rust suite,
+and the CI logs show timings for the Rust commands, embedded-host build, native contracts,
+and installer tests.
+
+The source container workflow checks the actual Git diff, including source edits that leave the
+lockfile unchanged. Compose-only changes validate the default configuration and sandbox override
+without building the image. The release image is still checked by its own workflow.
+
+For branch protection, first confirm that **CI result** reports on both a README-only and a full
+PR. Then require **CI result** from GitHub Actions in the main ruleset instead of the individual
+logic, cross-build, and behavior jobs. Keep the PR and up-to-date requirements. Do not require
+**Focused smoke result**. The result summary says which checks ran; an unexpected skip fails it.
 
 After the first full run on the pushed workflow, compare it to the baseline from the
 same repository: `python3 scripts/ci-timings.py 47490899878 NEW_RUN_ID`. Compare

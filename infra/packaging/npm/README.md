@@ -25,6 +25,8 @@ dial
 
 On first run (or whenever invoked with `bunx @kiidxatlas/dial` / `dial-install`), the wrapper runs the installer shipped in the package. The bundled scripts fetch release assets, not executable installer scripts. `DIAL_INSTALL_SCRIPT_URL` and `DIAL_CLI_INSTALL_URL` overrides are no longer accepted. Desktop assets must verify against the pinned Tauri release key before extraction or execution. On macOS, existing Gatekeeper quarantine attributes are not explicitly removed.
 
+Desktop follows the website’s signed update feed. To pin a specific Desktop release in the monorepo, use `--desktop-version desktop-v0.4.4`; `v0.4.4` is accepted as shorthand for the same Desktop tag. CLI versions remain separate.
+
 ## Publishing
 
 ```sh

@@ -133,6 +133,8 @@ resending a prompt. **Copy error** copies the diagnostic for troubleshooting.
 
 Open **Settings › Providers** to sign in to a subscription or save a provider API key. Complete browser authorization if prompted; enter keys and codes in the Settings form, not in chat. Desktop refreshes the model picker after setup without switching your active model. If the engine is missing or too old to offer provider setup, install or update it in **Settings › Updates**.
 
+**Antigravity CLI** appears under **CLI providers**. Install Google’s `agy` CLI and run `agy` in a terminal to sign in; Dial does not manage that account. With a project open, **Check CLI** checks whether the engine can list the CLI’s models and refreshes the model picker on success. This is separate from the removed Google Antigravity sign-in provider.
+
 Choose **Remove key** to forget that endpoint’s saved API key on this computer across all projects. This does not sign you out of a subscription, change environment variables, or revoke the key at its issuer. Engines that can save keys but cannot remove them still offer **Add key** and **Replace key**. Desktop checks the engine’s `can_remove` capability rather than its version and never reads its credential store directly.
 
 **Custom endpoints** (Settings › Providers) add an OpenAI-compatible or self-hosted server — Ollama, LM Studio, vLLM, OpenRouter or a company proxy — as `providers.<id>` for every project: an id (lowercase letters, digits and dashes, not an existing provider), a name, the base URL, the protocol (`chat-completions`, `responses`, `anthropic`, `gemini` or `ollama`) and, optionally, the name of the environment variable holding its API key (`api_key_env`; the key itself is set in your shell, never stored by Desktop). Plain `http://` works for local and private-network hosts; other hosts need **Allow plain HTTP** (`allow_insecure`). **Test connection**, beside each signed-in account, saved key and custom endpoint, refreshes that provider (`list_models` with `provider` and `refresh: true`) and shows the result inline. Engines that report `checked.provider_status` show its state (connected with a model count, needs a key, could not connect, turned off); older engines show the number of models the provider listed, or "No models found". A successful test also refreshes the model picker.
@@ -170,12 +172,9 @@ matching `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, an
 the draft and its `latest.json` in `KiidxAtlas/dial`. Desktop tags never replace GitHub's
 global latest (the CLI feed). The website chooses the highest stable, published Desktop version.
 
-For the first monorepo release, deploy the website's `/desktop-update` feed before releasing.
-Publish a final bridge release on `KiidxAtlas/dial-desktop` using the same signed Desktop
-builds and updater manifest. Existing installs poll that repository's `releases/latest`;
-the bridge build polls the new feed. Verify an installed old version can update through the
-bridge and then see a subsequent monorepo release before archiving the old repo. Keep the
-old repo and bridge assets public so users who update late can still migrate.
+Keep the historical updater bridge public for copies installed before the move. New installs
+and updates use the website’s `/desktop-update` feed, which reads only published `desktop-v*`
+releases in the monorepo.
 
 The release uses the engine version pinned in `packaging/engine/VERSION`. On each platform,
 the build verifies the signature and checksum, then starts that exact sidecar in an isolated
@@ -233,6 +232,7 @@ continues. Local builds without the release config do not contact Azure.
   **Show more matches** expands the results up to 1,000. Pick a hit to open its conversation:
   Desktop jumps to a unique matching message, lets you step through identical messages, or shows
   the saved snippet if there’s no exact match in the displayed history.
+  The project button shows the installed Dial Desktop version beside its chevron.
   Opening another project switches this window to it. The previous project's sessions and terminals stay open; pick it from Recent to return. **Reconnect**
   resumes the foreground conversation without restarting other session engines or terminals.
   Closing or quitting a project window asks first if it has active sessions (including background ones),
@@ -295,6 +295,12 @@ continues. Local builds without the release config do not contact Azure.
   roles, adjust talk-over and live voice instructions, or open the project's Companion Memory tab.
   Unassigned Companion models use the main model. See [model routing](../../docs/model-routing.md#companion-conversation-and-workers)
   and [live voice](../../docs/voice.md#live-voice).
+- **Sidebar sections**: use **Show … in sidebar** under **Settings → Companion**, **Types**, or
+  **Identities** to show or hide each section independently. Your choices apply to every project
+  on this computer and don’t disable features or change saved data.
+- **Types model**: in **Settings → Types**, choose the model for new Type chats on this computer.
+  Select **Main model (fallback)** to use the normal chat default. This doesn’t change existing
+  Type chats or ordinary chats.
 - **Updates and diagnostics** (Settings → Updates): the engine binary in use and how it was
   chosen (`--dial`, `DIAL_BIN`, the Desktop copy, PATH or a usual install folder), plus startup
   problems that would otherwise only reach a terminal (the login shell's environment could not be
@@ -318,11 +324,11 @@ continues. Local builds without the release config do not contact Azure.
   scheduler per project, so a scheduler already running elsewhere (a Terminal tab, another window
   or a shell) is shown as such and not duplicated. **Open in Terminal instead** keeps the old
   Terminal-tab runner, which ends with its tab.
-- **Model library** (Settings, or **Get models…** in the model picker): lists the models already in your Hugging Face cache (honoring `HF_HUB_CACHE` and `HF_HOME`). **Browse Hugging Face** lists MLX or GGUF models, most downloaded first; search by name, switch the format, or sort by trending, likes or last update. Each result shows its download size and how it fits this computer's RAM. **Download** gets the whole MLX model, or for GGUF the largest single-file quantization that fits your RAM comfortably (the smallest when none does); open **Quants** or **Files** to choose another file. **Image models** lists image generators the same way and always downloads the whole repository. Suggested models are pinned to tested revisions. Each download asks for confirmation with its size. If the official Hugging Face helper is missing, Desktop offers to download it and a private Python runtime into its app data, then continues the selected download. **Set up model downloads** also lets you do this after a search error. No terminal, administrator access or restart is needed. You can leave Settings while a model downloads, return to see the outcome, or cancel. Downloading does not select a session model or install an inference runtime.
-  Cached files and platform-filtered suggestions come from local data. The library also searches Hugging Face as soon as it opens, then looks up the size of each result; without a connection or the helper it shows the search error and **Set up model downloads** under **Browse Hugging Face**. A size that could not be loaded says so on its row and is looked up again by the next search, or when you open **Files**. **Image models** starts with two offline suggestions and searches only when you choose **Show models**. **Choose a downloaded model for this session…** opens the composer’s Downloaded filter without changing your selection.
+- **Model library** (Settings, or **Get models…** in the model picker): the Language models tab lists the models in your Hugging Face cache (honoring `HF_HUB_CACHE` and `HF_HOME`). **Browse Hugging Face** lists MLX or GGUF models, most downloaded first; search by name, switch the format, or sort by trending, likes or last update. **Download** gets the whole MLX model, or for GGUF the largest single-file quantization that fits your RAM comfortably (the smallest when none does); open **Quants** or **Files** to choose another file. Downloads ask for confirmation. If the Hugging Face helper is missing, Desktop asks before installing it and a private Python runtime in app data, then resumes the selected download. Downloading a language model does not change your session model.
+  Cached files and platform-filtered suggestions come from local data. The Language models tab also searches Hugging Face as soon as it opens, then looks up the size of each result. Without a connection or the helper it shows the search error and **Set up model downloads**. A size that could not be loaded says so on its row and is looked up again by the next search, or when you open **Files**. **Choose an on-device model for this session…** opens the composer’s on-device filter without changing your selection.
   Use an absolute path when overriding the cache. Desktop and the engine skip relative overrides (their working directories differ) and use the first absolute location from `HF_HUB_CACHE`, the legacy `HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, or the normal user cache.
-  **Embedding models** and **Roles & presets** automatically list supported downloaded embedding models and models discovered from providers. On Apple Silicon, Dial can use supported MLX checkpoints such as EmbeddingGemma directly from the cache. Downloaded checkpoints that need an external embedding server are marked rather than offered for assignment. **Download & use** previews an Ollama setup and only downloads after confirmation. The embedding role is used by code search and semantic memory; it does not change your chat model. Use **Refresh** to rescan running providers.
-  The **Language models** and **Image models** tabs also list provider models separately from downloads. Selecting a chat model switches the current conversation; selecting an image model assigns the image role. **Decision models** lists chat judges and dedicated decision services. A missing service prerequisite is shown before selection. Choosing a decision model does not change the conversation model.
+  **Image, Embedding, and Decision models** show choices that are ready or can be checked on a discovered route. Selecting a model runs any required check before assignment; a check may start a local runtime or use provider credits. Models requiring manual configuration are not offered here. **Roles & presets** still shows role diagnostics. Changing a role doesn't change your conversation model.
+  For suggested local image checkpoints, **Download & use** starts one flow: confirm the download and any missing tools, then Dial checks and assigns the downloaded generator. Automatic stable-diffusion.cpp installation depends on the platform. For suggested Ollama embedders, **Download & use** starts or installs local Ollama if needed, downloads the model, and sets the global embedding default for code search and semantic memory. Project overrides still take precedence. **Refresh** rescans configured providers.
   A missing cache is normal on first use. If Desktop cannot open the configured cache, it shows an error and **Retry cache scan** rather than reporting that nothing is downloaded.
   If a managed model fails to load, the composer keeps the engine’s diagnostic with **Retry load** and **Choose another model**. Retrying targets that session and file; it does not resend a prompt.
   During a download, the library shows the progress the helper reports: bytes received or processed, a percentage, or files ready. Before the first measurement it shows a waiting message rather than estimating progress from elapsed time.
@@ -460,6 +466,7 @@ continues. Local builds without the release config do not contact Azure.
     A scan also reports each device’s bus location and advertised USB functions, including composite devices. **Scan USB again** compares with the last successful scan in this panel; a change describes the USB connection, not proof of a particular device’s identity. **Read Android battery** runs a separate, fixed ADB query against the only USB Android target on the local ADB server. It requires installed Android SDK Platform-Tools and phone authorization. It shows charge, USB power, voltage and temperature when reported; it does not install software, read logs or expose a general phone shell.
     Search the scan by name, USB ID, location, link speed or interface. **Connection details** shows the host-reported link tier (not a throughput benchmark) and interface number with hexadecimal class/subclass/protocol. **Add to chat draft** shares just the selected row for review. The optional **Apple USB diagnostic** uses `idevice_id` and `ideviceinfo` from libimobiledevice on Dial’s PATH to read the hardware model identifier and OS version from exactly one USB-connected device; Dial does not initiate pairing or include the device’s unique ID in the report.
   - **Workers** shows the current session’s delegated tasks; **Peers** shows other live sessions in the same checkout and their path claims. Select a recipient in either panel to inspect it and send a message without switching conversations. **Queued** means accepted by the inbox, not read. `/watch` opens **Activity**, with shortcuts to both panels above jobs and recent tool calls.
+    A running worker shows an animated **Working…** label in the list and its detail view. Queued and finished workers keep their own status labels. With reduced motion enabled, **Working…** is static.
     Peers come from the engine’s live peer board, not saved chat history. This requires an engine that advertises `peer_coordination`; older engines can still show workers. When developing with an unreleased engine, pass its binary with `--dial` as shown above.
     Incoming coordination messages appear as collapsed **Message received from …** rows, folded into the surrounding tool-call line when they arrive during work (“… received 2 messages”). Expand a row to read the text, or use conversation search to find it. While a session is idle, unread peer mail is visible in **Peers**; the transcript row appears when the engine collects that mail. Older engines may provide only an arrival notice or the first line.
   - **App**: Dial defaults to a private Windows guest on Windows and a private Linux guest on Linux. The [packaged QEMU runtime](docs/app-runtime-packaging.md) tries Windows Hypervisor Platform (WHPX) or Linux KVM first; it still needs an imported guest disk. On Apple Silicon, [prepare and import a virtual Mac](packaging/macos-guest/prepare/README.md) to use the native macOS default. You can still explicitly select a different guest, including an existing QEMU disk with no OS label. Dial never downloads an OS or runs the project on the host as a fallback.
@@ -605,14 +612,6 @@ title bar; the top bar, sidebar header and inspector header are drag regions.
 
 ## Developing against a local Dial
 
-`dial-client` is pinned to a Dial commit in `src-tauri/Cargo.toml`. To build against a local
-checkout instead, add this to `src-tauri/Cargo.toml` (and do not commit it):
-
-```toml
-[patch."https://github.com/KiidxAtlas/dial.git"]
-dial-client = { path = "../../dial-engine/crates/dial-client" }
-```
-
-When the desktop app needs a capability the protocol lacks, add the RPC method in Dial first.
-That means its engine owner, a `docs/rpc-schema.json` entry and parity classification. Then
-bump `rev` here.
+Desktop uses `crates/dial-client` from this workspace. When Desktop needs a capability the
+protocol lacks, implement it in the engine owner, add a `docs/rpc-schema.json` entry and parity
+classification, and update the Desktop caller in the same checkout.

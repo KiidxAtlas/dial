@@ -7,7 +7,7 @@
 #   $env:DIAL_INSTALL_DESKTOP = '0'  Skip Dial Desktop installation
 #   $env:DIAL_INSTALL_DESKTOP = '1'  Force Dial Desktop installation
 #   $env:DIAL_VERSION = 'v0.4.1'     Pin a specific dial CLI release tag
-#   $env:DIAL_DESKTOP_VERSION = 'v0.4.0'  Pin a specific Dial Desktop release tag
+#   $env:DIAL_DESKTOP_VERSION = 'desktop-v0.4.4'  Pin a specific Dial Desktop release tag
 $ErrorActionPreference = 'Stop'
 try {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -47,18 +47,19 @@ if ($cliOnly) {
 }
 
 $desktopVersion = if ($env:DIAL_DESKTOP_VERSION -and ($env:DIAL_DESKTOP_VERSION -ne 'latest')) {
-  if ($env:DIAL_DESKTOP_VERSION -notmatch $tagPattern) {
+  $tag = $env:DIAL_DESKTOP_VERSION -replace '^desktop-', ''
+  if ($tag -notmatch $tagPattern) {
     throw "Invalid DIAL_DESKTOP_VERSION tag: $($env:DIAL_DESKTOP_VERSION)"
   }
-  $env:DIAL_DESKTOP_VERSION
+  "desktop-$tag"
 } else {
   $null
 }
 
 $desktopBase = if ($desktopVersion) {
-  "https://github.com/KiidxAtlas/dial-desktop/releases/download/$desktopVersion"
+  "https://github.com/KiidxAtlas/dial/releases/download/$desktopVersion"
 } else {
-  'https://github.com/KiidxAtlas/dial-desktop/releases/latest/download'
+  'https://dial.rootatlas.dev/desktop-update'
 }
 
 $isArm64 = $false
@@ -106,8 +107,8 @@ $assetUrl = $null
 if (-not [Uri]::TryCreate([string]$entry.url, [UriKind]::Absolute, [ref]$assetUrl) -or
     $assetUrl.Scheme -ne 'https' -or $assetUrl.Host -ne 'github.com' -or
     -not $assetUrl.IsDefaultPort -or $assetUrl.UserInfo -or
-    $assetUrl.AbsolutePath -notmatch '^/KiidxAtlas/dial-desktop/releases/download/[^/]+/[^/]+\.(exe|msi)$') {
-  throw 'Dial Desktop installer URL must point to a GitHub release asset in KiidxAtlas/dial-desktop.'
+    $assetUrl.AbsolutePath -notmatch '^/KiidxAtlas/dial/releases/download/desktop-v[^/]+/[^/]+\.(exe|msi)$') {
+  throw 'Dial Desktop installer URL must point to a desktop-v release asset in KiidxAtlas/dial.'
 }
 if (-not $entry.signature) { throw 'Dial Desktop installer is missing its release signature.' }
 

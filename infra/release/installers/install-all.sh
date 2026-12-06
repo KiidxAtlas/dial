@@ -20,8 +20,7 @@
 set -eu
 
 CLI_REPO="KiidxAtlas/dial"
-DESKTOP_REPO="KiidxAtlas/dial-desktop"
-# Tauri updater minisign public key from dial-desktop/src-tauri/tauri.release.conf.json
+# Tauri updater minisign public key from apps/desktop/src-tauri/tauri.release.conf.json
 DEFAULT_DESKTOP_PUBKEY="dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlBRERBOEM2MkQ5MThDQUYKUldTdmpKRXR4cWpkbW9PUnBZQ3lrM2xjajJrQTZjWlJEcGJpM0pPTklyRmhlR1BXSUpiQlZGemMK"
 
 INSTALL_CLI=1
@@ -45,7 +44,7 @@ Usage:
 Options:
   --cli, --cli-only            Install only the dial CLI
   --desktop, --desktop-only    Install only Dial Desktop
-  --desktop-version <tag>      Install a specific Dial Desktop release tag (e.g. v0.4.0)
+  --desktop-version <tag>      Install a specific Dial Desktop release (e.g. desktop-v0.4.4)
   -h, --help                   Show this help
 EOF
 }
@@ -496,9 +495,9 @@ desktop_base_url() {
   if [ -n "${DIAL_DESKTOP_BASE_URL:-}" ]; then
     printf '%s' "${DIAL_DESKTOP_BASE_URL%/}"
   elif [ -n "$DESKTOP_VERSION" ] && [ "$DESKTOP_VERSION" != "latest" ]; then
-    printf 'https://github.com/%s/releases/download/%s' "$DESKTOP_REPO" "$DESKTOP_VERSION"
+    printf 'https://github.com/%s/releases/download/desktop-%s' "$CLI_REPO" "${DESKTOP_VERSION#desktop-}"
   else
-    printf 'https://github.com/%s/releases/latest/download' "$DESKTOP_REPO"
+    printf '%s' 'https://dial.rootatlas.dev/desktop-update'
   fi
 }
 

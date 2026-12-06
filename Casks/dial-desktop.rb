@@ -1,11 +1,11 @@
 cask "dial-desktop" do
   arch arm: "aarch64", intel: "x64"
 
-  version "0.4.0"
-  sha256 arm:   "ea331ef0448a867b3ec06b0348bb81790360da1704f2fd61d58ff123c62c2a86",
-         intel: "849bf548f25e34bb9bb6ba9afe222e5ff25c89a53551dac9907d98d2ac54082c"
+  version "0.4.4"
+  sha256 arm:   "4b98d09e99d0ce779ecb731d31ff113814e26d0ec3040db4c6eda188ea9d36c1",
+         intel: "70a97b2b48577f6e66aa50154c0e5fe92369da61c7525401aa513297c0941bf3"
 
-  url "https://github.com/KiidxAtlas/dial-desktop/releases/download/v#{version}/Dial_#{arch}.app.tar.gz"
+  url "https://github.com/KiidxAtlas/dial/releases/download/desktop-v#{version}/Dial_#{arch}.app.tar.gz"
   name "Dial Desktop"
   desc "Native desktop app for Dial, the local-first AI coding agent"
   homepage "https://dial.rootatlas.dev/"

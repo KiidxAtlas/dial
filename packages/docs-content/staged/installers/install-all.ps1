@@ -7,7 +7,7 @@
 #   $env:DIAL_INSTALL_DESKTOP = '0'  Skip Dial Desktop installation
 #   $env:DIAL_INSTALL_DESKTOP = '1'  Force Dial Desktop installation
 #   $env:DIAL_VERSION = 'v0.4.1'     Pin a specific dial CLI release tag
-#   $env:DIAL_DESKTOP_VERSION = 'v0.4.0'  Pin a specific Dial Desktop release tag
+#   $env:DIAL_DESKTOP_VERSION = 'desktop-v0.4.4'  Pin a specific Dial Desktop release tag
 #   $env:DIAL_ALLOW_UNSIGNED_INSTALL = '1'  Skip the Authenticode check of the Dial Desktop
 #                                    installer (its release signature is still verified)
 #
@@ -22,10 +22,10 @@
     # PowerShell 7+ manages TLS automatically and may omit ServicePointManager protocols.
   }
 
-  # Tauri updater minisign public key from dial-desktop/src-tauri/tauri.release.conf.json
+  # Tauri updater minisign public key from apps/desktop/src-tauri/tauri.release.conf.json.
   # (the same key public/install.sh checks against).
   $defaultDesktopPubkey = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlBRERBOEM2MkQ5MThDQUYKUldTdmpKRXR4cWpkbW9PUnBZQ3lrM2xjajJrQTZjWlJEcGJpM0pPTklyRmhlR1BXSUpiQlZGemMK'
-  # Keep in sync with AZURE_SIGNING_PUBLISHER in dial-desktop's windows-signing environment.
+  # Keep in sync with AZURE_SIGNING_PUBLISHER in the monorepo's windows-signing environment.
   # Pin the publisher name, not a certificate thumbprint: Artifact Signing rotates certificates.
   $desktopPublisher = 'Evan Pung.'
 
@@ -449,10 +449,11 @@ public static class DialDesktopMinisignV1
   }
 
   $desktopVersion = if ($env:DIAL_DESKTOP_VERSION -and ($env:DIAL_DESKTOP_VERSION -ne 'latest')) {
-    if ($env:DIAL_DESKTOP_VERSION -notmatch $tagPattern) {
+    $tag = $env:DIAL_DESKTOP_VERSION -replace '^desktop-', ''
+    if ($tag -notmatch $tagPattern) {
       throw "Invalid DIAL_DESKTOP_VERSION tag: $($env:DIAL_DESKTOP_VERSION)"
     }
-    $env:DIAL_DESKTOP_VERSION
+    "desktop-$tag"
   } else {
     $null
   }
@@ -460,9 +461,9 @@ public static class DialDesktopMinisignV1
   $desktopBase = if ($env:DIAL_DESKTOP_BASE_URL) {
     $env:DIAL_DESKTOP_BASE_URL.TrimEnd('/')
   } elseif ($desktopVersion) {
-    "https://github.com/KiidxAtlas/dial-desktop/releases/download/$desktopVersion"
+    "https://github.com/KiidxAtlas/dial/releases/download/$desktopVersion"
   } else {
-    'https://github.com/KiidxAtlas/dial-desktop/releases/latest/download'
+    'https://dial.rootatlas.dev/desktop-update'
   }
 
   # The operating system's architecture, not this process's: 32-bit PowerShell on 64-bit
