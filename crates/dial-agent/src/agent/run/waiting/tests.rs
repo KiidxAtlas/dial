@@ -274,6 +274,52 @@ fn unattended_run_reports_an_explicitly_backgrounded_job_without_waiting_for_it(
 }
 
 #[test]
+fn attended_turn_does_not_park_for_an_explicitly_backgrounded_job() {
+    with_agent("", |agent| {
+        let mut ui = ReleaseOnWait {
+            release: None,
+            waits: 0,
+            input: true,
+        };
+        let mut backend = agent.backend.take().unwrap();
+        let started = agent.dispatch(
+            &mut backend,
+            &ToolCall {
+                id: "serve".into(),
+                name: "bash".into(),
+                arguments: json!({"command":"sleep 30","background":true}),
+                malformed_arguments: false,
+            },
+            &mut ui,
+        );
+        agent.backend = Some(backend);
+        assert!(!started.is_error, "{}", started.text);
+        assert_eq!(agent.awaited_background_jobs().len(), 1);
+        assert!(!agent.wait_for_background_event(&mut ui).unwrap());
+        assert!(!agent.await_background_jobs(&mut ui));
+        assert!(agent.completion_blocking_background_jobs().is_empty());
+        assert_eq!(ui.waits, 0);
+        assert_eq!(
+            agent.awaited_background_jobs().len(),
+            1,
+            "job is still running"
+        );
+        let mut backend = agent.backend.take().unwrap();
+        agent.dispatch(
+            &mut backend,
+            &ToolCall {
+                id: "stop".into(),
+                name: "bg".into(),
+                arguments: json!({"action":"kill","all":true}),
+                malformed_arguments: false,
+            },
+            &mut ui,
+        );
+        agent.backend = Some(backend);
+    });
+}
+
+#[test]
 fn attended_wait_is_not_bounded_by_the_unattended_limit() {
     with_agent("", |agent| {
         let (_name, release) = pending_cell(agent, "finished later");

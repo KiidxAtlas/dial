@@ -2081,7 +2081,7 @@ impl<'a> Agent<'a> {
         if self.side_questions.has_undelivered() {
             return Err("cannot complete before completed side-question results have been delivered to the conversation".into());
         }
-        let awaited = self.awaited_background_jobs();
+        let awaited = self.completion_blocking_background_jobs();
         if !awaited.is_empty() {
             return Err(format!(
                 "cannot complete while background jobs are running:\n{}\nUse `jobs` action=wait or action=kill, then try again.",

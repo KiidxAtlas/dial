@@ -55,8 +55,9 @@ retention caps can remove the middle of a stream even when capture reached EOF.
 
 At a tool-free yield or `finish completed`, the foreground harness waits for completion-blocking
 background work without asking the model to poll. New input, cancellation and turn limits
-remain responsive. Explicit `bg start` services are not automatically awaited. For an earlier
-output condition, use the existing `bg wait` `until` regex or approved readiness conditions;
+remain responsive. Explicit `bg start` command services and, in attended sessions, commands
+launched with `bash background: true` are not automatically awaited. For an earlier output
+condition, use the existing `bg wait` `until` regex or approved readiness conditions;
 ending a wait never establishes that the command passed. See
 [event-driven continuation](agent-loop.md#event-driven-continuation).
 

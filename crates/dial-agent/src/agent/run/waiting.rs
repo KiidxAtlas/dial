@@ -15,7 +15,7 @@ pub(in crate::agent) const UNATTENDED_JOB_WAIT: Duration = Duration::from_secs(6
 impl Agent<'_> {
     /// Returns true when a continuation is needed, including user steering, peer mail or a stop
     /// boundary.
-    /// Explicit `bg start` services are not awaited; only work already blocking completion counts.
+    /// Only work blocking completion counts; explicitly backgrounded services can keep running.
     pub(in crate::agent) fn wait_for_background_event(&mut self, ui: &mut dyn Ui) -> Result<bool> {
         let waiter = crate::platform::wake::Waiter::new()?;
         // Register before observing conditions: completion between the check and sleep leaves a
@@ -168,12 +168,23 @@ impl Agent<'_> {
             || self.side_questions.has_undelivered()
     }
 
-    /// Awaited `bash` jobs, minus those an unattended run already waited on for its bound.
+    /// Jobs that may still park the turn. In attended sessions, explicit background launches
+    /// stay tracked but don't prevent completion. Unattended runs retain their exit checks.
     pub(in crate::agent) fn waitable_background_jobs(&self) -> Vec<String> {
-        let mut jobs = self.awaited_background_jobs();
+        let mut jobs = self.completion_blocking_background_jobs();
         if self.modes.launch.unattended {
             jobs.retain(|job| !self.unattended_wait_noticed.contains(job));
         }
+        jobs
+    }
+
+    pub(in crate::agent) fn completion_blocking_background_jobs(&self) -> Vec<String> {
+        if self.modes.launch.unattended {
+            return self.awaited_background_jobs();
+        }
+        let requested = self.requested_background_jobs();
+        let mut jobs = self.awaited_background_jobs();
+        jobs.retain(|job| !requested.contains(job));
         jobs
     }
 
