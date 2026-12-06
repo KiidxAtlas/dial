@@ -32,7 +32,7 @@ tauri-build = { version = "2", features = [] }
 # Local workspace dependency on the versioned `dial rpc` client (single lockfile, atomic updates).
 dial-client.workspace = true
 dial-desktop-companion.workspace = true
-tauri = { version = "2", features = ["unstable", "devtools"] }
+tauri = { version = "2", features = ["unstable", "devtools", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { workspace = true, features = ["rc"] }

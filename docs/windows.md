@@ -88,6 +88,12 @@ architecture, and exact error code. A maintainer may need the faulting DLL from 
 Viewer's Application log to identify the cause; omit private paths and unrelated log contents.
 Do not download replacement DLLs from third-party sites or disable Windows security controls.
 
+## Reopening a project in Desktop
+
+When the Windows launcher starts Dial Desktop in AppData, Dial ignores that folder and
+reopens the most recently opened project that still exists, or shows the welcome screen
+if none is available. A folder passed explicitly to `dial-desktop.exe` still takes priority.
+
 ## Run an unreleased checkout
 
 Build native Windows binaries from the `KiidxAtlas/dial` checkout, not from WSL. One-time setup:

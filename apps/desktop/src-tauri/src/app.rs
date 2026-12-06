@@ -4648,6 +4648,14 @@ fn run_app(
                 .min_inner_size(window::MIN_WIDTH, window::MIN_HEIGHT)
                 .visible(false)
                 .background_color(tauri::window::Color(0x0E, 0x0E, 0x11, 0xFF));
+            #[cfg(windows)]
+            let builder = if app.default_window_icon().is_none() {
+                builder.icon(tauri::image::Image::from_bytes(include_bytes!(
+                    "../icons/128x128.png"
+                ))?)?
+            } else {
+                builder
+            };
             // A unified window: content runs under the macOS title bar, like native editors.
             #[cfg(target_os = "macos")]
             let builder = builder

@@ -236,7 +236,7 @@ fn recorder(config: &SttConfig) -> Result<CommandSpec> {
             });
         }
     }
-    let hint = if !native::AVAILABLE && cfg!(target_os = "macos") {
+    let hint = if !native::AVAILABLE && cfg!(any(target_os = "macos", windows)) {
         " (this build has no native capture: rebuild with `--features voice`)"
     } else {
         ""
@@ -288,6 +288,7 @@ pub fn recorder_candidates(os: &str) -> Vec<CommandSpec> {
     };
     match os {
         "macos" => vec![sox, ffmpeg("avfoundation", ":0")],
+        "windows" => vec![sox],
         _ => vec![
             CommandSpec::new("arecord")
                 .arg("-q")
@@ -310,7 +311,7 @@ pub fn recorder_candidates(os: &str) -> Vec<CommandSpec> {
     }
 }
 
-#[cfg(all(feature = "voice", target_os = "macos"))]
+#[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
 mod native {
     use super::{Capture, Captured, Chunk};
     use crate::voice::wav::{self, Resampler, SAMPLE_RATE};
@@ -504,7 +505,7 @@ mod native {
     }
 }
 
-#[cfg(not(all(feature = "voice", target_os = "macos")))]
+#[cfg(not(all(feature = "voice", any(target_os = "macos", windows))))]
 mod native {
     use super::{Capture, Chunk};
     use anyhow::Result;
@@ -517,14 +518,17 @@ mod native {
         _cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<(Capture, mpsc::Receiver<Chunk>)> {
         anyhow::bail!(
-            "native microphone capture is not compiled into this build (it needs the `voice` feature on macOS); set voice.stt.capture = \"command\" to use a recorder program"
+            "native microphone capture requires a macOS or Windows build with the `voice` feature; set voice.stt.capture = \"command\" to use a recorder program"
         )
     }
 }
 
 /// The index of the device named `wanted`: an exact name, else the one name containing it
 /// (ignoring case). `None` when nothing or several devices match.
-#[cfg_attr(not(all(feature = "voice", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "voice", any(target_os = "macos", windows))),
+    allow(dead_code)
+)]
 fn pick_device(names: &[String], wanted: &str) -> Option<usize> {
     if let Some(exact) = names.iter().position(|name| name == wanted) {
         return Some(exact);

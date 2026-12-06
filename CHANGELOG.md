@@ -18,6 +18,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 ## [Unreleased]
 
 - Desktop moves Types and Identities below Chats and just above Recently Deleted in the sidebar.
+- Windows Desktop no longer opens AppData as a project on launch. It reopens the most recent existing project instead, or shows the welcome screen if there isn't one.
 - Desktop’s sidebar now follows Light, Dark, or Match system across all color themes. Light mode uses softer outlines around the composer and other controls.
 - From a Dial checkout, `make cli` runs the local terminal build and `make gui` launches Desktop with the engine from the same checkout, without replacing an installed copy. See [Windows setup](docs/windows.md#run-an-unreleased-checkout).
 - Desktop Companion’s Conversation and Work model pickers save the chosen chat route without making a test request first.

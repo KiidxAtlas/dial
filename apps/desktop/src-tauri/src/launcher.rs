@@ -490,28 +490,57 @@ pub fn startup() -> Startup {
         .clone()
 }
 
-/// Whether `cwd` is a folder the user meant to work in. A Finder launch starts in `/`, and
-/// `tauri dev` starts in this app's own `src-tauri`; neither is a project choice.
-pub fn meaningful_cwd(cwd: &Path, home: Option<&Path>) -> bool {
-    let own_crate = Path::new(env!("CARGO_MANIFEST_DIR"));
-    cwd.parent().is_some() && Some(cwd) != home && cwd != own_crate
+/// AppData locations that a Windows launch can inherit as its working directory, including
+/// redirected Roaming and Local folders. Other platforms don't use this exclusion.
+pub fn workspace_app_data_roots() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        [
+            profile.map(|path| path.join("AppData")),
+            std::env::var_os("APPDATA").map(PathBuf::from),
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|path| path.is_absolute())
+        .collect()
+    }
+    #[cfg(not(windows))]
+    Vec::new()
 }
 
 /// The workspace to open: an explicit argument, else a meaningful current directory, else the
-/// most recent folder that still exists. `None` shows the folder picker.
+/// most recent folder that still exists. `None` shows the welcome screen.
 pub fn choose_workspace(
     arg: Option<&Path>,
     cwd: &Path,
     home: Option<&Path>,
     recents: &[PathBuf],
+    app_data_roots: &[PathBuf],
 ) -> Option<PathBuf> {
     if let Some(arg) = arg {
         return Some(cwd.join(expand_home(arg, home)));
     }
-    if meaningful_cwd(cwd, home) {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let roots: Vec<_> = app_data_roots.iter().map(|path| canonical(path)).collect();
+    let outside_app_data = |path: &Path| {
+        if roots.is_empty() {
+            return true;
+        }
+        let path = canonical(path);
+        !roots.iter().any(|root| path.starts_with(root))
+    };
+    // A Finder launch starts in `/`, and `tauri dev` starts in its own `src-tauri`.
+    let own_crate = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if cwd.parent().is_some() && Some(cwd) != home && cwd != own_crate && outside_app_data(cwd) {
         return Some(cwd.to_owned());
     }
-    recents.iter().find(|path| path.is_dir()).cloned()
+    // Older builds may already have remembered an AppData folder as a project.
+    recents
+        .iter()
+        .find(|path| path.is_dir() && outside_app_data(path))
+        .cloned()
 }
 
 /// Recently opened folders, most recent first.

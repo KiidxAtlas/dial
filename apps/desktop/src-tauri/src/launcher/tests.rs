@@ -570,30 +570,72 @@ fn workspace_comes_from_argument_cwd_or_recents() {
             Some(Path::new("~/code/app")),
             Path::new("/"),
             Some(home),
-            &[]
+            &[],
+            &[],
         ),
         Some(PathBuf::from("/Users/ada/code/app"))
     );
     assert_eq!(
-        choose_workspace(Some(Path::new("app")), Path::new("/w"), Some(home), &[]),
+        choose_workspace(
+            Some(Path::new("app")),
+            Path::new("/w"),
+            Some(home),
+            &[],
+            &[]
+        ),
         Some(PathBuf::from("/w/app"))
     );
     // A terminal launch in a project uses it.
     assert_eq!(
-        choose_workspace(None, Path::new("/Users/ada/code/app"), Some(home), &recents),
+        choose_workspace(
+            None,
+            Path::new("/Users/ada/code/app"),
+            Some(home),
+            &recents,
+            &[]
+        ),
         Some(PathBuf::from("/Users/ada/code/app"))
     );
     // A Finder launch (`/`), the home folder or `tauri dev` fall back to the newest existing recent.
     for cwd in [Path::new("/"), home, Path::new(env!("CARGO_MANIFEST_DIR"))] {
         assert_eq!(
-            choose_workspace(None, cwd, Some(home), &recents),
+            choose_workspace(None, cwd, Some(home), &recents, &[]),
             Some(tmp.clone())
         );
     }
     // Nothing usable: the folder picker.
     assert_eq!(
-        choose_workspace(None, Path::new("/"), Some(home), &[]),
+        choose_workspace(None, Path::new("/"), Some(home), &[], &[]),
         None
+    );
+}
+
+#[test]
+fn workspace_ignores_app_data_at_startup_unless_explicit() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let app_data = home.join("AppData");
+    let redirected = home.join("redirected/Local");
+    let install = app_data.join("Local/Dial");
+    let project = home.join("AppData-project");
+    for path in [&install, &redirected, &project] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let roots = [app_data.clone(), redirected.clone()];
+    let recents = [install.clone(), home.join("deleted"), project.clone()];
+    for cwd in [&app_data, &install, &redirected] {
+        assert_eq!(
+            choose_workspace(None, cwd, Some(home), &recents, &roots),
+            Some(project.clone())
+        );
+    }
+    assert_eq!(
+        choose_workspace(None, &install, Some(home), &recents[..2], &roots),
+        None
+    );
+    assert_eq!(
+        choose_workspace(Some(Path::new(".")), &install, Some(home), &recents, &roots),
+        Some(install.join("."))
     );
 }
 
