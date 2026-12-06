@@ -395,7 +395,8 @@ export async function companionScenarios() {
     send: async (...args) => { controls.push(['send', ...args]); },
     expand: async (_generation, expanded) => publish({ expanded }),
     voice: async (...args) => { controls.push(['voice', ...args]); },
-    drag: noop, research: noop, autonomy: noop, prefs: noop, openUrl: noop,
+    drag: noop, research: noop, autonomy: noop, openUrl: noop,
+    prefs: async (generation, speakReplies) => { controls.push(['prefs', generation, speakReplies]); publish({ speakReplies }); },
     open: async generation => { controls.push(['open', generation]); },
     close: async generation => { controls.push(['close', generation]); publish({ generation: null, live: idle }); },
     abort: async generation => { controls.push(['abort', generation]); publish({ live: idle }); },
@@ -416,6 +417,20 @@ export async function companionScenarios() {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pXkAAAAASUVORK5CYII=';
   try {
     assert(!captures.length && !controls.length, 'Opening the companion performed an action');
+    const mic = host.querySelector('[aria-label="Microphone"]');
+    const speaker = host.querySelector('[aria-label="Spoken replies"]');
+    assert(mic.nextElementSibling === speaker, 'Speaker is not next to the microphone');
+    await named('Spoken replies');
+    await until(() => speaker.getAttribute('aria-pressed') === 'true', 'speaker on');
+    same(controls.pop(), ['prefs', 1, true], 'Speaker did not save the preference');
+    assert(mic.getAttribute('aria-pressed') === 'false', 'Speaker opened the microphone');
+    publish({ voice: 'Microphone listening' });
+    await named('Spoken replies');
+    await until(() => speaker.getAttribute('aria-pressed') === 'false', 'speaker off');
+    same(controls.pop(), ['prefs', 1, false], 'Speaker did not save mute');
+    assert(mic.getAttribute('aria-pressed') === 'true', 'Muting replies closed the microphone');
+    publish({ voice: null });
+    await nextTick();
     draft('Keep this draft');
     await named('Attach a screenshot');
     await click(host, 'Select region');
@@ -449,7 +464,7 @@ export async function companionScenarios() {
     publish({ live: idle });
     answers[2].resolve();
     await until(() => field().value === '' && screenshot(), 'typed answer retained attachment');
-    await named('Voice mode');
+    await named('Microphone');
     const [method, generation, images] = controls.pop();
     assert(method === 'voice' && generation === 1 && images?.[0]?.data === png, 'Voice start omitted the screenshot');
     publish({ voice: 'Microphone listening', live: { ...idle, working: true, activity: 'Microphone listening' } });
@@ -458,7 +473,7 @@ export async function companionScenarios() {
     publish({ voice: null, live: idle });
     await nextTick();
     assert(screenshot(), 'Aborted capture cleared the screenshot');
-    await named('Voice mode');
+    await named('Microphone');
     same(controls.pop(), ['voice', 1, images], 'Retry did not carry the same attachment');
     publish({ voice: 'Voice paused', live: idle });
     await nextTick();

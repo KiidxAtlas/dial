@@ -1,4 +1,6 @@
 import { appearancePreference } from '../src/appearancePrefs.ts';
+import pkg from '../package.json' with { type: 'json' };
+const { version } = pkg;
 
 // Browser UI preview (`npm run preview:ui`): the real app with a stand-in for the Tauri backend,
 // fed the Rust design-preview fixtures (`src-tauri/examples/ui_preview_fixtures.rs`). Not part of
@@ -207,8 +209,24 @@ export async function startPreview() {
     row('laya', 'Laya', 'laya-local', 'Laya', { decision: setup('Install the Laya adapter and configure its checkpoint.') }, { decision_service: true }),
     row('typesafe', 'TypeSafe', 'shared-choices', 'TypeSafe', { decision: ready({ shared_judgment: true, active_message_steering: false }) }, { decision_service: true }),
   ];
+  if (params.has('companion-routes')) {
+    // The same ID via different providers, plus two endpoints on the same provider.
+    for (const [provider, route_id, base_url, account_id] of [
+      ['chatgpt', 'test-account', 'https://chatgpt.example/v1', 'test-workspace'],
+      ['relay', 'relay-primary', 'https://primary.example/v1', null],
+      ['relay', 'relay-secondary', 'https://secondary.example/v1', null],
+    ]) {
+      if (!snap.models.some(m => m.provider === provider && m.modelId === 'shared-chat')) {
+        snap.models.push({ provider, modelId: 'shared-chat', label: 'Shared Chat', listed: true, reasoning: true });
+      }
+      inventory.push(row(provider, provider, 'shared-chat', 'Shared Chat', {
+        chat: route_id === 'relay-secondary' ? unknown('This route has not been checked.') : ready({ tools: true }),
+      }, { route_id, base_url, account_id, thinking_levels: ['low', 'high'] }));
+    }
+  }
   const globalSettings = new Map();
   const projectSettings = new Map();
+  if (params.has('companion-routes')) globalSettings.set('model_roles.companion', { model: 'shared-chat' });
   let settingsRevision = 0;
   function projectLayer() {
     const root = snap.workspace.root;
@@ -313,6 +331,7 @@ export async function startPreview() {
     convertFileSrc(path) { return path; },
     async invoke(cmd, args) {
       window.__preview.calls.push(cmd);
+      if (cmd === 'plugin:app|version') return version;
       if (cmd === 'plugin:dialog|open') return window.__preview.settingsFile?.input ? '/preview/import-settings.json' : null;
       if (cmd === 'plugin:dialog|save') {
         if (args.options?.title?.startsWith('Export session as ')) return args.options.defaultPath;
@@ -487,8 +506,12 @@ export async function startPreview() {
           return { applied: 'rebuild' };
         }
         if (args.method === 'set_role_model') {
-          const { role, provider, model_id: model, thinking } = args.params;
-          globalSettings.set(`model_roles.${role}`, { provider, model, ...(thinking && { thinking }) });
+          const { role, provider, model_id: model, route_id, thinking } = args.params;
+          const route = route_id && inventory.find(row => row.provider === provider && row.model_id === model && row.route_id === route_id);
+          if (route_id && !route) throw new Error('Exact chat route was not found');
+          globalSettings.set(`model_roles.${role}`, { provider, model,
+            ...(route?.base_url && { base_url: route.base_url }), ...(route?.account_id && { account_id: route.account_id }),
+            ...(thinking && { thinking }) });
           return {};
         }
         if (args.method === 'get_settings') {
@@ -504,11 +527,16 @@ export async function startPreview() {
         if (args.method === 'image_settings') return { ok: false, error: 'No image model assigned.', role: null, options: {} };
         if (args.method === 'list_models' && args.params?.inventory && !params.has('legacy-inventory')) {
           const role = args.params.purpose;
-          return { inventory_version: 1, models: inventory.filter(row => !role || row.role_readiness[role]) };
+          const exact = args.params.exact_routes;
+          return { inventory_version: 1, models: inventory.filter(row => (!role || row.role_readiness[role]) && (exact || !row.route_id)).map(row => ({
+            ...row, sources: [...row.sources, ...[...globalSettings].flatMap(([key, saved]) => key.startsWith('model_roles.') &&
+              saved.provider === row.provider && saved.model === row.model_id && saved.base_url === row.base_url && saved.account_id === (row.account_id || undefined)
+                ? [`role:${key.slice('model_roles.'.length)}`] : [])],
+          })) };
         }
         if (args.method === 'verify_model_role') {
-          const { role, provider, model_id } = args.params;
-          const match = inventory.find(row => row.provider === provider && row.model_id === model_id);
+          const { role, provider, model_id, route_id } = args.params;
+          const match = inventory.find(row => row.provider === provider && row.model_id === model_id && row.route_id === route_id);
           if (!match?.role_readiness[role]) throw new Error('No matching role candidate in the preview inventory');
           const capabilities = { chat: { tools: true }, image: { text_to_image: true }, embedding: { dimension: 1024 }, decision: { shared_judgment: true, active_message_steering: false } };
           const readiness = { ...ready(capabilities[role]), checked_at: 1700000000 };
@@ -610,6 +638,11 @@ export async function startPreview() {
         if (args?.expectSession) checkDestination(args);
         settingsRevision = 0;
         patch({ engineId: snap.engineId + 1, settingsPage: null });
+        return;
+      }
+      if (cmd === 'voice_mute') {
+        checkDestination(args);
+        patch({ voice: { ...snap.voice, muted: args.muted, spokenReplies: !args.muted } });
         return;
       }
       if (cmd === 'set_model' || cmd === 'set_thinking') {

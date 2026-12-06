@@ -11,6 +11,7 @@ import { engineUpdateAvailable, installEngine, needsEngineInstall, updateEngine,
 import { focusComposer, openMenu, ui } from "../ui";
 import { SIDEBAR_MIN } from "../layoutRoom";
 import { sidebarWidth, sidebarWidthLimit, setSidebarWidth } from "../workspace";
+import { sidebarSections } from "../sidebarSections";
 import { clickKind, pickAfter } from "../picking";
 import { changeChatFolders, copyText, fileChatsItem, finishRename, goToSession, nameChatFolderItem, sessionGroups, sessionItems, sessionStatus, startRename } from "../sessionActions";
 import { isTypeSession } from "../savedTypes";
@@ -409,7 +410,7 @@ function resizeByKey(event: KeyboardEvent) {
     <div class="sidebar-content">
     <!-- Top to bottom: the project's Companion chat, Types, Identities, then the chats themselves.
          Chats come last so their list can take whatever height is left and scroll. -->
-    <template v-if="collabAvailable">
+    <template v-if="sidebarSections.companion && collabAvailable">
       <button type="button" class="session collab-session" :class="{ selected: collabSelected }"
         :aria-current="collabSelected ? 'true' : undefined" :disabled="!live" title="This project's Companion chat · right-click to start fresh"
         @click="openCollabRow" @contextmenu.prevent.stop="collabMenu">
@@ -418,26 +419,31 @@ function resizeByKey(event: KeyboardEvent) {
       <hr class="rail-rule" />
     </template>
 
-    <SidebarTypes />
-    <hr class="rail-rule" />
+    <template v-if="sidebarSections.types">
+      <SidebarTypes />
+      <hr class="rail-rule" />
+    </template>
 
-    <SidebarIdentities />
-    <hr class="rail-rule" />
+    <template v-if="sidebarSections.identities">
+      <SidebarIdentities />
+      <hr class="rail-rule" />
+    </template>
 
     <!-- Chats heads its list like Identities and Types: its actions sit on the heading. -->
     <div class="chats-head">
       <span class="rail-head">{{ searchMessages ? "Messages" : "Chats" }}</span>
-      <!-- Search and folders show while the pointer is on the rail; + stays, like Identities'. -->
-      <button class="head-act extra" :class="{ on: showSearch }" :title="`Search chats (⇧${mod}F)`" aria-label="Search chats" :aria-expanded="showSearch"
-        @mousedown.prevent @click="toggleSearch">
-        <Icon name="search" :size="14" />
-      </button>
-      <button class="head-act extra" title="New chat folder" aria-label="New chat folder" @click="newChatFolder" @contextmenu="newChatFolder">
-        <Icon name="folder" :size="14" />
-      </button>
-      <button class="head-act" :disabled="!live" :title="`New session (${mod}N)`" aria-label="New session" @click="newSession">
-        <Icon name="plus" :size="14" />
-      </button>
+      <div class="chats-head-actions">
+        <button class="head-act" :class="{ on: showSearch }" :title="`Search chats (⇧${mod}F)`" aria-label="Search chats" :aria-expanded="showSearch"
+          @mousedown.prevent @click="toggleSearch">
+          <Icon name="search" :size="14" />
+        </button>
+        <button class="head-act" title="New chat folder" aria-label="New chat folder" @click="newChatFolder" @contextmenu="newChatFolder">
+          <Icon name="folder" :size="14" />
+        </button>
+        <button type="button" class="head-act new-chat" :disabled="!live" :title="`New chat (${mod}N)`" @click="newSession">
+          <Icon name="plus" :size="14" /> New chat
+        </button>
+      </div>
     </div>
     <form v-if="showSearch" class="item search" @submit.prevent="searchAllMessages">
         <Icon name="search" :size="16" />
@@ -617,6 +623,7 @@ function resizeByKey(event: KeyboardEvent) {
             <span class="truncate name">{{ snap.workspace.name }}</span>
             <span v-if="status.tone !== 'success' && status.tone !== 'violet'" class="truncate state" :class="status.tone">{{ status.text }}</span>
           </span>
+          <span v-if="updates.appVersion" class="project-version">{{ updates.appVersion }}</span>
           <Icon class="project-chevron" name="chevronDown" :size="13" />
         </button>
         <button class="settings-btn" :class="{ on: ui.settingsOpen }" :title="`Settings (${mod},)`" aria-label="Settings" :aria-pressed="ui.settingsOpen" @click="ui.settingsOpen = !ui.settingsOpen">
@@ -836,14 +843,22 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .chats-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   flex: none;
-  height: 24px;
+  min-height: 24px;
+  row-gap: 4px;
   padding: 0 4px 0 10px;
   margin: 6px 0 6px;
 }
-.chats-head .rail-head { margin-right: auto; }
-/* Same size and column as the Identities and Types + buttons below. */
+.chats-head-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+/* Secondary actions share the sizing of the other sidebar heading buttons. */
 .head-act {
   display: grid;
   place-items: center;
@@ -855,8 +870,23 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .head-act:hover:not(:disabled), .head-act.on { background: var(--hover); color: var(--text); }
 .head-act:disabled { opacity: 0.45; }
-.head-act.extra { opacity: 0; transition: opacity 120ms var(--ease), background 120ms var(--ease), color 120ms var(--ease); }
-.sidebar:hover .head-act.extra, .head-act.extra:focus-visible, .head-act.extra.on { opacity: 1; }
+.head-act.new-chat {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  width: auto;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  background: var(--hover);
+  color: var(--text);
+  font: 500 var(--text-xs) / 1 var(--font-label);
+  white-space: nowrap;
+}
+.head-act.new-chat:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--active);
+}
 .list .label {
   padding-top: 4px;
 }
@@ -1158,6 +1188,11 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .project-btn:hover {
   background: var(--hover);
+}
+.project-version {
+  flex: none;
+  font-size: var(--text-xs);
+  white-space: nowrap;
 }
 /* The menu opens above the button: point there, and back down while it is open. */
 .project-chevron {

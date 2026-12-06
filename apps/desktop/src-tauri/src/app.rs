@@ -105,7 +105,11 @@ struct SelectedEngine {
 
 impl SelectedEngine {
     fn prepare(program: PathBuf) -> Self {
-        let browser_warning = std::env::current_exe()
+        Self::prepare_for_desktop(program, std::env::current_exe())
+    }
+
+    fn prepare_for_desktop(program: PathBuf, exe: std::io::Result<PathBuf>) -> Self {
+        let browser_warning = exe
             .map_err(|error| error.to_string())
             .and_then(|exe| crate::agent_browser::register(&program, &exe))
             .err()
@@ -376,7 +380,9 @@ mod project_tests {
 
         let dir = tempfile::tempdir().unwrap();
         let dial = dir.path().join("new engine");
-        let prepare = || SelectedEngine::prepare(dial.clone());
+        // The test harness itself can run from a disposable Cargo target directory.
+        let exe = dir.path().join("installed/dial-desktop");
+        let prepare = || SelectedEngine::prepare_for_desktop(dial.clone(), Ok(exe.clone()));
         assert!(prepare().browser_warning.is_some()); // No engine on first launch.
         fs::write(
             &dial,
@@ -401,6 +407,11 @@ esac
                 false,
                 false,
             ),
+            (
+                Some(r#"{"key":"mcp","value":{"dial_desktop":{"program":"/old/.tmp/cargo-target/session/debug/dial-desktop","args":["--browser-mcp"]}}}"#),
+                false,
+                true,
+            ),
             (Some(r#"{"key":"mcp","value":{}}"#), false, true),
         ] {
             if let Some(reply) = reply {
@@ -408,15 +419,18 @@ esac
             }
             assert_eq!(prepare().browser_warning.is_some(), warning, "{reply:?}");
             assert_eq!(written.exists(), write, "{reply:?}");
+            if written.exists() {
+                assert_eq!(
+                    fs::read_to_string(&written).unwrap(),
+                    crate::agent_browser::mcp_entry(&exe)
+                );
+                fs::remove_file(&written).unwrap();
+            }
         }
         let project = fs::read_to_string(dial.with_extension("cwd")).unwrap();
         assert!(
             !Path::new(project.trim_end()).exists(),
             "the temporary config project was cleaned up"
-        );
-        assert_eq!(
-            fs::read_to_string(written).unwrap(),
-            crate::agent_browser::mcp_entry(&std::env::current_exe().unwrap())
         );
     }
 }
@@ -580,7 +594,7 @@ impl Shared {
     ) -> Option<Engine> {
         let launch = self.launch(path)?;
         Some(Engine::spawn_with(
-            launch,
+            move || launch().env("DIAL_COMPANION_SESSION", "chat"),
             self.engine_waker(),
             previous,
             true,
@@ -710,6 +724,9 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
         .and_then(|w| inner.collab_chats.get(&w.root))
     {
         snapshot.collab_sessions = chat.hidden_sessions();
+        if chat.matches(tab) {
+            snapshot.voice.spoken_replies = chat.spoken_replies();
+        }
     }
     if let Some(chat) = inner
         .sessions
@@ -2314,10 +2331,18 @@ fn attach_turn_contexts(
     identity: &dyn Fn() -> Option<crate::engine::IdentityContext>,
 ) {
     for command in commands {
-        if let Command::LiveListen {
-            client_context,
-            identity_context,
-        } = command
+        let (client_context, identity_context) = match command {
+            Command::LiveListen {
+                client_context,
+                identity_context,
+            }
+            | Command::LiveStart {
+                client_context,
+                identity_context,
+                ..
+            } => (client_context, identity_context),
+            _ => continue,
+        };
         {
             if client_supported && client_context.is_none() {
                 *client_context = build_client_context(true, ui_focus.cloned(), browser.clone());
@@ -2400,6 +2425,7 @@ async fn send_prompt<R: tauri::Runtime>(
     type_id: Option<String>,
     identity_id: Option<String>,
     ui_focus: Option<UiFocus>,
+    identity_action: Option<crate::identities::ActionRun>,
 ) -> Result<Option<String>, String> {
     if webview.label() != "main" {
         return Err("Only the app UI can submit attachments".into());
@@ -2451,6 +2477,15 @@ async fn send_prompt<R: tauri::Runtime>(
             identity_id,
         );
         let collab_mode = collab::is_active(&inner);
+        if let Some(action) = identity_action {
+            if collab_mode || !inner.sessions.tabs().active().model.identity_context_supported {
+                return Err("Identity actions need a regular chat and an Identity-compatible engine".into());
+            }
+            if identity_id.as_deref() != Some(action.identity_id.as_str()) {
+                return Err("The active Identity changed. The action was not sent.".into());
+            }
+            identities.check_action_run(action, &text)?;
+        }
         let tab = inner.sessions.tabs_mut().active_mut();
         let type_context =
             crate::types::type_scope(&store, type_id.as_deref(), tab.model.type_context_supported);
@@ -2479,6 +2514,7 @@ async fn send_prompt<R: tauri::Runtime>(
             identity_context,
         };
         let reported = if collab_mode {
+            collab::sync_active_spoken_replies(&mut inner)?;
             collab::prepare_active_commands(
                 &mut inner,
                 &identities,
@@ -3289,6 +3325,7 @@ async fn retry_turn(
             }
         }
         let reported = if collab_mode {
+            collab::sync_active_spoken_replies(&mut inner)?;
             collab::prepare_active_commands(
                 &mut inner,
                 &identities,
@@ -3411,6 +3448,8 @@ async fn voice_start(
         identity_id,
     );
     let collab_mode = collab::is_active(&inner);
+    let spoken_replies = collab::active_spoken_replies(&inner)
+        .unwrap_or_else(|| inner.sessions.tabs().active().model.spoken_replies());
     let tab = inner.sessions.tabs_mut().active_mut();
     if tab.transitioning() {
         return Err("Wait for the session to finish opening".into());
@@ -3423,7 +3462,11 @@ async fn voice_start(
         };
     }
     stage_voice_images(tab, images)?;
-    let mut commands: Vec<Command> = tab.model.start_voice()?.into_iter().collect();
+    let mut commands: Vec<Command> = tab
+        .model
+        .start_chat_voice(spoken_replies)?
+        .into_iter()
+        .collect();
     let active_identity = || {
         identity_id
             .as_deref()
@@ -3508,11 +3551,33 @@ fn voice_cancel(app: AppHandle, shared: State<'_, Shared>) {
 }
 
 #[tauri::command]
-fn voice_mute(app: AppHandle, shared: State<'_, Shared>, muted: bool) {
-    let mut inner = shared.lock();
-    let tab = inner.sessions.tabs_mut().active_mut();
-    let command = tab.model.voice.mute(muted);
-    dispatch(&app, tab.engine.as_ref(), command.into_iter().collect());
+fn voice_mute(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    expect_session: SessionScope,
+    muted: bool,
+) -> Result<(), String> {
+    {
+        let mut inner = shared.lock();
+        check_scope(&inner, &workspace_root, &expect_session).map_err(|error| error.to_string())?;
+        if collab::is_active(&inner) {
+            collab::web::set_spoken_replies(
+                &app,
+                &shared,
+                &mut inner,
+                &workspace_root,
+                None,
+                !muted,
+            )?;
+        } else {
+            let tab = inner.sessions.tabs_mut().active_mut();
+            let command = tab.model.set_spoken_replies(!muted);
+            dispatch(&app, tab.engine.as_ref(), command.into_iter().collect());
+        }
+    }
+    publish(&app);
+    Ok(())
 }
 
 /// End voice mode; a turn already running carries on.
@@ -3520,7 +3585,14 @@ fn voice_mute(app: AppHandle, shared: State<'_, Shared>, muted: bool) {
 fn voice_stop(app: AppHandle, shared: State<'_, Shared>) {
     let mut inner = shared.lock();
     let tab = inner.sessions.tabs_mut().active_mut();
-    let commands = tab.model.voice.stop();
+    let mut commands = tab.model.voice.stop();
+    if tab.model.spoken_replies_supported || tab.model.companion_ack_supported {
+        for command in &mut commands {
+            if matches!(command, Command::LiveStop) {
+                *command = Command::LiveStopListening;
+            }
+        }
+    }
     dispatch(&app, tab.engine.as_ref(), commands);
 }
 
@@ -4299,6 +4371,8 @@ fn run_app(
             crate::identities::identities_import_doc,
             crate::identities::identities_update_doc,
             crate::identities::identities_remove_doc,
+            crate::identities::identities_save_action,
+            crate::identities::identities_remove_action,
             snapshot,
             set_answer_style,
             refresh_settings,

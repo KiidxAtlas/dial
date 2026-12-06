@@ -25,7 +25,17 @@ activity, not attention:
 - Titles and pins update in place.
 - Sessions open in another Dial process stay out of Recents and the home screen’s Continue suggestions. Search by title or message to find one intentionally.
 
-The sidebar filter searches titles; switch it to **Messages** to search saved conversations.
+The search and folder icons are always visible just to the left of **New chat**. Use search to
+filter titles, or switch to **Messages** to search saved conversations.
+
+Use **New chat** in the sidebar (or `/new`) to start fresh and keep the current chat. Use `/clear`
+to start fresh and move the current chat to **Recently Deleted**, where you can restore it.
+Stop a running chat before clearing it. Companion has its own reset action.
+
+**Speak replies in this chat**, the speaker button directly to the right of the microphone,
+is off by default. Turn it on to hear replies to typed or spoken prompts in this open chat.
+The microphone works with spoken replies off, and **Read aloud** still plays a single reply on
+request. Other chats and Companion keep their own settings.
 
 **Fork from this message** and **Edit from this message** ask the active idle engine to copy the
 saved conversation up to, but not including, the selected prompt. The source session and working
@@ -34,7 +44,7 @@ the same source tab when the engine replies. If a fork is not confirmed, check t
 before trying again. Only a known older private engine that advertises the previous fork and
 rewind methods uses Desktop’s compatibility path.
 
-Right-click in the Sessions list to create a chat folder. Drop a chat anywhere on a folder,
+Use the folder icon or right-click in the Sessions list to create a chat folder. Drop a chat anywhere on a folder,
 including over chats already in it, or use **Move to chat folder…** in the chat's menu. Filing a
 working chat does not interrupt its turn. Drag a folder by its header and drop it before or after
 another folder to change the saved order for this project.

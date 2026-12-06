@@ -115,6 +115,7 @@ export interface DownloadStatus {
   repo: string; file: string | null; expectedBytes: number; running: boolean; message: string;
   percent: number | null; receivedBytes: number | null; completedBytes: number | null; totalBytes: number | null;
   completedFiles: number | null; totalFiles: number | null; elapsedSecs: number; retryable: boolean;
+  completed?: boolean;
 }
 export interface CachedModelFile { revision: string; path: string; bytes: number }
 export interface CachedModel { repo: string; bytes: number; files: CachedModelFile[] }
@@ -129,9 +130,11 @@ export const modelDownloads = {
   search: (query: string, format: 'MLX' | 'GGUF' | 'Images', sort: HubSort = 'downloads') => invoke<HubModel[]>('model_hub_search', { query, format, sort }),
   hostMemory: () => invoke<number | null>('model_host_memory'),
   files: (repo: string) => invoke<HubFile[]>('model_hub_files', { repo }),
-  async start(repo: string, size: string, bytes: number, file?: string) {
+  async start(repo: string, size: string, bytes: number, file?: string, prepareImage?: () => Promise<boolean>) {
     const what = file ? `${file} from ${repo}` : repo;
-    if (!await ask(`Download ${what} (about ${size}) from Hugging Face to this computer? This does not switch your session model.`, { title: 'Download model?' })) return null;
+    const effect = prepareImage ? 'Dial will check the downloaded checkpoint and use it for the image role if it works.' : 'This does not switch your session model.';
+    if (!await ask(`Download ${what} (${bytes ? `about ${size}` : size}) from Hugging Face to this computer? ${effect}`, { title: 'Download model?' })) return null;
+    if (prepareImage && !await prepareImage()) return null;
     const start = () => invoke<DownloadStatus | null>('model_download_start', { repo, file: file ?? null, expectedBytes: bytes });
     const started = await start();
     if (started) return started;
@@ -414,7 +417,7 @@ function currentUiFocus() {
 type PromptScope = { workspaceRoot: string; sessionId: string | null; engineId: OpenSnapshot['engineId']; typeId?: string | null };
 
 export const engine = {
-  async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null }) {
+  async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null; identityAction?: { identityId: string; actionId: string; revision: string } }) {
     await settleIdentitySelection();
     const current = snapshot.value;
     if (!current || current.workspace?.root !== scope.workspaceRoot || current.sessionId !== scope.sessionId || current.engineId !== scope.engineId) {
@@ -427,6 +430,7 @@ export const engine = {
     try {
       const displayed = await invoke<string | null>('send_prompt', {
         workspaceRoot: scope.workspaceRoot, expectSession: { sessionId: scope.sessionId, engineId: scope.engineId }, typeId: scope.typeId, identityId, text, uiFocus,
+        identityAction: scope.identityAction,
         ...attachmentPayload(attachments, current.model?.acceptsImages, current.model),
       });
       settle?.(displayed ?? undefined);
@@ -489,7 +493,7 @@ export const engine = {
     if (ids.length > 1 && !await ask('You can restore these sessions from Recently Deleted in the sidebar.', { title: `Move ${ids.length} sessions?`, okLabel: 'Move sessions' })) return false;
     if (snapshot.value?.workspace?.root !== root || busy()) return false;
     if (!changeTrash(root, ids, false)) return false;
-    if (snapshot.value.sessionId && ids.includes(snapshot.value.sessionId) && !await engine.newSession()) {
+    if (snapshot.value.sessionId && ids.includes(snapshot.value.sessionId) && !await engine.newSession(true)) {
       restoreSessions(root, ids);
       return false;
     }
@@ -599,7 +603,7 @@ export const engine = {
   /** Talk over the reply being read, or stop recording. */
   voiceTap: () => call("voice_tap", { identityId: activeIdentityId(), uiFocus: currentUiFocus() }),
   voiceCancel: () => call("voice_cancel"),
-  voiceMute: (muted: boolean) => call("voice_mute", { muted }),
+  voiceMute: (snap: OpenSnapshot, muted: boolean) => call("voice_mute", { ...sessionDestination(snap), muted }),
   voiceStop: () => call("voice_stop"),
   /** Read a reply aloud; with no text, stop reading. */
   readAloud: (text: string | null) => call("read_aloud", { text }),

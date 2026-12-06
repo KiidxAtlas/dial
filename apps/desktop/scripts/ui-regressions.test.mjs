@@ -20,6 +20,207 @@ after(async () => {
   finally { await server?.close(); }
 });
 
+test(`${browserName}: chat header icons stay visible next to New chat`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.mouse.move(900, 300);
+    const header = page.locator('.chats-head');
+    const search = header.getByRole('button', { name: 'Search chats', exact: true });
+    const folder = header.getByRole('button', { name: 'New chat folder', exact: true });
+    const newChat = header.getByRole('button', { name: 'New chat', exact: true });
+    for (const button of [search, folder]) {
+      assert.equal(await button.evaluate(el => getComputedStyle(el).opacity), '1');
+    }
+    const [searchBox, folderBox, newChatBox] = await Promise.all(
+      [search, folder, newChat].map(button => button.boundingBox()),
+    );
+    assert.equal(searchBox.y, newChatBox.y);
+    assert.equal(folderBox.y, newChatBox.y);
+    const searchGap = folderBox.x - (searchBox.x + searchBox.width);
+    const folderGap = newChatBox.x - (folderBox.x + folderBox.width);
+    assert.ok(searchGap >= 0 && searchGap <= 8, `Search-to-folder gap: ${searchGap}px`);
+    assert.ok(folderGap >= 0 && folderGap <= 8, `Folder-to-New chat gap: ${folderGap}px`);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: /clear moves only the current chat to Recently Deleted`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    await prompt.waitFor();
+    const current = await page.evaluate(() => {
+      const preview = window.__preview;
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      const { workspace, sessionId, title } = preview.snap;
+      const key = `dial.recentlyDeleted.${JSON.stringify(workspace.root)}`;
+      window.sessionStarts = [];
+      ipc.invoke = (command, args) => {
+        if (command !== 'new_session') return invoke(command, args);
+        window.sessionStarts.push(args);
+        if (window.refuseNewSession) return Promise.reject('Could not open a fresh chat');
+        preview.snap = { ...preview.snap, sessionId: null, entries: [], title: '',
+          sessions: preview.snap.sessions.map(s => ({ ...s, selected: false })) };
+        return Promise.resolve();
+      };
+      return { id: sessionId, root: workspace.root, title, key };
+    });
+
+    const clear = async () => {
+      await prompt.fill('/clear');
+      await prompt.press('Enter');
+    };
+    const oldChat = page.getByRole('navigation', { name: 'Sessions' }).getByRole('button', { name: new RegExp(current.title) });
+    await oldChat.waitFor();
+    await page.evaluate(() => { window.refuseNewSession = true; });
+    await clear();
+    await page.getByText('Could not open a fresh chat', { exact: true }).waitFor({ timeout: 3000 });
+    await oldChat.waitFor({ timeout: 3000 });
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), current.key), null);
+
+    await page.evaluate(() => { window.refuseNewSession = false; });
+    await clear();
+    await page.getByText('Moved session to Recently Deleted', { exact: true }).waitFor({ timeout: 3000 });
+    await oldChat.waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), current.key), [current.id]);
+    assert.deepEqual(await page.evaluate(() => window.sessionStarts.at(-1)), { workspaceRoot: current.root, sessionId: current.id, onlyIfIdle: true });
+    assert.equal(await page.evaluate(() => window.__preview.snap.sessionId), null);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await oldChat.waitFor({ timeout: 3000 });
+
+    await oldChat.click();
+    await page.waitForFunction(id => window.__preview.snap.sessionId === id, current.id);
+    await page.getByRole('button', { name: 'New chat', exact: true }).click();
+    await page.waitForFunction(() => window.__preview.snap.sessionId === null);
+    await oldChat.waitFor({ timeout: 3000 });
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), current.key), null);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: sidebar Identity row toggles selection and pencil only edits`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('textarea[data-prompt]').waitFor();
+    await page.evaluate(async () => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      const item = { id: 'reviewer', name: 'Reviewer', icon: '◈', fileCount: 0, linkCount: 0, docCount: 0 };
+      ipc.invoke = (command, args) => command === 'identities_get' && args.id === item.id
+        ? Promise.resolve({ def: { ...item, files: [], links: [], docs: [] }, agentsMd: '', links: [], docs: [], resourcesDir: '' })
+        : invoke(command, args);
+      const { identities } = await import('/src/identities.ts');
+      identities.list = [item];
+    });
+
+    const sidebar = page.getByRole('region', { name: 'Identities' });
+    const row = sidebar.getByRole('button', { name: /Reviewer/ });
+    const pencil = sidebar.getByRole('button', { name: 'Edit Identity' });
+    const close = page.getByRole('button', { name: 'Close Identity editor' });
+    for (const pressed of [true, false]) {
+      await row.click();
+      await sidebar.getByRole('button', { name: /Reviewer/, pressed }).waitFor({ timeout: 3000 });
+      assert.equal(await close.count(), 0, 'row click must not open the editor');
+      await pencil.click();
+      await close.waitFor({ timeout: 3000 });
+      assert.equal(await row.getAttribute('aria-pressed'), String(pressed));
+      await close.click();
+      await close.waitFor({ state: 'hidden' });
+    }
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Identity actions save both triggers and send the saved prompt from the list`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('textarea[data-prompt]').waitFor();
+    await page.evaluate(async () => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      const item = { id: 'reviewer', name: 'Reviewer', icon: '◈', fileCount: 0, linkCount: 0, docCount: 0 };
+      const full = { def: { ...item, files: [], links: [], docs: [], actions: [] }, agentsMd: '', links: [], docs: [], resourcesDir: '' };
+      ipc.invoke = async (command, args) => {
+        if (command === 'identities_get') return structuredClone(full);
+        if (command === 'identities_save_action') {
+          const action = { ...args.draft, id: 'action-a', revision: 'revision-a' };
+          full.def.actions = [action];
+          return action;
+        }
+        if (command === 'identities_remove_action') { full.def.actions = []; return; }
+        if (command === 'send_prompt') { window.actionSend = args; return null; }
+        return invoke(command, args);
+      };
+      const { identities } = await import('/src/identities.ts');
+      identities.list = [item];
+    });
+    const sidebar = page.getByRole('region', { name: 'Identities' });
+    await sidebar.getByRole('button', { name: /Reviewer/ }).click();
+    await sidebar.getByRole('button', { name: 'Edit Identity' }).click();
+    const card = page.getByRole('region', { name: 'Actions' });
+    await card.getByRole('button', { name: 'Add action' }).click();
+    const editor = page.getByRole('region', { name: 'Action editor' });
+    await editor.getByLabel('Name').fill('Daily notes');
+    await editor.getByLabel('Prompt').fill('Summarize project notes.');
+    await editor.getByLabel('When Identity loads').check();
+    await editor.getByLabel('Repeat every (minutes)').fill('30');
+    await editor.getByRole('button', { name: 'Save action' }).click();
+    await card.getByText('On load · Every 30 min', { exact: true }).waitFor();
+    await card.getByRole('button', { name: 'Run now' }).click();
+    await page.waitForFunction(() => !!window.actionSend);
+    const sent = await page.evaluate(() => window.actionSend);
+    assert.equal(sent.text, 'Summarize project notes.');
+    assert.equal(sent.identityId, 'reviewer');
+    assert.deepEqual(sent.identityAction, { identityId: 'reviewer', actionId: 'action-a', revision: 'revision-a' });
+    await card.getByRole('button', { name: /Daily notes/ }).click();
+    await editor.getByRole('button', { name: 'Remove action' }).click();
+    await card.getByText('Save a prompt to run now, on load, or on a schedule.').waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: automatic Identity actions wait for a user activation and repeat`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.addInitScript(() => { window.isTauri = true; });
+    await page.clock.install();
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('textarea[data-prompt]').waitFor();
+    await page.evaluate(async () => {
+      const { identities } = await import('/src/identities.ts');
+      const { workspace, sessionId } = window.__preview.snap;
+      const key = `${workspace.root}\0${sessionId}`;
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      const item = { id: 'reviewer', name: 'Reviewer', fileCount: 0, linkCount: 0, docCount: 0 };
+      const actions = [{ id: 'a', revision: 'r', name: 'Summary', prompt: 'Summarize notes.', onLoad: true, everyMinutes: 1 }];
+      let choice = { id: item.id, changedByAgent: true };
+      window.actionSends = [];
+      ipc.invoke = async (command, args) => {
+        if (command === 'identities_preferences') return { agentLocked: false, selections: { [key]: choice } };
+        if (command === 'identities_select') { choice = { id: args.id, changedByAgent: false }; return; }
+        if (command === 'identities_list') return [item];
+        if (command === 'identities_get') return { def: { ...item, actions } };
+        if (command === 'send_prompt') { window.actionSends.push(args.text); return null; }
+        return invoke(command, args);
+      };
+      identities.list = [item];
+      window.__preview.emit('identity-preferences-changed', null);
+    });
+    const row = page.getByRole('region', { name: 'Identities' }).getByRole('button', { name: /Reviewer/ });
+    await row.and(page.getByRole('button', { pressed: true })).waitFor();
+    await page.clock.fastForward(61_000);
+    assert.deepEqual(await page.evaluate(() => window.actionSends), []);
+    await row.click();
+    await row.and(page.getByRole('button', { pressed: false })).waitFor();
+    await row.click();
+    await page.waitForFunction(() => window.actionSends.length === 1);
+    await page.clock.fastForward(61_000);
+    assert.deepEqual(await page.evaluate(() => window.actionSends), ['Summarize notes.', 'Summarize notes.']);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: agent Identity deletion requires a decision inside Dial`, async () => {
   const page = await browser.newPage();
   try {
@@ -351,6 +552,30 @@ test(`${browserName}: the composer microphone toggles voice mode`, async () => {
   } finally { await page.close(); }
 });
 
+test(`${browserName}: spoken replies are an independent chat toggle next to the mic`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const mic = page.getByRole('button', { name: 'Voice mode', exact: true });
+    const speaker = page.getByRole('button', { name: 'Speak replies in this chat' });
+    await speaker.waitFor();
+    assert.equal(await speaker.getAttribute('aria-pressed'), 'false');
+    assert.ok((await speaker.boundingBox()).x >= (await mic.boundingBox()).x + (await mic.boundingBox()).width);
+    await speaker.click();
+    await speaker.and(page.locator('[aria-pressed="true"]')).waitFor();
+    assert.equal(await mic.getAttribute('aria-pressed'), 'false');
+    assert.deepEqual(await page.evaluate(() => window.__preview.calls.filter(cmd => /^voice_/.test(cmd))), ['voice_mute']);
+    await page.evaluate(() => {
+      const p = window.__preview;
+      p.patch({ voice: { ...p.snap.voice, phase: 'listening', listening: true } });
+    });
+    await mic.and(page.locator('[aria-pressed="true"]')).waitFor();
+    await speaker.click();
+    await speaker.and(page.locator('[aria-pressed="false"]')).waitFor();
+    assert.equal(await mic.getAttribute('aria-pressed'), 'true');
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: the composer keeps voice images until the engine accepts them`, async () => {
   const page = await browser.newPage();
   try {
@@ -637,21 +862,21 @@ test(`${browserName}: normal resume clears a stale sidebar row on external hando
   } finally { await page.close(); }
 });
 
-test(`${browserName}: Companion mic stays orange when Speak replies changes`, async () => {
+test(`${browserName}: Companion mic stays orange when Spoken replies changes`, async () => {
   const page = await browser.newPage({ viewport: { width: 396, height: 448 } });
   try {
     await page.goto(origin + '/companion.html');
-    const mic = page.getByRole('button', { name: 'Voice mode' });
-    const speak = page.getByRole('button', { name: 'Speak replies' });
+    const mic = page.getByRole('button', { name: 'Microphone' });
+    const speak = page.getByRole('button', { name: 'Spoken replies' });
     await mic.click();
     for (const enabled of [false, true, false]) {
       if (await speak.getAttribute('aria-pressed') !== String(enabled)) await speak.click();
-      await page.getByRole('button', { name: 'Speak replies', pressed: enabled }).waitFor();
+      await page.getByRole('button', { name: 'Spoken replies', pressed: enabled }).waitFor();
       assert.equal(await mic.getAttribute('aria-pressed'), 'true');
       await page.waitForFunction(el => getComputedStyle(el).backgroundColor === 'rgb(245, 154, 70)', await mic.elementHandle(), { timeout: 2000 });
     }
     await mic.click();
-    await page.getByRole('button', { name: 'Voice mode', pressed: false }).waitFor();
+    await page.getByRole('button', { name: 'Microphone', pressed: false }).waitFor();
   } finally { await page.close(); }
 });
 
@@ -659,7 +884,7 @@ test(`${browserName}: Companion shows what it heard before replying`, async () =
   const page = await browser.newPage({ viewport: { width: 396, height: 448 } });
   try {
     await page.goto(origin + '/companion.html');
-    const mic = page.getByRole('button', { name: 'Voice mode' });
+    const mic = page.getByRole('button', { name: 'Microphone' });
     const transcript = page.getByRole('log', { name: 'Voice transcript' });
     await mic.click();
     await transcript.getByText('What did we decide?', { exact: false }).waitFor();
@@ -676,14 +901,14 @@ test(`${browserName}: Companion lets you correct a voice message without losing 
   try {
     await page.goto(origin + '/companion.html');
     const draft = page.getByRole('textbox', { name: 'Message Companion' });
-    const mic = page.getByRole('button', { name: 'Voice mode' });
+    const mic = page.getByRole('button', { name: 'Microphone' });
     const transcript = page.getByRole('log', { name: 'Voice transcript' });
     await draft.fill('One more detail.');
     await mic.click();
     await page.getByRole('button', { name: 'Edit in composer' }).click({ timeout: 5000 });
     assert.equal(await draft.inputValue(), 'One more detail.\n\nWhat did we decide?');
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Message Companion');
-    await page.getByRole('button', { name: 'Voice mode', pressed: false }).waitFor();
+    await page.getByRole('button', { name: 'Microphone', pressed: false }).waitFor();
     await transcript.waitFor({ state: 'hidden' });
     await draft.fill('One more detail. What did we decide yesterday?');
     await draft.press('Enter');
@@ -693,7 +918,7 @@ test(`${browserName}: Companion lets you correct a voice message without losing 
     await draft.fill('Keep this draft');
     await mic.click();
     await page.getByRole('button', { name: 'Stop voice' }).click();
-    await page.getByRole('button', { name: 'Voice mode', pressed: false }).waitFor();
+    await page.getByRole('button', { name: 'Microphone', pressed: false }).waitFor();
     assert.equal(await draft.inputValue(), 'Keep this draft');
   } finally { await page.close(); }
 });
@@ -1176,6 +1401,229 @@ test(`${browserName}: health setup reviews a batch, skips manual steps, and veri
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Model library lists compatible routes and installs local embeddings in one click`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(async () => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.libraryCalls = [];
+      const ready = { state: 'ready' }, probe = { state: 'unverified' }, blocked = { state: 'needs_setup' };
+      const row = (label, kind, readiness, sources = ['listing']) => ({ provider: 'fixture', provider_label: 'Fixture', model_id: label, label, kind, role_readiness: readiness, sources });
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'doctor_fix') {
+          window.libraryCalls.push([args.id, args.apply]);
+          return 'Local embedding installed';
+        }
+        if (cmd === 'apply_saved_settings') return true;
+        if (cmd === 'engine_call' && args.method === 'list_models' && args.params?.inventory) {
+          return { inventory_version: 1, models: [
+            row('Chat only', 'chat', { embedding: blocked }),
+            row('Unknown operation', 'unknown', { embedding: probe }),
+            row('Catalog-only embedder', 'embedding', { embedding: probe }, ['catalog']),
+            row('Working embedder', 'embedding', { embedding: ready }),
+            row('Compatible judge', 'chat', { decision: probe }),
+            row('Catalog-only judge', 'chat', { decision: probe }, ['catalog']),
+            row('Blocked judge', 'chat', { decision: blocked }),
+            row('Vision only', 'chat', { image: probe }),
+            row('Working generator', 'image', { image: ready }),
+          ] };
+        }
+        if (cmd === 'engine_call' && ['verify_model_role', 'set_role_model'].includes(args.method)) {
+          window.libraryCalls.push([args.method, args.params.model_id]);
+          if (args.method === 'verify_model_role') return { role: args.params.role, readiness: window.refuseLibraryProbe ? blocked : ready };
+        }
+        return invoke(cmd, args);
+      };
+      const { ui } = await import('/src/ui.ts');
+      ui.settingsTab = 'library';
+      ui.modelLibrarySection = 'Embedding models';
+      ui.settingsOpen = true;
+    });
+    const library = page.locator('.library');
+    await library.getByRole('button', { name: 'Use Working embedder for embeddings' }).waitFor({ timeout: 4000 });
+    assert.doesNotMatch(await library.innerText(), /Chat only|Unknown operation|Catalog-only embedder|Needs setup/);
+    await library.getByRole('button', { name: 'Download and use all-minilm' }).click();
+    await library.getByText('Local embedding installed').waitFor({ timeout: 4000 });
+    await library.getByRole('button', { name: 'Image models', exact: true }).click();
+    const images = library.getByRole('combobox', { name: 'Available image model' });
+    await images.locator('option').filter({ hasText: 'Working generator' }).waitFor({ state: 'attached' });
+    assert.doesNotMatch(await images.innerText(), /Vision only|Needs setup/);
+    await library.getByRole('button', { name: 'Decision models', exact: true }).click();
+    const judge = library.getByRole('button', { name: 'Use Compatible judge for decisions' });
+    await judge.waitFor({ timeout: 4000 });
+    assert.doesNotMatch(await library.innerText(), /Catalog-only judge|Blocked judge|Verify for this role/);
+    await page.evaluate(() => { window.refuseLibraryProbe = true; });
+    await judge.click();
+    await library.getByRole('alert').filter({ hasText: 'did not pass' }).waitFor({ timeout: 4000 });
+    assert.deepEqual(await page.evaluate(() => window.libraryCalls), [['embeddings:all-minilm', true], ['verify_model_role', 'Compatible judge']]);
+    await page.evaluate(() => { window.refuseLibraryProbe = false; });
+    await library.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await judge.click();
+    await page.waitForFunction(() => window.libraryCalls.some(([method]) => method === 'set_role_model'));
+    assert.deepEqual(await page.evaluate(() => window.libraryCalls.slice(-2)), [['verify_model_role', 'Compatible judge'], ['set_role_model', 'Compatible judge']]);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Model library shares one search with suggestions, available models and Hugging Face`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(async () => {
+      const preview = window.__preview;
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.hubQueries = [];
+      preview.snap = { ...preview.snap, platform: 'windows', appleSilicon: false, models: [
+        ...preview.snap.models,
+        { provider: 'ollama', modelId: 'smollm2', label: 'SmolLM2 Local', listed: true, local: true },
+        { provider: 'ollama', modelId: 'different', label: 'Different Local', listed: true, local: true },
+      ] };
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'model_hub_search') {
+          window.hubQueries.push(args);
+          if (!args.query) throw 'Hub temporarily unavailable';
+          return [{ id: 'fixture/SmolLM2-GGUF', downloads: 42, likes: 1 }];
+        }
+        if (cmd === 'model_hub_files') return [{ path: 'SmolLM2-Q4_K_M.gguf', size: 1100000000 }];
+        if (cmd === 'model_download_status') return null;
+        if (cmd === 'model_cache_list') return [{ repo: 'fixture/Different-Cache', bytes: 1024, files: [] }];
+        return invoke(cmd, args);
+      };
+      const { ui } = await import('/src/ui.ts');
+      ui.settingsTab = 'library';
+      ui.modelLibrarySection = 'Language models';
+      ui.settingsOpen = true;
+    });
+
+    const library = page.locator('.library');
+    const search = library.getByRole('searchbox', { name: 'Search models' });
+    await library.getByRole('button', { name: 'Retry Hugging Face search' }).waitFor();
+    assert.equal(await library.locator('input').count(), 1);
+    assert.equal(await library.getByRole('radio', { name: 'MLX' }).count(), 0);
+    assert.equal(await library.getByRole('button', { name: 'Set up model downloads' }).count(), 0);
+    await library.getByText('fixture/Different-Cache', { exact: true }).waitFor();
+    const available = library.getByRole('combobox', { name: 'Available chat model' });
+    await available.locator('option').filter({ hasText: 'Different Local' }).waitFor({ state: 'attached' });
+    await search.fill('smollm2');
+    await library.getByText('fixture/SmolLM2-GGUF', { exact: true }).waitFor();
+    await available.locator('option').filter({ hasText: 'SmolLM2 Local' }).waitFor({ state: 'attached' });
+    assert.doesNotMatch(await available.textContent(), /Different Local/);
+    assert.equal(await library.getByText('fixture/Different-Cache', { exact: true }).count(), 0);
+    await library.getByRole('button', { name: 'Download SmolLM2 1.7B Instruct (GGUF)' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.hubQueries), [
+      { query: '', format: 'GGUF', sort: 'downloads' },
+      { query: 'smollm2', format: 'GGUF', sort: 'downloads' },
+    ]);
+    assert.ok(await library.evaluate(el => {
+      const search = el.querySelector('input');
+      const headings = [...el.querySelectorAll('h3')];
+      const suggested = headings.find(h => h.textContent.trim().startsWith('Suggested'));
+      const hub = headings.find(h => h.textContent.trim() === 'Browse Hugging Face');
+      return (search.compareDocumentPosition(suggested) & Node.DOCUMENT_POSITION_FOLLOWING)
+        && (suggested.compareDocumentPosition(hub) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }));
+    await library.getByRole('button', { name: 'Image models', exact: true }).click();
+    assert.equal(await search.inputValue(), '');
+    await search.fill('not a model');
+    await library.getByText('No suggested image models match.').waitFor();
+    assert.equal(await library.locator('input').count(), 1);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Model library downloads and assigns only a usable local image checkpoint`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    const repo = 'stabilityai/sdxl-turbo';
+    await page.evaluate(async (repo) => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.imageCalls = [];
+      let status = null;
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'runtime_setup') { window.imageCalls.push(args.runtime); return true; }
+        if (cmd === 'model_cache_list') return [];
+        if (cmd === 'model_download_start') {
+          window.imageCalls.push(args.repo);
+          status = window.completeImmediately
+            ? { repo, completed: true, running: false, message: 'Download complete.' }
+            : { repo: args.repo, running: true, message: 'Downloading checkpoint' };
+          return status;
+        }
+        if (cmd === 'model_download_status') return status;
+        if (cmd === 'model_download_cancel') {
+          status = { repo, running: false, retryable: true, message: 'Cancelled.' };
+          return status;
+        }
+        if (cmd === 'apply_saved_settings') return true;
+        if (cmd === 'engine_call' && args.method === 'list_models' && args.params?.inventory) {
+          return { inventory_version: 1, models: window.finishImage ? [{
+            provider: 'mlx', model_id: '/fixture/checkpoint', label: repo, kind: 'image', sources: ['local'],
+            role_readiness: { image: { state: 'unverified' } },
+          }] : [] };
+        }
+        if (cmd === 'engine_call' && args.method === 'verify_model_role') {
+          window.imageCalls.push(args.method);
+          return { role: 'image', readiness: { state: 'ready' } };
+        }
+        if (cmd === 'engine_call' && args.method === 'set_role_model') {
+          window.imageCalls.push([args.params.role, args.params.model_id]);
+          return {};
+        }
+        return invoke(cmd, args);
+      };
+      window.completeImageDownload = () => {
+        window.finishImage = true;
+        status = { repo, completed: true, running: false, message: 'Download complete.' };
+      };
+      const { ui } = await import('/src/ui.ts');
+      ui.settingsTab = 'library';
+      ui.modelLibrarySection = 'Image models';
+      ui.settingsOpen = true;
+    }, repo);
+
+    const library = page.locator('.library');
+    assert.equal(await library.getByRole('button', { name: 'Set up model downloads' }).count(), 0);
+    const download = library.getByRole('button', { name: `Download and use ${repo}` });
+    const confirmation = page.getByRole('dialog', { name: 'Download model?' });
+    await download.click();
+    await confirmation.getByRole('button', { name: 'Cancel' }).click();
+    assert.deepEqual(await page.evaluate(() => window.imageCalls), []);
+    await download.click();
+    await confirmation.getByRole('button', { name: 'Continue' }).click();
+    await library.getByRole('button', { name: 'Cancel download' }).click();
+    await library.getByText('Cancelled.', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.imageCalls), ['sd-cpp', repo]);
+    await page.evaluate(() => { window.completeImmediately = true; });
+    await download.click();
+    await confirmation.getByRole('button', { name: 'Continue' }).click();
+    await library.getByRole('alert').filter({ hasText: 'checkpoint is not usable' }).waitFor({ timeout: 5000 });
+    assert.deepEqual(await page.evaluate(() => window.imageCalls), ['sd-cpp', repo, 'sd-cpp', repo]);
+
+    await page.evaluate(() => { window.completeImmediately = false; });
+    await download.click();
+    await confirmation.getByRole('button', { name: 'Continue' }).click();
+    await library.getByText('Downloading checkpoint', { exact: true }).waitFor();
+    await library.getByRole('button', { name: 'Embedding models', exact: true }).click();
+    await library.getByRole('button', { name: 'Image models', exact: true }).click();
+    await page.evaluate(() => window.completeImageDownload());
+    await library.getByText('Download complete.', { exact: true }).waitFor();
+    assert.ok(await download.isEnabled());
+    assert.deepEqual(await page.evaluate(() => window.imageCalls.slice(-2)), ['sd-cpp', repo]);
+
+    await page.evaluate(() => { window.completeImmediately = true; });
+    await download.click();
+    await confirmation.getByRole('button', { name: 'Continue' }).click();
+    await library.getByText(`${repo} is now assigned to the image role.`).waitFor({ timeout: 5000 });
+    assert.deepEqual(await page.evaluate(() => window.imageCalls.slice(-4)), ['sd-cpp', repo, 'verify_model_role', ['image', '/fixture/checkpoint']]);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: Kokoro setup downloads and selects in one click, only reporting verified success`, async () => {
   const page = await browser.newPage();
   try {
@@ -1261,13 +1709,14 @@ test(`${browserName}: Companion settings reuse role and voice settings and open 
       const picker = settings.getByRole('button', { name, exact: true });
       await picker.getByText('Main model (fallback)').waitFor();
       await picker.click();
-      await settings.getByRole('listbox', { name, exact: true }).getByRole('button', { name: /Anthropic/ }).click();
-      await page.getByRole('option', { name: /Claude Sonnet 4.5/ }).click();
+      const menu = page.getByRole('dialog', { name: 'Choose a model' });
+      await menu.getByRole('textbox', { name: 'Search models' }).fill('Claude Sonnet');
+      await menu.getByRole('button', { name: /Claude Sonnet 4.5.*anthropic/ }).click();
       await picker.getByText('Claude Sonnet 4.5').waitFor();
       const assignment = await page.evaluate(key => window.__dialDevInternals.invoke('engine_call', { method: 'get_settings', params: { key } }), `model_roles.${role}`);
       assert.deepEqual(assignment.value, { provider: 'anthropic', model: 'claude-sonnet-4-5' });
       await picker.click();
-      await page.getByRole('option', { name: 'Main model (fallback)' }).click();
+      await menu.getByRole('button', { name: 'Main model (fallback)' }).click();
       await picker.getByText('Main model (fallback)').waitFor();
     }
 
@@ -1293,6 +1742,262 @@ test(`${browserName}: Companion settings reuse role and voice settings and open 
       assert.equal(await memory.getAttribute('aria-expanded'), 'true');
       await settings.waitFor({ state: 'hidden' });
     }
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Workers animate Working… only while actively running`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.workerStatusFixture = 'running';
+      ipc.invoke = (cmd, args) => cmd === 'watch_workers' ? Promise.resolve([
+        { id: 'task-1', watchToken: 'one', name: 'Test writer', status: window.workerStatusFixture, phase: 'editing' },
+        { id: 'task-2', watchToken: 'two', name: 'Docs pass', status: 'done' },
+        { id: 'task-3', watchToken: 'three', name: 'Follow-up', status: 'running', waiting_for_outputs: true },
+      ]) : invoke(cmd, args);
+    });
+    const panels = page.getByRole('button', { name: 'Plan and changes', exact: true });
+    if (await panels.getAttribute('aria-pressed') !== 'true') await panels.click();
+    await page.getByRole('button', { name: 'More panels', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Workers', exact: true }).press('Enter');
+    const roster = page.getByRole('region', { name: 'Session workers' });
+    const row = roster.getByRole('button', { name: /Test writer/ });
+    const working = roster.getByText('Working…', { exact: true });
+    await row.getByText('Working…', { exact: true }).waitFor({ timeout: 3000 });
+    assert.equal(await working.filter({ visible: true }).count(), 1);
+    assert.equal(await roster.getByRole('button', { name: /Docs pass/ }).getByText('done', { exact: true }).isVisible(), true);
+    assert.equal(await roster.getByRole('button', { name: /Follow-up/ }).getByText('queued', { exact: true }).isVisible(), true);
+    assert.notEqual(await working.evaluate(el => getComputedStyle(el).animationName), 'none');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    assert.equal(await working.evaluate(el => getComputedStyle(el).animationName), 'none');
+    await row.click();
+    await roster.locator('.detail').getByText('Working…', { exact: true }).waitFor({ timeout: 3000 });
+    await page.evaluate(() => { window.workerStatusFixture = 'done'; });
+    await roster.getByRole('button', { name: 'Refresh workers' }).click();
+    await roster.locator('.detail').getByText('done', { exact: true }).waitFor();
+    await roster.getByRole('button', { name: 'All workers' }).click();
+    await row.getByText('done', { exact: true }).waitFor();
+    assert.equal(await working.count(), 0);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Settings sidebar sections stay hidden on reload and can be restored`, async () => {
+  const page = await browser.newPage();
+  const url = origin + '/dev/ui-preview.html?state=idle';
+  const sidebar = page.locator('.sidebar');
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const nav = settings.getByRole('navigation', { name: 'Settings pages' });
+  const open = () => sidebar.getByRole('button', { name: 'Settings', exact: true }).click();
+  const close = () => settings.getByRole('button', { name: 'Close settings' }).click();
+  const targets = [
+    ['Companion', 'Companion chat', sidebar.getByRole('button', { name: 'Companion chat', exact: true })],
+    ['Types', 'Types', sidebar.getByRole('region', { name: 'Types', exact: true })],
+    ['Identities', 'Identities', sidebar.getByRole('region', { name: 'Identities', exact: true })],
+  ];
+  const choose = async (tab, name, checked) => {
+    await nav.getByRole('button', { name: tab, exact: true }).click();
+    return settings.getByRole('switch', { name: `Show ${name} in sidebar`, checked });
+  };
+  try {
+    await page.goto(url);
+    for (const [, , row] of targets) await row.waitFor();
+    await open();
+    const firstSection = nav.locator('button.item:not(.nav-label ~ *)');
+    await firstSection.first().waitFor();
+    assert.deepEqual(await firstSection.allTextContents(),
+      ['Overview', 'Companion', 'Types', 'Identities', 'Appearance', 'Updates', 'Usage & stats']);
+    for (const [tab, name, row] of targets) {
+      await (await choose(tab, name, true)).press('Space');
+      await close();
+      assert.equal(await row.count(), 0, `${name} should be removed from the sidebar`);
+      await open();
+    }
+    await page.reload();
+    await sidebar.getByRole('button', { name: 'New chat', exact: true }).waitFor();
+    for (const [, , row] of targets) assert.equal(await row.count(), 0);
+    await open();
+    for (const [tab, name, row] of targets) {
+      await (await choose(tab, name, false)).click();
+      await close();
+      await row.waitFor();
+      await open();
+    }
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Providers explains Antigravity CLI setup even with no subscription accounts`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+    await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Models', exact: true }).click();
+    await settings.getByText('No subscription accounts available', { exact: true }).waitFor({ timeout: 4000 });
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      const outcomes = [[], [{ id: 'antigravity-cli', state: 'unavailable', detail: 'Not signed in: run agy once in a terminal to sign in' }],
+        [{ id: 'antigravity-cli', state: 'reachable', models: 2 }]];
+      ipc.invoke = (command, args) => {
+        if (command === 'engine_call' && args.method === 'list_models' && args.params?.provider === 'antigravity-cli' && args.params?.refresh) {
+          return Promise.resolve({ models: [], checked: { provider_status: outcomes.shift() } });
+        }
+        return invoke(command, args);
+      };
+    });
+    const cli = settings.getByRole('region', { name: 'CLI providers' });
+    await cli.getByText('Antigravity CLI', { exact: true }).waitFor();
+    assert.equal(await cli.getByRole('button', { name: 'Sign in', exact: true }).count(), 0);
+    const check = cli.getByRole('button', { name: 'Check CLI' });
+    for (const result of ['The engine did not report Antigravity CLI', 'Not signed in: run agy once', 'Connected · 2 models']) {
+      await check.click();
+      await cli.getByText(result, { exact: false }).waitFor({ timeout: 4000 });
+    }
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Types model preference is saved and used before sending in a new Type chat`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const picker = settings.getByRole('button', { name: 'Default Types model' });
+  const menu = page.getByRole('dialog', { name: 'Choose a model' });
+  const openTypes = async () => {
+    await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+    await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Types', exact: true }).click();
+  };
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await openTypes();
+    await picker.getByText('Main model (fallback)').waitFor();
+    await picker.click();
+    await menu.getByRole('button', { name: /Claude Opus 4.1.*anthropic/ }).click();
+    await picker.getByText(/Claude Opus 4.1/).waitFor();
+    assert.equal(await page.evaluate(() => window.__preview.calls.includes('set_model')), false);
+    await page.reload();
+    await openTypes();
+    await picker.getByText(/Claude Opus 4.1/).waitFor();
+    await settings.getByRole('button', { name: 'Close settings' }).click();
+
+    const exercise = (fallback = false) => page.evaluate(async (fallback) => {
+      const preview = window.__preview;
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      const base = preview.snap;
+      const root = base.workspace.root;
+      const chosen = base.models.find(model => model.label === 'Claude Opus 4.1');
+      const chats = new Map();
+      const calls = [];
+      let refuse = true, next = 0;
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'types_get') return { def: { sessions: { [root]: chats.get(args.id) } } };
+        if (cmd === 'types_claim_session') return void chats.set(args.id, args.session);
+        if (cmd === 'types_list') return [];
+        if (cmd === 'types_location') return { saveIn: 'app', project: null };
+        if (cmd === 'new_session') {
+          preview.snap = { ...base, sessionId: `type-chat-${++next}`, entries: [], title: '', historyLoading: false };
+          return;
+        }
+        if (cmd === 'rename_session') return void preview.patch({ title: args.title });
+        if (cmd === 'set_model') {
+          calls.push([cmd, args.expectSession.sessionId, args.provider, args.modelId]);
+          if (refuse) throw new Error('Model unavailable');
+          const model = { ...base.model, ...chosen };
+          setTimeout(() => preview.patch({ model }), 50);
+          return true;
+        }
+        if (cmd === 'send_prompt') {
+          calls.push([cmd, args.expectSession.sessionId, args.typeId, preview.snap.model.modelId]);
+          preview.patch({ entriesFrom: 0, entriesTail: [{ kind: 'user', text: args.text }] });
+          return args.text;
+        }
+        return invoke(cmd, args);
+      };
+      const { openType, sendInType } = await import('/src/savedTypes.ts');
+      await openType('notes');
+      if (fallback) return { sent: await sendInType('notes', 'first'), calls };
+      const rejected = await sendInType('notes', 'first');
+      refuse = false;
+      const retried = await sendInType('notes', 'first');
+      // Simulate an existing conversation with a manual model choice.
+      preview.patch({ model: base.model });
+      const existing = await sendInType('notes', 'follow-up');
+      return { rejected, retried, existing, calls, normal: base.model.modelId, chosen: chosen.modelId };
+    }, fallback);
+    const result = await exercise();
+    assert.deepEqual([result.rejected, result.retried, result.existing], [false, true, true]);
+    assert.deepEqual(result.calls, [
+      ['set_model', 'type-chat-1', 'anthropic', result.chosen],
+      ['set_model', 'type-chat-1', 'anthropic', result.chosen],
+      ['send_prompt', 'type-chat-1', 'notes', result.chosen],
+      ['send_prompt', 'type-chat-1', 'notes', result.normal],
+    ]);
+
+    await page.reload();
+    await openTypes();
+    await picker.click();
+    await menu.getByRole('button', { name: 'Main model (fallback)', exact: true }).click();
+    await picker.getByText('Main model (fallback)').waitFor();
+    await settings.getByRole('button', { name: 'Close settings' }).click();
+    assert.deepEqual(await exercise(true), {
+      sent: true, calls: [['send_prompt', 'type-chat-1', 'notes', result.normal]],
+    });
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Companion repairs bare model IDs and saves the selected provider, endpoint and account`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle&companion-routes');
+    await page.waitForFunction(() => window.__dialDevInternals?.invoke);
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.companionProbeCalls = [];
+      ipc.invoke = (cmd, args) => {
+        if (cmd === 'engine_call' && args.method === 'verify_model_role') {
+          window.companionProbeCalls.push(args.params);
+          return Promise.reject(new Error('The text probe failed'));
+        }
+        return invoke(cmd, args);
+      };
+    });
+    await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await settings.getByRole('button', { name: 'Companion', exact: true }).click();
+    const menu = page.getByRole('dialog', { name: 'Choose a model' });
+    const search = menu.getByRole('textbox', { name: 'Search models' });
+    const repair = settings.getByRole('button', { name: 'Choose exact route' });
+    const read = async role => (await page.evaluate(key => window.__dialDevInternals.invoke('engine_call', { method: 'get_settings', params: { key } }), `model_roles.${role}`)).value;
+    await repair.click();
+    assert.equal(await search.inputValue(), 'shared-chat');
+    assert.equal(await menu.getByRole('button', { name: /Shared Chat/ }).count(), 3);
+    await menu.getByRole('button', { name: /Shared Chat.*chatgpt.*test-workspace/ }).click();
+    const conversation = settings.getByRole('button', { name: 'Conversation model', exact: true });
+    await conversation.getByText(/Shared Chat.*chatgpt.*test-workspace/).waitFor();
+    assert.equal(await repair.count(), 0);
+    assert.deepEqual(await read('companion'), { provider: 'chatgpt', model: 'shared-chat', base_url: 'https://chatgpt.example/v1', account_id: 'test-workspace' });
+    await conversation.click();
+    await menu.getByRole('button', { name: 'high', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('dialog.menu button.chip.on')?.textContent.trim() === 'high');
+    assert.equal((await read('companion')).account_id, 'test-workspace');
+    await page.keyboard.press('Escape');
+    await settings.getByRole('button', { name: 'Work model', exact: true }).click();
+    await menu.getByRole('button', { name: /^relay 2$/ }).click();
+    await menu.getByRole('button', { name: /Shared Chat.*secondary.example/ }).click();
+    await settings.getByRole('button', { name: 'Work model' }).getByText(/secondary.example/).waitFor({ timeout: 3000 });
+    assert.deepEqual(await page.evaluate(() => window.companionProbeCalls), []);
+    assert.deepEqual(await read('task'), { provider: 'relay', model: 'shared-chat', base_url: 'https://secondary.example/v1' });
+    assert.equal(await settings.getByText(/needs setup/i).count(), 0);
+    await conversation.click();
+    await menu.getByRole('button', { name: 'Main model (fallback)' }).click();
+    await conversation.getByText('Main model (fallback)').waitFor();
+    assert.equal(await read('companion'), undefined);
+    assert.equal((await read('task')).base_url, 'https://secondary.example/v1');
   } finally { await page.close(); }
 });
 
@@ -1365,6 +2070,21 @@ test(`${browserName}: Companion tabs are exclusive, keyboard operable and close 
     assert.equal(await memory.getAttribute('aria-expanded'), 'false');
     await page.evaluate(() => window.__preview.patch({ collabSessionId: 'another-session' }));
     await pills.waitFor({ state: 'hidden' });
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Companion header keeps delegation notices out of the pills row`, async () => {
+  const page = await browser.newPage();
+  try {
+    const pills = await companionBoard(page);
+    const notice = 'Stop Companion hearing its own voice: done. [last activity: 0s ago; journal lines: 899]';
+    await page.evaluate(text => window.__preview.patch({ collabMind: { ...window.__preview.snap.collabMind, delegationNotice: text } }), notice);
+    await page.waitForFunction(text => window.__preview.snap.collabMind.delegationNotice === text, notice);
+    const board = page.getByRole('region', { name: 'Companion workspace' });
+    await pills.getByRole('button', { name: /^Memory/ }).waitFor();
+    assert.equal(await board.getByText(notice).count(), 0);
+    const box = await board.boundingBox();
+    assert.ok(box.height <= 44, `Companion header is ${box.height}px tall`);
   } finally { await page.close(); }
 });
 

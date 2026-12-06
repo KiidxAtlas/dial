@@ -922,6 +922,10 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
           <div v-else-if="entry.kind === 'notice' && entry.noticeKind === 'steer'" class="user" aria-label="Your mid-turn note">
             <div class="bubble user-text"><FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template></div>
           </div>
+          <div v-else-if="entry.kind === 'notice' && entry.noticeKind === 'side_reply'" class="spoken" aria-label="Spoken reply while Dial works">
+            <span class="spoken-mark" role="img" aria-label="Spoken" title="Said aloud while working"><Icon name="volume" :size="13" /></span>
+            <div class="spoken-text"><FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template></div>
+          </div>
           <div v-else-if="entry.kind === 'notice' && entry.lane === 'alert'" class="alert">
             <FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template>
           </div>
