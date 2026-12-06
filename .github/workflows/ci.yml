@@ -72,6 +72,7 @@ jobs:
           NEXTEST_VERSION: 0.9.150
         run: |
           set -euo pipefail
+          rustup toolchain install
           rustup show active-toolchain
           rustup component add clippy rustfmt
           checksum=b0959bc64232974224cf9fb22c915845398c0e8668fa7831eb5b43fb1eef781f
@@ -163,7 +164,9 @@ jobs:
       - name: Install pinned Rust
         if: env.NATIVE == 'true'
         id: rust
-        run: rustup show active-toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: env.NATIVE == 'true'
         with:
@@ -215,6 +218,7 @@ jobs:
       - name: Install cross-compile toolchains
         run: |
           sudo apt-get update && sudo apt-get install -y musl-tools
+          rustup toolchain install
           rustup show active-toolchain
           rustup target add \
             x86_64-unknown-linux-gnu \

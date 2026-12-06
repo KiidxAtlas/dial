@@ -138,6 +138,7 @@ jobs:
       - name: Install pinned Rust and target
         shell: bash
         run: |
+          rustup toolchain install
           rustup show active-toolchain
           rustup target add "${{ matrix.target }}"
 
