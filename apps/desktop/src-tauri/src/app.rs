@@ -4257,11 +4257,7 @@ type ConfigureWindow = Box<
         ) -> WebviewWindowBuilder<'a, tauri::Wry, tauri::App>
         + Send,
 >;
-type ReviewSmoke = (
-    PathBuf,
-    ConfigureWindow,
-    tauri::plugin::TauriPlugin<tauri::Wry>,
-);
+type ReviewSmoke = (PathBuf, ConfigureWindow);
 
 #[cfg(feature = "review-smoke")]
 #[doc(hidden)]
@@ -4270,13 +4266,12 @@ pub fn run_review_smoke(
     workspace: PathBuf,
     app_data: PathBuf,
     configure: ConfigureWindow,
-    dialog: tauri::plugin::TauriPlugin<tauri::Wry>,
 ) -> tauri::Result<i32> {
     run_app(
         source,
         Some(workspace),
         Recents::load(None),
-        Some((app_data, configure, dialog)),
+        Some((app_data, configure)),
     )
 }
 
@@ -4288,14 +4283,14 @@ fn run_app(
 ) -> tauri::Result<i32> {
     let is_review_smoke = smoke.is_some();
     let mut context = context();
-    let (configure, dialog) = match smoke {
-        Some((app_data, configure, dialog)) => {
+    let configure = match smoke {
+        Some((app_data, configure)) => {
             // Windows resolves known folders independently of the fixture's environment.
             context.config_mut().app.app_directories_override =
                 Some(tauri::utils::config::AppDirectoriesOverride::Root(app_data));
-            (Some(configure), dialog)
+            Some(configure)
         }
-        None => (None, tauri_plugin_dialog::init()),
+        None => None,
     };
     let selected = match &source {
         Source::Engine { program, .. } => Some(SelectedEngine::prepare(program.clone())),
@@ -4323,7 +4318,7 @@ fn run_app(
     let app = builder
         // Links in answers open in the system browser, never in the app window.
         .plugin(tauri_plugin_opener::init())
-        .plugin(dialog)
+        .plugin(tauri_plugin_dialog::init())
         // The app's own signed updates, verified with `plugins.updater.pubkey` from the config;
         // checked only when `app_updates_enabled`.
         .plugin(tauri_plugin_updater::Builder::new().build())
