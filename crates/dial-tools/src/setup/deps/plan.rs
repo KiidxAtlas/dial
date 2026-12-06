@@ -30,6 +30,8 @@ pub struct Fetch {
     pub asset: Asset,
     /// Install directory the archive is unpacked into.
     pub dest: PathBuf,
+    /// More verified archives fetched the same way, such as a source build's dependencies.
+    pub also: Vec<Fetch>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,9 +109,35 @@ pub fn plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
                 Some(uv) => return Ok(tool_plan(recipe, package, &uv)),
                 None => missing.push("uv"),
             },
+            Method::Brew(_) if cfg!(windows) => continue,
             Method::Brew(formula) => match env.find("brew") {
                 Some(brew) => return Ok(brew_plan(recipe, formula, &brew)),
-                None => missing.push("brew"),
+                None if cfg!(target_os = "macos") => missing.push("brew"),
+                None => (),
+            },
+            Method::NixBuild(flake) => match env.find("nix") {
+                Some(nix) => {
+                    return Ok(Plan {
+                        id: recipe.id,
+                        method: "Nix store (private result link; no profile changes)".into(),
+                        destination: destination.clone(),
+                        expected: destination.join(recipe.artifact),
+                        fetch: None,
+                        steps: vec![Step {
+                            program: program_text(&nix),
+                            args: vec![
+                                "--extra-experimental-features".into(),
+                                "nix-command flakes".into(),
+                                "build".into(),
+                                "--out-link".into(),
+                                program_text(&destination.join("result")),
+                                flake.into(),
+                            ],
+                            env: Vec::new(),
+                        }],
+                    });
+                }
+                None => missing.push("nix"),
             },
             Method::Go(package) => match env.find("go") {
                 Some(go) => return Ok(go_plan(recipe, package, &go)),
@@ -122,14 +150,37 @@ pub fn plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
             Method::Download(prebuilt) => {
                 if let Some(asset) = super::prebuilt::current_platform()
                     .and_then(|platform| prebuilt.asset(platform))
+                    .filter(|_| !super::source_build::prebuilt_blocked(recipe))
                 {
-                    return Ok(download_plan(recipe, &destination, prebuilt.version, asset));
+                    if let Some(blocked) =
+                        missing_runtime(recipe, prebuilt.version, env, java_home().as_deref())
+                    {
+                        return Err(blocked);
+                    }
+                    let mut planned = download_plan(recipe, &destination, prebuilt.version, asset);
+                    planned
+                        .steps
+                        .extend(after_download(recipe, &destination, env));
+                    return Ok(planned);
                 }
             }
+            Method::Cmake(source) if source.applies_here() => {
+                // Prefer CMake on PATH; an already-installed uv can run a pinned CMake instead.
+                return super::source_build::plan(recipe, source, env, &destination, find_uv(env));
+            }
+            Method::Cmake(_) => {}
         }
     }
-    if missing.is_empty() {
-        Err(Blocked::Manual("no install method for this system".into()))
+    if missing.is_empty() && recipe.program.is_empty() {
+        Err(Blocked::Manual(format!(
+            "no prebuilt runtime for {} on this platform",
+            recipe.title
+        )))
+    } else if missing.is_empty() {
+        Err(Blocked::Manual(format!(
+            "no automatic installer for {} on this system; install it for your platform and put {} on PATH, then check again",
+            recipe.title, recipe.program
+        )))
     } else {
         missing.sort_unstable();
         missing.dedup();
@@ -336,10 +387,50 @@ fn download_plan(
         fetch: Some(Fetch {
             asset: *asset,
             dest: destination.to_path_buf(),
+            also: Vec::new(),
         }),
         steps: Vec::new(),
         expected: destination.join(download_binary(recipe)),
     }
+}
+
+/// `JAVA_HOME` when set; jdtls' launcher prefers it over `java` on `PATH`.
+pub(super) fn java_home() -> Option<PathBuf> {
+    std::env::var_os("JAVA_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The first runtime the pinned release of `recipe` launches through that is not on `PATH`.
+/// Checked before anything is downloaded; versions are verified by the runner just before.
+pub(super) fn missing_runtime(
+    recipe: &Recipe,
+    version: &str,
+    env: &Env,
+    java_home: Option<&Path>,
+) -> Option<Blocked> {
+    let runtime = super::download_runtimes(recipe.id)
+        .iter()
+        .find(|runtime| super::find_runtime(runtime, env, java_home).is_none())?;
+    Some(Blocked::Manual(format!(
+        "{} {version} runs on {}, which was not found on PATH: {}; then check again",
+        recipe.title, runtime.title, runtime.hint
+    )))
+}
+
+/// Steps after a pinned download. ElixirLS builds itself with the user's Elixir on first launch;
+/// doing that during setup keeps the first editor start within the language-server timeout.
+fn after_download(recipe: &Recipe, destination: &Path, env: &Env) -> Option<Step> {
+    if recipe.id != "elixir-ls" {
+        return None;
+    }
+    let elixir = env.find("elixir")?;
+    Some(Step {
+        program: program_text(&elixir),
+        args: vec![program_text(&destination.join("quiet_install.exs"))],
+        // The launchers install with MIX_ENV=prod; the same environment shares Mix's cache entry.
+        env: vec![("MIX_ENV".into(), "prod".into())],
+    })
 }
 
 fn download_binary(recipe: &Recipe) -> &'static str {

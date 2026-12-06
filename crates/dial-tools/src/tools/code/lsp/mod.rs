@@ -23,6 +23,9 @@ mod framing;
 mod reliability_tests;
 mod request;
 mod servers;
+/// Lets setup tests confirm that the `lsp` tool searches where a release install lands.
+#[cfg(test)]
+pub(crate) use servers::installed_dirs;
 #[cfg(all(test, unix))]
 mod tests;
 mod text;

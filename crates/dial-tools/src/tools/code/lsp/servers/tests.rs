@@ -49,8 +49,15 @@ fn installed_dirs_lists_dial_tool_bins_only_when_present() {
         .join("tools/yaml-language-server/node_modules/.bin");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&npm).unwrap();
+    // A tool without a release download (or an unknown directory) never puts its root on the path.
     fs::create_dir_all(user.path().join("tools/empty")).unwrap();
-    assert_eq!(installed_dirs(user.path()), vec![bin, npm]);
+    fs::create_dir_all(user.path().join("tools/gopls/extra")).unwrap();
+    // A pinned release keeps texlab at its install root; lua-language-server keeps it in bin.
+    let texlab = user.path().join("tools/texlab");
+    let lua = user.path().join("tools/lua-language-server/bin");
+    fs::create_dir_all(&texlab).unwrap();
+    fs::create_dir_all(&lua).unwrap();
+    assert_eq!(installed_dirs(user.path()), vec![bin, lua, texlab, npm]);
 }
 
 #[test]

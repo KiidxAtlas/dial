@@ -85,6 +85,9 @@ pub fn run_step(step: &Step, cancel: &AtomicBool, progress: &mut dyn FnMut(&str)
 /// Runs a plan's steps in order and stops at the first failure. Creates Dial's install
 /// directory only when the plan targets one.
 pub fn run_plan(plan: &Plan, cancel: &AtomicBool, progress: &mut dyn FnMut(&str)) -> Result<()> {
+    if super::source_build::is_source_plan(plan) {
+        return super::source_build::run(plan, cancel, progress);
+    }
     if plan.destination.is_absolute() {
         std::fs::create_dir_all(&plan.destination)
             .with_context(|| format!("creating {}", plan.destination.display()))?;
@@ -191,6 +194,61 @@ pub(in crate::setup) fn health_with_cancel(
             }
             Ok(format!("Node.js {}.{}.{}", version.0, version.1, version.2))
         }
+        "espeak-ng" => {
+            let data = crate::voice::tts::espeak_data_dir(location);
+            let mut args = vec!["-q", "-x"];
+            if let Some(dir) = &data {
+                args.extend([
+                    "--path",
+                    dir.to_str().context("non-UTF-8 eSpeak data path")?,
+                ]);
+            }
+            args.push("hello");
+            let phonemes =
+                probe(location, &args).map_err(
+                    |error| match super::espeak::probe_failure_hint() {
+                        Some(hint) => error.context(hint),
+                        None => error,
+                    },
+                )?;
+            ensure!(!phonemes.is_empty(), "eSpeak returned no phonemes");
+            Ok("eSpeak voice data verified".into())
+        }
+        // jdtls has no version flag and starts a server for unknown ones; its Python launcher
+        // answers --help (argparse) without starting Java, which proves the launcher runs.
+        "jdtls" => {
+            let out = probe(location, &["--help"])?;
+            ensure!(
+                out.to_ascii_lowercase().contains("usage"),
+                "the jdtls launcher printed no usage text"
+            );
+            Ok("jdtls launcher answered".into())
+        }
+        // ElixirLS' launcher ignores arguments and starts the server. Its elixir_check script runs
+        // the same launcher chain (shell setup, Elixir, the installed build), then exits.
+        "elixir-ls" => {
+            let real = location
+                .canonicalize()
+                .unwrap_or_else(|_| location.to_path_buf());
+            let check = real.with_file_name(if cfg!(windows) {
+                "elixir_check.bat"
+            } else {
+                "elixir_check.sh"
+            });
+            ensure!(
+                check.is_file(),
+                "no elixir_check script beside the ElixirLS launcher {}",
+                real.display()
+            );
+            probe(&check, &[]).map(|_| "ElixirLS launcher started Elixir".into())
+        }
+        // helm_ls has no --version flag; its `version` subcommand prints the build.
+        "helm_ls" => probe(location, &["version"]).map(|out| {
+            out.lines()
+                .next()
+                .unwrap_or("helm_ls version available")
+                .to_owned()
+        }),
         // These CLIs expose --help (or non-standard --version output). A version probe rejects a
         // healthy installation before the picker can start serving models or voices.
         "piper" | "mlx-whisper" | "vllm-mlx" | "vllm" | "sglang" | "exl3" | "mistral-rs"
@@ -336,6 +394,9 @@ pub fn install(
     }
     let target: &Recipe = recipe(id).with_context(|| format!("unknown dependency {id}"))?;
     let planned = plan(target, env).map_err(|blocked| anyhow::anyhow!("{blocked}"))?;
+    if planned.fetch.is_some() {
+        check_runtimes(id, env, cancel, progress)?;
+    }
     run_plan(&planned, cancel, progress)?;
     let location = if planned.expected.as_os_str().is_empty() {
         standard_location_with_cancel(target, env, cancel)?.or_else(|| locate(target, env))
@@ -350,6 +411,71 @@ pub fn install(
     let detail = health_with_cancel(id, &location, model.as_deref(), cancel)?;
     progress(&format!("ok: {detail}"));
     Ok(location)
+}
+
+/// Verifies the system runtimes a pinned download launches through, before downloading it.
+fn check_runtimes(
+    id: &str,
+    env: &Env,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let java_home = super::plan::java_home();
+    for runtime in super::download_runtimes(id) {
+        let program =
+            super::find_runtime(runtime, env, java_home.as_deref()).with_context(|| {
+                format!("{} was not found on PATH: {}", runtime.title, runtime.hint)
+            })?;
+        let version = probe(&program, runtime.version_args, cancel)
+            .ok()
+            .and_then(|out| runtime_version(&out))
+            .with_context(|| {
+                format!(
+                    "{} at {} did not report a version: {}",
+                    runtime.title,
+                    program.display(),
+                    runtime.hint
+                )
+            })?;
+        ensure!(
+            version >= runtime.min,
+            "{} at {} is {}.{}.{}; {}",
+            runtime.title,
+            program.display(),
+            version.0,
+            version.1,
+            version.2,
+            runtime.hint
+        );
+        progress(&format!(
+            "{} found: {} {}.{}.{}",
+            runtime.title,
+            program.display(),
+            version.0,
+            version.1,
+            version.2
+        ));
+    }
+    Ok(())
+}
+
+/// The first version-like token, missing parts as zero: GA JDKs print `openjdk 21 2023-09-19`.
+fn runtime_version(text: &str) -> Option<(u64, u64, u64)> {
+    let token = text
+        .split_whitespace()
+        .find(|part| part.starts_with(|c: char| c.is_ascii_digit()))?;
+    let mut parts = token.split('.').map(|part| {
+        part.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse::<u64>()
+            .ok()
+    });
+    Some((
+        parts.next()??,
+        parts.next().flatten().unwrap_or(0),
+        parts.next().flatten().unwrap_or(0),
+    ))
 }
 
 /// Installs `id` after its declared prerequisites. Language servers require an existing package
@@ -657,11 +783,19 @@ pub fn preview_text(id: &str, env: &Env) -> String {
                     whisper_model_path(&env.user_dir).display()
                 ));
             }
+            if id == "espeak-ng"
+                && planned.fetch.is_some()
+                && let Some(note) = super::espeak::platform_note()
+            {
+                lines.push(note.to_owned());
+            }
             if let Some(fetch) = &planned.fetch {
-                lines.push(format!(
-                    "Downloads: {} (sha256 {})",
-                    fetch.asset.url, fetch.asset.sha256
-                ));
+                for fetch in std::iter::once(fetch).chain(&fetch.also) {
+                    lines.push(format!(
+                        "Downloads: {} (sha256 {})",
+                        fetch.asset.url, fetch.asset.sha256
+                    ));
+                }
             }
             for step in &planned.steps {
                 lines.push(format!("Runs: {}", step.display()));
