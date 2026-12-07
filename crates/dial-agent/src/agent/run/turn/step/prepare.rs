@@ -70,23 +70,17 @@ impl Agent<'_> {
         )?;
         self.task_packet = packet_cache;
         self.superseded = superseded;
-        let research_capped = self.lean_completion_route();
+        let research_capped = self.lean_recovery_route();
         if engine.research_exhausted(research_capped) {
             return self
                 .stop_turn(
                     ui,
-                    crate::agent::workflow::research::LIMIT_REASON.into(),
+                    crate::agent::behavior::research::LIMIT_REASON.into(),
                     step,
                 )
                 .map(crate::agent::run::engine::Tick::Finished)
                 .map(ControlFlow::Break);
         }
-        // A requested recovery plan is advisory. Keep normal admission and suppress only
-        // the redundant solo-todo coaching on this retry.
-        let planning_required = std::mem::take(&mut turn.plan_after_gate)
-            && !self.hermetic
-            && !self.todo.has_open()
-            && turn.names.iter().any(|name| name == "todo");
         // Harness notes for this request start here; they are coalesced into one message below.
         let notes_start = messages.len();
         let repair_note = self
@@ -94,12 +88,6 @@ impl Agent<'_> {
             .filter(|_| backend.local_inference());
         if let Some(note) = &repair_note {
             messages.push(note.clone());
-        }
-        if planning_required {
-            ui.event(&crate::agent::ui::ui_event::UiEvent::new(
-                crate::agent::ui::ui_event::EventKind::Plan,
-                "Reasoning stalled; take the next useful step, with a short todo plan if needed.",
-            ));
         }
         // Re-render deferred advice, rather than replaying a batch recommendation after the
         // request policy changes. Keep the target pending if higher-priority guidance wins.
@@ -195,7 +183,7 @@ impl Agent<'_> {
                 } = super::super::progress_machine::evaluate_request_advisories(
                     current,
                     &turn.pace,
-                    planning_required || research_cue.is_some(),
+                    research_cue.is_some(),
                     &turn.names,
                     single_call,
                 );
@@ -233,6 +221,19 @@ impl Agent<'_> {
                 .retain(|note| !crate::agent::run::search_frontier::EmptySearches::is_advice(note));
         }
         turn.rule_state.save(&mut request_control);
+        // Signed thinking on this route is bound to the request prefix. A one-shot note
+        // cannot be removed without invalidating that prefix on the next request.
+        if !self.preserved_thinking_route() && backend.allows_inference_restart() {
+            let ask = contract.schemas.iter().any(|schema| {
+                schema["function"]["name"] == "ask"
+                    && crate::llm::tool_offer::mark_of(schema).callable
+            });
+            let note = match turn.review_restart_evidence.as_deref() {
+                Some(evidence) => self.session_review.restart_note(ask, evidence),
+                None => self.session_review.note(ask),
+            };
+            messages.extend(note);
+        }
         let mut request = Chat {
             messages,
             tools: contract.schemas,
@@ -566,7 +567,6 @@ impl Agent<'_> {
             sent_messages,
             lightweight,
             single_call,
-            planning_required,
             repeat_streak,
         }))
     }

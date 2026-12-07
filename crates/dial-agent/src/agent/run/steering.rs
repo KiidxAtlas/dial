@@ -104,10 +104,7 @@ impl<'a> Agent<'a> {
         let entry_id = self.push(message)?;
         self.efficiency_metrics
             .intervention("steering_message_journaled");
-        self.task_policy = crate::learn::task_policy::Policy::for_prompt(
-            text,
-            self.config.reasoning_guard.max_pre_action_secs,
-        );
+        self.task_policy = crate::learn::task_policy::Policy::for_prompt(text);
         self.request_phase = crate::adaptive::State::begin(self.task_policy.kind, text);
         if !self.hermetic
             && self.config.verification.enabled
@@ -141,7 +138,6 @@ impl<'a> Agent<'a> {
         )?;
         self.clear_context_rollover();
         self.task_packet.clear();
-        self.reasoning_recovery = Default::default();
         self.pending_plan = None;
         ui.notice(notice);
         Ok(())

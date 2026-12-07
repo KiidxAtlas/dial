@@ -401,7 +401,7 @@ fn pipefail_check_credit_uses_the_observed_exit_without_promoting_masked_zeroes(
 
 #[test]
 fn an_unlaunched_validation_helper_cannot_be_settled_by_a_write() {
-    use crate::agent::verify::completion::Decision;
+    use crate::agent::outcome::completion::Decision;
     let root = tempfile::tempdir().unwrap();
     let mut config = Config::default();
     config.verification.completion_evidence = true;
@@ -423,7 +423,7 @@ fn an_unlaunched_validation_helper_cannot_be_settled_by_a_write() {
     let decide = |agent: &mut Agent<'_>| {
         agent.completion_decision(
             TurnOutcome::Completed,
-            crate::agent::verify::completion::ReplyChannel::Explicit,
+            crate::agent::outcome::completion::ReplyChannel::Explicit,
             &mut NullUi,
         )
     };
@@ -697,7 +697,7 @@ fn an_eval_recompute_naming_the_output_clears_a_validation_launch_gap() {
 
 #[test]
 fn an_examined_output_is_accepted_with_a_disclosed_gap_after_one_reminder() {
-    use crate::agent::verify::completion::Decision;
+    use crate::agent::outcome::completion::Decision;
     let root = tempfile::tempdir().unwrap();
     let mut config = Config::default();
     config.verification.completion_evidence = true;
@@ -719,7 +719,7 @@ fn an_examined_output_is_accepted_with_a_disclosed_gap_after_one_reminder() {
     let decide = |agent: &mut Agent<'_>| {
         agent.completion_decision(
             TurnOutcome::Completed,
-            crate::agent::verify::completion::ReplyChannel::Explicit,
+            crate::agent::outcome::completion::ReplyChannel::Explicit,
             &mut NullUi,
         )
     };
@@ -2485,7 +2485,7 @@ fn focused_python_checks_avoid_an_interpreter_hidden_by_the_shell_sandbox() {
 
 #[test]
 fn closing_a_reminded_task_still_runs_its_unobserved_check() {
-    use crate::agent::verify::completion::{Decision, ReplyChannel};
+    use crate::agent::outcome::completion::{Decision, ReplyChannel};
     use crate::agent::verify::verification::CheckStatus;
     let root = tempfile::tempdir().unwrap();
     let mut config = Config::default();
@@ -2519,7 +2519,7 @@ fn closing_a_reminded_task_still_runs_its_unobserved_check() {
 
 #[test]
 fn shrinking_the_pending_check_set_earns_one_more_completion_attempt() {
-    use crate::agent::verify::completion::{Decision, ReplyChannel};
+    use crate::agent::outcome::completion::{Decision, ReplyChannel};
     use crate::agent::verify::verification::CheckStatus;
     let root = tempfile::tempdir().unwrap();
     let mut config = Config::default();
@@ -2566,7 +2566,7 @@ fn shrinking_the_pending_check_set_earns_one_more_completion_attempt() {
 
 #[test]
 fn current_check_blocker_does_not_repeat_a_resolved_failure() {
-    use crate::agent::verify::completion::{Decision, ReplyChannel};
+    use crate::agent::outcome::completion::{Decision, ReplyChannel};
     use crate::agent::verify::verification::CheckStatus;
     let root = tempfile::tempdir().unwrap();
     let mut config = Config::default();

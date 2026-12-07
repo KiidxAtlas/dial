@@ -1,8 +1,8 @@
 use super::super::{decode, decode_routed, encode, project, project_with};
 use crate::agent::run::calls::validate;
 use crate::agent::safety::approval::needs_approval;
-use crate::agent::verify::{completion, revert_edit};
 use crate::agent::workflow::{exploration, todo};
+use crate::agent::{outcome::completion, verify::revert_edit};
 use crate::config::types::{Config, EditMode};
 use crate::llm::ToolCall;
 use crate::tools::edit::{ast, editing};

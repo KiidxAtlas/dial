@@ -4,7 +4,7 @@
 //! Keeps execution obligations, completion blockers, outstanding notices, and session control
 //! synchronization behind one authoritative facade so completion gating, verification checks,
 //! and projection never interpret task state through diverging paths.
-use crate::agent::verify::completion::TurnOutcome;
+use crate::agent::outcome::completion::TurnOutcome;
 use crate::agent::verify::obligations::Obligations;
 use crate::agent::workers::task_packet::PacketCache;
 use crate::agent::workflow::todo::TodoList;

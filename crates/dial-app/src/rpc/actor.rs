@@ -1367,6 +1367,30 @@ impl ActorRuntime<'_> {
                 maintenance::branch(self.config, &self.flag, &mut self.agent, params)
             }
             "label_session" => maintenance::label(&mut self.agent, params),
+            "set_session_review_threshold" if !self.acp => {
+                if crate::collab::room::is_guest() {
+                    return Err(coded(
+                        ErrorCode::Refused,
+                        "Only the session owner can change nudges",
+                    ));
+                }
+                if params["session_id"].as_str() != Some(self.agent.session().id()) {
+                    return Err(coded(
+                        ErrorCode::InvalidParams,
+                        "Name the active session to change its nudges",
+                    ));
+                }
+                let signal = params["signal"].as_str();
+                let value = params["value"].as_u64();
+                let (Some(signal), Some(value)) = (signal, value) else {
+                    return Err(coded(
+                        ErrorCode::InvalidParams,
+                        "Expected a signal and an integer threshold",
+                    ));
+                };
+                self.agent
+                    .set_session_review_threshold(signal, value, &mut self.ui)
+            }
             "session_tree" => Ok(super::tree::tree(&self.agent)),
             "tree_navigate" => super::tree::navigate(&mut self.agent, params),
             "list_schedules" => maintenance::schedule_list(self.layout, params),

@@ -21,11 +21,6 @@ impl Agent<'_> {
         step: u32,
         request_control: &mut Value,
     ) -> ResolvedRequestPolicy {
-        let pre_action_secs = if step == 0 {
-            self.task_policy.initial_reasoning_secs
-        } else {
-            self.config.reasoning_guard.max_pre_action_secs
-        };
         let mut selection = crate::adaptive::select(
             self.effective_config(),
             &self.request_phase,
@@ -33,7 +28,6 @@ impl Agent<'_> {
                 kind: self.task_policy.kind,
                 temperature: turn.harness.temperature,
                 tokens: turn.reasoning_budget.unwrap_or(turn.max_tokens),
-                pre_action_secs,
                 base_profile: backend.model_profile(),
                 recovering_output: turn.recovering_output || turn.reasoning_budget.is_some(),
                 hermetic: self.hermetic,

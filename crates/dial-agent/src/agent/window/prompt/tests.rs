@@ -238,45 +238,44 @@ fn standalone_artifact_acceptance_guidance_requires_verify_in_every_profile() {
 }
 
 #[test]
-fn generated_artifact_policy_reaches_all_builtin_message_profiles() {
+fn grounding_before_action_reaches_all_builtin_message_profiles() {
     let harness = Harness::default();
     let template = prompt_template::compile("CUSTOM TEMPLATE").unwrap();
     let tools = names(&["eval", "write", "read"]);
-    let marker = "then compute, write and validate in one run";
+    let grounding = "Ground key fields, contracts or state before acting";
+    let artifact = "compute, write and validate in one run";
     for (lean, one_call, concise) in [
         (false, false, false),
         (true, false, false),
         (false, true, false),
         (false, false, true),
     ] {
-        let build = |replacement| {
-            let mut inputs = template_inputs(&harness, &[], &template);
-            inputs.template = None;
-            inputs.tools = &tools;
-            inputs.lean = lean;
-            inputs.one_call = one_call;
-            inputs.concise_guidance = concise;
-            inputs.overrides.0 = replacement;
-            system_messages(inputs).unwrap()
-        };
-        let messages = build(None);
-        let policy = messages[0]["content"].as_str().unwrap();
-        assert_eq!(policy.matches(marker).count(), 1, "{policy}");
-        assert!(
-            policy.contains("Read before editing; reuse numbered lines"),
-            "{policy}"
-        );
-        assert!(
-            policy.contains("For new artifacts with clear inputs and outputs")
-                && policy.contains("sample real input and name the field"),
-            "{policy}"
-        );
-        assert!(
-            policy.contains("none of this guidance widens your permissions"),
-            "{policy}"
-        );
-        let replacement = build(Some("OPERATOR POLICY".into()));
-        assert!(!replacement[0]["content"].as_str().unwrap().contains(marker));
+        for unattended in [false, true] {
+            let build = |replacement, custom: bool| {
+                let mut inputs = template_inputs(&harness, &[], &template);
+                inputs.template = custom.then_some(&template);
+                inputs.tools = &tools;
+                inputs.lean = lean;
+                inputs.one_call = one_call;
+                inputs.concise_guidance = concise;
+                inputs.unattended = unattended;
+                inputs.overrides.0 = replacement;
+                system_messages(inputs).unwrap()
+            };
+            let messages = build(None, false);
+            let policy = messages[0]["content"].as_str().unwrap();
+            assert_eq!(policy.matches(grounding).count(), 1, "{policy}");
+            assert!(policy.contains("sample only as needed"), "{policy}");
+            assert!(policy.find(grounding).unwrap() < policy.find(artifact).unwrap());
+            assert!(policy.contains("Read before editing; reuse numbered lines"));
+            assert!(policy.contains("none of this guidance widens your permissions"));
+            for messages in [
+                build(Some("OPERATOR POLICY".into()), false),
+                build(None, true),
+            ] {
+                assert!(!messages[0]["content"].as_str().unwrap().contains(grounding));
+            }
+        }
     }
 }
 

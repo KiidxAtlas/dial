@@ -11,7 +11,6 @@ fn worn(turn: &mut TurnState<'_>) {
     turn.overflow_retries = 1;
     turn.solo_todo_noted = true;
     turn.automatic_coach_pending = true;
-    turn.plan_after_gate = true;
     turn.rejected_edit_previews = 3;
     turn.compaction_failed = true;
     turn.rule_regenerations = 1;
@@ -49,7 +48,6 @@ fn steering_starts_the_instruction_over_but_keeps_turn_bounds_and_project_facts(
         assert_eq!(turn.overflow_retries, 0);
         assert!(!turn.solo_todo_noted);
         assert!(!turn.automatic_coach_pending);
-        assert!(!turn.plan_after_gate);
         assert_eq!(turn.rejected_edit_previews, 0);
         assert!(!turn.compaction_failed);
         assert_eq!(turn.completion_candidate, None);

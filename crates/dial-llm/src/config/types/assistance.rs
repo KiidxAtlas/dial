@@ -166,11 +166,6 @@ pub enum LocalSideModels {
 /// Default `assistance.local.small_window`: planned windows at or below it get the small tier.
 pub const LOCAL_SMALL_WINDOW: u32 = 16_384;
 
-/// Default per-request ceiling for `assistance.local.reasoning_share` (about 4,000 tokens hard
-/// guard; 3/4 ≈ 3,000 tokens soft close on Dial's runtime), so large context windows do not unlock
-/// unbounded single-step thinking unless the operator explicitly raises `reasoning_share`.
-pub const LOCAL_REASONING_DEFAULT_MAX_BYTES: usize = 16_384;
-
 /// Longest `assistance.local.keep_loaded_secs`: one day.
 pub const LOCAL_KEEP_LOADED_MAX_SECS: u32 = 86_400;
 /// `[assistance.local]`: the local-model profile. Every policy here applies only to locally served
@@ -188,11 +183,6 @@ pub struct LocalAssistance {
     pub edit_mode: LocalEditMode,
     /// `model` uses the model's shipped sampling; `harness` sends Dial's harness temperature.
     pub sampling: LocalSamplingSource,
-    /// Percent of the planned window that streamed reasoning may use per request on lean tiers, when
-    /// `reasoning_guard.max_reasoning_bytes` is unlimited or larger. At or below the default share,
-    /// capped at `LOCAL_REASONING_DEFAULT_MAX_BYTES` so large context windows do not unlock
-    /// unbounded per-step thinking. 0 disables the cap.
-    pub reasoning_share: u32,
     /// Consecutive failing rounds (malformed tool calls or failed edits) before the session escalates
     /// one step: first the minimal tool set and lean prompt, then the replace edit grammar. The
     /// reached step is remembered per model. 0 disables escalation.
@@ -216,9 +206,6 @@ pub struct LocalAssistance {
     /// Record per-model evidence in `local-profile.json` and offer evidence-backed setting suggestions
     /// (including a speculative-decoding draft model) in `/model` settings. Never applied silently.
     pub suggestions: bool,
-    /// Derive the pre-action time limit from the model's measured speed when
-    /// `reasoning_guard.max_pre_action_secs` is 0, and show time estimates in the status line.
-    pub time_budget: bool,
 }
 
 impl Default for LocalAssistance {
@@ -228,7 +215,6 @@ impl Default for LocalAssistance {
             small_window: LOCAL_SMALL_WINDOW,
             edit_mode: LocalEditMode::default(),
             sampling: LocalSamplingSource::Model,
-            reasoning_share: 10,
             escalate_after: 2,
             thinking: LocalThinking::Model,
             keep_loaded_secs: 0,
@@ -237,7 +223,6 @@ impl Default for LocalAssistance {
             context_advice: true,
             loop_penalty: false,
             suggestions: true,
-            time_budget: true,
         }
     }
 }
@@ -246,9 +231,6 @@ impl LocalAssistance {
     pub fn validate(&self) -> Result<(), String> {
         if self.small_window != 0 && !(1024..=1_048_576).contains(&self.small_window) {
             return Err("assistance.local.small_window must be 0 or 1024..=1048576".into());
-        }
-        if self.reasoning_share > 90 {
-            return Err("assistance.local.reasoning_share must be 0..=90".into());
         }
         if self.escalate_after > 10 {
             return Err("assistance.local.escalate_after must be 0..=10".into());

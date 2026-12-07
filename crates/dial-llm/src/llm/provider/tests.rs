@@ -3881,16 +3881,13 @@ fn request_controls_rearm_only_one_shot_settings() {
     };
     remote.next_request_profile(Some(profile));
     remote.next_local_hints(hints.clone());
-    remote.next_reasoning_guard = Some(crate::config::types::ReasoningGuardConfig::default());
     let controls = remote.request_controls();
     // Dispatch consumes these; failed attempts must be explicitly re-armed by their caller.
     assert_eq!(remote.next_profile.take().unwrap().temperature, Some(0.17));
     assert_eq!(remote.next_local_hints.take(), Some(hints.clone()));
-    assert!(remote.next_reasoning_guard.take().is_some());
     remote.restore_request_controls(&controls);
     assert_eq!(remote.next_profile.take().unwrap().temperature, Some(0.17));
     assert_eq!(remote.next_local_hints.take(), Some(hints));
-    assert!(remote.next_reasoning_guard.take().is_some());
     assert!(remote.model_profile().is_none());
     let empty = remote.request_controls();
     remote.next_local_hints(llm::local_hints::LocalHints {
@@ -3899,52 +3896,6 @@ fn request_controls_rearm_only_one_shot_settings() {
     });
     remote.restore_request_controls(&empty);
     assert!(remote.next_local_hints.is_none());
-}
-
-#[cfg(unix)]
-#[test]
-fn thinking_controls_reach_only_the_owned_mlx_request_and_expire_after_use() {
-    let root = tempfile::tempdir().unwrap();
-    let model = root.path().join("text-model");
-    std::fs::create_dir(&model).unwrap();
-    let mut local = Backend::new(
-        ProviderKind::Local {
-            model_dir: model.to_string_lossy().into_owned(),
-        },
-        server::fixtures::fake_python(root.path()),
-        30,
-    );
-    let guard = crate::config::types::ReasoningGuardConfig {
-        enabled: false,
-        max_reasoning_bytes: 4096,
-        ..Default::default()
-    };
-    local.next_reasoning_guard(&guard);
-    local
-        .chat(None, &request(), 5, Some(&mut |_| true))
-        .unwrap();
-    local.chat(None, &request(), 5, None).unwrap();
-    let info: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(model.join("info.json")).unwrap()).unwrap();
-    let requests = info["requests"].as_array().unwrap();
-    // The first request is the supervisor's one-token warmup, outside the agent gate.
-    assert!(requests[0].get("dial_reasoning").is_none());
-    assert_eq!(
-        requests[1]["dial_reasoning"],
-        json!({"max_bytes":3072,"max_seconds":0.0})
-    );
-    assert!(requests[2].get("dial_reasoning").is_none());
-    local.release();
-
-    let server = fake::serve(vec![ok("remote")]);
-    let mut remote = backend(endpoint(&server.url));
-    remote.next_reasoning_guard(&guard);
-    remote.chat(None, &request(), 5, None).unwrap();
-    assert!(
-        fake::body(&server.requests()[0])
-            .get("dial_reasoning")
-            .is_none()
-    );
 }
 
 #[test]

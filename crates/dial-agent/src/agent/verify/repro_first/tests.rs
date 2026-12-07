@@ -135,13 +135,13 @@ fn the_configured_mode_fires_once_per_turn_and_only_for_native_edits() {
         "write",
         json!({"path":"src/lib.rs","content":"fn fixed() {}"}),
     );
-    agent.task_policy = crate::learn::task_policy::Policy::for_prompt("Fix the parser bug", 60);
+    agent.task_policy = crate::learn::task_policy::Policy::for_prompt("Fix the parser bug");
     assert!(
         !agent.repro_first_fires(&write, ReproFirst::Gate),
         "a fix request that does not ask for verification is not steered"
     );
     agent.task_policy =
-        crate::learn::task_policy::Policy::for_prompt("Fix the parser bug and verify it", 60);
+        crate::learn::task_policy::Policy::for_prompt("Fix the parser bug and verify it");
     assert!(!agent.repro_first_fires(&call("bash", json!({"command":"ls"})), ReproFirst::Gate));
     assert!(
         !agent.repro_first_fires(&write, ReproFirst::Advise),
@@ -171,7 +171,7 @@ fn the_configured_mode_fires_once_per_turn_and_only_for_native_edits() {
     )
     .unwrap();
     agent.task_policy =
-        crate::learn::task_policy::Policy::for_prompt("Fix the parser bug and verify it", 60);
+        crate::learn::task_policy::Policy::for_prompt("Fix the parser bug and verify it");
     agent.step_checks.reproduced = true;
     assert!(
         !agent.repro_first_fires(&write, ReproFirst::Gate),

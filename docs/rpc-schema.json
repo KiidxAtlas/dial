@@ -3765,6 +3765,26 @@
         },
         {
           "type": "object",
+          "description": "Save this idle session's automatic Behavior nudge threshold and return its report. Zero disables the signal. Reasoning uses seconds (0–120, in steps of 5); reads (0–10), repeats and wandering (0–9) use counts in the recent tool window.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "set_session_review_threshold" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": { "type": "string", "minLength": 1 },
+                "signal": { "enum": ["reasoning", "reads", "repeats", "wandering"] },
+                "value": { "type": "integer", "minimum": 0, "maximum": 120 }
+              },
+              "required": ["session_id", "signal", "value"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Queue a human message for an exact live project peer, even during a turn. Result: {session_id,to,queued:true}. Queue admission does not confirm delivery to a model or user.",
           "properties": {
             "id": {
@@ -6027,6 +6047,18 @@
             "event",
             "id"
           ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {"const": "session_review"},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer", "null"]},
+            "report": {"type": "object"}
+          },
+          "required": ["event", "session_id", "report"],
           "additionalProperties": true
         },
         {

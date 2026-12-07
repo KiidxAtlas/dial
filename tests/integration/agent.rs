@@ -5744,11 +5744,10 @@ fn a_subagent_preset_cannot_reuse_an_agent_type_name() {
 }
 
 #[test]
-fn disabling_the_reasoning_guard_preserves_larger_output_recovery() {
+fn an_empty_length_stop_retries_with_a_larger_output_budget() {
     // A reasoning model can spend its whole budget thinking and return nothing with finish_reason=length.
     let server = serve(vec![Reply::Cut, Reply::Text("finished")]);
     let mut e = env(&server.url, "ask");
-    e.config.reasoning_guard.enabled = false;
     // An explicit budget below the context window leaves room to double on retry.
     e.config.harness.max_tokens = 8192;
     let mut backend = make_backend(&e.config).unwrap();
@@ -5770,20 +5769,6 @@ fn disabling_the_reasoning_guard_preserves_larger_output_recovery() {
         "{:?}",
         ui.notices
     );
-}
-
-#[test]
-fn reasoning_guard_counts_successful_output_limit_recovery() {
-    let server = serve(vec![Reply::Cut, Reply::Text("finished")]);
-    let e = env(&server.url, "ask");
-    let mut backend = make_backend(&e.config).unwrap();
-    let mut a = agent(&e, &mut backend, None);
-    let mut ui = Recorder::default();
-    let report = a.turn("do the thing", &mut ui).unwrap();
-    assert_eq!(report.text, "finished");
-    assert_eq!(a.metrics().reasoning_interceptions, 1);
-    assert_eq!(a.metrics().truncated_recoveries, 1);
-    assert_eq!(server.requests.lock().len(), 2);
 }
 
 #[test]
@@ -5862,199 +5847,7 @@ fn malformed_read_gets_immediate_guidance_and_corrected_read_continues() {
 }
 
 #[test]
-fn reasoning_gate_recovers_into_real_work_without_raising_the_token_budget() {
-    let server = serve(vec![
-        Reply::Think {
-            reasoning: "r".repeat(256),
-            pause: Duration::ZERO,
-        },
-        Reply::Call("read", json!({"path":"f.txt"})),
-        Reply::Text("Evidence received."),
-    ]);
-    let mut e = env(&server.url, "auto");
-    e.config.reasoning_guard.max_reasoning_bytes = 256;
-    e.config.reasoning_guard.require_plan = false;
-    std::fs::write(e.project.path().join("f.txt"), "evidence").unwrap();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let mut a = agent_with(&e, None, cancel.clone());
-    let mut ui = Recorder::default();
-    let report = a.turn("inspect f.txt", &mut ui).unwrap();
-    assert_eq!(
-        (report.text.as_str(), report.outcome),
-        ("Evidence received.", TurnOutcome::Completed)
-    );
-    assert_eq!(ui.calls, ["read"]);
-    assert!(!e.project.path().join("gate-leak.txt").exists());
-    assert!(
-        !cancel.load(Ordering::SeqCst),
-        "request cancellation must not set the user interrupt"
-    );
-    assert_eq!(a.metrics().reasoning_interceptions, 1);
-    let requests = server.requests.lock();
-    assert_eq!(requests.len(), 3);
-    assert_recovery_keeps_the_planned_output_budget(&e, &requests);
-    assert!(
-        requests[1]["messages"]
-            .to_string()
-            .contains("Take the next small, useful tool action now")
-    );
-    assert_eq!(
-        requests[0]["messages"][0], requests[1]["messages"][0],
-        "keep the system prompt cache stable"
-    );
-}
-
-#[test]
-fn stream_repetition_recovers_without_todo_or_replaying_failed_content() {
-    for thinking in [false, true] {
-        let repeated = "REPLAY_LOOP_MARKER: I must inspect the same evidence again. ".repeat(60);
-        let bad = if thinking {
-            Reply::Think {
-                reasoning: repeated,
-                pause: Duration::ZERO,
-            }
-        } else {
-            Reply::Say(repeated)
-        };
-        let server = serve(vec![
-            bad,
-            Reply::Call("read", json!({"path":"f.txt"})),
-            Reply::Text("Recovered."),
-        ]);
-        let e = env(&server.url, "auto");
-        assert!(!e.config.reasoning_guard.require_plan);
-        std::fs::write(e.project.path().join("f.txt"), "evidence").unwrap();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut a = agent_with(&e, None, cancel.clone());
-        let mut ui = Recorder::default();
-        let report = a.turn("Inspect f.txt", &mut ui).unwrap();
-        assert_eq!(
-            (report.text.as_str(), report.outcome),
-            ("Recovered.", TurnOutcome::Completed)
-        );
-        assert_eq!(ui.calls, ["read"]);
-        assert!(!cancel.load(Ordering::SeqCst));
-        assert!(!e.project.path().join("gate-leak.txt").exists());
-        let requests = server.requests.lock();
-        assert_eq!(requests.len(), 3);
-        assert_recovery_keeps_the_planned_output_budget(&e, &requests);
-        assert!(
-            !requests[1]["messages"]
-                .to_string()
-                .contains("REPLAY_LOOP_MARKER")
-        );
-        assert!(!requests[1]["messages"].to_string().contains("call todo"));
-    }
-}
-
-#[test]
-fn repeated_stream_hits_stop_even_with_unlimited_steps() {
-    let bad = || Reply::Say("REPLAY_LOOP_MARKER: I keep repeating the same answer. ".repeat(60));
-    let server = serve(vec![bad(), bad()]);
-    let mut e = env(&server.url, "auto");
-    e.config.harness.max_steps = 0;
-    let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
-    let report = a
-        .turn("Explain the evidence", &mut Recorder::default())
-        .unwrap();
-    assert_eq!(report.outcome, TurnOutcome::Incomplete);
-    assert_eq!(server.requests.lock().len(), 2);
-    assert_eq!(a.metrics().reasoning_interceptions, 2);
-}
-
-#[test]
-fn reasoning_gate_recovers_directly_with_a_tool_when_planning_is_opted_in() {
-    let server = serve(vec![
-        Reply::Think {
-            reasoning: "r".repeat(256),
-            pause: Duration::ZERO,
-        },
-        Reply::Call("read", json!({"path":"f.txt"})),
-        Reply::Text("Evidence received."),
-    ]);
-    let mut e = env(&server.url, "auto");
-    e.config.reasoning_guard.max_reasoning_bytes = 256;
-    e.config.reasoning_guard.require_plan = true;
-    std::fs::write(e.project.path().join("f.txt"), "evidence").unwrap();
-    let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
-    let mut ui = Recorder::default();
-    let report = a.turn("inspect f.txt", &mut ui).unwrap();
-    assert_eq!(report.outcome, TurnOutcome::Completed);
-    assert_eq!(report.text, "Evidence received.");
-    assert_eq!(ui.calls, ["read"]);
-    let requests = server.requests.lock();
-    assert_eq!(requests.len(), 3);
-}
-
-#[test]
-fn reasoning_gate_bounds_silent_reasoning_and_stops_incomplete_after_one_retry() {
-    let think = || Reply::Think {
-        reasoning: "thinking".into(),
-        pause: Duration::from_millis(1800),
-    };
-    let server = serve(vec![think(), think(), Reply::Text("must not request")]);
-    let mut e = env(&server.url, "auto");
-    e.config.reasoning_guard.max_pre_action_secs = 1;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let mut a = agent_with(&e, None, cancel.clone());
-    let mut ui = Recorder::default();
-    let started = Instant::now();
-    let report = a.turn("act", &mut ui).unwrap();
-    assert_eq!(report.outcome, TurnOutcome::Incomplete);
-    assert!(!report.interrupted && !cancel.load(Ordering::SeqCst));
-    assert_eq!(server.requests.lock().len(), 2);
-    assert!(ui.calls.is_empty() && !e.project.path().join("gate-leak.txt").exists());
-    assert!(
-        ui.notices
-            .iter()
-            .any(|n| n.contains("one recovery attempt"))
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "a silent stream must be cancellable"
-    );
-}
-
-#[test]
-fn reasoning_only_length_stops_share_the_one_recovery_budget_with_stream_interceptions() {
-    let server = serve(vec![
-        Reply::Cut,
-        Reply::Think {
-            reasoning: "r".repeat(256),
-            pause: Duration::ZERO,
-        },
-        Reply::Text("must not request"),
-    ]);
-    let mut e = env(&server.url, "auto");
-    e.config.reasoning_guard.max_reasoning_bytes = 256;
-    let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
-    let report = a.turn("act", &mut Recorder::default()).unwrap();
-    assert_eq!(report.outcome, TurnOutcome::Incomplete);
-    let requests = server.requests.lock();
-    assert_eq!(requests.len(), 2);
-    assert_recovery_keeps_the_planned_output_budget(&e, &requests);
-}
-
-/// An unlimited local-host request leaves the output allowance to the host; the bounded recovery
-/// request that follows sends Dial's planned budget explicitly, without raising it.
-fn assert_recovery_keeps_the_planned_output_budget(e: &Env, requests: &[Value]) {
-    let planned = make_backend(&e.config)
-        .unwrap()
-        .output_budget(e.config.harness.max_tokens);
-    assert!(
-        requests[0].get("max_tokens").is_none()
-            && requests[0].get("max_completion_tokens").is_none(),
-        "an unlimited local-host request inherits the host's output limit"
-    );
-    assert_eq!(
-        requests[1]["max_tokens"],
-        json!(planned),
-        "recovery keeps Dial's planned budget explicit and does not raise it"
-    );
-}
-
-#[test]
-fn user_cancellation_during_reasoning_does_not_trigger_a_gate_retry() {
+fn user_cancellation_during_reasoning_is_not_retried() {
     let server = serve(vec![Reply::Think {
         reasoning: "thinking".into(),
         pause: Duration::from_millis(1800),
@@ -6071,64 +5864,6 @@ fn user_cancellation_during_reasoning_does_not_trigger_a_gate_retry() {
     let report = a.turn("act", &mut CancelUi(cancel)).unwrap();
     assert_eq!(report.outcome, TurnOutcome::Interrupted);
     assert_eq!(server.requests.lock().len(), 1);
-    assert_eq!(a.metrics().reasoning_interceptions, 0);
-}
-
-#[test]
-fn child_reasoning_uses_the_same_gate_and_bounded_recovery() {
-    let main = serve(vec![
-        Reply::Call(
-            "agent",
-            json!({"action":"run","role":"worker","task":"inspect","solution_space":"s"}),
-        ),
-        Reply::Text("received"),
-    ]);
-    let think = || Reply::Think {
-        reasoning: "r".repeat(256),
-        pause: Duration::ZERO,
-    };
-    let side = serve(vec![think(), think(), Reply::Text("must not request")]);
-    let mut e = env(&main.url, "auto");
-    e.config.reasoning_guard.max_reasoning_bytes = 256;
-    with_subagent_role(&mut e, &side.url);
-    run_turn(&e, &mut Recorder::default());
-    assert_eq!(side.requests.lock().len(), 2);
-    assert!(task_result(&main).contains("one recovery attempt"));
-    assert!(!e.project.path().join("gate-leak.txt").exists());
-}
-
-#[test]
-fn reasoning_guard_settings_load_defaults_and_validate_limits() {
-    let e = env("http://127.0.0.1:1/v1", "auto");
-    assert!(e.config.reasoning_guard.enabled);
-    // 0 means unlimited: no pre-action deadline by default, and 0 remains valid.
-    assert_eq!(e.config.reasoning_guard.max_pre_action_secs, 0);
-    let overlay = toml::from_str(
-        "[reasoning_guard]\nenabled = false\nmax_pre_action_secs = 120\nmax_reasoning_bytes = 4096",
-    )
-    .unwrap();
-    let mut config = Config::load(&e.layout, Some(overlay)).unwrap();
-    assert!(!config.reasoning_guard.enabled);
-    assert_eq!(config.reasoning_guard.max_reasoning_bytes, 4096);
-    config.reasoning_guard.max_pre_action_secs = 0;
-    config.validate().unwrap();
-    config.reasoning_guard.max_pre_action_secs = 86401;
-    assert!(
-        config
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("max_pre_action_secs")
-    );
-    config.reasoning_guard.max_pre_action_secs = 1;
-    config.reasoning_guard.max_reasoning_bytes = 255;
-    assert!(
-        config
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("max_reasoning_bytes")
-    );
 }
 
 #[test]
@@ -9414,7 +9149,6 @@ fn zero_step_limit_runs_past_64_and_overrides_a_finite_admitted_harness() {
         if unlimited {
             e.config.harness.max_steps = 0;
         }
-        e.config.reasoning_guard.enabled = false;
         for n in 0..65 {
             std::fs::write(
                 e.project.path().join(format!("f{n}.txt")),
@@ -9502,7 +9236,6 @@ fn cut_off_replies_do_not_spend_the_step_budget() {
     ]);
     let mut e = env(&server.url, "auto");
     e.config.harness.max_steps = 2;
-    e.config.reasoning_guard.enabled = false;
     std::fs::write(e.project.path().join("f.txt"), "x").unwrap();
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
     let report = a.turn("read f.txt", &mut Recorder::default()).unwrap();

@@ -323,18 +323,92 @@ fn status_name(status: CheckStatus) -> String {
 
 /// Compiler/test diagnostic lines when the output has any, otherwise the clipped output.
 fn diagnostics(text: &str) -> String {
-    let mut collector = crate::tools::code::diagnostics::Collector::new(DIAGNOSTIC_BYTES);
-    collector.feed(text.as_bytes());
+    // Promote a complete assertion block within the existing diagnostic budget; the retained
+    // check log still has the original ordering. Don't assign expected/actual to Rust operands.
+    let mismatch = assertion_block(text);
+    let room = DIAGNOSTIC_BYTES - mismatch.as_ref().map_or(0, |range| range.len());
+    let mut collector = crate::tools::code::diagnostics::Collector::new(room);
+    if let Some(range) = &mismatch {
+        collector.feed(&text.as_bytes()[..range.start]);
+        collector.feed(&text.as_bytes()[range.end..]);
+    } else {
+        collector.feed(text.as_bytes());
+    }
     collector.finish();
     let (kept, _, overflow) = collector.kept();
-    if kept.is_empty() {
-        return crate::agent::safety::guard::clip_evidence(text.trim(), DIAGNOSTIC_BYTES);
+    if kept.is_empty() && mismatch.is_none() {
+        let text = text.trim();
+        if text.len() <= DIAGNOSTIC_BYTES {
+            return text.to_owned();
+        }
+        // The shared middle clip adds its omission notice outside the payload allowance.
+        let mut clipped = crate::agent::safety::guard::clip_middle(text, DIAGNOSTIC_BYTES - 200);
+        clipped.truncate(clipped.floor_char_boundary(DIAGNOSTIC_BYTES.min(clipped.len())));
+        return clipped;
     }
-    let mut kept = kept.trim_end().to_owned();
-    if overflow > 0 {
-        kept.push_str(&format!("\n({overflow} more diagnostic lines not shown)"));
+    let mut result = format!("{}{kept}", mismatch.map_or("", |range| &text[range]));
+    let note = format!("({overflow} more diagnostic lines not shown)");
+    if overflow > 0 && result.len() + note.len() <= DIAGNOSTIC_BYTES {
+        result.push_str(&note);
     }
-    kept
+    result.trim_end().to_owned()
+}
+
+fn assertion_block(text: &str) -> Option<std::ops::Range<usize>> {
+    let mut lines = text.split_inclusive('\n').peekable();
+    let mut offset = 0;
+    let mut panic = None;
+    while let Some(line) = lines.next() {
+        let start = offset;
+        offset += line.len();
+        if line.starts_with("thread '") && line.contains(" panicked at ") {
+            panic = Some(start);
+            continue;
+        }
+        let rust = line.starts_with("assertion `left == right` failed")
+            && lines
+                .peek()
+                .is_some_and(|left| left.trim_start().starts_with("left: "));
+        if rust {
+            offset += lines.next()?.len();
+            if lines
+                .peek()
+                .is_some_and(|right| right.trim_start().starts_with("right: "))
+            {
+                offset += lines.next()?.len();
+                let range = panic.take().unwrap_or(start)..offset;
+                if range.len() <= 480 && text[range.clone()].ends_with('\n') {
+                    return Some(range);
+                }
+            }
+        } else if let Some(detail) = line.strip_prefix("E   ")
+            && detail
+                .trim_start()
+                .strip_prefix("AssertionError: ")
+                .unwrap_or(detail.trim_start())
+                .starts_with("assert ")
+            && detail.contains(" == ")
+        {
+            while lines.peek().is_some_and(|line| line.starts_with("E   ")) {
+                offset += lines.next()?.len();
+            }
+            if lines.peek().is_some_and(|line| line.trim().is_empty()) {
+                offset += lines.next()?.len();
+            }
+            if lines
+                .peek()
+                .is_some_and(|line| line.trim_end().ends_with(": AssertionError"))
+            {
+                offset += lines.next()?.len();
+            }
+            let range = start..offset;
+            if range.len() <= 480 && text[range.clone()].ends_with('\n') {
+                return Some(range);
+            }
+        }
+        panic = None;
+    }
+    None
 }
 
 /// Preserve the native mutation's outcome and effects: verification failure is not refusal.
@@ -612,10 +686,8 @@ impl Agent<'_> {
             if test_targets::exit_status_target(&check.name) {
                 result["evidence"] = json!("exit_status_only");
             }
-            if reused {
-                result["observed_revision"] =
-                    json!(self.step_checks.evidence.observed_revision(&check.command));
-            }
+            result["observed_revision"] =
+                json!(self.step_checks.evidence.observed_revision(&check.command));
             if self.step_checks.evidence.is_repro(&check.command) {
                 // A reproduction that passes before any change does not show the bug (often
                 // inverted exit logic). Registering it would make the final gate rerun a command

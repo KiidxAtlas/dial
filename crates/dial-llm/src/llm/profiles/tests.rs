@@ -26,8 +26,7 @@ fn tool_dialect_requires_a_private_chat_route_and_compatible_profile() {
             &req,
             5,
             false,
-            Some(&p),
-            None
+            Some(&p)
         )
         .unwrap_err()
         .to_string()
@@ -352,7 +351,6 @@ fn non_default_tier_without_declared_profile_reaches_the_request_body() {
         Control {
             interrupt: None,
             profile: profile.as_ref(),
-            reasoning_guard: None,
             on_event: &mut |_| true,
         },
     )

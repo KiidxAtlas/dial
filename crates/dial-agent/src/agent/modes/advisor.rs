@@ -546,7 +546,7 @@ impl Agent<'_> {
         self.refresh_check_inputs();
         let policy = &self.config.verification.review;
         let evidence =
-            self.completion_evidence(crate::agent::verify::completion::TurnOutcome::Completed);
+            self.completion_evidence(crate::agent::outcome::completion::TurnOutcome::Completed);
         let paths = self
             .step_checks
             .turn

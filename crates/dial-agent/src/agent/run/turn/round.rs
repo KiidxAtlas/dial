@@ -22,7 +22,6 @@ struct DispatchContext<'a> {
 struct RoundRequest<'a> {
     step: u32,
     single_call: bool,
-    planning_required: bool,
     reply: &'a llm::Reply,
     deferred_calls: &'a std::collections::HashMap<usize, Value>,
     argument_routes: &'a std::collections::HashMap<usize, (Vec<String>, Vec<String>)>,
@@ -53,6 +52,7 @@ struct ExecutedCall<'a> {
     contract_failed: bool,
     recovery_blocked: bool,
     controller_blocked: bool,
+    review_admitted: bool,
     tool_seconds: f64,
     todo_before: Value,
     observed_sources: std::collections::BTreeMap<String, Option<String>>,
@@ -241,7 +241,6 @@ impl Agent<'_> {
         let request = RoundRequest {
             step: round.step,
             single_call: round.single_call,
-            planning_required: round.planning_required,
             reply: &round.reply,
             deferred_calls: &round.deferred_calls,
             argument_routes: &round.argument_routes,

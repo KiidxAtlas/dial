@@ -218,7 +218,6 @@ pub(super) fn exchange_wire(
             super::Control {
                 interrupt: Some(interrupt),
                 profile,
-                reasoning_guard: None,
                 on_event,
             },
         ),

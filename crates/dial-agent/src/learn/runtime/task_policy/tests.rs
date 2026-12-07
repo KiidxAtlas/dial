@@ -114,19 +114,13 @@ fn hypothesis_checkpoint_is_kept_for_failed_runs() {
 
 #[test]
 fn lightweight_policy_is_conservative_for_complex_and_debugging_work() {
-    assert!(Policy::for_prompt("Read src/router.rs", 60).lightweight);
-    assert!(!Policy::for_prompt("debug a crash", 60).lightweight);
-    assert!(!Policy::for_prompt("migrate across multiple modules", 60).lightweight);
-    assert!(!Policy::for_prompt(&"detail ".repeat(100), 60).lightweight);
+    assert!(Policy::for_prompt("Read src/router.rs").lightweight);
+    assert!(!Policy::for_prompt("debug a crash").lightweight);
+    assert!(!Policy::for_prompt("migrate across multiple modules").lightweight);
+    assert!(!Policy::for_prompt(&"detail ".repeat(100)).lightweight);
 }
 #[test]
-fn bounded_policy_preserves_operator_limits_and_allows_complex_investigation() {
-    assert_eq!(Policy::for_prompt("hello", 5).initial_reasoning_secs, 5);
-    assert_eq!(Policy::for_prompt("hello", 60).initial_reasoning_secs, 10);
-    assert_eq!(
-        Policy::for_prompt("review architecture across modules", 60).initial_reasoning_secs,
-        60
-    );
+fn prefixing_is_not_a_fix_request() {
     assert_eq!(Kind::classify("prefixing values"), Kind::General);
 }
 
@@ -138,7 +132,7 @@ fn only_an_explicit_verify_word_is_a_verification_request() {
         "fix it; include verification",
     ] {
         assert!(
-            Policy::for_prompt(prompt, 60).verification_requested,
+            Policy::for_prompt(prompt).verification_requested,
             "{prompt}"
         );
     }
@@ -148,7 +142,7 @@ fn only_an_explicit_verify_word_is_a_verification_request() {
         "the claim is unverifiable",
     ] {
         assert!(
-            !Policy::for_prompt(prompt, 60).verification_requested,
+            !Policy::for_prompt(prompt).verification_requested,
             "{prompt}"
         );
     }

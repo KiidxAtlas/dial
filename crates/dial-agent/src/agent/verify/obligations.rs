@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use crate::agent::verify::completion::TurnOutcome;
+use crate::agent::outcome::completion::TurnOutcome;
 use crate::agent::workflow::todo::{Kind, Status, TodoList};
 use crate::agent::workflow::working_state;
 

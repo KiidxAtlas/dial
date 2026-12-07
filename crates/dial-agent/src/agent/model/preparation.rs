@@ -258,7 +258,6 @@ impl Agent<'_> {
                 timeout,
                 render_text: false,
                 context_tokens: None,
-                policy: None,
                 recovery: None,
             },
             cancel.clone(),

@@ -237,6 +237,12 @@ impl RecoveryCheckpoint {
         self.source_versions.remove(key);
     }
 
+    /// A withheld observation can still signal a repeated investigation attempt; this is
+    /// distinct from failed retries, permission denials and other unexecuted calls.
+    pub fn withheld_observation(&self, call: &ToolCall) -> bool {
+        self.cached_observations.contains_key(&Self::key(call))
+    }
+
     pub fn rejection(&self, call: &ToolCall) -> Option<String> {
         self.withheld.get(&Self::key(call)).map(|entry| format!(
             "Recovery checkpoint: this `{}` call is temporarily withheld after repeated unsuccessful or unchanged actions. This call was not executed. Other arguments and narrower observations remain available; repair the known problem, reuse existing evidence, or report a blocker. Previous feedback: {}", call.name, entry.reason

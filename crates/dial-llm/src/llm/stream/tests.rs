@@ -209,6 +209,33 @@ fn live_progress_is_cancellable_and_never_becomes_answer_or_billed_usage() {
 }
 
 #[test]
+fn chat_finish_ends_reasoning_before_trailing_usage() {
+    use crate::llm::StreamEvent;
+    let mut acc = Accumulator::default();
+    let mut seen = Vec::new();
+    for frame in [
+        json!({"choices":[{"delta":{"reasoning_content":"think"}}]}),
+        json!({"choices":[{"delta":{},"finish_reason":"stop"}]}),
+    ] {
+        assert!(
+            !acc.feed_with_events(&frame.to_string(), &mut |_| true, &mut |event| {
+                seen.push(event.clone());
+                true
+            })
+            .unwrap()
+        );
+    }
+    assert_eq!(
+        seen,
+        [
+            StreamEvent::Reasoning("think".into()),
+            StreamEvent::ReasoningEnded
+        ]
+    );
+    assert_eq!(acc.finish().unwrap().reasoning, "think");
+}
+
+#[test]
 fn usage_progress_requires_output_before_generation() {
     use crate::llm::{InferencePhase, StreamEvent};
     // (reported completion_tokens, progress phase expected from the usage chunk)

@@ -71,7 +71,7 @@ fn toggling_restates_the_instruction_in_the_mode_notice() {
 #[test]
 fn normalize_finish_strips_scratchpad_from_all_visible_fields() {
     use crate::agent::Agent;
-    use crate::agent::verify::completion::Finish;
+    use crate::agent::outcome::completion::Finish;
     use crate::config::types::{Config, Version};
     use crate::llm::provider::{Backend, ProviderKind};
     use serde_json::json;

@@ -14,7 +14,6 @@ use crate::agent::{
     summarize,
     window::output_schema,
     workers::subagents::{Approver, ChildConversation, Env, Job, Outcome, Status, toolset},
-    workflow::reasoning,
 };
 use crate::{
     llm::{self, Chat, Interrupted, provider::Backend},
@@ -825,7 +824,6 @@ fn child_role_chat(
                     timeout: timeout.unwrap_or(env.config.worker_timeout_secs),
                     render_text: false,
                     context_tokens: None,
-                    policy: None,
                     recovery: None,
                 },
                 cancel.clone(),
@@ -2130,7 +2128,6 @@ fn capture_child_memory(
             timeout: env.config.worker_timeout_secs,
             render_text: false,
             context_tokens: None,
-            policy: None,
             recovery: None,
         },
         cancel.clone(),

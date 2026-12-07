@@ -255,8 +255,9 @@ pub fn migrate_edit_configuration(table: &mut toml::Table) -> bool {
 /// Drops settings whose features were removed so saved configuration from older releases still loads
 /// under `deny_unknown_fields`: the sidecar memory backend's settings and its `memory_edit` tool, memory
 /// role fields that named the embedding role (an embedding model cannot extract or consolidate),
-/// skill install scripts, the browser relay, the automatic reliability check and the runtime
-/// extension plugins (`[extensions]`). The retired `mnemopi` backend is translated to `semantic`,
+/// skill install scripts, the browser relay, the automatic reliability check, the runtime
+/// extension plugins (`[extensions]`) and the reasoning guard (`[reasoning_guard]` plus
+/// `assistance.local.reasoning_share`/`time_budget`). The retired `mnemopi` backend is translated to `semantic`,
 /// its successor, rather than dropped. Settings for the removed Google Antigravity and Google
 /// Gemini CLI providers are dropped too (see [`drop_removed_providers`]). Unrelated values are
 /// preserved. Returns whether anything changed.
@@ -307,6 +308,14 @@ pub fn migrate_removed_settings(table: &mut toml::Table) -> bool {
     }
     if let Some(reliability) = table_mut(table, "reliability") {
         changed |= reliability.remove("auto_check").is_some();
+    }
+    // The reasoning guard and the local settings that only fed it were removed.
+    changed |= table.remove("reasoning_guard").is_some();
+    if let Some(local) =
+        table_mut(table, "assistance").and_then(|assistance| table_mut(assistance, "local"))
+    {
+        changed |= local.remove("reasoning_share").is_some();
+        changed |= local.remove("time_budget").is_some();
     }
     if let Some(harness) = table_mut(table, "harness") {
         changed |= harness.remove("allow_skill_install_scripts").is_some();

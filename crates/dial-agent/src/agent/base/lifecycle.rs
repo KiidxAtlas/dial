@@ -389,6 +389,7 @@ impl<'a> Agent<'a> {
                 ))
             });
         let image_input_supported = backend.accepts_image_input();
+        let session_review = crate::agent::behavior::session_review::Review::restore(&session.control_state());
         let mut agent = Self {
             cancellation: Default::default(),
             step_probe: None,
@@ -490,7 +491,6 @@ impl<'a> Agent<'a> {
             usage_cost_base: 0.0,
             session_cost_warn: None,
             last_auto_thinking: None,
-            reasoning_recovery: crate::agent::workflow::reasoning::Recovery::default(),
             live_tasks: crate::agent::workers::live_tasks::LiveTasks::default(),
             side_questions: Default::default(),
             superseded: crate::agent::workflow::evidence::Supersession::default(),
@@ -512,16 +512,14 @@ impl<'a> Agent<'a> {
             file_snapshot: None,
             workflow_metrics: Default::default(),
             efficiency_metrics: Default::default(),
+            session_review,
             prefix_resets: Default::default(),
             workflow_started: Instant::now(),
             request_phase: crate::adaptive::State::begin(
                 crate::learn::task_policy::Kind::General,
                 "",
             ),
-            task_policy: crate::learn::task_policy::Policy::for_prompt(
-                "",
-                config.reasoning_guard.max_pre_action_secs,
-            ),
+            task_policy: crate::learn::task_policy::Policy::for_prompt(""),
             repair_tracker: Default::default(),
             repair_sequence: 0,
             task_packet: Default::default(),
@@ -644,16 +642,14 @@ impl<'a> Agent<'a> {
             version,
             workflow_metrics: Default::default(),
             efficiency_metrics: Default::default(),
+            session_review: Default::default(),
             prefix_resets: Default::default(),
             workflow_started: Instant::now(),
             request_phase: crate::adaptive::State::begin(
                 crate::learn::task_policy::Kind::General,
                 "",
             ),
-            task_policy: crate::learn::task_policy::Policy::for_prompt(
-                "",
-                config.reasoning_guard.max_pre_action_secs,
-            ),
+            task_policy: crate::learn::task_policy::Policy::for_prompt(""),
             repair_tracker: Default::default(),
             repair_sequence: 0,
             task_packet: Default::default(),
@@ -692,7 +688,6 @@ impl<'a> Agent<'a> {
             usage_cost_base: 0.0,
             session_cost_warn: None,
             last_auto_thinking: None,
-            reasoning_recovery: crate::agent::workflow::reasoning::Recovery::default(),
             live_tasks: crate::agent::workers::live_tasks::LiveTasks::default(),
             workflow_contracts: Default::default(),
             side_questions: Default::default(),

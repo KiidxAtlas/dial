@@ -1479,7 +1479,7 @@ fn unattended_verification_depends_on_declared_checks_not_request_or_command_wor
 
 #[test]
 fn unattended_delivery_uses_the_same_revision_for_answered_and_completed() {
-    use crate::agent::verify::completion::{Decision, ReplyChannel};
+    use crate::agent::outcome::completion::{Decision, ReplyChannel};
     with_launch(true, |agent| {
         let decide = |agent: &mut Agent<'_>, outcome| {
             agent.completion_decision(outcome, ReplyChannel::Explicit, &mut NullUi)

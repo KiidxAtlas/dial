@@ -135,6 +135,8 @@ impl ValidationBlocker {
 }
 
 pub(in crate::agent) const UNCHECKED_AFTER_LAUNCH_GAP: &str = "A validation command exited 127, and the current edits have no passing check. Test the saved artifact through its intended consumer with positive and negative cases (`shell` action=run with check:true or `verify` acceptance). For Python Eval, read the edited file with src = dial.read('path/to/file.py'), test that saved code, then use dial.check('behavior', actual == expected, src) in the same cell. The two-argument form is a local assertion; it does not verify an edited file. A different engine gives only partial coverage; disclose an unavailable consumer.";
+pub(in crate::agent) const VALIDATION_NOT_RUN: &str =
+    "Tests were not run because the validation runner could not start.";
 
 /// How a completion candidate reached the controller. Only plain replies may pause through the
 /// clarification path; explicit calls carry their own outcome.
@@ -182,11 +184,6 @@ fn requests_workspace_investigation(instruction: &str) -> bool {
 }
 
 impl crate::agent::Agent<'_> {
-    /// Lean routes add investigation guidance. Execution obligations apply on every route.
-    pub(in crate::agent) fn lean_completion_route(&self) -> bool {
-        self.lean_local() || self.local_escalated()
-    }
-
     /// One nudge by default; a smaller set of outstanding work can earn another.
     /// Wording never grants completion, and rebuilding an inner loop cannot reset the budget.
     pub(in crate::agent) fn completion_decision(
@@ -205,7 +202,7 @@ impl crate::agent::Agent<'_> {
                 _ => Decision::Accept(requested),
             };
         }
-        let lean = self.lean_completion_route();
+        let lean = self.lean_recovery_route();
         let control = self.session.control_state();
         let instruction = control["current_instruction_entry_id"].clone();
         let gate = &control["completion_gate"];
@@ -346,6 +343,15 @@ impl crate::agent::Agent<'_> {
             // An evidence-only gap (no failing check) does not discard work whose result the model
             // examined on the current state, once reminded or when no reminder can follow; the
             // completion discloses it.
+            if evidence_gap
+                && reason == UNCHECKED_AFTER_LAUNCH_GAP
+                && self.step_checks.validation_runner_missing
+                && (nudged || stopped)
+                && !unfinished
+            {
+                self.step_checks.accepted_evidence_gap = Some(VALIDATION_NOT_RUN.into());
+                return self.accept_completion(requested, ui);
+            }
             if evidence_gap
                 && (nudged || stopped)
                 && self.step_checks.output_examined == Some(self.step_checks.revision())
@@ -489,7 +495,7 @@ impl crate::agent::Agent<'_> {
             .collect();
         if !gaps.is_empty() {
             ui.notice(&format!(
-                "Accepted with disclosed gaps (not verified, not caused by this turn's edits):\n{}",
+                "Accepted with disclosed verification gaps:\n{}",
                 gaps.join("\n")
             ));
         }
@@ -499,36 +505,7 @@ impl crate::agent::Agent<'_> {
 
 #[cfg(test)]
 pub(in crate::agent) use crate::agent::verify::reply_signals::awaiting_input;
-pub(in crate::agent) use crate::agent::verify::reply_signals::{
-    declared_outcome, denies_capability,
-};
-/// One reminder per instruction to search the tool catalog before an answer says a capability is
-/// unavailable. Spent once the model searched or loaded tools itself, or after one reminder.
-#[derive(Default)]
-pub(in crate::agent) struct CapabilitySearch {
-    searched: bool,
-    reminded: bool,
-}
-
-impl CapabilitySearch {
-    /// The model called `tool_search` or `tool_load` during this instruction.
-    pub(in crate::agent) fn searched(&mut self) {
-        self.searched = true;
-    }
-
-    /// Whether `answer` earns the reminder: it denies a capability, unoffered tools exist, and
-    /// neither a search nor an earlier reminder happened. Spends the reminder when it does.
-    pub(in crate::agent) fn remind(&mut self, answer: &str, loadable_tools: bool) -> bool {
-        if self.searched || self.reminded || !loadable_tools || !denies_capability(answer) {
-            return false;
-        }
-        self.reminded = true;
-        true
-    }
-}
-
-/// The reminder `CapabilitySearch::remind` sends back with the rejected answer.
-pub(in crate::agent) const CAPABILITY_SEARCH_REMINDER: &str = "Your answer says a capability is unavailable, but you have not searched the tool catalog this turn. Use `tools` action=discover with a query for the capability you need. If eligible, use `tools` action=load with its exact label in names before calling it. If nothing fits, report what you searched for and why it still cannot be done.";
+pub(in crate::agent) use crate::agent::verify::reply_signals::declared_outcome;
 
 /// Preserve a candidate as unaccepted work alongside the controller's missing prerequisite.
 /// This is a terminal report for the user, never feedback injected into another model request,

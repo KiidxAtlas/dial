@@ -56,6 +56,8 @@ pub enum WireForm {
     /// alone (see [`local_wire_form`]). It sends the messages of [`WireForm::SingleSystemPrefix`]
     /// and never produces a training example.
     UncapturedDialect,
+    /// Local native tools with a wire-only prompt for explicit thinking handoffs.
+    ThinkingHandoff,
 }
 
 impl WireForm {
@@ -65,7 +67,7 @@ impl WireForm {
     pub fn signals_parser_fault(self) -> bool {
         match self {
             Self::Canonical | Self::SingleSystemPrefix => true,
-            Self::Dialect(_) | Self::UncapturedDialect => false,
+            Self::Dialect(_) | Self::UncapturedDialect | Self::ThinkingHandoff => false,
         }
     }
 
@@ -77,7 +79,7 @@ impl WireForm {
     pub fn projects_body(self) -> bool {
         match self {
             Self::Canonical | Self::SingleSystemPrefix => false,
-            Self::Dialect(_) | Self::UncapturedDialect => true,
+            Self::Dialect(_) | Self::UncapturedDialect | Self::ThinkingHandoff => true,
         }
     }
 
@@ -86,14 +88,18 @@ impl WireForm {
     pub fn apply<'a>(self, messages: &'a [Value]) -> anyhow::Result<std::borrow::Cow<'a, [Value]>> {
         Ok(match self {
             Self::Canonical => std::borrow::Cow::Borrowed(messages),
-            Self::SingleSystemPrefix | Self::Dialect(_) | Self::UncapturedDialect
+            Self::SingleSystemPrefix
+            | Self::Dialect(_)
+            | Self::UncapturedDialect
+            | Self::ThinkingHandoff
                 if already_local(messages) =>
             {
                 std::borrow::Cow::Borrowed(messages)
             }
-            Self::SingleSystemPrefix | Self::Dialect(_) | Self::UncapturedDialect => {
-                std::borrow::Cow::Owned(local(messages)?)
-            }
+            Self::SingleSystemPrefix
+            | Self::Dialect(_)
+            | Self::UncapturedDialect
+            | Self::ThinkingHandoff => std::borrow::Cow::Owned(local(messages)?),
         })
     }
 
@@ -139,6 +145,9 @@ impl WireForm {
             Self::UncapturedDialect => anyhow::bail!(
                 "tool dialect request is not reproducible for training; skipping the example"
             ),
+            Self::ThinkingHandoff => anyhow::bail!(
+                "thinking handoff request uses a wire-only prompt; skipping the example"
+            ),
             Self::Canonical | Self::SingleSystemPrefix => {
                 let sent = self.apply(context)?;
                 let mut messages: Vec<Value> = sent.iter().map(canonical).collect();
@@ -182,6 +191,10 @@ impl WireForm {
 /// [`WireForm::UncapturedDialect`], so their captures are skipped instead of mis-trained.
 /// Keep in step with `profiled_chat_body` and `ModelProfile::apply_openai`.
 pub fn local_wire_form(profile: Option<&crate::llm::profiles::ModelProfile>) -> WireForm {
+    if profile.is_some_and(|p| p.thinking_tool_calls && !p.force_tool_choice_none && !p.tool_repair)
+    {
+        return WireForm::ThinkingHandoff;
+    }
     let Some(dialect) = profile.and_then(|p| p.tool_dialect) else {
         return WireForm::SingleSystemPrefix;
     };

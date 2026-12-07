@@ -5,6 +5,50 @@ mod plan;
 mod post_edit;
 mod scope;
 
+#[test]
+fn diagnostics_puts_reported_assertion_values_first() {
+    let rust = "thread 'values' panicked at src/lib.rs:2:5:\nassertion `left == right` failed\n  left: 414\n right: 370\n";
+    let pytest = "E   assert 414 == 370\n\ntests/test_values.py:2: AssertionError\n";
+    let detailed =
+        "E       AssertionError: assert 414 == 370\n\ntests/test_values.py:2: AssertionError\n";
+    for block in [rust, pytest, detailed] {
+        let output = format!(
+            "{}{}FAILED summary\n",
+            "error: earlier context\n".repeat(90),
+            block
+        );
+        let shown = diagnostics(&output);
+        assert!(shown.starts_with(block), "{shown}");
+        assert_eq!(shown.matches("414").count(), 1);
+        assert!(shown.len() <= DIAGNOSTIC_BYTES);
+    }
+    assert_eq!(diagnostics("plain failure"), "plain failure");
+    let long = format!("{}\nlast line", "é".repeat(2000));
+    let shown = diagnostics(&long);
+    assert!(shown.len() <= DIAGNOSTIC_BYTES);
+    assert!(shown.ends_with("last line"));
+    assert!(assertion_block("assertion `left == right` failed\n left: 414\n").is_none());
+}
+
+#[test]
+fn verify_promotes_assertion_values_from_a_failed_check() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = config();
+    config.verification.commands[1].command = concat!(
+        "echo 'lint.rs:1: error: lint rule broken'; ",
+        "printf '%s\\n' 'assertion `left == right` failed' '  left: 414' ' right: 370'; exit 1"
+    )
+    .into();
+    let mut agent = hermetic_agent(&config, root.path());
+    let out = agent.verify_tool(&json!({"targets":["lint"]}), &mut NullUi);
+    assert!(out.is_error, "{}", out.text);
+    assert!(out.text.contains("code_failed: lint"), "{}", out.text);
+    assert!(
+        out.text.contains("\nassertion `left == right` failed\n  left: 414\n right: 370\nlint.rs:1: error: lint rule broken"),
+        "{}", out.text
+    );
+}
+
 fn hermetic_agent<'a>(config: &'a Config, root: &Path) -> Agent<'a> {
     let backend = Backend::new(
         ProviderKind::Endpoint {

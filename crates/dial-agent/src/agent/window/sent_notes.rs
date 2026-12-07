@@ -63,6 +63,7 @@ fn sent_tail(messages: &[Value]) -> Vec<Value> {
         .iter()
         .filter(|message| {
             message["dial_transient"] == true
+                && message["dial_session_review"] != true
                 && matches!(message["role"].as_str(), Some("user" | "assistant"))
         })
         .map(resend)
@@ -140,7 +141,7 @@ fn reinsert(messages: &mut Vec<Value>, records: &[(usize, Value)], session_messa
 }
 
 impl Agent<'_> {
-    fn preserved_thinking_route(&self) -> bool {
+    pub(in crate::agent) fn preserved_thinking_route(&self) -> bool {
         let selection = self.auth_config.selection();
         !self.hermetic
             && CompactionIdentity {

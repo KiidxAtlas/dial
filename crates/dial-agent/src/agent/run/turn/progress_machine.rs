@@ -7,7 +7,7 @@
 use crate::agent::run::engine::RoundProgress;
 use crate::agent::run::guidance::{self, Priority};
 use crate::agent::safety::{guard, stream_guards};
-use crate::agent::verify::completion::TurnOutcome;
+use crate::agent::outcome::completion::TurnOutcome;
 use crate::llm::ToolCall;
 use serde_json::{Value, json};
 

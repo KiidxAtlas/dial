@@ -448,6 +448,22 @@ impl<'a> Agent<'a> {
     ) {
         if validation_launch_gap(call, output) {
             self.step_checks.validation_launch_gap = true;
+            self.step_checks.validation_runner_missing = call.arguments["command"]
+                .as_str()
+                .and_then(|command| {
+                    let words = crate::agent::safety::approval::shell_words(command)?;
+                    let runner = words.first()?;
+                    verify::verification::runner_problem(
+                        &verify::verification::FocusedCheck {
+                            name: String::new(),
+                            command: command.to_owned(),
+                            timeout_secs: 0,
+                        },
+                        Some((runner, None)),
+                        &output.text,
+                    )
+                })
+                .is_some();
             self.step_checks.eval_checks.forget_recovery();
             self.step_checks.shell_check_passed = None;
         }
@@ -2020,11 +2036,11 @@ impl<'a> Agent<'a> {
     /// awaiting a fresh check. Callers decide whether to pump workers or disclose changes.
     pub(in crate::agent) fn completion_blockers(&self) -> Result<(), String> {
         self.classified_completion_blockers()
-            .map_err(verify::completion::ValidationBlocker::into_reason)
+            .map_err(outcome::completion::ValidationBlocker::into_reason)
     }
 
-    fn classified_completion_blockers(&self) -> Result<(), verify::completion::ValidationBlocker> {
-        use verify::completion::ValidationBlocker;
+    fn classified_completion_blockers(&self) -> Result<(), outcome::completion::ValidationBlocker> {
+        use outcome::completion::ValidationBlocker;
         self.non_run_completion_blockers()
             .map_err(ValidationBlocker::Prerequisite)?;
         if self.plan_mode || !self.step_checks.targets.has_obligations() {
@@ -2403,19 +2419,53 @@ impl<'a> Agent<'a> {
         }
     }
 
-    /// Current failures an accepted answer discloses instead of being refused for, one line each:
-    /// failed checks (`disclosed_failure`) and, for a diagnosis request, requested runs that failed.
-    pub(in crate::agent) fn disclosed_gaps(&self) -> Vec<String> {
+    fn disclosed_checks(
+        &self,
+    ) -> impl Iterator<Item = (verify::verification::FocusedCheck, &'static str)> {
         let diagnosis = self.diagnosis_requested();
         let mut seen = std::collections::BTreeSet::new();
         let mut checks = self.step_checks.failed_checks.clone();
         if self.unverified_edits_apply() {
             checks.extend(self.current_focused_checks());
         }
-        let mut gaps: Vec<String> = checks
+        checks
             .into_iter()
-            .filter(|check| seen.insert(check.command.clone()))
-            .filter_map(|check| match self.disclosed_failure(&check, diagnosis)? {
+            .filter(move |check| seen.insert(check.command.clone()))
+            .filter_map(move |check| {
+                let reason = self.disclosed_failure(&check, diagnosis)?;
+                Some((check, reason))
+            })
+    }
+
+    pub(in crate::agent) fn unrun_verification_note(&self) -> String {
+        let mut lines: Vec<_> = self
+            .disclosed_checks()
+            .filter_map(|(check, reason)| {
+                matches!(
+                    reason,
+                    "verification environment unavailable" | "verification permission denied"
+                )
+                .then(|| format!("- {}: not run ({reason}).", check.name))
+            })
+            .collect();
+        if let Some(gap) = &self.step_checks.accepted_evidence_gap
+            && gap == outcome::completion::VALIDATION_NOT_RUN
+        {
+            lines.push(gap.clone());
+        }
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nVerification:\n{}", lines.join("\n"))
+        }
+    }
+
+    /// Current failures disclosed instead of blocking, plus other accepted evidence gaps.
+    pub(in crate::agent) fn disclosed_gaps(&self) -> Vec<String> {
+        let diagnosis = self.diagnosis_requested();
+        let mut gaps: Vec<String> = self
+            .disclosed_checks()
+            .filter_map(|(check, why)| match why {
                 FOREIGN_BREAKAGE => self.foreign_failure_notice(&check),
                 why => Some(format!("- {}: {why}", check.name)),
             })
@@ -2490,7 +2540,7 @@ impl<'a> Agent<'a> {
                 changed
                     .map(|(turn, cp)| cp.changed_files(turn))
                     .unwrap_or_default(),
-                super::completion::UNCHECKED_AFTER_LAUNCH_GAP,
+                crate::agent::outcome::completion::UNCHECKED_AFTER_LAUNCH_GAP,
             )
         } else {
             let (turn, cp) = changed?;
@@ -2865,7 +2915,7 @@ impl<'a> Agent<'a> {
     pub(in crate::agent) fn validate_completion(
         &mut self,
         ui: &mut dyn Ui,
-    ) -> Result<(), verify::completion::ValidationBlocker> {
+    ) -> Result<(), outcome::completion::ValidationBlocker> {
         self.pump_subagents(ui);
         self.refresh_check_inputs();
         if !self.hermetic
@@ -2944,7 +2994,7 @@ impl<'a> Agent<'a> {
         }
         // `finish` is refused once while an unattended run would silently kill a session service.
         if let Some(notice) = self.exit_bound_jobs_notice() {
-            return Err(verify::completion::ValidationBlocker::Prerequisite(notice));
+            return Err(outcome::completion::ValidationBlocker::Prerequisite(notice));
         }
         self.classified_completion_blockers()?;
         if !self.hermetic {

@@ -118,6 +118,7 @@ export const RPC_METHODS = {
   "loop_condition": { capability: "session_control", effect: "mutating" },
   "warm_local_model": { capability: "session_control", effect: "mutating" },
   "wrap_up_thinking": { capability: "session_control", effect: "mutating" },
+  "set_session_review_threshold": { capability: "session_control", effect: "mutating" },
   "list_peers": { capability: "peer_coordination", effect: "read_only" },
   "send_peer_message": { capability: "peer_coordination", effect: "mutating" },
   "claim_peer_paths": { capability: "peer_coordination", effect: "mutating" },

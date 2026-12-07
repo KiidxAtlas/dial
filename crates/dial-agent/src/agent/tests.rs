@@ -585,7 +585,6 @@ fn slow_streams_keep_the_ui_alive_before_the_first_token() {
             timeout: 5,
             render_text: true,
             context_tokens: None,
-            policy: None,
             recovery: None,
         },
         Arc::new(AtomicBool::new(false)),
@@ -647,10 +646,6 @@ fn local_startup_is_visible_and_does_not_trigger_the_reasoning_gate() {
         seed: None,
     };
     let mut ui = StartupUi::default();
-    let policy = crate::config::types::ReasoningGuardConfig {
-        max_pre_action_secs: 1,
-        ..Default::default()
-    };
     let reply = chat_with_ui(
         &mut backend,
         None,
@@ -659,7 +654,6 @@ fn local_startup_is_visible_and_does_not_trigger_the_reasoning_gate() {
             timeout: 5,
             render_text: true,
             context_tokens: None,
-            policy: Some(&policy),
             recovery: None,
         },
         Arc::new(AtomicBool::new(false)),
@@ -734,11 +728,6 @@ fn reconnect_resets_context_and_reasoning_budget_and_keeps_ui_responsive() {
         max_tokens: 128,
         seed: None,
     };
-    let policy = crate::config::types::ReasoningGuardConfig {
-        max_reasoning_bytes: 128,
-        max_pre_action_secs: 1,
-        ..Default::default()
-    };
     let mut ui = RecordingUi::default();
     let reply = chat_with_ui(
         &mut backend,
@@ -748,7 +737,6 @@ fn reconnect_resets_context_and_reasoning_budget_and_keeps_ui_responsive() {
             timeout: 5,
             render_text: true,
             context_tokens: Some(1000),
-            policy: Some(&policy),
             recovery: None,
         },
         Arc::new(AtomicBool::new(false)),
@@ -840,7 +828,6 @@ fn context_updates_before_stream_callbacks_and_reconciles_reported_usage() {
             timeout: 5,
             render_text: true,
             context_tokens: Some(1000),
-            policy: None,
             recovery: None,
         },
         Arc::new(AtomicBool::new(false)),
@@ -950,7 +937,6 @@ fn local_progress_reaches_ui_before_text_and_resets_between_requests() {
             timeout: 5,
             render_text: true,
             context_tokens: None,
-            policy: None,
             recovery: None,
         },
         Arc::new(AtomicBool::new(false)),
@@ -973,7 +959,6 @@ fn local_progress_reaches_ui_before_text_and_resets_between_requests() {
             timeout: 5,
             render_text: false,
             context_tokens: None,
-            policy: None,
             recovery: None,
         },
         Arc::new(AtomicBool::new(false)),
@@ -1037,7 +1022,6 @@ fn lmstudio_standard_sse_shows_processing_and_estimated_live_rate() {
             timeout: 5,
             render_text: true,
             context_tokens: None,
-            policy: None,
             recovery: None,
         },
         Arc::new(AtomicBool::new(false)),
@@ -1113,7 +1097,6 @@ fn internal_model_output_stays_out_of_the_transcript() {
             timeout: 5,
             render_text: false,
             context_tokens: None,
-            policy: None,
             recovery: None,
         },
         Arc::new(AtomicBool::new(false)),
@@ -1739,7 +1722,6 @@ fn gemini_header_runaway_is_interrupted_with_the_reasoning_reminder() {
         timeout: 5,
         render_text: true,
         context_tokens: None,
-        policy: None,
         recovery: None,
     };
     let reply = chat_with_ui(
@@ -1795,7 +1777,6 @@ fn a_detected_loop_resamples_with_a_redirect_instead_of_ending_the_turn() {
         timeout: 5,
         render_text: true,
         context_tokens: None,
-        policy: None,
         recovery: None,
     };
     let reply = chat_with_ui(
@@ -1876,7 +1857,6 @@ fn continuous_model_events_do_not_starve_ui_heartbeats() {
             timeout: 5,
             render_text: true,
             context_tokens: None,
-            policy: None,
             recovery: None,
         },
         Arc::new(AtomicBool::new(false)),

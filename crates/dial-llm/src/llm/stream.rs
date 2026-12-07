@@ -440,6 +440,9 @@ impl Accumulator {
             return Ok(false);
         }
         if data == "[DONE]" {
+            if !self.is_complete() && !on_event(&super::StreamEvent::ReasoningEnded) {
+                return Err(Interrupted.into());
+            }
             self.done = true;
             return Ok(true);
         }
@@ -660,6 +663,10 @@ impl Accumulator {
             .and_then(Value::as_str)
             .filter(|reason| !reason.is_empty())
         {
+            // The reply is committed; waiting for optional usage is not reasoning.
+            if !self.is_complete() && !on_event(&super::StreamEvent::ReasoningEnded) {
+                return Err(Interrupted.into());
+            }
             self.finish_reason = Some(reason.to_string());
             progress_seen = true;
             if let Some(patience) = &self.patience {

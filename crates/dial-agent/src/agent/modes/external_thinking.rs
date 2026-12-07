@@ -84,7 +84,7 @@ impl Agent<'_> {
     /// Strip `<scratchpad>` blocks from every user-visible field of a typed `finish` outcome.
     pub(in crate::agent) fn normalize_finish(
         &self,
-        finish: &mut crate::agent::verify::completion::Finish,
+        finish: &mut crate::agent::outcome::completion::Finish,
     ) {
         if !self.external_thinking_enabled() {
             return;

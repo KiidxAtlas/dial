@@ -4,19 +4,10 @@
 //! its own UI, journaling, progress ledger, message placement and dispatch.
 use crate::agent::run::engine::Engine;
 use crate::agent::safety::guard::LengthAction;
-use crate::agent::workflow::reasoning;
 use crate::llm::Reply;
-
-/// Why an empty truncated reply triggered the reasoning gate.
-pub(in crate::agent) const REASONING_REASON: &str =
-    "the output token limit was spent without any answer or tool call";
 
 /// What a loop knows about the request that produced a truncated reply.
 pub(in crate::agent) struct LengthFacts {
-    /// `[reasoning_guard] enabled`.
-    pub reasoning_guard: bool,
-    /// Prompt for a short plan when useful (foreground `require_plan` with no open plan).
-    pub plan_gate: bool,
     pub requested_tokens: u32,
     pub window: u32,
     pub prompt_tokens: u64,
@@ -27,8 +18,6 @@ pub(in crate::agent) struct LengthFacts {
 /// How to recover from a reply cut off at the output limit. Where each message goes (history,
 /// request-local note, UI) stays with the loop that applies the decision.
 pub(in crate::agent) enum Truncation {
-    /// The budget went to hidden reasoning. Discard the reply and retry after `message`.
-    Reasoning { message: String, planned: bool },
     /// Retry the same request with a larger output limit.
     Raise(u32),
     /// Keep the partial answer and ask for the rest with `message`.
@@ -38,34 +27,16 @@ pub(in crate::agent) enum Truncation {
     },
     /// Length recovery is exhausted; stop with this reason. Completed work is kept.
     Stop(String),
-    /// The reasoning gate hit again after its one recovery; stop with this reason. Workers
-    /// report this as a failure rather than incomplete work.
-    ReasoningExhausted(String),
 }
 
 /// Decide how to recover from `reply`, or `None` when it was not cut off at the output limit.
 pub(in crate::agent) fn truncation(
     engine: &mut Engine,
-    reasoning: &mut reasoning::Recovery,
     reply: &Reply,
     facts: &LengthFacts,
 ) -> Option<Truncation> {
     if reply.finish_reason != "length" {
         return None;
-    }
-    if facts.reasoning_guard && reply.text.trim().is_empty() && reply.tool_calls.is_empty() {
-        let recovered = if facts.plan_gate {
-            reasoning.intercept_planned(REASONING_REASON)
-        } else {
-            reasoning.intercept(REASONING_REASON)
-        };
-        return Some(match recovered {
-            Ok(message) => Truncation::Reasoning {
-                message,
-                planned: facts.plan_gate,
-            },
-            Err(reason) => Truncation::ReasoningExhausted(reason),
-        });
     }
     Some(
         match engine.length(

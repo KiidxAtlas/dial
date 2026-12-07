@@ -11,6 +11,7 @@ pub(in crate::agent) enum ChatEvent {
     Progress(llm::ModelProgress),
     WaitingForResponse,
     Activity,
+    ReasoningEnded,
     HiddenText(String),
     Text(String),
     Reasoning(String),
@@ -188,7 +189,6 @@ pub(in crate::agent) struct ChatOptions<'a> {
     pub(in crate::agent) timeout: u64,
     pub(in crate::agent) render_text: bool,
     pub(in crate::agent) context_tokens: Option<u64>,
-    pub(in crate::agent) policy: Option<&'a crate::config::types::ReasoningGuardConfig>,
     pub(in crate::agent) recovery: Option<&'a crate::config::types::RequestRecoveryConfig>,
 }
 
@@ -202,6 +202,7 @@ pub(in crate::agent) struct ChatMonitors<'a, 'm> {
     pub(in crate::agent) stream:
         Option<&'a mut dyn crate::agent::run::streaming_dispatch::ToolStream>,
     pub(in crate::agent) wrap_up: Option<Arc<AtomicBool>>,
+    pub(in crate::agent) review: Option<&'a mut crate::agent::behavior::session_review::Live<'m>>,
 }
 pub(in crate::agent) fn chat_with_ui(
     backend: &mut Backend,
@@ -243,6 +244,7 @@ pub(in crate::agent) fn chat_with_ui_inner(
             rules,
             stream: None,
             wrap_up: None,
+            review: None,
         },
     )
 }
@@ -262,6 +264,7 @@ pub(in crate::agent) fn chat_with_ui_streaming(
         mut rules,
         mut stream,
         wrap_up,
+        mut review,
     } = monitors;
     let mut automatically_retried = false;
     let mut loop_attempts = 1;
@@ -284,6 +287,7 @@ pub(in crate::agent) fn chat_with_ui_streaming(
                     &mut **stream as &mut dyn crate::agent::run::streaming_dispatch::ToolStream
                 }),
                 wrap_up: wrap_up.clone(),
+                review: review.as_deref_mut(),
             },
         );
         if result
@@ -384,7 +388,11 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         mut rules,
         mut stream,
         wrap_up,
+        mut review,
     } = monitors;
+    if let Some(review) = review.as_deref_mut() {
+        review.restart(ui);
+    }
     if let Some(monitor) = rules.as_deref_mut() {
         monitor.restart();
     }
@@ -395,7 +403,6 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         timeout,
         render_text,
         context_tokens,
-        policy,
         recovery,
     } = options;
     let external_interrupt = interrupt;
@@ -411,6 +418,12 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         ui.context_usage(tokens, true);
     }
     let (tx, mut rx) = delivery::channel();
+    // The provider thread closes the restart window before enqueueing answer/tool output.
+    // An atomic claim prevents the UI watchdog from discarding already queued work.
+    const OPEN: u8 = 0;
+    const CLOSED: u8 = 1;
+    const CLAIMED: u8 = 2;
+    let restart_state = std::sync::atomic::AtomicU8::new(OPEN);
     let mut progress = local_model.then(crate::agent::workflow::progress::RequestProgress::new);
     ui.provider_retry_control(Some(backend.retry_control()));
     ui.request_started();
@@ -426,10 +439,19 @@ pub(in crate::agent) fn chat_attempt_with_ui(
     // Model family picks the detectors; `None` means the kill switch is set.
     let loop_policy = llm::thinking_loop::policy_for(backend.model_label());
     let result = thread::scope(|scope| {
+        let restart = &restart_state;
         let worker = thread::Builder::new()
             .name("dial-model".to_owned())
             .spawn_scoped(scope, move || {
                 let mut on_text = |text: &str| {
+                    if !text.is_empty() {
+                        let _ = restart.compare_exchange(
+                            OPEN,
+                            CLOSED,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        );
+                    }
                     tx.send(ChatEvent::Text(text.to_owned())).is_ok()
                         && !interrupt.load(Ordering::SeqCst)
                 };
@@ -437,6 +459,21 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     let _ = tx.send(ChatEvent::Notice(notice.to_owned()));
                 };
                 let mut on_event = |event: &llm::StreamEvent| {
+                    match event {
+                        llm::StreamEvent::Retry { .. }
+                        | llm::StreamEvent::ReasoningEnded
+                        | llm::StreamEvent::HiddenText(_)
+                        | llm::StreamEvent::ToolArguments { .. }
+                        | llm::StreamEvent::ToolCallComplete { .. } => {
+                            let _ = restart.compare_exchange(
+                                OPEN,
+                                CLOSED,
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            );
+                        }
+                        _ => {}
+                    }
                     match event {
                         llm::StreamEvent::Retry { waiting } => {
                             let _ = tx.send(ChatEvent::Retry { waiting: *waiting });
@@ -449,6 +486,9 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         }
                         llm::StreamEvent::Activity => {
                             let _ = tx.send(ChatEvent::Activity);
+                        }
+                        llm::StreamEvent::ReasoningEnded => {
+                            let _ = tx.send(ChatEvent::ReasoningEnded);
                         }
                         llm::StreamEvent::ProviderStatus(text) => {
                             let _ = tx.send(ChatEvent::Activity);
@@ -489,17 +529,16 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     }
                     !interrupt.load(Ordering::SeqCst)
                 };
-                let result = if let Some(policy) = policy {
+                let result = if let Some(wrap_up) = wrap_up.clone() {
                     crate::agent::workflow::reasoning::chat_with_wrap_up(
                         backend,
                         adapter,
                         request,
                         timeout,
-                        crate::agent::workflow::reasoning::GuardSignals {
+                        crate::agent::workflow::reasoning::Signals {
                             interrupt: Arc::clone(&interrupt),
-                            wrap_up: wrap_up.clone(),
+                            wrap_up,
                         },
-                        policy,
                         crate::agent::workflow::reasoning::Sinks {
                             on_text: &mut on_text,
                             on_notice: &mut on_notice,
@@ -519,6 +558,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         &mut on_event,
                     )
                 };
+                let _ = restart.compare_exchange(OPEN, CLOSED, Ordering::SeqCst, Ordering::SeqCst);
                 let _ = tx.send(ChatEvent::Finished(Box::new(result)));
             })
             .map_err(|error| anyhow::anyhow!("could not start model worker: {error}"))?;
@@ -548,6 +588,8 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         let mut partial_text = String::new();
         // Text, reasoning or argument previews in this attempt; the boundary fallback needs it.
         let mut streamed_output = false;
+        // Once any answer or tool output starts, don't discard it for a later reasoning span.
+        let mut reasoning_only = true;
         let result = loop {
             // Cancellation is checked for every delivery, not only the timed heartbeat:
             // fast providers can leave many late text/reasoning/tool events queued.
@@ -599,6 +641,9 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                 }
                 Ok(_) if stalled.is_some() => {} // Never expose the cancelled attempt's late partial output.
                 Ok(ChatEvent::Retry { waiting }) => {
+                    if let Some(review) = review.as_deref_mut() {
+                        review.restart(ui);
+                    }
                     ui.request_phase(if waiting {
                         RequestPhase::Backoff
                     } else {
@@ -606,6 +651,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     });
                     last_progress = Instant::now();
                     generating = false;
+                    reasoning_only = true;
                     buffering_tool_arguments = false;
                     telemetry = TelemetryProgress::default();
                     backing_off = waiting;
@@ -678,7 +724,19 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     last_progress = Instant::now();
                     last_response = last_progress;
                 }
+                Ok(ChatEvent::ReasoningEnded) => {
+                    reasoning_only = false;
+                    if let Some(review) = review.as_deref_mut() {
+                        review.end_span(ui);
+                    }
+                    last_progress = Instant::now();
+                    last_response = last_progress;
+                }
                 Ok(ChatEvent::HiddenText(text)) => {
+                    reasoning_only = false;
+                    if let Some(review) = review.as_deref_mut() {
+                        review.end_span(ui);
+                    }
                     if !text.is_empty() {
                         last_progress = Instant::now();
                         generating = true;
@@ -694,6 +752,10 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                 }
                 Ok(ChatEvent::Text(text) | ChatEvent::Reasoning(text)) if text.is_empty() => {}
                 Ok(ChatEvent::Text(text)) => {
+                    reasoning_only = false;
+                    if let Some(review) = review.as_deref_mut() {
+                        review.end_span(ui);
+                    }
                     if rules.as_deref_mut().is_some_and(|m| !m.text(&text, false)) {
                         cancel_request.store(true, Ordering::SeqCst);
                         ui.inference_discarded("Portable guidance intercepted this inference (match or coverage limit); no attempted tools will execute.");
@@ -770,11 +832,14 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     if cancel_request.load(Ordering::SeqCst) {
                         continue;
                     }
+                    last_progress = Instant::now();
                     if !text.is_empty() {
+                        if let Some(review) = review.as_deref_mut() {
+                            review.stream.reasoning(last_progress, &text);
+                        }
                         generating = true;
                         ui.request_phase(RequestPhase::Generating);
                     }
-                    last_progress = Instant::now();
                     if let Some(progress) = &mut progress {
                         progress.text(&text, last_progress);
                         ui.model_progress(&progress.value);
@@ -792,6 +857,10 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     name,
                     delta,
                 }) => {
+                    reasoning_only = false;
+                    if let Some(review) = review.as_deref_mut() {
+                        review.end_span(ui);
+                    }
                     if cancel_request.load(Ordering::SeqCst)
                         || external_interrupt.load(Ordering::SeqCst)
                     {
@@ -847,6 +916,10 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     name,
                     arguments,
                 }) => {
+                    reasoning_only = false;
+                    if let Some(review) = review.as_deref_mut() {
+                        review.end_span(ui);
+                    }
                     if cancel_request.load(Ordering::SeqCst)
                         || external_interrupt.load(Ordering::SeqCst)
                     {
@@ -930,6 +1003,24 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     ui.request_phase(RequestPhase::Cancelling);
                     cancel_request.store(true, Ordering::SeqCst);
                 } else if stalled.is_none()
+                    && !cancel_request.load(Ordering::SeqCst)
+                    && let Some(review) = review.as_deref_mut()
+                    && review.tick(
+                        Instant::now(),
+                        reasoning_only && restart_state.load(Ordering::SeqCst) == OPEN,
+                        ui,
+                    )
+                    && !external_interrupt.load(Ordering::SeqCst)
+                    && restart_state
+                        .compare_exchange(OPEN, CLAIMED, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                {
+                    cancel_request.store(true, Ordering::SeqCst);
+                    review.cutoff();
+                    ui.request_phase(RequestPhase::Cancelling);
+                    ui.inference_discarded("Visible reasoning reached the session review threshold. Restarting this request with a session behavior review; completed work is kept.");
+                    break Err(crate::agent::behavior::session_review::ReasoningThreshold.into());
+                } else if stalled.is_none()
                     && silence_exceeded(
                         generation_silence_limit(silence_limit, buffering_tool_arguments),
                         local_model,
@@ -975,6 +1066,9 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         }
         result
     });
+    if let Some(review) = review {
+        review.end_span(ui);
+    }
     ui.provider_retry_control(None);
     ui.request_finished(result.is_ok());
     result

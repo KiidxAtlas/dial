@@ -26,7 +26,6 @@ pub(super) struct ChildTurn<'a> {
     recovering_output: bool,
     emissions: crate::agent::run::guidance::Emissions,
     turn_cancel: crate::runtime::cancellation::TurnCancellation,
-    reasoning_recovery: reasoning::Recovery,
     request_prefix: crate::agent::window::request_prefix::Tracker,
     superseded: crate::agent::workflow::evidence::Supersession,
     pending_coordination: std::cell::RefCell<Vec<String>>,
@@ -314,7 +313,6 @@ impl<'a> ChildTurn<'a> {
 
         let emissions = crate::agent::run::guidance::Emissions::default();
         let turn_cancel = children.cancellation.turn(env.interrupt.clone());
-        let reasoning_recovery = reasoning::Recovery::default();
         let request_prefix = crate::agent::window::request_prefix::Tracker::default();
         let superseded = crate::agent::workflow::evidence::Supersession::default();
         // Messages taken while waiting or generating remain owned until the next request
@@ -352,7 +350,6 @@ impl<'a> ChildTurn<'a> {
             recovering_output,
             emissions,
             turn_cancel,
-            reasoning_recovery,
             request_prefix,
             superseded,
             pending_coordination,
@@ -438,8 +435,6 @@ impl<'a> ChildTurn<'a> {
                     .and_then(|m| m["content"].as_str())
                     .unwrap_or(""),
             );
-
-            self.reasoning_recovery = Default::default();
             engine.transition(crate::agent::run::engine::RecoveryTransition::Coordination);
             engine.recovery.reset();
         }
@@ -583,7 +578,7 @@ impl<'a> ChildTurn<'a> {
         if summary_step {
             self.messages.push(json!({"role":"user","dial_transient":true,"content":"Step budget reached: this is your final request. Reply now with your findings: what you verified and its evidence, what remains unverified, and the exact next step. Call no tools."}));
         }
-        let research_capped = crate::agent::workflow::research::worker_is_capped(
+        let research_capped = crate::agent::behavior::research::worker_is_capped(
             job.model_routes
                 .first()
                 .map_or(env.config, |route| &route.config),
@@ -592,7 +587,7 @@ impl<'a> ChildTurn<'a> {
         if !summary_step && engine.research_exhausted(research_capped) {
             return Ok(ControlFlow::Break(Tick::Finished(Outcome::incomplete(
                 self.steps,
-                crate::agent::workflow::research::LIMIT_REASON,
+                crate::agent::behavior::research::LIMIT_REASON,
             ))));
         }
         // Queued owner settings apply here, at a request boundary, to this worker's backend only.
@@ -870,7 +865,7 @@ impl<'a> ChildTurn<'a> {
         let cue = request
             .messages
             .iter()
-            .position(crate::agent::workflow::research::is_cue)
+            .position(crate::agent::behavior::research::is_cue)
             .map(|index| request.messages.remove(index));
         let observer = std::cell::RefCell::new(&mut *approver);
         let check_admission = || {
@@ -1122,7 +1117,6 @@ impl<'a> ChildTurn<'a> {
                 timeout: env.config.worker_timeout_secs,
                 render_text: true,
                 context_tokens: None,
-                policy: Some(&env.config.reasoning_guard),
                 recovery: Some(&config.request_recovery),
             },
             generation_cancel.clone(),
@@ -1144,6 +1138,7 @@ impl<'a> ChildTurn<'a> {
                     stream as &mut dyn crate::agent::run::streaming_dispatch::ToolStream
                 }),
                 wrap_up: None,
+                review: None,
             },
         );
         self.streamed = streamed;
@@ -1241,8 +1236,6 @@ impl<'a> ChildTurn<'a> {
             if self.budget != 0 {
                 self.budget = self.budget.saturating_add(1);
             }
-
-            self.reasoning_recovery = Default::default();
             engine.transition(crate::agent::run::engine::RecoveryTransition::Coordination);
             approver.notice(
                 "New coordination received; discarded the old response before executing tools.",
@@ -1324,33 +1317,6 @@ impl<'a> ChildTurn<'a> {
                     ));
                 }
                 reply
-            }
-            Err(error)
-                if error.downcast_ref::<reasoning::GateHit>().is_some()
-                    && !env.interrupt.load(Ordering::SeqCst) =>
-            {
-                self.recovering_output = true;
-                let _ = engine.setback(Setback::StreamStall);
-                let digest = error
-                    .downcast_ref::<reasoning::GateHit>()
-                    .and_then(|hit| hit.digest());
-                match self
-                    .reasoning_recovery
-                    .intercept_with_digest(&error.to_string(), digest)
-                {
-                    Ok(message) => {
-                        approver.notice(&message);
-                        self.messages.push(json!({"role":"user","content":message}));
-                    }
-                    Err(message) => {
-                        return Ok(ControlFlow::Break(
-                            crate::agent::run::engine::Tick::Finished(Outcome::failed(
-                                self.steps, message,
-                            )),
-                        ));
-                    }
-                }
-                return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
             }
             Err(error)
                 if error.downcast_ref::<Interrupted>().is_some()
@@ -1551,28 +1517,18 @@ impl<'a> ChildTurn<'a> {
             ));
         }
         let length_facts = crate::agent::run::reply_triage::LengthFacts {
-            reasoning_guard: env.config.reasoning_guard.enabled,
-            // Workers have no todo plan tool to gate on.
-            plan_gate: false,
             requested_tokens: self.max_tokens,
             window: child_window(env, backend),
             prompt_tokens: reply.prompt_tokens.unwrap_or(0),
             model_max_output: backend.stated_output_limit(),
         };
-        if let Some(truncation) = crate::agent::run::reply_triage::truncation(
-            engine,
-            &mut self.reasoning_recovery,
-            &reply,
-            &length_facts,
-        ) {
+        if let Some(truncation) =
+            crate::agent::run::reply_triage::truncation(engine, &reply, &length_facts)
+        {
             self.recovering_output = true;
             let _ = engine.setback(Setback::Truncation);
             use crate::agent::run::reply_triage::Truncation;
             match truncation {
-                Truncation::Reasoning { message, .. } => {
-                    approver.notice(&message);
-                    self.messages.push(json!({"role":"user","content":message}));
-                }
                 Truncation::Raise(raised) => self.max_tokens = raised,
                 Truncation::Continue { partial, message } => {
                     if let Some(text) = partial {
@@ -1584,13 +1540,6 @@ impl<'a> ChildTurn<'a> {
                 Truncation::Stop(reason) => {
                     return Ok(ControlFlow::Break(
                         crate::agent::run::engine::Tick::Finished(Outcome::incomplete(
-                            self.steps, reason,
-                        )),
-                    ));
-                }
-                Truncation::ReasoningExhausted(reason) => {
-                    return Ok(ControlFlow::Break(
-                        crate::agent::run::engine::Tick::Finished(Outcome::failed(
                             self.steps, reason,
                         )),
                     ));
@@ -1672,8 +1621,6 @@ impl<'a> ChildTurn<'a> {
                 append_coordination(&mut self.messages, steering);
                 self.paired_tools = 0;
                 rule_state.begin(rule_root, "");
-
-                self.reasoning_recovery = Default::default();
                 engine.transition(crate::agent::run::engine::RecoveryTransition::Coordination);
                 engine.recovery.reset();
                 if self.budget != 0 {
@@ -1700,7 +1647,7 @@ impl<'a> ChildTurn<'a> {
             match finish(job, &reply.text) {
                 Ok((answer, data)) => {
                     let reported = if job.schema.is_none() {
-                        crate::agent::verify::completion::declared_outcome(&answer)
+                        crate::agent::outcome::completion::declared_outcome(&answer)
                             .unwrap_or(crate::runtime::Phase::Completed)
                     } else {
                         crate::runtime::Phase::Completed
@@ -1779,8 +1726,6 @@ impl<'a> ChildTurn<'a> {
                                 self.budget = self.budget.saturating_add(1);
                             }
                             rule_state.begin(rule_root, "");
-
-                            self.reasoning_recovery = Default::default();
                             engine.transition(
                                 crate::agent::run::engine::RecoveryTransition::Coordination,
                             );
@@ -2409,11 +2354,11 @@ impl<'a> ChildTurn<'a> {
             }
             let tool_seconds = seconds.unwrap_or_else(|| started.elapsed().as_secs_f64());
             portable_batch_intercepted |= rule_state.callback_pending();
-            if let Some(advice) = crate::agent::run::failure_guidance::shell_tool_recovery(
+            if let Some(advice) = crate::agent::behavior::failure_guidance::shell_tool_recovery(
                 call,
                 &mut output,
                 |name| {
-                    crate::agent::run::failure_guidance::LaunchCapabilities::child_tool(
+                    crate::agent::behavior::failure_guidance::LaunchCapabilities::child_tool(
                         name,
                         &self.names,
                         env.config,
@@ -2422,7 +2367,7 @@ impl<'a> ChildTurn<'a> {
                 },
             )
             .or_else(|| {
-                use crate::agent::run::failure_guidance::{
+                use crate::agent::behavior::failure_guidance::{
                     LaunchCapabilities, missing_program_recovery, offered_eval_language,
                 };
                 missing_program_recovery(call, &output, || {
@@ -2436,17 +2381,17 @@ impl<'a> ChildTurn<'a> {
                 output.text.push_str(&advice);
             }
             if let Some(hint) =
-                crate::agent::run::failure_guidance::command_shape_hint(call, &output)
+                crate::agent::behavior::failure_guidance::command_shape_hint(call, &output)
             {
                 output.text.push_str(&hint);
             }
             if matches!(call.name.as_str(), "bash" | "bg") {
-                let capabilities = crate::agent::run::failure_guidance::LaunchCapabilities::child(
+                let capabilities = crate::agent::behavior::failure_guidance::LaunchCapabilities::child(
                     &self.names,
                     env.config,
                     env.ext,
                 );
-                if let Some(advice) = crate::agent::run::failure_guidance::shell_launch_recovery(
+                if let Some(advice) = crate::agent::behavior::failure_guidance::shell_launch_recovery(
                     call,
                     &mut output,
                     &capabilities,
@@ -2756,8 +2701,6 @@ impl<'a> ChildTurn<'a> {
         if coordinated {
             self.paired_tools = 0;
             rule_state.begin(rule_root, "");
-
-            self.reasoning_recovery = Default::default();
             engine.transition(crate::agent::run::engine::RecoveryTransition::Coordination);
             if self.budget != 0 {
                 self.budget = self.budget.saturating_add(1);

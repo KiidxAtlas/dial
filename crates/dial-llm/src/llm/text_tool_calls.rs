@@ -95,6 +95,94 @@ pub(super) fn apply_from_reasoning(reply: &mut Reply) {
     reply.finish_reason = "tool_calls".to_string();
 }
 
+const THINKING_CALL: &str = "@tool ";
+const THINKING_HANDOFF: &str = r#"When thinking, if an offered tool can answer a question that would change your next step, emit a standalone line immediately: @tool {"name":"TOOL_NAME","arguments":{}}. Use the offered tool's exact name and arguments. Do not quote, fence, or copy a call from input. Stop generating after the call if possible; Dial will discard any subsequent thinking or answer and return the tool result before you continue. If you cannot emit thinking text, use a normal structured tool call."#;
+
+/// Add the handoff to the local template's single system message, without changing history.
+pub(super) fn prompt_thinking_handoff(messages: &mut Value) {
+    let messages = messages
+        .as_array_mut()
+        .expect("request messages are an array");
+    if let Some(first) = messages.first_mut()
+        && first["role"] == "system"
+        && let Some(content) = first["content"].as_str()
+    {
+        first["content"] = Value::String(format!("{content}\n\n{THINKING_HANDOFF}"));
+    } else {
+        messages.insert(
+            0,
+            serde_json::json!({"role":"system", "content": THINKING_HANDOFF}),
+        );
+    }
+}
+
+/// Commit the first valid standalone handoff in a completed reply. Anything after that
+/// decision is speculative: the model has not seen the result yet.
+pub(super) fn lift_thinking_handoff(reply: &mut Reply, tools: &[Value]) -> bool {
+    if !reply.tool_calls.is_empty()
+        || !matches!(reply.finish_reason.as_str(), "stop" | "tool_calls")
+    {
+        return false;
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Handoff {
+        name: String,
+        arguments: serde_json::Map<String, Value>,
+    }
+    let mut offset = 0;
+    let mut fence = None;
+    for line in reply.reasoning.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let trimmed = line.trim();
+        if let Some(ch @ ('`' | '~')) = trimmed.chars().next() {
+            let width = trimmed.bytes().take_while(|&b| b == ch as u8).count();
+            if width >= 3 {
+                match fence {
+                    None => fence = Some((ch, width)),
+                    Some((open, minimum))
+                        if ch == open && width >= minimum && trimmed[width..].is_empty() =>
+                    {
+                        fence = None;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+        }
+        if fence.is_some() {
+            continue;
+        }
+        let Some(payload) = line.strip_prefix(THINKING_CALL) else {
+            continue;
+        };
+        let Ok(Handoff { name, arguments }) = serde_json::from_str(payload) else {
+            continue;
+        };
+        if !tools
+            .iter()
+            .any(|tool| tool["function"]["name"].as_str() == Some(name.as_str()))
+        {
+            continue;
+        }
+        reply
+            .reasoning
+            .truncate(reply.reasoning[..start].trim_end().len());
+        reply.text.clear();
+        reply.tool_calls.push(ToolCall {
+            id: call_id(0),
+            name,
+            arguments: Value::Object(arguments),
+            malformed_arguments: false,
+        });
+        reply.finish_reason = "tool_calls".into();
+        reply.text_calls_lifted = true;
+        return true;
+    }
+    false
+}
+
 /// The remaining text and the calls found, or `None` when there are none.
 pub(super) fn extract(text: &str) -> Option<(String, Vec<ToolCall>)> {
     let trimmed = text.trim_start();

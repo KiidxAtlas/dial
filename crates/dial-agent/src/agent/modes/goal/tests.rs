@@ -158,7 +158,7 @@ fn coach_finish_repairs_once_and_discloses_remaining_gaps() {
         .push(json!({"role":"user","content":"Inspect notes"}))
         .unwrap();
     let mut backend = agent.backend.take().unwrap();
-    let mut schemas = vec![crate::agent::verify::completion::schema()];
+    let mut schemas = vec![crate::agent::outcome::completion::schema()];
     let (report, _) = agent
         .run_loop(
             &mut backend,
@@ -185,7 +185,7 @@ fn coach_finish_repairs_once_and_discloses_remaining_gaps() {
 
 #[test]
 fn accepted_finish_skips_live_advice_but_keeps_completion_review() {
-    use crate::agent::verify::completion::TurnOutcome;
+    use crate::agent::outcome::completion::TurnOutcome;
     #[derive(Default)]
     struct CoachEvents(Vec<String>);
     impl crate::agent::Ui for CoachEvents {
@@ -225,7 +225,7 @@ fn accepted_finish_skips_live_advice_but_keeps_completion_review() {
             .push(json!({"role":"user","content":"Inspect notes"}))
             .unwrap();
         let mut backend = agent.backend.take().unwrap();
-        let mut schemas = vec![crate::agent::verify::completion::schema()];
+        let mut schemas = vec![crate::agent::outcome::completion::schema()];
         let mut ui = CoachEvents::default();
         let (report, _) = agent
             .run_loop(

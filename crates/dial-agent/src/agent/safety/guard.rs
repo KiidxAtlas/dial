@@ -613,7 +613,7 @@ fn promise_fulfilled_by_calls(category: &str, calls: &[ToolCall]) -> bool {
             .any(|call| matches!(call.name.as_str(), "verify" | "bash" | "eval")),
         "inspection" => calls
             .iter()
-            .any(crate::agent::workflow::research::is_observation),
+            .any(crate::agent::behavior::research::is_observation),
         _ => false,
     }
 }

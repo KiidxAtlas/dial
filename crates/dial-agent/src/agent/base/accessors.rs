@@ -430,6 +430,7 @@ impl<'a> Agent<'a> {
         // The outgoing session ends here, while its id is still the observed one.
         self.observe_session_end();
         let previous = std::mem::replace(&mut self.session, session);
+        self.session_review = crate::agent::behavior::session_review::Review::restore(&self.session.control_state());
         self.live_tasks.bind(self.session.runtime());
         self.workspace = prepared.workspace;
         self.checkpoints = prepared.checkpoints;

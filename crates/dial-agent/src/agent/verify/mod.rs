@@ -1,4 +1,4 @@
-//! Verification and repair: completion checks, verification receipts, repair and mutation-cycle guards.
+//! Verification and repair: checks, evidence receipts, repair and mutation-cycle guards.
 
 mod acceptance;
 pub(in crate::agent) mod auto_escalation;
@@ -6,7 +6,6 @@ pub(in crate::agent) mod caller_obligations;
 pub(in crate::agent) mod changeset;
 pub(in crate::agent) mod checks;
 pub(in crate::agent) mod coach_intervention;
-pub(in crate::agent) mod completion;
 pub(in crate::agent) mod counterfactual;
 pub(in crate::agent) mod coverage;
 pub(in crate::agent) mod eval_checks;

@@ -40,6 +40,7 @@ pub const EVENTS: &[&str] = &[
     "inference_done",
     "run_started",
     "turn_files",
+    "session_review",
     "active_session",
     "replay_message",
     "live_error",

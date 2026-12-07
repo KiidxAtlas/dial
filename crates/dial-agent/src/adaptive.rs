@@ -145,7 +145,6 @@ pub struct Selection {
     pub top_p: Option<f64>,
     pub sampling_source: String,
     pub max_tokens: u32,
-    pub pre_action_secs: u64,
     pub context_bytes: usize,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub reasoning_source: String,
@@ -157,7 +156,6 @@ pub struct Request<'a> {
     pub kind: Kind,
     pub temperature: f64,
     pub tokens: u32,
-    pub pre_action_secs: u64,
     pub base_profile: Option<&'a ModelProfile>,
     pub recovering_output: bool,
     pub hermetic: bool,
@@ -168,7 +166,6 @@ pub fn select(config: &AppConfig, state: &State, request: Request<'_>) -> Select
         kind,
         temperature,
         tokens,
-        pre_action_secs,
         base_profile,
         recovering_output,
         hermetic,
@@ -309,18 +306,6 @@ pub fn select(config: &AppConfig, state: &State, request: Request<'_>) -> Select
     } else {
         tokens
     };
-    let secs = match phase {
-        Phase::Editing => 25,
-        Phase::Verification => 15,
-        Phase::Recovery => 20,
-        Phase::Exploration => 60,
-        _ => 40,
-    };
-    let pre_action_secs = if enabled && phase_reasoning {
-        pre_action_secs.min(secs)
-    } else {
-        pre_action_secs
-    };
     let context_bytes = if enabled {
         match phase {
             Phase::Verification => 2048,
@@ -343,7 +328,6 @@ pub fn select(config: &AppConfig, state: &State, request: Request<'_>) -> Select
         top_p,
         sampling_source,
         max_tokens,
-        pre_action_secs,
         context_bytes,
         reasoning_effort: profile.as_ref().and_then(|p| p.reasoning_effort),
         reasoning_source,
@@ -486,7 +470,7 @@ pub fn render_request_settings(settings: &Value, compact: bool) -> Option<String
         _ => "unset".into(),
     };
     Some(format!(
-        "{short}\nTop-p {} · top-k {} · min-p {} · repeat penalty {repeat}\nSampling selection: {}; server enforcement unconfirmed\nReasoning effort {} · thinking budget {} · loop penalty {}\nReasoning guard: {} bytes · pre-action {}s (0 = unlimited)\nDial-side requested controls, not confirmed backend behavior. Unset fields may be provider defaults, not confirmed unsent. /policy shows the last request.",
+        "{short}\nTop-p {} · top-k {} · min-p {} · repeat penalty {repeat}\nSampling selection: {}; server enforcement unconfirmed\nReasoning effort {} · thinking budget {} · loop penalty {}\nDial-side requested controls, not confirmed backend behavior. Unset fields may be provider defaults, not confirmed unsent. /policy shows the last request.",
         delegated("top_p", "unset"),
         delegated("top_k", "unset"),
         delegated("min_p", "unset"),
@@ -502,8 +486,6 @@ pub fn render_request_settings(settings: &Value, compact: bool) -> Option<String
         } else {
             "off"
         },
-        number("max_reasoning_bytes"),
-        number("max_pre_action_secs"),
     ))
 }
 
@@ -556,7 +538,7 @@ pub fn render(value: &Value) -> String {
         })
         .unwrap_or_default();
     format!(
-        "Adaptive policy {} · phase sampling {} · baseline pinned {}\nLast request: {} → {}\n{}\nTemperature {} · top_p {} · output {} · pre-action {}s\nSampling selection: {} (server enforcement unconfirmed)\nReasoning: {} · {}\nLast execution: {}{effective}\n/settings → Model → Adaptive policy: enable, sampling, pin baseline, phase and budgets.\nExperimental phase presets; observed outcomes do not automatically promote sampler settings.",
+        "Adaptive policy {} · phase sampling {} · baseline pinned {}\nLast request: {} → {}\n{}\nTemperature {} · top_p {} · output {}\nSampling selection: {} (server enforcement unconfirmed)\nReasoning: {} · {}\nLast execution: {}{effective}\n/settings → Model → Adaptive policy: enable, sampling, pin baseline, phase and budgets.\nExperimental phase presets; observed outcomes do not automatically promote sampler settings.",
         on_off(&value["config"]["enabled"]),
         on_off(&value["config"]["sampling"]),
         yes_no(&value["config"]["pin_sampling"]),
@@ -575,7 +557,6 @@ pub fn render(value: &Value) -> String {
             .as_u64()
             .map(|x| format!("{x} tokens"))
             .unwrap_or("provider default".into()),
-        s["pre_action_secs"],
         s["sampling_source"].as_str().unwrap_or("unconfirmed"),
         s["reasoning_effort"].as_str().unwrap_or("provider default"),
         s["reasoning_source"].as_str().unwrap_or("unknown"),

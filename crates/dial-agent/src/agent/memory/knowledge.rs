@@ -521,7 +521,6 @@ impl<'a> Agent<'a> {
                     timeout: timeout_seconds,
                     render_text: false,
                     context_tokens: None,
-                    policy: Some(&self.config.reasoning_guard),
                     recovery: Some(&self.config.request_recovery),
                 },
                 local,

@@ -123,6 +123,7 @@ pub trait Ui {
     fn context_usage(&mut self, _tokens: u64, _estimated: bool) {}
     fn usage(&mut self, _prompt: Option<u64>, _output: Option<u64>, _seconds: f64) {}
     fn efficiency(&mut self, _report: &Value) {}
+    fn session_review(&mut self, _session_id: &str, _report: &Value) {}
     /// A check just executed and received a passing verification verdict (not cached evidence).
     fn check_passed(&mut self) {}
     /// Count model-declared deliverables still open at the instant of the verdict. Most UIs

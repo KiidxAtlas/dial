@@ -142,7 +142,6 @@ pub fn portable_summary_completion(
                     timeout: remaining.as_secs().max(1),
                     render_text: false,
                     context_tokens: None,
-                    policy: None,
                     recovery: Some(&recovery),
                 },
                 generation_cancel.clone(),

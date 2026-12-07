@@ -43,10 +43,33 @@ excerpts; calls that need an earlier result stay sequential. One-call profiles a
 limits still take precedence. This is prompt guidance, not forced scheduling or a measured
 model-efficiency improvement.
 
+When an offered tool can resolve an unknown that would change the next action, Dial's built-in
+guidance asks the model to call it rather than guess, then use the result before deciding or
+answering. This applies to hosted models through their native tool calls; reasoning summaries do
+not trigger execution.
+
+Before acting, the built-in prompts ask Dial to identify the governing field, contract or state
+from evidence. Reuse what's already known; inspect only what's missing, such as a small sample of
+real input before a data transformation. This adds no required planning step or model call.
+
 The built-in policy states general batching guidance once; the `bash` and `finish` schemas retain
 their ordering exceptions. Smaller schemas do not expand the automatic stable offer. Delegate
 only clearly independent work. Compact search footers still report counts, incomplete coverage,
 and a continuation cursor when available; they do not prove absence outside the searched scope.
+
+When new evidence changes completed work, use `plan` with `action: "update"`,
+`op: "record_finding"`, the completed step's 1-based `index`, a `finding`, `evidence`,
+and one `tasks: [{"content": "…"}]` entry. This records the new observation under the
+completed step without touching its original finding or evidence, and appends one required
+execution step. New links use a stable ID (`late_findings[].follow_up_id` matches the follow-up's
+`id`), not the title or position. Older findings without IDs still display their recorded titles.
+An identical retry does not add duplicate work. Record it before starting the new work; Dial does
+not require planning for ordinary edits or settled questions.
+
+Replanning with `plan.create` and a nonempty `tasks` list replaces ordinary unfinished work while
+retaining completed records and ID-linked steps, subject to the usual recent-task retention.
+Supply only the new work; do not repeat retained steps. Use an explicitly empty `tasks` list to reset
+the entire plan only when the user asks to discard it.
 
 ## Streaming delivery and cancellation
 
@@ -61,6 +84,19 @@ late text, reasoning and tool events are not delivered. A separate single termin
 provider completion/error ownership. UI/journal failures disconnect delivery before joining so a
 full queue cannot by itself prevent shutdown. These transport regressions use local fixtures;
 they do not establish live-provider cancellation latency or measured memory/performance gains.
+
+Session behavior measures the current reasoning phase from the first visible reasoning chunk;
+it cannot see hidden reasoning. At 30 seconds by default in a reasoning-only response, Dial can cancel
+that request and start a new one with the four session bars, counts and redacted evidence in a
+transient review. It does this at most once per turn, before any answer or tool output has started.
+Signed-thinking routes, provider-owned agents, and repair requests do not restart this way.
+An earlier inference limit or a user stop still takes precedence.
+The bars use observations saved across the session: longest visible reasoning span (including the
+live span while it streams), read imbalance, unchanged repeat rate, and wandering rate. Recent
+calls still supply examples and trigger reviews; a past pattern does not by itself trigger another review.
+Each session can change its thresholds between turns: visible reasoning seconds, stale reads without
+actions, unchanged repeats, and switches between stale lookups. Zero disables the signal; wandering
+is off by default. Desktop's manual nudges use the regular steering queue instead of these triggers.
 
 ## Launch-context recovery
 
@@ -551,17 +587,29 @@ that the resulting finding is correct.
 
 #### Completion and loop gates
 
+**Outcome** decides whether a plain answer or a `finish` candidate can be delivered. It uses
+the active instruction, open obligations and current verification evidence. A binding gap can
+trigger bounded recovery or an `Incomplete`/`Blocked` report; behavior scores do not decide that.
+
+**Behavior** steers how the agent works. Session review uses saved session-wide observations
+and recent triggers; tool-failure guidance stays with the result it explains, and research pacing
+keeps its own observation window. The capability-search reminder also belongs here: it is only
+offered for an otherwise deliverable plain draft on a lean route, when an eligible tool is not
+already offered. Research can stop an unproductive turn at its existing limit, but it cannot
+accept a delivery candidate. Neither system changes the rules for tool admission or approvals.
+
 | Gate | Trigger | Extra model rounds | Routes |
 |---|---|---|---|
-| Completion nudge | Open deliverables, unverified edits, failed checks or other binding blockers on a `completed` or `answered` candidate | 1 per instruction; same round includes applicable advice. A binding gap that persists ends `Incomplete` or `Blocked`. | All |
+| Completion nudge | Open deliverables, unverified edits, failed checks or other binding blockers on a `completed` or `answered` candidate | 1 by default per instruction; observed progress on remaining work or checks can earn more, up to 8 total. A binding gap without another permitted round ends `Incomplete` or `Blocked`. | All |
 | Unstarted named run | A success claim before any non-bookkeeping tool attempt, with a launch tool available and no higher-priority blocker | Shares the completion nudge; a second claim without the run ends `Incomplete` | All routes tracking requested targets |
 | Hard completion blocker | A blocker with no open steps or deliverables to work on (for example a failure introduced this turn after the nudge) | 0, ends `Incomplete` | All |
-| Disclosed gaps | Environment, permission, timeout, unchanged pre-existing or asked-to-diagnose failures | 0, accepted with a notice | All |
+| Disclosed gaps | Environment, permission, timeout, unchanged pre-existing or asked-to-diagnose failures | 0, accepted with a notice. Unavailable or denied checks are also reported in the final answer. | All |
 | Open execution steps | `kind=step` todos open for the active instruction | Shares the completion nudge; accepted text never closes steps | All |
 | Plain clarification | A genuine decision or information request for the user | No protocol retry; `finish` is optional | All |
 | Investigation nudge | Fresh workspace work request with no observed tool attempt | Shares the completion nudge; a direct workspace investigation with no subsequent observation ends `Incomplete` | Lean local only |
-| Capability-search reminder | The answer says, in the first person, that a capability is unavailable, with loadable tools and no search this instruction | 1 per instruction | All |
+| Capability-search reminder | An otherwise deliverable plain answer denies a capability, with an eligible unoffered tool and no search since the budget was last reset | 1 per instruction or resumed round | Non-hermetic lean local and locally escalated routes, before a stop boundary |
 | Unverified-edit check run | Current edits with no passing applicable check (`automatic_checks` off) | 0, the controller runs the checks itself | All |
+| Missing validation runner | A directly invoked runner is observed missing, with no other binding completion blocker | Uses the existing completion nudge to try recovery. If still unavailable, accept the finished work and report that tests did not run; record no pass. | Routes with completion evidence enabled |
 | Research cue | 24 observation rounds without progress on capped lean routes; 60 elsewhere | 0, one request-tail cue per observation window | All |
 | Research limit | 27 observation rounds without progress | 0, ends `Incomplete` without removing tools from earlier requests | Lean local foreground turns and workers that may change files |
 | Subagent step limit | A worker reaches its role's default or the task's `max_steps` | 1 reserved tool-free summary request | Workers |
@@ -669,9 +717,6 @@ Batches count as one round. Successful skill, memory recall, capability discover
 lookups count too. No-op edits, todo polling, failures, automatic continuation and compaction do
 not reset the window. Novel committed changes, accepted task resolution and new user steering or
 worker coordination reset it.
-
-The opt-in `reasoning_guard.require_plan` setting now suggests a short todo plan if it helps after
-a reasoning stall. It neither requires a todo update nor restricts access to tools.
 
 Focused full and lean prompts also connect discovery to action: once a likely target is supported,
 state the concrete defect or hypothesis and run the smallest check that distinguishes it before a
@@ -1500,8 +1545,7 @@ limits, reasoning budgets, approvals or verification requirements:
   routes as `lean_local`). Hosted routes and hermetic runs are unchanged, and explicit pins win
   over every local-profile policy below. Its keys are `enabled` (default `true`), `small_window`
   (default 16384; 0 disables the small tier, otherwise 1024..=1048576), `edit_mode` (default `replace`),
-  `sampling`, `reasoning_share` (default 10, capped at 16 KiB at or below the default share),
-  `escalate_after` (default 2), and the keys below.
+  `sampling`, `escalate_after` (default 2), and the keys below.
   - After a recognized check reports a classified code failure, the next local request can show
     one repair brief: the current goal, the checked and current revisions, whether a checkpointed
     edit followed the check, and a short quotation of the failure when available. Locations, inputs
@@ -1553,15 +1597,6 @@ limits, reasoning budgets, approvals or verification requirements:
     explicit. Dial's internal planning allowance is not a host configuration change.
     Independent workers use the same policy at each request boundary, including after a worker
     model switch; finite role/task/recovery output budgets remain explicit.
-  - Reasoning share: on lean tiers, streamed reasoning per request is capped at `reasoning_share`
-    percent of the planned window, at about 4 bytes per token. At or below the default share (10),
-    the cap is further bounded by 16 KiB (~4,000 tokens hard guard; ~3,000 tokens soft close on
-    Dial's own runtime) so large context windows do not unlock unbounded single-step thinking;
-    raising `reasoning_share` above the default scales up to 1 MiB. The cap applies only when
-    `reasoning_guard.max_reasoning_bytes` is 0 (unlimited) or larger than that cap; a stricter
-    explicit limit still applies. When the cap is hit, the existing reasoning guard discards that
-    generation and retries once; requests to Dial's own runtime also carry the `dial_reasoning`
-    budget (3/4 of the cap) to close thinking and continue. 0 disables it.
   - Escalation: `escalate_after` failing rounds (malformed tool calls, or failed `edit`
     or `write` calls) step the session up. Step 1 switches to the minimal tool set and lean prompt;
     step 2 switches to the `replace` edit grammar unless a pin chooses otherwise (it is skipped when
@@ -1634,10 +1669,7 @@ limits, reasoning budgets, approvals or verification requirements:
     (`enabled`, else `auto_after_failed_rounds` or `max_auto_per_turn` at its default); the coach
     model itself is chosen in `/roles`, never by the suggestion. With `suggestions` off only the
     escalation step is recorded.
-  - Time budget (`time_budget`, default on): when `reasoning_guard.max_pre_action_secs` is 0 and at
-    least three decode-speed samples exist, the pre-action time limit for a request is derived from
-    the measured prefill and decode speed (1.5x margin plus a minute, within 2 to 60 minutes). While
-    a prompt is processed, the status line shows the time left (`~Ns left`) from the measured
+  - While a prompt is processed, the status line shows the time left (`~Ns left`) from the measured
     processing rate.
   Edit these keys in `/improve settings` under Local model assistance.
 - Ambient codebase retrieval is off by default (`codebase.ambient_context = true` opts in); the

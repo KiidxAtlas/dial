@@ -39,14 +39,13 @@ pub(crate) const ASK_AMBIGUITY_RULE: &str = "
 - Ask one question only when investigation leaves an ambiguity that materially changes correctness, scope or authorization.";
 pub(crate) const TOOL_POLICY_SUFFIX: &str = "
 - Read before editing; reuse numbered lines.
-- For new artifacts with clear inputs and outputs, sample real input and name the field holding each value; then compute, write and validate in one run.
+- Ground key fields, contracts or state before acting; sample only as needed. For clear artifacts, compute, write and validate in one run.
 - Keep arguments short; use `edit` for local changes. On failure, diagnose the cause first; never repeat an equivalent failing call.";
 pub(crate) const LEAN_BATCHING: &str = "
-- Send all calls with known arguments in one response: lookups, disjoint edits, edit plus check, plan updates, waits, finish last. A call needing a failed edit is skipped. `&&`-chain dependent commands.";
+- Send all calls with known arguments in one response; finish last. Skip calls whose prerequisite failed. `&&`-chain dependent commands.";
 pub(crate) const LEAN_ONE_CALL: &str = "
 - This route allows one tool call per response: read its result before choosing the next action.";
-pub(in crate::agent) const DECISION_BOUNDARY: &str =
-    "Group steps until a result could change the next action; keep each check's verdict.";
+pub(in crate::agent) const DECISION_BOUNDARY: &str = "If an offered tool can settle a decision, call it instead of guessing. Use its result before acting or answering; keep check verdicts.";
 /// Present only when the presentation itself limits calls per response.
 pub(crate) const CALL_CONTRACT_PRECEDENCE: &str = "
 - The call limit outranks batching advice and counts bookkeeping calls.";
@@ -84,7 +83,7 @@ pub(crate) const DELIVERY_PREFIX: &str = "
 pub(crate) const PROGRESS_UPDATES_RULE: &str = "
 - Report meaningful findings, decisions or delays, not routine calls or preambles.";
 pub(crate) const DELIVERY_SUFFIX: &str = "
-- Lead with the answer or change. For routine work, a sentence or two is enough: result, check, material gaps (path:line if useful). If blocked, preserve unfinished work and name the missing prerequisite.";
+- Lead with the answer or change. For routine work, a sentence or two is enough: result, check, material gaps (path:line if useful). If the work is complete but tests could not run, report the work as complete and say which tests did not run and why. Do not call it incomplete solely for that reason, claim a pass, or waive required checks. If blocked, preserve unfinished work and name the missing prerequisite.";
 pub(crate) const VISUAL_VERIFICATION: &str = "
 
 # Visual verification

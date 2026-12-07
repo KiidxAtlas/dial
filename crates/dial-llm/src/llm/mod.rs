@@ -502,6 +502,8 @@ pub enum StreamEvent {
     /// Validated provider activity without displayable content (e.g. signed thinking or block
     /// transitions). Not a keepalive, token estimate, or evidence that generation has started.
     Activity,
+    /// A provider explicitly left visible reasoning, even if output bytes haven't arrived yet.
+    ReasoningEnded,
     /// Displayable provider workflow activity, not generated answer or thought text.
     ProviderStatus(String),
     /// Generated text withheld from the visible callback while tool syntax is being collected.
@@ -774,12 +776,10 @@ pub struct Limits {
     pub interrupt: Arc<AtomicBool>,
 }
 
-/// Optional per-call controls for a chat request: cancellation, model profile, reasoning guard
-/// and the event sink.
+/// Optional per-call controls for a chat request: cancellation, model profile and the event sink.
 pub(super) struct Control<'a> {
     pub interrupt: Option<Arc<AtomicBool>>,
     pub profile: Option<&'a profiles::ModelProfile>,
-    pub reasoning_guard: Option<&'a crate::config::types::ReasoningGuardConfig>,
     pub on_event: &'a mut dyn FnMut(&StreamEvent) -> bool,
 }
 
@@ -802,7 +802,6 @@ pub(crate) fn chat_at(
         Control {
             interrupt: None,
             profile: None,
-            reasoning_guard: None,
             on_event: &mut |_| true,
         },
     )
@@ -817,7 +816,6 @@ fn chat_at_controlled(
     let Control {
         interrupt,
         profile,
-        reasoning_guard,
         on_event,
     } = control;
     let Endpoint {
@@ -833,7 +831,6 @@ fn chat_at_controlled(
         timeout_secs,
         false,
         profile,
-        reasoning_guard,
     )?;
     let mut response = send_with_headers(url, auth, &body, timeout_secs, None, interrupt, headers)?;
     let status = response.status().as_u16();
@@ -890,7 +887,6 @@ pub(crate) fn chat_stream_at(
         Control {
             interrupt: None,
             profile: None,
-            reasoning_guard: None,
             on_event: &mut |_| true,
         },
     )
@@ -906,7 +902,6 @@ fn chat_stream_at_controlled(
     let Control {
         interrupt,
         profile,
-        reasoning_guard,
         on_event,
     } = control;
     let Endpoint {
@@ -922,7 +917,6 @@ fn chat_stream_at_controlled(
         timeout_secs,
         true,
         profile,
-        reasoning_guard,
     )?;
     let patience = Patience::for_stream(
         timeout_secs,
@@ -953,8 +947,20 @@ fn chat_stream_at_controlled(
     let mut markup = markup::Healer::for_dialect(lifting_dialect(dialect, req, profile));
     let mut hidden =
         |text: &str| (callback.borrow_mut())(&StreamEvent::HiddenText(text.to_owned()));
+    // A thinking handoff can supersede a later answer. Hold answer chunks for this
+    // opt-in route until we know whether the response is an answer or a handoff.
+    let hold_answer = thinking_tool_offer(req, url, profile);
+    let mut pending_answer = String::new();
+    let mut publish = |text: &str| {
+        if hold_answer {
+            pending_answer.push_str(text);
+            true
+        } else {
+            on_text(text)
+        }
+    };
     let mut hider = text_tool_calls::Hider::new(
-        on_text,
+        &mut publish,
         &mut hidden,
         !req.tools.is_empty()
             && is_local_url(url)
@@ -1044,8 +1050,11 @@ fn chat_stream_at_controlled(
     if !hider.finish() {
         return Err(Interrupted.into());
     }
-    finish_chat_tools(&mut reply, url, req, profile, dialect)?;
+    let handed_off = finish_chat_tools(&mut reply, url, req, profile, dialect)?;
     if reply.tool_calls.is_empty() && !hider.reveal_rejected(&reply.text) {
+        return Err(Interrupted.into());
+    }
+    if !handed_off && !pending_answer.is_empty() && !on_text(&pending_answer) {
         return Err(Interrupted.into());
     }
     Ok(reply)
@@ -1060,10 +1069,8 @@ fn profiled_chat_body(
     timeout_secs: u64,
     streaming: bool,
     profile: Option<&profiles::ModelProfile>,
-    guard: Option<&crate::config::types::ReasoningGuardConfig>,
 ) -> Result<(Value, Option<tool_dialect::ToolDialect>)> {
     let mut body = request_body(model, req, timeout_secs, streaming)?;
-    apply_local_reasoning(&mut body, guard);
     let dialect = profile.and_then(|p| p.tool_dialect);
     if let Some(p) = profile {
         p.validate_request(req, false)?;
@@ -1083,6 +1090,15 @@ fn profiled_chat_body(
             }
             dialect.project(&mut body)?;
         }
+        if p.thinking_tool_calls {
+            ensure!(
+                is_local_url(url),
+                "thinking_tool_calls requires a loopback or private Chat Completions endpoint"
+            );
+            if thinking_tool_offer(req, url, profile) {
+                text_tool_calls::prompt_thinking_handoff(&mut body["messages"]);
+            }
+        }
     }
     apply_openai_reasoning_limit(&mut body, url, model);
     Ok((body, dialect))
@@ -1099,6 +1115,18 @@ fn lifting_dialect(
     dialect.filter(|_| !req.tools.is_empty() && !profile.is_some_and(|p| p.force_tool_choice_none))
 }
 
+fn thinking_tool_offer(req: &Chat, url: &str, profile: Option<&profiles::ModelProfile>) -> bool {
+    !req.tools.is_empty()
+        && profile.is_some_and(|p| {
+            p.thinking_tool_calls
+                && p.tool_dialect.is_none()
+                && !p.tool_repair
+                && !p.force_tool_choice_none
+                && !p.capabilities.strict_tools
+        })
+        && is_local_url(url)
+}
+
 /// Reads the reply's tool calls. A text dialect lifts them from the answer text; otherwise a
 /// local server's unparsed text calls are lifted. Calls beyond a single-call request are kept, as
 /// they are for native calls: the agent's one-call contract decides which of them run, so a
@@ -1109,7 +1137,7 @@ fn finish_chat_tools(
     req: &Chat,
     profile: Option<&profiles::ModelProfile>,
     dialect: Option<tool_dialect::ToolDialect>,
-) -> Result<()> {
+) -> Result<bool> {
     if let Some(dialect) = dialect {
         ensure!(
             reply.tool_calls.is_empty(),
@@ -1118,10 +1146,15 @@ fn finish_chat_tools(
         if !req.tools.is_empty() && !profile.is_some_and(|p| p.force_tool_choice_none) {
             dialect.lift(reply, &req.tools);
         }
-    } else if !req.tools.is_empty() {
+    } else if !req.tools.is_empty() && !profile.is_some_and(|p| p.force_tool_choice_none) {
+        if thinking_tool_offer(req, url, profile)
+            && text_tool_calls::lift_thinking_handoff(reply, &req.tools)
+        {
+            return Ok(true);
+        }
         lift_text_calls(reply, url, &req.tools);
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Lifts tool calls the server returned as text. On loopback/private endpoints only, a call that
@@ -1158,19 +1191,6 @@ fn lift_calls(reply: &mut Reply, url: &str, tools: &[Value]) {
             .all(|call| offered.contains(&call.name))
     {
         *reply = candidate;
-    }
-}
-
-fn apply_local_reasoning(
-    body: &mut Value,
-    guard: Option<&crate::config::types::ReasoningGuardConfig>,
-) {
-    if let Some(guard) = guard {
-        // Leave room for the closing marker and transport latency before the client fallback.
-        body["dial_reasoning"] = json!({
-            "max_bytes": guard.max_reasoning_bytes.saturating_mul(3) / 4,
-            "max_seconds": if guard.enabled { guard.max_pre_action_secs as f64 * 0.75 } else { 0.0 },
-        });
     }
 }
 

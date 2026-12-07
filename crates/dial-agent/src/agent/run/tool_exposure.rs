@@ -1510,7 +1510,7 @@ impl<'a> Agent<'a> {
                 "edit_preview" => crate::tools::edit::preview::schema(),
                 "tts" => crate::voice::tool::schema(),
                 "todo" => crate::agent::workflow::todo::schema(),
-                "finish" => crate::agent::verify::completion::schema(),
+                "finish" => crate::agent::outcome::completion::schema(),
                 crate::agent::verify::verify_tool::NAME => crate::agent::verify::verify_tool::schema(self.config.experimental.check_predictions),
                 "revert_edit" => crate::agent::verify::revert_edit::schema(),
                 "goal" => modes::goal::schema(),

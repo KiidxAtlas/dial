@@ -97,10 +97,11 @@ impl TurnState<'_> {
             notices,
             // Turn-wide: steering or a resumed round cannot reopen the reminder budget.
             exploration_reminders: _,
+            review_restarted: _,
+            review_restart_evidence,
             coach_turn,
             automatic_coach_pending,
             auto_continues,
-            plan_after_gate,
             wrap_up_next_step,
             reliability,
             stall,
@@ -117,6 +118,7 @@ impl TurnState<'_> {
             *enrichment_epoch = enrichment_epoch.wrapping_add(1);
             *solo_todo_noted = false;
             *coach_turn = Default::default();
+            *review_restart_evidence = None;
         }
         if steering || resumed {
             // The rejected or replaced answer's completion attempt and recovery rounds end. A
@@ -132,7 +134,6 @@ impl TurnState<'_> {
             *stall_continues = 0;
             *overflow_retries = 0;
             *reasoning_budget = None;
-            *plan_after_gate = false;
             *wrap_up_next_step = false;
             *compaction_failed = false;
             *compaction_retry_floor = None;

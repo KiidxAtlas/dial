@@ -72,7 +72,10 @@ impl<'a> Agent<'a> {
         let critical =
             super::critical::message(&self.session.control_state(), &self.todo.snapshot())?;
         let visible_history = self.session.model_history();
-        let native_request = self.projected_request(&visible_history, template)?;
+        let mut native_request = self.projected_request(&visible_history, template)?;
+        native_request
+            .messages
+            .retain(|m| m["dial_session_review"] != true);
         let archive_migration = visible_history
             .iter()
             .any(|m| !m["dial_compaction_model"].is_null());
@@ -800,9 +803,13 @@ impl<'a> Agent<'a> {
         messages: &[Value],
     ) -> String {
         let evidence = self.evidence_index(messages);
+        let checks = recent_check_evidence(messages);
+        let read = recent_read_evidence(messages);
+        // Make room for labeled evidence by retiring bare pointers from this view only.
+        let reserved = (checks.len() + read.len()).div_ceil(75);
         let omitted = evidence
             .len()
-            .saturating_sub(MAX_PROMPT_EVIDENCE_REFERENCES);
+            .saturating_sub(MAX_PROMPT_EVIDENCE_REFERENCES.saturating_sub(reserved));
         let shown = evidence[omitted..].join(", ");
         let archived_note = if omitted == 0 {
             String::new()
@@ -816,13 +823,96 @@ impl<'a> Agent<'a> {
             .path()
             .map(|path| path.to_string_lossy().into_owned());
         format!(
-            "{}\n\nRetained evidence (read and mutation results): {}\nFull conversation archive: session {} ({}); {archived_note}retrieve omitted details with memory action=session when available; retrieve evidence by reading its artifact:// URI with read action=file. Exact current request, state and todos are carried separately in the machine contract.",
+            "{}\n\nRetained evidence (read and mutation results): {}\n{read}{checks}Full conversation archive: session {} ({}); {archived_note}retrieve omitted details with memory action=session when available; retrieve evidence by reading its artifact:// URI with read action=file. Exact current request, state and todos are carried separately in the machine contract.",
             summary.trim(),
             shown,
             self.session.id(),
             history.as_deref().unwrap_or("in-memory session")
         )
     }
+}
+
+fn artifact_reference(text: &str) -> bool {
+    text.strip_prefix("artifact://")
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn recent_read_evidence(messages: &[Value]) -> String {
+    messages
+        .iter()
+        .rev()
+        .take(128)
+        .find_map(|message| {
+            if message["role"] != "tool" || message["dial_evidence"]["is_error"] != false {
+                return None;
+            }
+            let evidence = &message["dial_evidence"];
+            let reference = evidence["artifact"]
+                .as_str()
+                .filter(|text| artifact_reference(text))?;
+            let path = evidence["source"]["path"].as_str()?;
+            let sha = evidence["source"]["sha"].as_str()?;
+            let line = format!(
+                "Historical read: {} SHA256 {sha}; {reference}\n",
+                Value::String(path.into())
+            );
+            (line.len() <= 260).then_some(line)
+        })
+        .unwrap_or_default()
+}
+
+/// Carry observations, not freshness claims. No check reruns or workspace reads here.
+fn recent_check_evidence(messages: &[Value]) -> String {
+    let mut out = String::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in messages
+        .iter()
+        .rev()
+        .take(128)
+        .filter(|message| message["role"] == "tool")
+        .flat_map(|message| {
+            message["dial_verify"]["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+        })
+    {
+        let (Some(command), Some(status), Some(revision), Some(reference)) = (
+            row["command"].as_str(),
+            row["status"].as_str(),
+            row["revision"]
+                .as_array()
+                .filter(|parts| parts.len() == 3 && parts.iter().all(Value::is_u64)),
+            row["evidence_ref"].as_str(),
+        ) else {
+            continue;
+        };
+        if command.len() > 72
+            || !matches!(status, "passed" | "code_failed")
+            || !artifact_reference(reference)
+        {
+            continue;
+        }
+        let line = format!(
+            "- {}: {status} at revision {}.{}.{}; {reference}\n",
+            Value::String(command.into()),
+            revision[0],
+            revision[1],
+            revision[2]
+        );
+        if line.len() > 200 || !seen.insert(command) {
+            continue;
+        }
+        if out.is_empty() {
+            out.push_str("Historical checks (freshness not asserted):\n");
+        }
+        out.push_str(&line);
+        if seen.len() == 2 {
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]

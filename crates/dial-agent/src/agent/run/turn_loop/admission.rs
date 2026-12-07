@@ -101,10 +101,7 @@ impl Agent<'_> {
         if std::mem::take(&mut self.legacy_memory_migrated) {
             ui.diagnostic("Migrated legacy split memory tool selection to the single memory tool for this runtime; admitted history is unchanged.");
         }
-        self.task_policy = crate::learn::task_policy::Policy::for_prompt(
-            user_text,
-            self.config.reasoning_guard.max_pre_action_secs,
-        );
+        self.task_policy = crate::learn::task_policy::Policy::for_prompt(user_text);
         self.request_phase = crate::adaptive::State::begin(self.task_policy.kind, user_text);
         self.workflow_started = Instant::now();
         self.efficiency_metrics = Default::default();
@@ -273,7 +270,6 @@ impl Agent<'_> {
             _ => None,
         };
         self.assistance.begin(user_text);
-        self.reasoning_recovery = crate::agent::workflow::reasoning::Recovery::default();
         self.logging = self.store.is_some();
         self.admit_turn_message(message, &prompt, origin, ui)?;
         if !self.hermetic

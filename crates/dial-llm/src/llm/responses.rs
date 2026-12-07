@@ -805,6 +805,13 @@ impl Accumulator {
                         "duplicate streamed Responses call index"
                     );
                 }
+                if matches!(
+                    event["item"]["type"].as_str(),
+                    Some("function_call" | "message")
+                ) && !on_event(&StreamEvent::ReasoningEnded)
+                {
+                    return Err(Interrupted.into());
+                }
             }
             Some("response.output_item.done") => {
                 let index = event["output_index"]
@@ -819,6 +826,9 @@ impl Accumulator {
                     "duplicate finished Responses output item"
                 );
                 let item = &event["item"];
+                if item["type"] == "reasoning" && !on_event(&StreamEvent::ReasoningEnded) {
+                    return Err(Interrupted.into());
+                }
                 // A done envelope can precede max_output_tokens. Keep incomplete calls for
                 // terminal validation, but never announce them as complete to the caller.
                 if item["type"] == "function_call" {

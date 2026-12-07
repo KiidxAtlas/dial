@@ -145,6 +145,7 @@ pub const METHODS: &[Method] = &[
     write("loop_condition", "session_control"),
     write("warm_local_model", "session_control"),
     write("wrap_up_thinking", "session_control"),
+    write("set_session_review_threshold", "session_control"),
     read("list_peers", "peer_coordination"),
     write("send_peer_message", "peer_coordination"),
     write("claim_peer_paths", "peer_coordination"),

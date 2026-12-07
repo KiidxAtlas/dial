@@ -158,7 +158,7 @@ impl EffortCaps {
         }
     }
 
-    /// Effort for recovery retries after a reasoning gate hit and for side requests.
+    /// Effort for loop-penalty retries and side requests.
     pub fn pick_recovery(self) -> Option<&'static str> {
         if self.minimal {
             Some("minimal")

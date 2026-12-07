@@ -82,7 +82,6 @@ fn run(rule: &str, arguments: &str, prefix: Option<&str>, external_cancel: bool)
             timeout: 5,
             render_text: true,
             context_tokens: None,
-            policy: None,
             recovery: None,
         },
         interrupt,
@@ -94,6 +93,7 @@ fn run(rule: &str, arguments: &str, prefix: Option<&str>, external_cancel: bool)
             rules: Some(&mut monitor),
             stream: Some(&mut observed),
             wrap_up: None,
+            review: None,
         },
     );
     server.requests();
@@ -238,7 +238,6 @@ fn local_tool_turn_preserves_reasoning_and_prose_through_state_ui() {
                     timeout: 5,
                     render_text: true,
                     context_tokens: None,
-                    policy: None,
                     recovery: None,
                 },
                 Arc::new(AtomicBool::new(false)),
@@ -325,7 +324,6 @@ fn arguments_only_provider_retry_delivers_one_boundary_to_raw_and_reduced_surfac
                     timeout: 5,
                     render_text: true,
                     context_tokens: None,
-                    policy: None,
                     recovery: None,
                 },
                 Arc::new(AtomicBool::new(false)),

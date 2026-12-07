@@ -11,6 +11,7 @@ pub(in crate::agent) struct Pending {
     pub(in crate::agent) rejected: Vec<Value>,
     /// The wire form of the failed request, which decides whether `context` is what the model saw.
     form: llm::messages::WireForm,
+    carried_review: bool,
 }
 
 impl Pending {
@@ -18,7 +19,9 @@ impl Pending {
     /// layout successfully; if it somehow fails here, the conversation's own layout is kept. A form
     /// that also rewrites the serialized body is not reproduced by these messages; see
     /// [`Pending::recovery_sample`].
-    pub(in crate::agent) fn new(context: Vec<Value>, form: llm::messages::WireForm) -> Self {
+    pub(in crate::agent) fn new(mut context: Vec<Value>, form: llm::messages::WireForm) -> Self {
+        let carried_review = crate::agent::behavior::session_review::carried(&context);
+        context.retain(|message| message["dial_session_review"] != true);
         let mut context = match form.apply(&context) {
             Ok(std::borrow::Cow::Owned(sent)) => sent,
             _ => context,
@@ -31,6 +34,7 @@ impl Pending {
             kinds: Vec::new(),
             rejected: Vec::new(),
             form,
+            carried_review,
         }
     }
 
@@ -45,7 +49,7 @@ impl Pending {
         corrected: Value,
         project_root: &str,
     ) -> Option<Value> {
-        (!self.form.projects_body()).then(|| {
+        (!self.carried_review && !self.form.projects_body()).then(|| {
             let mut tools = tools.to_vec();
             tools
                 .iter_mut()

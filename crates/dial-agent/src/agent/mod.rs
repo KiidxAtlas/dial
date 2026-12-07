@@ -5,9 +5,11 @@
 //! skills, project files, persistent session) and the sealed gate (`run`: hermetic, ephemeral,
 //! auto-approved, strict sandbox, nothing read from the user's environment).
 pub mod base;
+pub(in crate::agent) mod behavior;
 pub mod compact;
 pub mod memory;
 pub mod model;
+pub(in crate::agent) mod outcome;
 pub(crate) mod prompts;
 pub mod run;
 pub mod safety;
@@ -17,7 +19,7 @@ pub mod verify;
 pub mod window;
 pub mod workers;
 pub mod workflow;
-pub use verify::completion::TurnOutcome;
+pub use outcome::completion::TurnOutcome;
 pub mod modes;
 #[cfg(test)]
 mod verification_state_tests;
@@ -30,6 +32,9 @@ pub use workers::live_tasks::{LiveTaskControl, WorkerActivity, WorkerActivityKin
 mod tests;
 
 pub use base::helpers::{json_text, truncate};
+#[cfg(any(test, feature = "test-support"))]
+pub use behavior::failure_guidance::test_provider_failure;
+pub use behavior::failure_guidance::user_failure_text;
 pub use compact::compaction;
 pub use memory::selfplay::{check_case, check_case_measured, selfplay_run};
 pub use model::backend::{
@@ -38,9 +43,6 @@ pub use model::backend::{
 pub use model::laya;
 pub use run::call_summary::{legacy_tool_presentation, legacy_tool_result, summarize_call};
 pub use run::coordination::{BoardPeer, CoordinationCarry, PeerBoard, PeerMessage, PeerSender};
-#[cfg(any(test, feature = "test-support"))]
-pub use run::failure_guidance::test_provider_failure;
-pub use run::failure_guidance::user_failure_text;
 pub use run::scheduling_replay::{SchedulingReplay, replay_scheduling};
 pub use safety::approval;
 pub use ui::surface::{Decision, NullUi, RequestPhase, Ui};
@@ -275,11 +277,12 @@ struct StepChecks {
     shell_check_passed: Option<verify::evidence::Revision>,
     /// A foreground validation attempt exited 127. Never itself evidence of a code defect.
     validation_launch_gap: bool,
+    /// A validation attempt could not start its directly invoked runner.
+    validation_runner_missing: bool,
     /// Revision at which a successful foreground `bash`, Eval or `read` call last named a file
     /// changed this turn: the model examined its saved output on the current state.
     output_examined: Option<verify::evidence::Revision>,
-    /// Unattended evidence gap accepted after its one reminder because the model examined the
-    /// final output; disclosed with the completion instead of leaving it incomplete.
+    /// Evidence gap accepted at completion and disclosed without recording a pass.
     accepted_evidence_gap: Option<String>,
     /// `bash` calls marked `check` that ran to an exit this turn, as `(command, passed, revision)`,
     /// so the turn report lists them beside focused checks.
@@ -543,6 +546,7 @@ pub struct Agent<'a> {
     last_auto_thinking: Option<String>,
     workflow_metrics: std::cell::RefCell<crate::learn::workflow::Metrics>,
     efficiency_metrics: workflow::efficiency::Metrics,
+    session_review: behavior::session_review::Review,
     /// Session-wide count of prompt-prefix resets by cause; see [`Agent::prefix_resets`].
     prefix_resets: std::collections::BTreeMap<&'static str, u64>,
     workflow_started: Instant,
@@ -551,7 +555,6 @@ pub struct Agent<'a> {
     repair_tracker: verify::repair_evidence::Tracker,
     repair_sequence: u64,
     task_packet: workers::task_packet::PacketCache,
-    reasoning_recovery: workflow::reasoning::Recovery,
     live_tasks: workers::live_tasks::LiveTasks,
     workflow_contracts: workers::contracts::Ledger,
     side_questions: workers::side_questions::Questions,

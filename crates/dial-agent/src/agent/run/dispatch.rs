@@ -1775,14 +1775,14 @@ impl<'a> Agent<'a> {
             };
             match self.completion_decision(
                 TurnOutcome::NeedsInput,
-                crate::agent::verify::completion::ReplyChannel::Explicit,
+                crate::agent::outcome::completion::ReplyChannel::Explicit,
                 ui,
             ) {
-                crate::agent::verify::completion::Decision::Continue(note)
-                | crate::agent::verify::completion::Decision::Incomplete(note) => {
+                crate::agent::outcome::completion::Decision::Continue(note)
+                | crate::agent::outcome::completion::Decision::Incomplete(note) => {
                     return ToolOutput::err(note);
                 }
-                crate::agent::verify::completion::Decision::Accept(_) => {}
+                crate::agent::outcome::completion::Decision::Accept(_) => {}
             }
             let outcome = ui.ask_questions(&request, self.interrupt.as_ref());
             return crate::agent::workflow::questions::output(
@@ -2062,7 +2062,7 @@ impl<'a> Agent<'a> {
             crate::agent::verify::verify_tool::NAME => self.verify_tool(args, ui),
             "revert_edit" => self.revert_edit_tool(call),
             "finish" => {
-                let finish = match crate::agent::verify::completion::Finish::parse(args) {
+                let finish = match crate::agent::outcome::completion::Finish::parse(args) {
                     Ok(finish) => finish,
                     Err(error) => return denied(&error),
                 };
@@ -2082,21 +2082,21 @@ impl<'a> Agent<'a> {
 
                 match self.completion_decision(
                     finish.outcome,
-                    crate::agent::verify::completion::ReplyChannel::Explicit,
+                    crate::agent::outcome::completion::ReplyChannel::Explicit,
                     ui,
                 ) {
-                    crate::agent::verify::completion::Decision::Continue(note) => {
+                    crate::agent::outcome::completion::Decision::Continue(note) => {
                         return ToolOutput::ok(note)
                             .with_effects(crate::tools::surface::outcome::Effects::None);
                     }
-                    crate::agent::verify::completion::Decision::Incomplete(reason) => {
+                    crate::agent::outcome::completion::Decision::Incomplete(reason) => {
                         self.step_checks.finish_accepted = true;
                         return ToolOutput::structured(json!({
                             "accepted_outcome": "incomplete", "candidate_summary":finish.summary,
                             "reason":reason,
                         }));
                     }
-                    crate::agent::verify::completion::Decision::Accept(_) => {}
+                    crate::agent::outcome::completion::Decision::Accept(_) => {}
                 }
                 if finish.outcome == TurnOutcome::NeedsInput {
                     let question = finish.question.as_deref().unwrap_or_default();

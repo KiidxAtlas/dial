@@ -1326,38 +1326,6 @@ fn owned_local_missing_temperature_is_not_a_harness_override() {
     }
 }
 
-/// The reasoning cap applies on lean local tiers only, scales with small windows, and caps at
-/// `LOCAL_REASONING_DEFAULT_MAX_BYTES` at or below the default share so large contexts do not
-/// unlock unbounded single-step thinking.
-#[test]
-fn local_reasoning_cap_follows_the_lean_tiers() {
-    let cap = |overlay: &str| with_agent(overlay, |agent| agent.local_reasoning_cap());
-    for (window, bytes) in [
-        (16384, 6553),
-        (32768, 13107),
-        (65536, 16384),
-        (128000, 16384),
-    ] {
-        assert_eq!(cap(&format!("context_window={window}")), Some(bytes));
-    }
-    assert_eq!(
-        cap("context_window=16384\n[assistance.local]\nreasoning_share=50"),
-        Some(32768)
-    );
-    assert_eq!(
-        cap("context_window=65536\n[assistance]\nlean_local='auto'"),
-        None
-    );
-    assert_eq!(
-        cap("context_window=16384\n[assistance.local]\nreasoning_share=0"),
-        None
-    );
-    assert_eq!(
-        cap("context_window=16384\n[endpoint]\nbase_url='https://api.example.com/v1'"),
-        None
-    );
-}
-
 #[test]
 fn restrictions_apply_to_discovery_loading_and_late_offers() {
     for mode in ["plan", "vibe", "allowlist"] {

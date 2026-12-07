@@ -16,7 +16,6 @@ impl Agent<'_> {
     ) -> Result<SettledCall<'reply>> {
         let step = request.step;
         let single_call = request.single_call;
-        let planning_required = request.planning_required;
         let reply = request.reply;
         let engine = &mut *context.engine;
         let ui = &mut *context.ui;
@@ -33,6 +32,7 @@ impl Agent<'_> {
             contract_failed,
             recovery_blocked,
             controller_blocked,
+            review_admitted,
             tool_seconds,
             todo_before,
             observed_sources,
@@ -658,7 +658,7 @@ impl Agent<'_> {
         };
         turn.enrichment.invalidate(review_stamp);
         if call.name == "finish" && !output.is_error && self.step_checks.finish_accepted {
-            let mut finish = crate::agent::verify::completion::Finish::parse(&call.arguments)
+            let mut finish = crate::agent::outcome::completion::Finish::parse(&call.arguments)
                 .map_err(anyhow::Error::msg)?;
             self.normalize_finish(&mut finish);
             if let Some(data) = output.data.as_ref()
@@ -675,7 +675,7 @@ impl Agent<'_> {
                 } else {
                     TurnOutcome::Incomplete
                 };
-                finish.text = crate::agent::verify::completion::rejected_report(
+                finish.text = crate::agent::outcome::completion::rejected_report(
                     &finish.summary,
                     reason,
                     finish.outcome,
@@ -687,13 +687,13 @@ impl Agent<'_> {
         // authorize a replacement action. Shared foreground/worker settlement keeps the
         // original failure and unchanged-retry barrier intact.
         if call.name == "bash" {
-            let advice = crate::agent::run::failure_guidance::shell_tool_recovery(
+            let advice = crate::agent::behavior::failure_guidance::shell_tool_recovery(
                 call,
                 &mut output,
                 |name| self.recovery_capability(name, &turn.names),
             )
             .or_else(|| {
-                use crate::agent::run::failure_guidance::{
+                use crate::agent::behavior::failure_guidance::{
                     missing_program_recovery, offered_eval_language,
                 };
                 missing_program_recovery(call, &output, || {
@@ -708,7 +708,7 @@ impl Agent<'_> {
                 output.text.push_str(&advice);
             }
         }
-        if let Some(hint) = crate::agent::run::failure_guidance::command_shape_hint(call, &output) {
+        if let Some(hint) = crate::agent::behavior::failure_guidance::command_shape_hint(call, &output) {
             output.text.push_str(&hint);
         }
         if let Some(deadline) = self.modes.launch.deadline
@@ -720,7 +720,7 @@ impl Agent<'_> {
         {
             output.text.push_str(&note);
         }
-        if let Some(notice) = crate::agent::run::failure_guidance::directory_request_unavailable(
+        if let Some(notice) = crate::agent::behavior::failure_guidance::directory_request_unavailable(
             &output,
             !self.hermetic && ui.interactive_input(),
         ) {
@@ -746,7 +746,7 @@ impl Agent<'_> {
         }
         if matches!(call.name.as_str(), "bash" | "bg") {
             let capabilities = self.launch_recovery_capabilities(&turn.names);
-            if let Some(advice) = crate::agent::run::failure_guidance::shell_launch_recovery(
+            if let Some(advice) = crate::agent::behavior::failure_guidance::shell_launch_recovery(
                 call,
                 &mut output,
                 &capabilities,
@@ -768,6 +768,33 @@ impl Agent<'_> {
             },
             |id| self.holds_full_result(id),
         );
+        // An attempt to revisit unchanged evidence counts even if the checkpoint
+        // answered it from context instead of executing it.
+        let review_facts = if recovery_blocked && !output.execution.retry_barrier {
+            engine.withheld_review_observation(call)
+        } else if review_admitted
+            && !contract_failed
+            && !controller_blocked
+            && !matches!(
+                status,
+                tools::ToolStatus::Blocked | tools::ToolStatus::Skipped
+            )
+        {
+            Some(engine.review_facts())
+        } else {
+            None
+        };
+        if let Some((read, progress)) = review_facts {
+            self.session_review.call(
+                crate::agent::run::engine::failed_identity(call),
+                &call.name,
+                crate::agent::behavior::session_review::selector(call),
+                read,
+                progress,
+            );
+            self.publish_session_review(ui);
+            self.save_session_review(ui);
+        }
         // Only admit optional work after committed facts have settled. The cache owns a
         // single best-effort worker; admission, polling and turn drop never await it.
         if !self.hermetic
@@ -903,7 +930,7 @@ impl Agent<'_> {
             && !output.is_error
             && let Some(note) = crate::agent::workflow::todo_recovery::solo_update_note(
                 &reply.tool_calls,
-                !planning_required && !single_call,
+                !single_call,
                 turn.names.iter().map(String::as_str),
                 turn.solo_todo_noted,
             )
@@ -1115,7 +1142,7 @@ pub(in crate::agent) fn track_stopped_shell_job(
         && let Some(command) = call.arguments["command"].as_str()
         && output.execution.process.as_ref().is_some_and(|p| p.started)
     {
-        if crate::agent::run::failure_guidance::detaches(command) {
+        if crate::agent::behavior::failure_guidance::detaches(command) {
             if !output.is_error {
                 *slot = None;
             }

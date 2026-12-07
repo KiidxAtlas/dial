@@ -458,6 +458,7 @@ fn normalize_in_place(name: &str, schema: &Value, args: &mut Value, public_route
                     && !object.contains_key("run")
                     && !object.contains_key("pid")
                     && !object.contains_key("after_secs")
+                    && !object.contains_key("github_repo")
                     && object.contains_key("name") =>
             {
                 if let Some(val) = object.remove("name") {

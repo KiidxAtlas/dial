@@ -429,6 +429,7 @@ fn state_projection(agent: &Agent<'_>) -> Value {
         "cost_note":"observed priced session spend, not an invoice total; usage has explicit unknown-cost coverage",
         "observed_cost":usage_total.all.observed_cost_usd,"usage":{"total":usage_total,"turn":usage_turn},
         "metrics":agent.metrics(),"efficiency":agent.efficiency_report(),"speculation":agent.speculation_stats(),"tree":agent.session().execution_tree(),
+        "session_review":agent.session_review_report(),
         "workspace":{"root":workspace.root(),"dirs":workspace.additional_roots()},
         "current_model":current_model})
 }

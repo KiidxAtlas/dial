@@ -386,19 +386,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         ]),
     ),
     field!(
-        "assistance.local.reasoning_share",
-        assistance.local.reasoning_share,
-        IM,
-        "Local model assistance",
-        "Local reasoning share",
-        "Percent of the planned window that streamed reasoning may use per request on lean local tiers (capped at 16 KiB at or below the default share so large context windows do not unlock unbounded single-step thinking). 0 disables the cap. An explicit reasoning byte limit that is stricter still applies.",
-        Kind::Int {
-            min: 0,
-            max: 90,
-            step: 5
-        },
-    ),
-    field!(
         "assistance.local.escalate_after",
         assistance.local.escalate_after,
         IM,
@@ -476,15 +463,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         "Local model assistance",
         "Model suggestions",
         "Record per-model evidence in local-profile.json and list evidence-backed setting suggestions, including a speculative draft model, in /model settings. Suggestions are never applied without a key press.",
-        Kind::Bool,
-    ),
-    field!(
-        "assistance.local.time_budget",
-        assistance.local.time_budget,
-        IM,
-        "Local model assistance",
-        "Time budget from speed",
-        "Derive the pre-action time limit from the model's measured speed when reasoning_guard.max_pre_action_secs is 0, and show an estimated time left in the status line.",
         Kind::Bool,
     ),
     field!(

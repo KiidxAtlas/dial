@@ -281,43 +281,6 @@ fn explicit_outcomes_require_concrete_nonempty_details() {
 }
 
 #[test]
-fn capability_denials_are_recognized_in_prose_only() {
-    for denial in [
-        "I cannot run the game here because this environment has no interactive terminal.",
-        "Unfortunately a browser is not available to me.",
-        "I don't have a tool for debugging Python.",
-        "I’m unable to open a browser here.",
-        "Running curses programs is not possible for me without a TTY!",
-    ] {
-        assert!(denies_capability(denial), "{denial}");
-    }
-    for answer in [
-        "Fixed the parser; all 12 tests pass.",
-        "The function cannot return null, so the guard was removed.",
-        "```\nerror: terminal not available\n```\nThe flaky test now passes.",
-        // Prose about the project, not about the agent's own abilities.
-        "This env var is not available in the test environment.",
-        "Running curses programs is not possible without a TTY!",
-    ] {
-        assert!(!denies_capability(answer), "{answer}");
-    }
-}
-
-#[test]
-fn capability_search_reminds_once_and_never_after_a_search() {
-    let denial = "I cannot open an interactive terminal in this environment.";
-    let mut search = CapabilitySearch::default();
-    assert!(!search.remind(denial, false), "nothing to load");
-    assert!(!search.remind("Done; tests pass.", true));
-    assert!(search.remind(denial, true));
-    assert!(!search.remind(denial, true), "one reminder per instruction");
-
-    let mut searched = CapabilitySearch::default();
-    searched.searched();
-    assert!(!searched.remind(denial, true));
-}
-
-#[test]
 fn a_rejected_report_states_the_status_first_and_drops_model_directed_recovery_text() {
     let reason = "Cannot complete: focused checks failed and have not passed since. After repairing the cause, start with the retained checks below; additional failures may remain.\nRecovery call: verify {\"targets\":[\"cargo check: crates/dial-tools\"]}\nBlocking checks: cargo check: crates/dial-tools. A check registered under another name does not discharge them. Do not replace a valid check with a weaker one; report a blocker if it cannot be rerun.\nEarlier completion reminder: Current edits have no passing applicable check: cargo check: crates/dial-tools.\ncargo check: crates/dial-tools failed:\nCommand: cargo check --offline --all-targets\nerror[E0433]: cannot find type `DataType` in this scope\n --> crates/dial-tools/src/tools/fs/documents/columnar/tests.rs:8:26\n  |\n8 |         Field::new(\"id\", DataType::Int64, false),\n  |                          ^^^^^^^^ use of undeclared type `DataType`\nerror: could not compile `dial-tools` (lib test) due to 2 previous errors\n[exit code: 101]\n";
     let report = rejected_report(
@@ -570,11 +533,7 @@ fn self_confirming_check_after_the_verification_nudge_is_still_deferred_once() {
 #[test]
 fn interface_and_verification_gaps_share_a_round_with_verification_first() {
     use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
-    let instruction = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/agent/verify/completion/tests/named_function_request.txt"
-    ))
-    .unwrap();
+    let instruction = include_str!("tests/named_function_request.txt");
     with_agent(
         "[compaction]\nenabled=false\n[verification]\ncompletion_evidence=true",
         |agent| {

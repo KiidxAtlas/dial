@@ -62,7 +62,7 @@ fn progress_observation(
         // Git's fixed action vectors already define read-only versus mutating operations.
         return !crate::tools::vcs::git::Git::default().needs_approval(&call.arguments);
     }
-    crate::agent::workflow::research::is_observation(call)
+    crate::agent::behavior::research::is_observation(call)
         || tool.is_some_and(|tool| {
             tool.name() == call.name
                 && (tool.read_only_hint()
@@ -89,12 +89,13 @@ pub(in crate::agent) struct Engine {
     repeats: guard::RepeatGuard,
     investigation: investigation::InvestigationGuard,
     returned_reads: investigation::ReturnedReads,
-    research: crate::agent::workflow::research::Research,
+    research: crate::agent::behavior::research::Research,
     /// Turn-wide evidence identities survive compaction: bookkeeping cannot make old evidence new.
     progress_observations: std::collections::BTreeSet<u64>,
     progress_checks: std::collections::BTreeSet<String>,
     progress_captures: std::collections::BTreeSet<(String, Option<String>)>,
     round_progress: RoundProgress,
+    review_facts: (bool, bool),
     progress: super::turn::progress::ProgressLedger,
     evidence_stall_limit: u32,
     evidence_this_round: bool,
@@ -441,6 +442,17 @@ impl Engine {
     pub fn arm(&mut self, call: &ToolCall, advice: &str) {
         self.checkpoint.arm(call, advice);
     }
+    pub fn review_facts(&self) -> (bool, bool) {
+        self.review_facts
+    }
+
+    pub fn withheld_review_observation(&self, call: &ToolCall) -> Option<(bool, bool)> {
+        self.checkpoint.withheld_observation(call).then(|| {
+            let check = crate::agent::memory::selfplay::is_check_call(call);
+            (!check && !environment_changing_shell(call), false)
+        })
+    }
+
     /// Observe actual effects before any output clipping or repetition elision. Unknown effects
     /// stop automatic continuation; retry coaching cannot turn uncertainty into permission.
     /// Committed paths are observed even when the tool reports a later error: an error does not
@@ -459,17 +471,18 @@ impl Engine {
             contract_failed,
             tool,
         } = settlement;
+        self.review_facts = (false, false);
         let original_diagnostic: String = output.text.chars().take(1600).collect();
         let classified = if contract_failed && outcome::effects(output) != Effects::Unknown {
             Some(
-                if crate::agent::run::failure_guidance::is_retry_barrier(output) {
-                    crate::agent::run::failure_guidance::RETRY_BARRIER
+                if crate::agent::behavior::failure_guidance::is_retry_barrier(output) {
+                    crate::agent::behavior::failure_guidance::RETRY_BARRIER
                 } else {
-                    crate::agent::run::failure_guidance::CALL_CONTRACT
+                    crate::agent::behavior::failure_guidance::CALL_CONTRACT
                 },
             )
         } else {
-            crate::agent::run::failure_guidance::classify(call, output)
+            crate::agent::behavior::failure_guidance::classify(call, output)
         };
         match classified {
             Some((kind, advice)) => {
@@ -480,7 +493,7 @@ impl Engine {
                 }
                 let consecutive = self.failures.entry((call.name.clone(), kind)).or_default();
                 *consecutive += 1;
-                let recovery = crate::agent::run::failure_guidance::report(
+                let recovery = crate::agent::behavior::failure_guidance::report(
                     call,
                     output,
                     kind,
@@ -701,6 +714,10 @@ impl Engine {
                 }
             }
         }
+        self.review_facts = (
+            observation && !mutated && !shell_check && !environment_changing_shell(call),
+            mutated || observed || verified || captured || resolved,
+        );
         if mutated || observed || verified || captured {
             self.round_progress = RoundProgress::Productive;
         } else if self.round_progress != RoundProgress::Productive
