@@ -1161,6 +1161,19 @@ fn controller_compatible(
         }
     }
     if old.name == "todo" {
+        // Strip this release's extra op before considering the older todo contracts below.
+        if let Some(ops) = before
+            .pointer_mut("/function/parameters/properties/op/enum")
+            .and_then(Value::as_array_mut)
+        {
+            let count = ops.len();
+            ops.retain(|op| op != "record_finding");
+            if count != ops.len()
+                && identities(std::slice::from_ref(&before), registry).get(&old.name) == Some(old)
+            {
+                return true;
+            }
+        }
         // The state ops that replaced `working_state` were added in one release: the schema
         // before them lacks `state`, `expected_revision` and the `state_*` ops. A schema without
         // them predates nothing here and falls through to the older `kind` addition below.

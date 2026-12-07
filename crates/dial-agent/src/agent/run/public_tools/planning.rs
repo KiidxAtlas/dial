@@ -195,11 +195,11 @@ pub(super) fn recorded_match(route: &Route, arguments: &Value) -> bool {
 pub(super) fn action_description(route: &Route) -> Option<&'static str> {
     match (route.public, route.owner, route.action) {
         ("plan", "todo", "create") => Some(
-            r#"Plan long work once ({"action":"create","tasks":[{"content":"..."}]}). Do not pass op."#,
+            r#"Plan long work once ({"action":"create","tasks":[{"content":"..."}]}). Replanning keeps completed and linked steps. Empty tasks resets; only if requested."#,
         ),
         ("plan", "todo", "view") => Some("Inspect the current plan. Do not pass op."),
         ("plan", "todo", "update") => Some(
-            "Pass op. done closes the active step and starts the next. Use 1-based indices. Pair updates with the next real tool call. Final replies never close steps. state_* retains deliverables across compaction.",
+            "Pass op. done closes the active step and starts the next. To record a late dependency before acting, use record_finding with the completed step's 1-based index, finding, evidence, and tasks:[{content: next action}]. Pair updates with the next real tool call. Final replies never close steps. state_* retains deliverables across compaction.",
         ),
         ("plan", "context_notes", "notes_read") => Some("Read the persistent context notebook."),
         ("plan", "context_notes", "notes_write") => {

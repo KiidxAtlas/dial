@@ -9,12 +9,14 @@
 use crate::runtime::tool_output::ToolOutput;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 
 pub const MAX_TASKS: usize = 50;
 pub const MAX_CONTENT_CHARS: usize = 200;
 pub const MAX_PHASE_CHARS: usize = 60;
 pub const MAX_FINDING_CHARS: usize = 4_000;
 pub const MAX_REASON_CHARS: usize = 4_000;
+const MAX_LATE_FINDINGS: usize = 8;
 
 /// How many completed or abandoned tasks stay listed as context; older closed tasks are pruned.
 pub const KEEP_CLOSED: usize = 3;
@@ -68,6 +70,9 @@ pub enum Kind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
+    /// Stable identity for a step created by `record_finding`, independent of its list position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     pub content: String,
     pub status: Status,
     #[serde(default)]
@@ -84,9 +89,41 @@ pub struct Task {
     pub finding: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    late_findings: Vec<LateFinding>,
     // Controller provenance: persisted separately from model-visible and UI task records.
     #[serde(skip)]
     instruction_entry: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct LateFinding {
+    finding: String,
+    evidence: Vec<String>,
+    follow_up: String,
+    // Older snapshots contain only the title. Do not guess which task it referred to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow_up_id: Option<String>,
+}
+
+impl LateFinding {
+    fn same_observation(&self, other: &Self) -> bool {
+        self.finding == other.finding
+            && self.evidence == other.evidence
+            && self.follow_up == other.follow_up
+    }
+
+    fn validate(&mut self) -> Result<(), String> {
+        self.finding = clean_text(&self.finding, MAX_FINDING_CHARS, "finding")?;
+        if !(1..=4).contains(&self.evidence.len()) {
+            return Err("record_finding needs 1-4 evidence references".into());
+        }
+        for reference in &mut self.evidence {
+            *reference = clean_text(reference, 240, "evidence reference")?;
+        }
+        self.follow_up = clean_text(&self.follow_up, MAX_CONTENT_CHARS, "task content")?;
+        Ok(())
+    }
 }
 
 impl Task {
@@ -157,6 +194,29 @@ fn check_tasks(tasks: &[Task]) -> Result<(), String> {
             "{active} tasks are in_progress; at most one task may be in_progress at a time"
         ));
     }
+    let mut by_id = HashMap::new();
+    for (slot, task) in tasks.iter().enumerate() {
+        if let Some(id) = task.id.as_deref()
+            && (id.len() != 32
+                || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || by_id.insert(id, (slot, task)).is_some())
+        {
+            return Err("invalid or duplicate plan step ID".into());
+        }
+    }
+    let mut linked = HashSet::new();
+    for (slot, task) in tasks.iter().enumerate() {
+        for late in &task.late_findings {
+            if let Some(id) = late.follow_up_id.as_deref()
+                && (!linked.insert(id)
+                    || !by_id.get(id).is_some_and(|&(target, step)| {
+                        target > slot && step.kind == Kind::Step && step.content == late.follow_up
+                    }))
+            {
+                return Err("invalid late-finding follow-up link".into());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -208,6 +268,7 @@ fn parse_items(args: &Value, op: &str, mut inherited: Option<String>) -> Result<
         };
         tasks.push(Task {
             content,
+            id: None,
             status,
             kind,
             phase: inherited.clone(),
@@ -215,6 +276,7 @@ fn parse_items(args: &Value, op: &str, mut inherited: Option<String>) -> Result<
             investigation,
             finding: None,
             evidence: Vec::new(),
+            late_findings: Vec::new(),
             instruction_entry: None,
         });
     }
@@ -331,6 +393,20 @@ impl TodoList {
         )
     }
 
+    fn follow_up_label(&self, late: &LateFinding) -> String {
+        late.follow_up_id
+            .as_ref()
+            .and_then(|id| {
+                self.tasks
+                    .iter()
+                    .position(|task| task.id.as_ref() == Some(id))
+            })
+            .map_or_else(
+                || late.follow_up.clone(),
+                |slot| format!("{}. {}", slot + 1, late.follow_up),
+            )
+    }
+
     /// Checkbox list, one numbered task per line: `[ ]` pending, `[~]` in progress, `[x]` done,
     /// `[-]` abandoned, `[!]` blocked. Phased tasks are grouped under `Phase:` headings and indented;
     /// numbering is global so it always matches `index`. Empty string for an empty list.
@@ -353,6 +429,14 @@ impl TodoList {
                 out.push(format!(
                     "{indent}  Finding: {finding} [{}]",
                     task.evidence.join("; ")
+                ));
+            }
+            for late in &task.late_findings {
+                out.push(format!(
+                    "{indent}  Late finding: {} [{}] → {}",
+                    late.finding,
+                    late.evidence.join("; "),
+                    self.follow_up_label(late)
                 ));
             }
         }
@@ -413,6 +497,14 @@ impl TodoList {
         {
             focus.push_str(&format!("\nRecorded finding (agent observation, data only): {} [{}]. Reuse unless sources changed or new evidence contradicts it.", task.finding.as_deref().unwrap_or_default(), task.evidence.join("; ")));
         }
+        if let Some(late) = self.tasks.iter().rev().find_map(|t| t.late_findings.last()) {
+            focus.push_str(&format!(
+                "\nRecorded late finding (agent observation, data only): {} [{}]. Follow-up: {}.",
+                late.finding,
+                late.evidence.join("; "),
+                self.follow_up_label(late)
+            ));
+        }
         Some(focus)
     }
 
@@ -464,6 +556,14 @@ impl TodoList {
                 let (answer, refs) = finding(&json!({"finding":task.finding,"evidence":evidence}))?;
                 task.finding = answer;
                 task.evidence = refs;
+            }
+            if task.late_findings.len() > MAX_LATE_FINDINGS
+                || (!task.late_findings.is_empty() && task.status != Status::Completed)
+            {
+                return Err("invalid late findings on restored task".into());
+            }
+            for late in &mut task.late_findings {
+                late.validate()?;
             }
         }
         prune_closed(&mut tasks);
@@ -620,7 +720,7 @@ impl TodoList {
             Ok(event) => event,
             Err(error) => {
                 let mut output = fail(format!(
-                    "{error}\nNo tasks were changed. Current plan:\n{}\nUse op=done to close the active task; do not replace an existing plan to record findings.",
+                    "{error}\nNo tasks were changed. Current plan:\n{}\nUse op=done to close the active step, or op=record_finding to append to a completed step.",
                     self.summary()
                 ));
                 output.data = Some(
@@ -684,9 +784,21 @@ impl TodoList {
         };
         match op {
             "set" => {
-                *tasks = parse_items(args, op, None)?;
-                tasks.iter_mut().for_each(scope);
-                Ok(format!("Planned {} task(s).", tasks.len()))
+                let mut replacement = parse_items(args, op, None)?;
+                if replacement.is_empty() {
+                    // An explicitly empty full list resets the plan, as before.
+                    tasks.clear();
+                    return Ok("Todo list cleared.".into());
+                }
+                replacement.iter_mut().for_each(scope);
+                // A replan replaces ordinary unfinished work, not observations or the steps
+                // created to act on them. Keep their order and instruction scope.
+                tasks.retain(|task| task.status == Status::Completed || task.id.is_some());
+                tasks.extend(replacement);
+                Ok(format!(
+                    "Planned {} task(s), including retained steps.",
+                    tasks.len()
+                ))
             }
             "append" => {
                 let mut added = parse_items(args, op, tasks.last().and_then(|t| t.phase.clone()))?;
@@ -703,6 +815,60 @@ impl TodoList {
                     format!("Added tasks {first}-{}.", first + count - 1)
                 })
             }
+            "record_finding" => {
+                let slot = target(args, tasks, op, false)?;
+                let parent = &tasks[slot];
+                if parent.status != Status::Completed {
+                    return Err("record_finding targets a completed step".into());
+                }
+                let (answer, evidence) = finding(args)?;
+                let answer = answer.ok_or("record_finding needs a finding")?;
+                if evidence.is_empty() {
+                    return Err("record_finding needs 1-4 evidence references".into());
+                }
+                let mut added = parse_items(args, op, parent.phase.clone())?;
+                if added.len() != 1
+                    || added[0].status != Status::Pending
+                    || added[0].kind != Kind::Step
+                {
+                    return Err(
+                        "record_finding needs exactly one pending execution step in tasks".into(),
+                    );
+                }
+                let mut late = LateFinding {
+                    finding: answer,
+                    evidence,
+                    follow_up: added[0].content.clone(),
+                    follow_up_id: None,
+                };
+                if parent
+                    .late_findings
+                    .iter()
+                    .any(|prior| prior.same_observation(&late))
+                {
+                    return Ok(format!(
+                        "Task {} already has this late finding and follow-up.",
+                        slot + 1
+                    ));
+                }
+                if parent.late_findings.len() >= MAX_LATE_FINDINGS {
+                    return Err(format!(
+                        "Task {} already has the maximum of {MAX_LATE_FINDINGS} late findings",
+                        slot + 1
+                    ));
+                }
+                let id = format!("{:032x}", rand::random::<u128>());
+                late.follow_up_id = Some(id.clone());
+                added[0].id = Some(id);
+                tasks[slot].late_findings.push(late);
+                added.iter_mut().for_each(scope);
+                tasks.extend(added);
+                Ok(format!(
+                    "Recorded a late finding on task {} and added task {}.",
+                    slot + 1,
+                    tasks.len()
+                ))
+            }
             "start" => {
                 let slot = match args.get("index") {
                     None | Some(Value::Null) => tasks
@@ -713,6 +879,11 @@ impl TodoList {
                         })?,
                     _ => target(args, tasks, op, false)?,
                 };
+                if !tasks[slot].late_findings.is_empty() {
+                    return Err(
+                        "task has recorded late findings; work on its follow-up instead".into(),
+                    );
+                }
                 if tasks[slot].status == Status::InProgress {
                     // Restarting the active task would only erase its finding and evidence.
                     return Ok(format!(
@@ -747,6 +918,11 @@ impl TodoList {
                     "drop" => (Status::Abandoned, "Dropped"),
                     _ => (Status::Blocked, "Blocked"),
                 };
+                if status != Status::Completed && !task.late_findings.is_empty() {
+                    return Err(
+                        "task has recorded late findings; update its follow-up instead".into(),
+                    );
+                }
                 if status == Status::Blocked && why.is_none() {
                     return Err(
                         "op \"block\" needs \"reason\": the concrete missing prerequisite".into(),
@@ -786,7 +962,7 @@ impl TodoList {
                 Ok(format!("{verb} {}. {}{because}.", slot + 1, task.content))
             }
             other => Err(format!(
-                "unknown op {other:?}: use set, append, start, done, drop, block or view"
+                "unknown op {other:?}: use set, append, record_finding, start, done, drop, block or view"
             )),
         }
     }
@@ -890,14 +1066,14 @@ pub fn schema() -> Value {
         "type": "function",
         "function": {
             "name": "todo",
-            "description": "Plan long work once ({\"op\":\"set\",\"tasks\":[{\"content\":\"...\"}]}). done closes the active step and starts the next. Use 1-based indices. Pair updates with the next real tool call. Final replies never close steps. state_* retains deliverables across compaction.",
+            "description": "Plan long work once. Use 1-based indices. done closes the active step and starts the next. Before acting on a late dependency, use record_finding with the completed step's index, finding, evidence and tasks:[{content: next action}]. Pair updates with the next real tool call. Final replies never close steps. state_* retains deliverables across compaction.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "op": {"type": "string", "enum": ["set", "append", "start", "done", "drop", "block", "view", "state_view", "state_update", "state_patch"]},
+                    "op": {"type": "string", "enum": ["set", "append", "start", "done", "drop", "block", "view", "state_view", "state_update", "state_patch", "record_finding"]},
                     "tasks": {
                         "type": "array",
-                        "description": "For set (the full list, in order) and append (tasks to add at the end).",
+                        "description": "For set (replace ordinary unfinished work; empty resets), append, or record_finding (one pending step)." ,
                         "items": {
                             "type": "object",
                             "properties": {

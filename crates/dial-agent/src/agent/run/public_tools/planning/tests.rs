@@ -32,6 +32,10 @@ fn todo_routes_have_one_canonical_public_action_per_operation() {
         (json!({"op":"view"}), "view"),
         (json!({"op":"done"}), "update"),
         (
+            json!({"op":"record_finding","index":1,"finding":"New dependency","evidence":["pickup.py:4"],"tasks":[{"content":"Preserve pickup"}]}),
+            "update",
+        ),
+        (
             json!({"op":"state_patch","expected_revision":0,"state":{"goal":"Review results"}}),
             "update",
         ),
