@@ -777,6 +777,21 @@ fn ci_poll_hint_fires_on_unfinished_status_or_sleep_loop() {
         ci_poll_hint(&config, &[], view, running)
             .is_some_and(|hint| hint.contains("gh run watch") && !hint.contains("`jobs`"))
     );
+    for hint in [
+        hint.as_str(),
+        &ci_poll_hint(&config, &[], view, running).unwrap(),
+    ] {
+        assert!(
+            !hint.contains("/dev/null") && hint.contains("--log-failed"),
+            "{hint}"
+        );
+    }
+    let structured =
+        ci_poll_hint(&config, &["bg", "monitor"], view, running).expect("monitor hint");
+    assert!(
+        structured.contains("action=watch with github_repo and head_sha"),
+        "{structured}"
+    );
     for (command, output) in [
         (
             "gh run list -L 3",

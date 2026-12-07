@@ -747,6 +747,10 @@ impl Tool for Facade {
     fn session_work(&self) -> Vec<String> {
         self.owners().flat_map(|tool| tool.session_work()).collect()
     }
+    fn set_unattended(&self, unattended: bool) {
+        self.owners()
+            .for_each(|tool| tool.set_unattended(unattended));
+    }
     fn cancel_operation(&self) {
         self.owners().for_each(|tool| tool.cancel_operation());
     }

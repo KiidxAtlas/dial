@@ -165,8 +165,23 @@ pub struct AgentMetrics {
     pub repair_attempts: u64,
     /// Main-agent schema offers and admitted executions; worker and extension calls are not included.
     pub tool_trace: tool_trace::ToolTraceCounts,
-    pub reasoning_interceptions: u64,
     pub turns_completed: u64,
+    /// Time spent blocked on running work, so `/cost` shows what waiting cost.
+    pub waiting: WaitMetrics,
+}
+
+/// Main-agent waiting in this runtime. Each explicit wait is one model request that returned
+/// no new work; a park waits without any model request.
+#[derive(Default, Debug, serde::Serialize)]
+pub struct WaitMetrics {
+    /// `bg` action=wait calls (each one model request).
+    pub tool_waits: u64,
+    /// Of those, waits that ended on their timeout with the job still running.
+    pub tool_wait_timeouts: u64,
+    pub tool_wait_ms: u64,
+    /// Controller waits for running work with no model requests.
+    pub parked_waits: u64,
+    pub parked_ms: u64,
 }
 
 /// Per-turn bookkeeping for what `todo done` checks at step boundaries.

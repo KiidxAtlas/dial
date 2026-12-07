@@ -429,12 +429,21 @@ pub fn ci_poll_hint(
     if !sleeps && !UNFINISHED.is_match(output).unwrap_or(false) {
         return None;
     }
+    // `gh run watch` output stays visible: a watch redirected to /dev/null exits 1 with nothing to
+    // diagnose. The `--log-failed` fallback puts the failed jobs' logs in the same result.
+    const SHELL_WATCH: &str = "`gh run watch <id> --exit-status || gh run view <id> --log-failed`";
     Some(if available_tools.contains(&"github") {
         "[hint] Use `git` with action=github and operation=run_watch to follow CI instead of polling `gh run`. It reports failed jobs while other jobs are still running, then returns their combined logs.".to_owned()
+    } else if available_tools.contains(&"monitor") {
+        format!(
+            "[hint] To wait for CI, use `jobs` action=watch with github_repo and head_sha (no job or name): it reports each failed job as it fails. Or run {SHELL_WATCH} once; `jobs` action=wait blocks on it. Do not poll `gh run`."
+        )
     } else if available_tools.contains(&"bg") {
-        "[hint] To wait for CI, run `gh run watch <id> --exit-status > /dev/null` once: it moves to the background, you are notified when it ends, and `jobs` action=wait blocks on it. Do not poll `gh run`.".to_owned()
+        format!(
+            "[hint] To wait for CI, run {SHELL_WATCH} once: it moves to the background, you are notified when it ends with the failed logs, and `jobs` action=wait blocks on it. Do not poll `gh run`."
+        )
     } else {
-        "[hint] To wait for CI, run `gh run watch <id> --exit-status > /dev/null` once instead of polling `gh run`.".to_owned()
+        format!("[hint] To wait for CI, run {SHELL_WATCH} once instead of polling `gh run`.")
     })
 }
 

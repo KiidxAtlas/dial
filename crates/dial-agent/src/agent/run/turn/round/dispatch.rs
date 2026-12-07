@@ -612,6 +612,14 @@ impl Agent<'_> {
                 executed,
                 reused,
             });
+        if call.name == "bg" && call.arguments["action"] == "wait" && executed {
+            let waiting = &mut self.metrics.waiting;
+            waiting.tool_waits += 1;
+            waiting.tool_wait_ms += (seconds.max(0.0) * 1000.0).round() as u64;
+            if output.text.starts_with("not ready: timed out") {
+                waiting.tool_wait_timeouts += 1;
+            }
+        }
         Ok(ExecutedCall {
             call,
             index,

@@ -126,15 +126,30 @@ const MAX_MATCH_LINE: usize = 300;
 const MAX_LISTED_COMMAND: usize = 80;
 const DEFAULT_WAIT_SECS: u64 = 5;
 const MAX_WAIT_SECS: u64 = 300;
+/// A plain `wait` without `timeout` in an unattended run: nobody can steer it, so it stays bounded.
+const UNATTENDED_WAIT_SECS: u64 = 60;
+/// Lines of new output a timed-out wait shows; `output` still returns all of it.
+const TIMEOUT_TAIL_LINES: usize = 5;
+
+/// A line that decides a build or test run before it exits: Rust/Cargo, pytest, Jest, Make,
+/// npm and Python tracebacks. A plain wait returns on the first one so the model can diagnose
+/// (or stop the job) instead of sitting through the rest of a failed run.
+static FAILURE_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^(?:.*\.\.\. FAILED\b|FAILED\b|FAIL\s|\s*error(?:\[E\d{4}\])?:|.*\bpanicked at\b|Traceback \(most recent call last\)|npm ERR!|.*\*\*\* \[[^\]]*\] Error \d+)",
+    )
+    .expect("failure-line pattern")
+});
 
 /// The next step after a wait that used the whole bounded cap and the job still runs. Long jobs
 /// (CI watchers, benchmarks) were re-waited at the 300s cap up to 17 times in a row, one model
-/// request each; one unlimited wait costs a single request and stays interruptible.
+/// request each; one wait without `timeout` costs a single request and stays interruptible.
 fn capped_wait_hint(name: &str, secs: u64, startup: bool, condition: bool) -> Option<String> {
     (!startup && secs >= MAX_WAIT_SECS).then(|| {
         format!(
-            "[hint] {name} outlasted the longest bounded wait. To keep waiting, call wait once with `timeout: 0`: it returns when {name} {} (a new user message, an interrupt or the run's time limit still stops the wait), instead of repeating bounded waits.",
-            if condition { "is ready or exits" } else { "exits" }
+            "[hint] {name} outlasted the longest bounded wait. To keep waiting, call wait once without `timeout`{}: it returns when {name} {} (a new user message, an interrupt or the run's time limit still stops the wait), instead of repeating bounded waits.",
+            if condition { " (or `timeout: 0`)" } else { "" },
+            if condition { "is ready or exits" } else { "exits or prints a failure line" }
         )
     })
 }
@@ -156,6 +171,8 @@ pub struct Background {
     interrupt: AtomicBool,
     /// False under `--no-pty`: `start` rejects `pty=true`.
     pty_allowed: bool,
+    /// Set by the controller for print/RPC runs nobody can steer; bounds plain waits.
+    unattended: AtomicBool,
 }
 
 /// The tools this module contributes, for `Registry::standard`.
@@ -164,6 +181,7 @@ pub fn tools(config: &Config) -> Vec<Arc<dyn Tool>> {
         table: Mutex::new(Table::default()),
         interrupt: AtomicBool::new(false),
         pty_allowed: !config.shell.no_pty,
+        unattended: AtomicBool::new(false),
     });
     vec![
         background.clone(),
@@ -545,11 +563,7 @@ impl Background {
             WaitFor::Requested(ready) => (ready, false),
             WaitFor::PtyStartup => (None, true),
         };
-        let secs = match opt_u64(args, "timeout")? {
-            Some(0) => 0,
-            Some(secs) => secs.min(MAX_WAIT_SECS),
-            None => DEFAULT_WAIT_SECS,
-        };
+        let requested_timeout = opt_u64(args, "timeout")?;
         if ready.is_some() && present(args, "until") {
             return Err("use either until or ready.log, not both".into());
         }
@@ -573,6 +587,25 @@ impl Background {
                 None,
             ),
         };
+        let initial = self.table().snapshot(name)?;
+        let tool_job = lock(&initial.ring).tool_job;
+        if tool_job && (until.is_some() || port.is_some()) {
+            return Err(
+                "tool jobs support completion waits, not shell readiness conditions".into(),
+            );
+        }
+        // A plain wait observes exit only. Without `timeout` it parks until the job exits or
+        // prints a failure line (one model request, interruptible by new user input), instead of
+        // a short default that turned long builds into polling loops. PTY sessions often never
+        // exit and unattended runs have nobody to interrupt them, so those stay bounded.
+        let plain = !startup && !service && until.is_none();
+        let secs = match requested_timeout {
+            Some(0) => 0,
+            Some(secs) => secs.min(MAX_WAIT_SECS),
+            None if plain && self.unattended.load(Ordering::Acquire) => UNATTENDED_WAIT_SECS,
+            None if plain && !initial.terminal => 0,
+            None => DEFAULT_WAIT_SECS,
+        };
         let secs = ready_timeout.unwrap_or(secs);
         let deadline = if startup {
             Some(Instant::now() + PTY_STARTUP)
@@ -582,12 +615,11 @@ impl Background {
         let mut scanned = ReadinessScan::default();
         let mut matched = None;
         let mut next_probe = Instant::now();
-        let initial = self.table().snapshot(name)?;
-        if lock(&initial.ring).tool_job && (until.is_some() || port.is_some()) {
-            return Err(
-                "tool jobs support completion waits, not shell readiness conditions".into(),
-            );
-        }
+        // Scan from the model's read cursor: an unread failure line is news, a read one is not.
+        let mut failure_scan = (plain && !tool_job && !initial.terminal).then(|| ReadinessScan {
+            cursor: lock(&initial.ring).cursor,
+            ..ReadinessScan::default()
+        });
         loop {
             let seen = wake::generation();
             if let Some(on_event) = on_event {
@@ -658,6 +690,33 @@ impl Background {
                         ));
                     }
                 };
+            }
+            if let Some(scan) = failure_scan.as_mut()
+                && !exited
+            {
+                match find_match_with_store(
+                    &snap.ring,
+                    snap.terminal,
+                    &FAILURE_LINE,
+                    scan,
+                    ws.artifacts(),
+                ) {
+                    Ok(Some(line)) => {
+                        let (body, lost, integrity) = take_presented(ws, &snap, None);
+                        return Ok(snap.with_launch(
+                            ToolOutput::ok(format!(
+                                "failure line: {name} printed a failure and is still running\n> {line}\n[hint] Diagnose from this output now. Kill {name} if its result is already decided, or wait again to let it finish.\n{}",
+                                render_body(&snap, body, lost, None)
+                            ))
+                            .with_observation(ObservationKind::Wait, false)
+                            .with_process(process_outcome(&snap))
+                            .with_output_integrity(integrity),
+                        ));
+                    }
+                    Ok(None) => {}
+                    // Detection is a convenience; an overrun only loses the early return.
+                    Err(_) => failure_scan = None,
+                }
             }
             let mut port_ok = false;
             if let Some(address) = port
@@ -774,9 +833,26 @@ impl Background {
                 if lock(&snap.ring).tool_job {
                     return Ok(ToolOutput::ok(text).with_observation(ObservationKind::Wait, false));
                 }
-                let (body, lost, integrity) = take_presented(ws, &snap, None);
+                if snap.terminal {
+                    let (body, lost, integrity) = take_presented(ws, &snap, None);
+                    text.push('\n');
+                    text.push_str(&render_body(&snap, body, lost, None));
+                    return Ok(snap.with_launch(
+                        ToolOutput::ok(text)
+                            .with_observation(
+                                if conditions {
+                                    ObservationKind::Readiness
+                                } else {
+                                    ObservationKind::Wait
+                                },
+                                false,
+                            )
+                            .with_process(process_outcome(&snap))
+                            .with_output_integrity(integrity),
+                    ));
+                }
                 text.push('\n');
-                text.push_str(&render_body(&snap, body, lost, None));
+                text.push_str(&unread_summary(&snap));
                 return Ok(snap.with_launch(
                     ToolOutput::ok(text)
                         .with_observation(
@@ -787,8 +863,7 @@ impl Background {
                             },
                             false,
                         )
-                        .with_process(process_outcome(&snap))
-                        .with_output_integrity(integrity),
+                        .with_process(process_outcome(&snap)),
                 ));
             }
             let mut wake_at = deadline;
@@ -1118,6 +1193,33 @@ fn last_lines(text: &str, n: usize) -> &str {
         }
     }
     &text[start + 1..]
+}
+
+/// A timed-out pipe wait's view of new output: its size and last lines, leaving the shared read
+/// cursor in place so `output` still returns all of it. Re-waited long jobs used to resend a
+/// whole log tail each time just to say "still running".
+fn unread_summary(snap: &Snapshot) -> String {
+    let (bytes, unread) = {
+        let ring = lock(&snap.ring);
+        let (bytes, _) = ring.recent_since(ring.cursor, MAX_OUTPUT);
+        (bytes, ring.total.saturating_sub(ring.cursor))
+    };
+    if unread == 0 {
+        return "[no new output]".into();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let tail: String = last_lines(&text, TIMEOUT_TAIL_LINES)
+        .chars()
+        .rev()
+        .take(2000)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!(
+        "[{unread} bytes of new output unread; last lines below; `output` returns all of it]\n{}",
+        tail.trim_end_matches('\n')
+    )
 }
 
 /// Filter only a complete, previously unread exited pipe result, including failed commands.
@@ -1488,7 +1590,7 @@ impl Tool for Background {
                     "timeout": {"type": "integer", "minimum": 0, "maximum": 300, "description": "seconds, 0 unlimited (default the outer timeout or 5)"}
                 }},
                 "tail": {"type": "integer", "minimum": 1, "description": "output: only the last N lines"},
-                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (default 5, 0 unlimited, max 300); input/close_stdin/resize: 0 unlimited, max 3600"},
+                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300, 0 unlimited); omitted waits until the job exits or prints a failure line; input/close_stdin/resize: 0 unlimited, max 3600"},
                 "until": {"type": "string", "description": "wait: regex to wait for, ^/$ per line (default: exit)"},
                 "all": {"type": "boolean", "description": "kill: every job"},
             }),
@@ -1519,7 +1621,30 @@ impl Tool for Background {
             table: Mutex::new(Table::default()),
             interrupt: AtomicBool::new(false),
             pty_allowed: self.pty_allowed,
+            unattended: AtomicBool::new(self.unattended.load(Ordering::Acquire)),
         }))
+    }
+
+    fn set_unattended(&self, unattended: bool) {
+        self.unattended.store(unattended, Ordering::Release);
+    }
+
+    /// Job observations touch only the job table, so they can run beside workspace reads and
+    /// writes in one wave. A port probe needs network approval and stays a barrier.
+    fn resources(
+        &self,
+        _workspace: &Workspace,
+        args: &Value,
+    ) -> Option<crate::tools::surface::resources::Access> {
+        let observes = match args["action"].as_str() {
+            Some("list" | "output") => true,
+            Some("wait") => !args
+                .get("ready")
+                .is_some_and(|ready| present(ready, "port")),
+            _ => false,
+        };
+        (observes && !opt_bool(args, "persist").unwrap_or(true))
+            .then(crate::tools::surface::resources::Access::default)
     }
 
     fn cancel_operation(&self) {

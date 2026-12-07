@@ -7,6 +7,7 @@ fn owner() -> Background {
         table: Mutex::new(Table::default()),
         interrupt: AtomicBool::new(false),
         pty_allowed: true,
+        unattended: AtomicBool::new(false),
     }
 }
 

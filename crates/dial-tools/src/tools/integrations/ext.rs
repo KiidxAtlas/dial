@@ -201,6 +201,9 @@ pub trait Tool: Send + Sync {
     fn interruptible(&self, _args: &Value) -> bool {
         false
     }
+    /// The controller's launch mode: a print or RPC run nobody can steer or interrupt. Tools that
+    /// wait without a caller-supplied bound use it to keep such waits bounded.
+    fn set_unattended(&self, _unattended: bool) {}
 
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput;
 

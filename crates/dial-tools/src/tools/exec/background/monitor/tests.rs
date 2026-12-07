@@ -256,6 +256,7 @@ fn bg_sources_share_session_owner_but_forks_cannot_access_it() {
         table: Mutex::new(Table::default()),
         interrupt: AtomicBool::new(false),
         pty_allowed: true,
+        unattended: AtomicBool::new(false),
     });
     let monitor = Monitor::new(Some(background.clone()));
     // A missing job is rejected through the real shared table, not treated as a file.

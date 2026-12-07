@@ -145,6 +145,9 @@ impl Agent<'_> {
         );
         // Sample only on an admitted request with bg available. Output is not a wake event,
         // completion receipt, or new user instruction.
+        if let Some(bg) = self.ext.get("bg") {
+            bg.set_unattended(self.modes.launch.unattended);
+        }
         if turn.names.iter().any(|name| name == "bg")
             && let Some(bg) = self.ext.get("bg")
         {
