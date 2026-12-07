@@ -4,7 +4,7 @@ import { ask } from "../confirmation";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openTaskTerminal } from '../commandRunner';
 import { engine, models } from '../bridge';
-import { engineCall, readable } from '../engineTools';
+import { engineCall, readable, type SessionScope } from '../engineTools';
 import {
   EXL3_BPW_OPTIONS,
   GGUF_LORA_DTYPES,
@@ -24,6 +24,10 @@ const emit = defineEmits<{ library: []; settings: [] }>();
 // The parent keys this page by project, session and connection. Never send consent after unmount.
 const root = props.snap.workspace.root;
 const live = computed(() => props.snap.connection.state === 'live');
+const canRead = computed(() => live.value && !props.snap.historyLoading);
+const engineId = computed(() => props.snap.engineId);
+const sessionId = computed(() => props.snap.sessionId);
+const scope = (): SessionScope => ({ sessionId: sessionId.value ?? null, engineId: engineId.value });
 const model = ref(trainingBases.get(root) || (props.snap.model?.provider === 'mlx' ? props.snap.model.modelId : ''));
 const choices = computed(() => {
   const entries = new Map(models.value.filter(m => m.provider === 'mlx' && m.local).map(m => [m.modelId, m.label]));
@@ -33,7 +37,8 @@ const choices = computed(() => {
 const label = computed(() => choices.value.get(model.value) || model.value);
 const data = ref<TrainingStatus | null>(null), error = ref(''), notice = ref(''), pending = ref(false), loading = ref(false);
 const savingSetting = ref(false);
-const locked = computed(() => !live.value || props.snap.turnRunning || pending.value);
+const readLocked = computed(() => !canRead.value || pending.value);
+const locked = computed(() => readLocked.value || props.snap.turnRunning);
 const blocked = computed(() => data.value ? trainingBlock(data.value) : 'Choose a training base first.');
 const cfg = computed(() => data.value?.config);
 const caps = computed(() => data.value?.capabilities);
@@ -46,43 +51,54 @@ const ggufQuant = ref<(typeof GGUF_QUANT_OPTIONS)[number]>('q4_k_m');
 const exl3Bpw = ref<number>(4.0);
 
 let epoch = 0, mounted = true, timer: ReturnType<typeof setTimeout> | undefined;
+const inScope = (expected: SessionScope) => mounted && canRead.value &&
+  expected.engineId === engineId.value && expected.sessionId === (sessionId.value ?? null);
 async function refresh() {
   const id = ++epoch;
   clearTimeout(timer);
-  if (!live.value || !model.value || props.snap.turnRunning) return;
+  if (!mounted || !canRead.value || !model.value) return;
+  const expected = scope();
+  const target = model.value;
+  const current = () => id === epoch && inScope(expected) && model.value === target;
   loading.value = true;
   try {
-    const next = await engineCall<TrainingStatus>('training_status', { model: model.value }, root);
-    if (id !== epoch) return;
+    const next = await engineCall<TrainingStatus>('training_status', { model: target }, root, expected);
+    if (!current()) return;
     data.value = next;
     error.value = '';
     if (next.job?.active) timer = setTimeout(refresh, 2200);
   } catch (e) {
-    if (id === epoch) { data.value = null; error.value = /unknown.method|not supported/i.test(String(e)) ? 'This engine does not expose LoRA training to Desktop. Select an updated engine in Settings → Updates.' : readable(e); }
+    if (current()) { data.value = null; error.value = /unknown.method|not supported/i.test(String(e)) ? 'This engine does not expose LoRA training to Desktop. Select an updated engine in Settings → Updates.' : readable(e); }
   } finally { if (id === epoch) loading.value = false; }
 }
-watch([model, () => props.snap.turnRunning], () => {
+watch([model, canRead, engineId, sessionId], () => {
   trainingBases.set(root, model.value); data.value = null; error.value = ''; notice.value = ''; loading.value = false;
   void refresh();
 }, { immediate: true });
+// A completed turn may add verified examples. Do not clear the page or interrupt polling on turn start.
+watch(() => props.snap.turnRunning, running => { if (!running && !loading.value) void refresh(); });
 onBeforeUnmount(() => { mounted = false; ++epoch; clearTimeout(timer); });
 
 async function browse(directory = true) {
+  if (readLocked.value) return;
+  const expected = scope();
   try {
     const path = await open({ directory, multiple: false, title: directory ? 'Choose checkpoint folder' : 'Choose GGUF weights', ...(!directory && { filters: [{ name: 'GGUF', extensions: ['gguf'] }] }) });
-    if (mounted && typeof path === 'string') model.value = path;
-  } catch (e) { if (mounted) error.value = readable(e); }
+    if (inScope(expected) && !readLocked.value && typeof path === 'string') model.value = path;
+  } catch (e) { if (inScope(expected)) error.value = readable(e); }
 }
 
 async function setTrainingSetting(key: string, value: unknown) {
-  if (locked.value || savingSetting.value) return;
+  if (readLocked.value || savingSetting.value) return;
+  const expected = scope();
   savingSetting.value = true;
   error.value = '';
   try {
-    await engineCall('set_setting', { key, value, scope: 'global' }, root);
-    if (mounted) await refresh();
+    // This saves the setting for future work; it does not apply settings to the running turn.
+    await engineCall('set_setting', { key, value, scope: 'global' }, root, expected);
+    if (inScope(expected)) await refresh();
   } catch (e) {
-    if (mounted) error.value = readable(e);
+    if (inScope(expected)) error.value = readable(e);
   } finally {
     savingSetting.value = false;
   }
@@ -97,29 +113,30 @@ function onNumericSetting(key: string, event: Event, isFloat = false) {
 async function prepareGguf() {
   const source = data.value?.gguf_file;
   if (!source || locked.value) return;
+  const expected = scope(), target = model.value;
   pending.value = true;
   error.value = '';
   notice.value = '';
   try {
     const output = await save({ title: 'Name a new folder for the prepared checkpoint', defaultPath: (source.split('/').pop() || 'model').replace(/\.gguf$/i, '') + '-training' });
-    if (!output || !mounted) return;
+    if (!output || !inScope(expected) || props.snap.turnRunning) return;
     const ok = await ask(`Dequantize this GGUF locally into an FP16 safetensors checkpoint for LoRA/DoRA training? This may require several times its size in RAM and disk space. No examples are imported and no training starts.\n\nFrom: ${source}\nNew folder: ${output}`, { title: 'Prepare training weights', okLabel: 'Prepare weights', cancelLabel: 'Cancel' });
-    if (!ok || !mounted || !live.value || props.snap.turnRunning || data.value?.gguf_file !== source) return;
+    if (!ok || !inScope(expected) || props.snap.turnRunning || model.value !== target || data.value?.gguf_file !== source) return;
     if (props.snap.appleSilicon) {
       openTaskTerminal({ kind: 'prepareGguf', source, output }, root);
     } else {
       const res = await engineCall<{ output?: string }>('training_action', {
         action: 'prepare_gguf',
-        model: model.value,
+        model: target,
         confirm: true,
         output,
-      }, root);
-      if (mounted) {
+      }, root, expected);
+      if (inScope(expected)) {
         notice.value = `Prepared trainable checkpoint at ${res.output || output}. Select that folder above to start training.`;
         await refresh();
       }
     }
-  } catch (e) { if (mounted) error.value = readable(e); }
+  } catch (e) { if (inScope(expected)) error.value = readable(e); }
   finally { pending.value = false; }
 }
 
@@ -131,25 +148,26 @@ const actions = {
 } as const;
 async function act(action: keyof typeof actions) {
   if (locked.value || !data.value) return;
-  const target = model.value, session = props.snap.sessionId;
+  const target = model.value, expected = scope();
   pending.value = true; notice.value = ''; error.value = '';
   try {
     const [title, explanation] = actions[action];
     if (!await ask(`${explanation}\n\nTraining base: ${label.value}`, { title, okLabel: title, cancelLabel: 'Cancel' })) return;
-    if (!mounted || props.snap.turnRunning || model.value !== target || props.snap.sessionId !== session) return;
+    if (!inScope(expected) || props.snap.turnRunning || model.value !== target) return;
     const reply = await engineCall<{ message?: string; approved?: number; already?: number; judged?: number; unusable?: number }>('training_action', {
-      action, model: target, confirm: true, ...(action === 'approve' ? { session_id: session } : {}),
-    }, root);
-    if (!mounted) return;
+      action, model: target, confirm: true, ...(action === 'approve' ? { session_id: expected.sessionId } : {}),
+    }, root, expected);
+    if (!inScope(expected)) return;
     notice.value = action === 'approve' ? `${reply.approved} new turns approved · ${reply.already} previously approved · ${(reply.judged ?? 0) + (reply.unusable ?? 0)} skipped.${!reply.approved && !reply.already ? ' For future sessions, enable request retention in Learning settings before you chat.' : ''}` : reply.message || '';
     await refresh();
-  } catch (e) { if (mounted) error.value = readable(e); }
+  } catch (e) { if (inScope(expected)) error.value = readable(e); }
   finally { pending.value = false; }
 }
 
 type ExportOp = 'fuse' | 'export_peft' | 'export_gguf_lora' | 'export_gguf' | 'export_exl3';
 async function runExport(op: ExportOp) {
   if (locked.value || !data.value) return;
+  const target = model.value, expected = scope();
   const baseName = (label.value.split('/').pop() || 'adapter').replace(/[^a-zA-Z0-9._-]+/g, '-');
   const meta: Record<ExportOp, { title: string; defaultPath: string; detail: string; extra: Record<string, unknown> }> = {
     fuse: {
@@ -193,26 +211,26 @@ async function runExport(op: ExportOp) {
       defaultPath: spec.defaultPath,
       ...((op === 'export_gguf_lora' || op === 'export_gguf') ? { filters: [{ name: 'GGUF', extensions: ['gguf'] }] } : {}),
     });
-    if (!output || !mounted) return;
+    if (!output || !inScope(expected) || props.snap.turnRunning) return;
     const confirmed = await ask(`${spec.detail}\n\nBase: ${label.value}\nOutput: ${output}`, {
       title: spec.title,
       okLabel: 'Export',
       cancelLabel: 'Cancel',
     });
-    if (!confirmed || !mounted) return;
+    if (!confirmed || !inScope(expected) || props.snap.turnRunning || model.value !== target) return;
     const reply = await engineCall<{ version?: number; fused?: { output?: string }; exported?: { output?: string; format?: string } }>('training_action', {
       action: op,
-      model: model.value,
+      model: target,
       confirm: true,
       output,
       ...spec.extra,
-    }, root);
-    if (!mounted) return;
+    }, root, expected);
+    if (!inScope(expected)) return;
     const dest = reply.fused?.output || reply.exported?.output || output;
     notice.value = `Export complete (${op.replace(/_/g, ' ')}) → ${dest}`;
     await refresh();
   } catch (e) {
-    if (mounted) error.value = readable(e);
+    if (inScope(expected)) error.value = readable(e);
   } finally {
     pending.value = false;
   }
@@ -256,14 +274,14 @@ async function installMissingRuntime() {
 
 <template>
   <SPage title="LoRA / DoRA training" description="Teach a local model with verified examples from your work. Supports Apple Silicon MLX, GGUF (--lora &amp; fused), and CUDA PyTorch/PEFT + EXL3.">
-    <div v-if="!live || snap.turnRunning" class="banner" role="status">{{ live ? 'Wait for this turn to finish to manage training.' : 'Connect to the project’s engine to manage training.' }}</div>
+    <div v-if="!live || snap.turnRunning" class="banner" role="status">{{ live ? 'Finish this turn before starting or changing a training job, preparing weights, or exporting.' : 'Connect to the project’s engine to manage training.' }}</div>
     <SGroup title="1 · Choose a base">
       <div class="step">
         <label for="training-base">Local checkpoint</label>
-        <div class="line"><select id="training-base" v-model="model" class="s-select" :disabled="locked">
+        <div class="line"><select id="training-base" v-model="model" class="s-select" :disabled="readLocked">
           <option value="" disabled>Select a downloaded model…</option>
           <option v-for="[id, name] in choices" :key="id" :value="id">{{ name }}</option>
-        </select><button class="btn btn-secondary" :disabled="locked" @click="browse()">Browse folder…</button><button class="link" :disabled="locked" @click="browse(false)">Open GGUF file…</button></div>
+        </select><button class="btn btn-secondary" :disabled="readLocked" @click="browse()">Browse folder…</button><button class="link" :disabled="readLocked" @click="browse(false)">Open GGUF file…</button></div>
         <div v-if="data" class="badges">
           <span class="badge">Format: <b>{{ formatLabel(data.format) }}</b></span>
           <span v-if="data.backend" class="badge">Backend: <b>{{ data.backend === 'mlx' ? 'MLX (Apple Silicon)' : 'PyTorch / PEFT' }}</b></span>
@@ -284,59 +302,59 @@ async function installMissingRuntime() {
       <div class="step">
         <div class="grid">
           <label class="field"><span>Adapter family</span>
-            <select class="s-select" :value="cfg.fine_tune_type" :disabled="locked || savingSetting" @change="setTrainingSetting('training.fine_tune_type', ($event.target as HTMLSelectElement).value)">
+            <select class="s-select" :value="cfg.fine_tune_type" :disabled="readLocked || savingSetting" @change="setTrainingSetting('training.fine_tune_type', ($event.target as HTMLSelectElement).value)">
               <option value="lora">LoRA (compatible with GGUF --lora &amp; EXL3)</option>
               <option value="dora">DoRA (magnitude + direction; fused export)</option>
             </select>
           </label>
           <label class="field"><span>Target modules</span>
-            <select class="s-select" :value="['all-linear', 'attention', 'q-proj'].includes(cfg.target_modules) ? cfg.target_modules : 'all-linear'" :disabled="locked || savingSetting" @change="setTrainingSetting('training.target_modules', ($event.target as HTMLSelectElement).value)">
+            <select class="s-select" :value="['all-linear', 'attention', 'q-proj'].includes(cfg.target_modules) ? cfg.target_modules : 'all-linear'" :disabled="readLocked || savingSetting" @change="setTrainingSetting('training.target_modules', ($event.target as HTMLSelectElement).value)">
               <option value="all-linear">All linear projections (recommended)</option>
               <option value="attention">Attention projections (Q/K/V/O)</option>
               <option value="q-proj">Query projection only (legacy)</option>
             </select>
           </label>
           <label class="field"><span>Backend</span>
-            <select class="s-select" :value="cfg.backend" :disabled="locked || savingSetting" @change="setTrainingSetting('training.backend', ($event.target as HTMLSelectElement).value)">
+            <select class="s-select" :value="cfg.backend" :disabled="readLocked || savingSetting" @change="setTrainingSetting('training.backend', ($event.target as HTMLSelectElement).value)">
               <option value="auto">Auto (MLX on Apple Silicon, PEFT on CUDA)</option>
               <option value="mlx">MLX (Apple Silicon)</option>
               <option value="peft">PyTorch / PEFT (CUDA / EXL3)</option>
             </select>
           </label>
           <label class="field"><span>Evaluation gate</span>
-            <select class="s-select" :value="cfg.gate_mode" :disabled="locked || savingSetting" @change="setTrainingSetting('improve.gate_mode', ($event.target as HTMLSelectElement).value)">
+            <select class="s-select" :value="cfg.gate_mode" :disabled="readLocked || savingSetting" @change="setTrainingSetting('improve.gate_mode', ($event.target as HTMLSelectElement).value)">
               <option value="auto">Auto (unblocked guard check)</option>
               <option value="practical">Practical (point-estimate guard)</option>
               <option value="strict">Strict (Clopper-Pearson everywhere)</option>
             </select>
           </label>
           <label class="field"><span>Rank (r)</span>
-            <input class="s-input" type="number" min="1" max="128" :value="cfg.rank" :disabled="locked || savingSetting" @change="onNumericSetting('training.rank', $event)" />
+            <input class="s-input" type="number" min="1" max="128" :value="cfg.rank" :disabled="readLocked || savingSetting" @change="onNumericSetting('training.rank', $event)" />
           </label>
           <label class="field"><span>Iterations</span>
-            <input class="s-input" type="number" min="1" max="10000" :value="cfg.iters" :disabled="locked || savingSetting" @change="onNumericSetting('training.iters', $event)" />
+            <input class="s-input" type="number" min="1" max="10000" :value="cfg.iters" :disabled="readLocked || savingSetting" @change="onNumericSetting('training.iters', $event)" />
           </label>
           <label class="field"><span>Grad accumulation</span>
-            <input class="s-input" type="number" min="1" max="64" :value="cfg.grad_accumulation_steps" :disabled="locked || savingSetting" @change="onNumericSetting('training.grad_accumulation_steps', $event)" />
+            <input class="s-input" type="number" min="1" max="64" :value="cfg.grad_accumulation_steps" :disabled="readLocked || savingSetting" @change="onNumericSetting('training.grad_accumulation_steps', $event)" />
           </label>
           <label class="field"><span>Learning rate</span>
-            <input class="s-input" type="number" step="0.00001" min="0.000001" max="0.01" :value="cfg.learning_rate" :disabled="locked || savingSetting" @change="onNumericSetting('training.learning_rate', $event, true)" />
+            <input class="s-input" type="number" step="0.00001" min="0.000001" max="0.01" :value="cfg.learning_rate" :disabled="readLocked || savingSetting" @change="onNumericSetting('training.learning_rate', $event, true)" />
           </label>
           <label class="field"><span>LR schedule</span>
-            <select class="s-select" :value="cfg.lr_schedule" :disabled="locked || savingSetting" @change="setTrainingSetting('training.lr_schedule', ($event.target as HTMLSelectElement).value)">
+            <select class="s-select" :value="cfg.lr_schedule" :disabled="readLocked || savingSetting" @change="setTrainingSetting('training.lr_schedule', ($event.target as HTMLSelectElement).value)">
               <option value="cosine">Cosine with linear warmup</option>
               <option value="constant">Constant</option>
             </select>
           </label>
           <label class="field"><span>Optimizer</span>
-            <select class="s-select" :value="cfg.optimizer" :disabled="locked || savingSetting" @change="setTrainingSetting('training.optimizer', ($event.target as HTMLSelectElement).value)">
+            <select class="s-select" :value="cfg.optimizer" :disabled="readLocked || savingSetting" @change="setTrainingSetting('training.optimizer', ($event.target as HTMLSelectElement).value)">
               <option value="adamw">AdamW (decoupled weight decay)</option>
               <option value="adam">Adam</option>
             </select>
           </label>
         </div>
         <div class="line">
-          <label class="toggle"><input type="checkbox" :checked="cfg.grad_checkpoint" :disabled="locked || savingSetting" @change="setTrainingSetting('training.grad_checkpoint', ($event.target as HTMLInputElement).checked)" /> Gradient checkpointing (lower memory)</label>
+          <label class="toggle"><input type="checkbox" :checked="cfg.grad_checkpoint" :disabled="readLocked || savingSetting" @change="setTrainingSetting('training.grad_checkpoint', ($event.target as HTMLInputElement).checked)" /> Gradient checkpointing (lower memory)</label>
           <button class="link" @click="emit('settings')">All Learning settings →</button>
         </div>
       </div>
@@ -368,7 +386,7 @@ async function installMissingRuntime() {
         <div class="line"><button v-if="data?.job?.active" class="btn btn-secondary" :disabled="locked || data.job.stop_requested" @click="act('stop')">Stop job…</button>
           <button v-else-if="data?.paused" class="btn btn-secondary" :disabled="locked" @click="act('resume')">Resume scheduling…</button>
           <button v-else class="btn btn-primary" :disabled="locked || !!blocked" @click="act('start')">Start training…</button>
-          <button v-if="model" class="link" :disabled="locked || loading" @click="refresh">Refresh status</button></div>
+          <button v-if="model" class="link" :disabled="readLocked || loading" @click="refresh">Refresh status</button></div>
         <p v-if="data && blocked && !data.unavailable && !data.job?.active">{{ blocked }}</p>
       </div>
     </SGroup>
@@ -382,7 +400,7 @@ async function installMissingRuntime() {
             <p>Merge the active adapter directly into base weights for Dial, LM Studio, or mlx_lm.</p>
           </div>
           <div class="line">
-            <label class="toggle"><input v-model="fuseDequantize" type="checkbox" :disabled="locked || !hasAdapter" /> Dequantize to FP16</label>
+            <label class="toggle"><input v-model="fuseDequantize" type="checkbox" :disabled="readLocked || !hasAdapter" /> Dequantize to FP16</label>
             <button class="btn btn-secondary" :disabled="locked || !hasAdapter || !!data.job?.active" @click="runExport('fuse')">Fuse checkpoint…</button>
           </div>
         </div>
@@ -401,7 +419,7 @@ async function installMissingRuntime() {
             <p>Small standalone <code>.gguf</code> LoRA file attached at runtime to any matching GGUF quant. (LoRA only; DoRA uses fused GGUF below.)</p>
           </div>
           <div class="line">
-            <select v-model="ggufLoraDtype" class="s-select compact" :disabled="locked || !hasAdapter">
+            <select v-model="ggufLoraDtype" class="s-select compact" :disabled="readLocked || !hasAdapter">
               <option v-for="dt in GGUF_LORA_DTYPES" :key="dt" :value="dt">{{ dt.toUpperCase() }}</option>
             </select>
             <button class="btn btn-secondary" :disabled="locked || !hasAdapter || !!data.job?.active || cfg?.fine_tune_type === 'dora'" @click="runExport('export_gguf_lora')">Export GGUF LoRA…</button>
@@ -415,7 +433,7 @@ async function installMissingRuntime() {
             </p>
           </div>
           <div class="line">
-            <select v-model="ggufQuant" class="s-select compact" :disabled="locked || !hasAdapter">
+            <select v-model="ggufQuant" class="s-select compact" :disabled="readLocked || !hasAdapter">
               <option v-for="q in GGUF_QUANT_OPTIONS" :key="q" :value="q">{{ q.toUpperCase() }}</option>
             </select>
             <button class="btn btn-secondary" :disabled="locked || !hasAdapter || !!data.job?.active || (caps && !caps.gguf_fused_export)" @click="runExport('export_gguf')">Export GGUF…</button>
@@ -429,7 +447,7 @@ async function installMissingRuntime() {
             </p>
           </div>
           <div class="line">
-            <select v-model.number="exl3Bpw" class="s-select compact" :disabled="locked || (caps && !caps.exl3_export)">
+            <select v-model.number="exl3Bpw" class="s-select compact" :disabled="readLocked || (caps && !caps.exl3_export)">
               <option v-for="b in EXL3_BPW_OPTIONS" :key="b" :value="b">{{ b.toFixed(1) }} bpw</option>
             </select>
             <button class="btn btn-secondary" :disabled="locked || !!data.job?.active || (caps && !caps.exl3_export)" @click="runExport('export_exl3')">Export EXL3…</button>

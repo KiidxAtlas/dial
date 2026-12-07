@@ -45,6 +45,7 @@ function fakeHost(over = {}) {
   const host = {
     idle: true, visible: true, calls,
     plans: { mlx: 'mlx: Available — 1 → 2\nargv: "uv" ["sync"]', llama: 'llama: Available — 1.0 → 1.1\nargv: "brew" ["upgrade"]' },
+    checkReady: () => host.visible,
     ready: () => host.idle && host.visible,
     shown: () => host.visible,
     explain: error => String(error.message ?? error),
@@ -266,6 +267,17 @@ test('the page shows the state of the session on screen, which outlives the page
   await show('/work', 'A', 'live', true);
   assert.match(await render(), /Updated mlx/);
   assert.equal(runtimeHost(a).ready(), false, 'not during a turn');
+  const runningHost = runtimeHost(a);
+  const fake = fakeHost();
+  runtimeState(a).updating = '';
+  const buttons = new Map(Array.from((await render()).matchAll(/<button([^>]*)>([^<]+)<\/button>/g), ([, attrs, text]) => [text, attrs]));
+  assert.ok(buttons.has('Check again'));
+  assert.doesNotMatch(buttons.get('Check again'), /\bdisabled\b/);
+  assert.match(buttons.get('Update all'), /\bdisabled\b/);
+  assert.match(buttons.get('Restart engine'), /\bdisabled\b/);
+  await checkRuntimes(runtimeState(a), { ...runningHost, call: fake.call });
+  assert.deepEqual(fake.calls, ['check']);
+  assert.equal(runtimeState(a).rows[0].detail, 'old');
 
   // Opening another engine in the same project cannot clear A's result or imply a restart.
   await show('/work', 'B', 'starting', false, 2);
@@ -276,7 +288,9 @@ test('the page shows the state of the session on screen, which outlives the page
   await show('/work', null, 'starting', false, 3, true);
   await show('/work', 'A', 'live', false, 3, true);
   assert.equal(runtimeHost(a).ready(), false, 'waiting for the restored session');
+  assert.equal(runtimeHost(a).checkReady(), false, 'a check still waits for the restored session');
   await show('/work', 'A', 'live', false, 3);
+  assert.equal(runningHost.checkReady(), false, 'the previous engine cannot dispatch a check');
   assert.deepEqual(runtimeState(a).updated, []);
   assert.ok(!(await render()).includes('Restart engine'));
   assert.deepEqual(other.updated, ['mlx'], "another project's engine did not restart");

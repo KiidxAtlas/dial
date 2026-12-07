@@ -14,9 +14,17 @@ export function shownScope(): RuntimeScope | null {
   return snap?.workspace ? { root: snap.workspace.root, sessionId: snap.sessionId ?? null } : null;
 }
 
-/** The engine on screen can take a runtime check or update now. */
+function checkReadySnapshot(snap: typeof snapshot.value): boolean {
+  return !!snap?.workspace && snap.connection.state === "live" && !snap.historyLoading;
+}
+
+/** Checks run alongside a turn; review and apply need the idle actor. */
+export function runtimeCheckReady(): boolean {
+  return checkReadySnapshot(snapshot.value);
+}
+
 function readySnapshot(snap: typeof snapshot.value): boolean {
-  return !!snap?.workspace && snap.connection.state === "live" && !snap.historyLoading && !snap.turnRunning;
+  return checkReadySnapshot(snap) && !snap?.turnRunning;
 }
 
 export function runtimeReady(): boolean {
@@ -35,10 +43,12 @@ export function runtimeHost(scope: RuntimeScope): RuntimeHost {
   const key = scopeKey(scope);
   const shown = () => scopeKey(shownScope()) === key;
   const engineId = snapshot.value?.engineId;
+  const current = () => shown() && snapshot.value?.engineId === engineId;
   return {
     call: <T>(params: Record<string, unknown>) => engineCall<T>("runtime_update", params, scope.root, { sessionId: scope.sessionId, engineId }),
     shown,
-    ready: () => shown() && snapshot.value?.engineId === engineId && runtimeReady(),
+    checkReady: () => current() && runtimeCheckReady(),
+    ready: () => current() && runtimeReady(),
     explain: (error) => {
       const message = readable(error);
       return engineTooOld(message) ? "Update the Dial engine to manage its runtimes here." : runtimeMessage(error, message);

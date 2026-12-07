@@ -83,10 +83,11 @@ test('embedding setup reviews first, assigns only after consent, and applies in 
   const { snapshot } = await server.ssrLoadModule('/src/bridge.ts');
   const { setupEmbeddingModel } = await server.ssrLoadModule('/src/embeddingModels.ts');
   t.after(() => { snapshot.value = null; });
-  for (const [name, confirm, switches] of [['decline', false, false], ['confirm', true, false], ['leave during pull', true, true]]) {
+  for (const [name, confirm, move] of [['decline', false], ['confirm', true], ['change workspace while pulling', true, 'workspace'], ['change chat while pulling', true, 'chat']]) {
     await t.test(name, async s => {
       const workspaceRoot = '/project';
-      snapshot.value = { workspace: { root: workspaceRoot } };
+      const expectSession = { sessionId: 'original', engineId: 1 };
+      snapshot.value = { workspace: { root: workspaceRoot }, ...expectSession, connection: { state: 'live' }, turnRunning: true };
       const calls = [];
       await answerConfirmation(s, server, prompt => {
         calls.push(['confirm', prompt.message]);
@@ -96,7 +97,8 @@ test('embedding setup reviews first, assigns only after consent, and applies in 
         calls.push([cmd, args]);
         if (cmd === 'doctor_fix') {
           if (!args.apply) return 'Review plan';
-          if (switches) snapshot.value = { workspace: { root: '/other' } };
+          if (move === 'workspace') snapshot.value = { ...snapshot.value, workspace: { root: '/other' } };
+          if (move === 'chat') snapshot.value = { ...snapshot.value, sessionId: 'other' };
           return 'Setup finished';
         }
         if (cmd === 'apply_saved_settings') return true;
@@ -108,7 +110,7 @@ test('embedding setup reviews first, assigns only after consent, and applies in 
       assert.deepEqual(calls[1], ['confirm', 'Review plan']);
       assert.deepEqual(calls.slice(2), confirm ? [
         ['doctor_fix', { id, apply: true, workspaceRoot }],
-        ...(!switches ? [['apply_saved_settings', { workspaceRoot }]] : []),
+        ...(!move ? [['apply_saved_settings', { workspaceRoot, expectSession }]] : []),
       ] : []);
     });
   }

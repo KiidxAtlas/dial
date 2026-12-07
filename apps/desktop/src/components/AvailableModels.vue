@@ -137,7 +137,7 @@ const statusRows = computed(() => image.value ? [] : chatGroups.value
 
 async function verify(row: RoleModel) {
   const snap = live.value;
-  if (!snap || loading.value || busy.value || verifying.value || snap.turnRunning) return;
+  if (!snap || loading.value || busy.value || verifying.value) return;
   const role = name.value;
   const id = loadVersion;
   verifying.value = key(row.provider, row.model_id);
@@ -172,7 +172,7 @@ async function useSelected() {
   }
   const row = imageGroups.value.flatMap(([, rows]) => rows).find(row => key(row.provider, row.model_id) === selection.value);
   const snap = live.value;
-  if (!row || !snap || snap.turnRunning) return;
+  if (!row || !snap) return;
   const id = loadVersion;
   const here = () => mounted && image.value && id === loadVersion && live.value?.workspace.root === snap.workspace.root && live.value.engineId === snap.engineId && live.value.sessionId === snap.sessionId;
   assigning.value = true;
@@ -213,7 +213,7 @@ async function useSelected() {
               <option v-for="row in group.choices" :key="row.key" :value="row.key" :disabled="row.disabled">{{ row.label }}</option>
             </optgroup>
           </select>
-          <button class="btn btn-secondary" type="button" :disabled="!selectedReady || !canSelect || loading || busy || !!verifying || (image && live.turnRunning)" @click="useSelected">
+          <button class="btn btn-secondary" type="button" :disabled="!selectedReady || !canSelect || loading || busy || !!verifying" @click="useSelected">
             {{ settingUpEngineLabel ? `Setting up ${settingUpEngineLabel}…` : busy ? 'Applying…' : image ? 'Use for images' : 'Use in this chat' }}
           </button>
         </div>
@@ -223,7 +223,7 @@ async function useSelected() {
           <ul>
             <li v-for="row in statusRows" :key="key(row.provider, row.model_id)">
               <strong :title="row.model_id">{{ modelRowName(row) }}</strong> · {{ row.provider_label ?? row.provider }}
-              <ModelReadiness :model="row" :role="name" :disabled="busy || loading || !!verifying || !!live?.turnRunning"
+              <ModelReadiness :model="row" :role="name" :disabled="busy || loading || !!verifying"
                 :verifying="verifying === key(row.provider, row.model_id)" @verify="verify(row)" />
             </li>
           </ul>

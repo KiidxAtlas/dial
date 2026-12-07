@@ -1548,7 +1548,7 @@ test(`${browserName}: health setup reviews a batch, skips manual steps, and veri
   } finally { await page.close(); }
 });
 
-test(`${browserName}: Model library lists compatible routes and installs local embeddings in one click`, async () => {
+test(`${browserName}: Model library lists compatible routes and downloads suggested embeddings during a turn`, async () => {
   const page = await browser.newPage();
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
@@ -1592,8 +1592,17 @@ test(`${browserName}: Model library lists compatible routes and installs local e
     const library = page.locator('.library');
     await library.getByRole('button', { name: 'Use Working embedder for embeddings' }).waitFor({ timeout: 4000 });
     assert.doesNotMatch(await library.innerText(), /Chat only|Unknown operation|Catalog-only embedder|Needs setup/);
+    await page.evaluate(() => window.__preview.patch({ turnRunning: true }));
+    assert.ok(await library.getByRole('button', { name: 'Download and use all-minilm' }).isEnabled(), 'embedding download is available during the turn');
     await library.getByRole('button', { name: 'Download and use all-minilm' }).click();
+    await page.getByRole('dialog', { name: 'Download and use all-minilm?' }).getByRole('button', { name: 'Download and use', exact: true }).click();
     await library.getByText('Local embedding installed').waitFor({ timeout: 4000 });
+    await page.evaluate(async () => { (await import('/src/ui.ts')).ui.settingsTab = 'roles'; });
+    await page.getByRole('button', { name: 'Download & use', exact: true }).click({ timeout: 5000 });
+    await page.getByRole('dialog', { name: 'Download and use embeddinggemma?' }).getByRole('button', { name: 'Download and use', exact: true }).click();
+    await page.getByText('Local embedding installed').waitFor({ timeout: 4000 });
+    await page.evaluate(async () => { (await import('/src/ui.ts')).ui.settingsTab = 'library'; });
+    await page.evaluate(() => window.__preview.patch({ turnRunning: false }));
     await library.getByRole('button', { name: 'Image models', exact: true }).click();
     const images = library.getByRole('combobox', { name: 'Available image model' });
     await images.locator('option').filter({ hasText: 'Working generator' }).waitFor({ state: 'attached' });
@@ -1605,7 +1614,11 @@ test(`${browserName}: Model library lists compatible routes and installs local e
     await page.evaluate(() => { window.refuseLibraryProbe = true; });
     await judge.click();
     await library.getByRole('alert').filter({ hasText: 'did not pass' }).waitFor({ timeout: 4000 });
-    assert.deepEqual(await page.evaluate(() => window.libraryCalls), [['embeddings:all-minilm', true], ['verify_model_role', 'Compatible judge']]);
+    assert.deepEqual(await page.evaluate(() => window.libraryCalls), [
+      ['embeddings:all-minilm', false], ['embeddings:all-minilm', true],
+      ['embeddings:embeddinggemma', false], ['embeddings:embeddinggemma', true],
+      ['verify_model_role', 'Compatible judge'],
+    ]);
     await page.evaluate(() => { window.refuseLibraryProbe = false; });
     await library.getByRole('button', { name: 'Refresh', exact: true }).click();
     await judge.click();
@@ -1738,6 +1751,8 @@ test(`${browserName}: Model library downloads and assigns only a usable local im
     assert.equal(await library.getByRole('button', { name: 'Set up model downloads' }).count(), 0);
     const download = library.getByRole('button', { name: `Download and use ${repo}` });
     const confirmation = page.getByRole('dialog', { name: 'Download model?' });
+    await page.evaluate(() => window.__preview.patch({ turnRunning: true }));
+    assert.ok(await download.isEnabled(), 'image download is available during the turn');
     await download.click();
     await confirmation.getByRole('button', { name: 'Cancel' }).click();
     assert.deepEqual(await page.evaluate(() => window.imageCalls), []);
@@ -1745,12 +1760,12 @@ test(`${browserName}: Model library downloads and assigns only a usable local im
     await confirmation.getByRole('button', { name: 'Continue' }).click();
     await library.getByRole('button', { name: 'Cancel download' }).click();
     await library.getByText('Cancelled.', { exact: true }).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.imageCalls), ['sd-cpp', repo]);
-    await page.evaluate(() => { window.completeImmediately = true; });
+    assert.deepEqual(await page.evaluate(() => window.imageCalls), [repo]);
+    await page.evaluate(() => { window.completeImmediately = true; window.__preview.patch({ turnRunning: false }); });
     await download.click();
     await confirmation.getByRole('button', { name: 'Continue' }).click();
     await library.getByRole('alert').filter({ hasText: 'checkpoint is not usable' }).waitFor({ timeout: 5000 });
-    assert.deepEqual(await page.evaluate(() => window.imageCalls), ['sd-cpp', repo, 'sd-cpp', repo]);
+    assert.deepEqual(await page.evaluate(() => window.imageCalls), [repo, repo, 'sd-cpp']);
 
     await page.evaluate(() => { window.completeImmediately = false; });
     await download.click();
@@ -1761,13 +1776,18 @@ test(`${browserName}: Model library downloads and assigns only a usable local im
     await page.evaluate(() => window.completeImageDownload());
     await library.getByText('Download complete.', { exact: true }).waitFor();
     assert.ok(await download.isEnabled());
-    assert.deepEqual(await page.evaluate(() => window.imageCalls.slice(-2)), ['sd-cpp', repo]);
+    assert.deepEqual(await page.evaluate(() => window.imageCalls), [repo, repo, 'sd-cpp', repo]);
 
-    await page.evaluate(() => { window.completeImmediately = true; });
+    await page.evaluate(() => window.__preview.patch({ turnRunning: true }));
     await download.click();
     await confirmation.getByRole('button', { name: 'Continue' }).click();
+    await library.getByText('Downloading checkpoint', { exact: true }).waitFor();
+    await page.evaluate(() => window.completeImageDownload());
+    await library.getByText(/Downloaded\. Waiting for this turn to finish/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.imageCalls), [repo, repo, 'sd-cpp', repo, repo]);
+    await page.evaluate(() => window.__preview.patch({ turnRunning: false }));
     await library.getByText(`${repo} is now assigned to the image role.`).waitFor({ timeout: 5000 });
-    assert.deepEqual(await page.evaluate(() => window.imageCalls.slice(-4)), ['sd-cpp', repo, 'verify_model_role', ['image', '/fixture/checkpoint']]);
+    assert.deepEqual(await page.evaluate(() => window.imageCalls.slice(-4)), [repo, 'sd-cpp', 'verify_model_role', ['image', '/fixture/checkpoint']]);
   } finally { await page.close(); }
 });
 
@@ -2012,6 +2032,7 @@ for (const [name, path, expected] of [
 
 test(`${browserName}: Companion settings reuse role and voice settings and open project memory`, async () => {
   const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     const settings = page.getByRole('dialog', { name: 'Settings' });

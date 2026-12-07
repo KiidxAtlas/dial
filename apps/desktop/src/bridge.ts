@@ -132,11 +132,10 @@ export const modelDownloads = {
   search: (query: string, format: 'MLX' | 'GGUF' | 'Images', sort: HubSort = 'downloads') => invoke<HubModel[]>('model_hub_search', { query, format, sort }),
   hostMemory: () => invoke<number | null>('model_host_memory'),
   files: (repo: string) => invoke<HubFile[]>('model_hub_files', { repo }),
-  async start(repo: string, size: string, bytes: number, file?: string, prepareImage?: () => Promise<boolean>) {
+  async start(repo: string, size: string, bytes: number, file?: string, useImage = false) {
     const what = file ? `${file} from ${repo}` : repo;
-    const effect = prepareImage ? 'Dial will check the downloaded checkpoint and use it for the image role if it works.' : 'This does not switch your session model.';
+    const effect = useImage ? 'After the download, Dial will check the generator and use it for the image role if it works. Any required runtime installation asks separately.' : 'This does not switch your session model.';
     if (!await ask(`Download ${what} (${bytes ? `about ${size}` : size}) from Hugging Face to this computer? ${effect}`, { title: 'Download model?' })) return null;
-    if (prepareImage && !await prepareImage()) return null;
     const start = () => invoke<DownloadStatus | null>('model_download_start', { repo, file: file ?? null, expectedBytes: bytes });
     const started = await start();
     if (started) return started;

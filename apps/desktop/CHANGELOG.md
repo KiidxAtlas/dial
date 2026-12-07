@@ -20,6 +20,7 @@ engine are released separately; the engine's notes are in its own
 - **Settings → Types** lets you choose a default model for new Type conversations without changing the model for ordinary chats.
 - **Settings → Models → Providers** explains how to sign in through Antigravity CLI and can check whether the engine can list its models.
 - **Model library** filters out unrelated and manual-setup routes for image, embedding, and decision roles. **Download & use** handles setup and assignment for suggested local image and embedding models.
+- Suggested image and embedding models can download while a chat runs. Image setup and verification wait for the chat to be idle; embedding settings apply between turns.
 - The Model Library puts one search field at the top and shows suggested models before Hugging Face results. Public browsing and file lists no longer need the Hugging Face download helper.
 - Desktop downloads, installer scripts, and support links now use the Dial monorepo.
 

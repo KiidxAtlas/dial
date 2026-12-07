@@ -100,9 +100,10 @@ const downloadModel = computed(() => downloadable.value.find(m => m.name === dow
 
 async function downloadEmbedding() {
   const model = downloadModel.value;
-  if (!model || busy.value || loading.value || !live.value || props.snap.turnRunning) return;
+  if (!model || busy.value || loading.value || !live.value) return;
+  const { sessionId, engineId } = props.snap;
   const project = root.value;
-  const here = () => live.value && root.value === project;
+  const here = () => live.value && root.value === project && props.snap.sessionId === sessionId && props.snap.engineId === engineId;
   busy.value = downloadId;
   setupReport.value = null;
   try {
@@ -439,7 +440,7 @@ function inUse(p: Preset) {
               <ul>
                 <li v-for="m in statusRows(r.id)" :key="key(m.provider, m.model_id)">
                   <strong :title="m.model_id">{{ modelRowName(m) }}</strong> · {{ m.provider_label ?? m.provider }}
-                  <ModelReadiness :model="m" :role="readinessRole(r.id)" :disabled="loading || !!busy || !!verifying || snap.turnRunning"
+                  <ModelReadiness :model="m" :role="readinessRole(r.id)" :disabled="loading || !!busy || !!verifying"
                     :verifying="verifying === key(m.provider, m.model_id)" @verify="verify(readinessRole(r.id), m)" />
                 </li>
               </ul>
@@ -457,7 +458,7 @@ function inUse(p: Preset) {
             <select class="s-select" :value="downloadModel.name" aria-label="Embedding model to download" :disabled="!!busy || loading" @change="downloadChoice = ($event.target as HTMLSelectElement).value">
               <option v-for="m in downloadable" :key="m.name" :value="m.name">{{ m.name }} · {{ m.dims }} dims · {{ m.sizeMb }} MB</option>
             </select>
-            <button class="btn btn-secondary" :disabled="!!busy || loading || snap.turnRunning" :title="snap.turnRunning ? 'Wait for the turn to end' : undefined" @click="downloadEmbedding">{{ busy === downloadId ? "Setting up…" : "Download & use" }}</button>
+            <button class="btn btn-secondary" :disabled="!!busy || loading || !live" @click="downloadEmbedding">{{ busy === downloadId ? "Setting up…" : "Download & use" }}</button>
           </template>
           <span v-else class="s-muted">All suggested models are listed above.</span>
         </SRow>
