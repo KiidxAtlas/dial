@@ -83,6 +83,8 @@ export interface ToolEntry {
   facts: string[];
   /** What a successful (or still playing) `speech`/`tts` call says aloud; shown as Dial's message. */
   spoken?: string | null;
+  /** The model response that requested the call; adjacent calls with the same number were batched. */
+  batch?: number;
 }
 
 export type Entry =

@@ -435,6 +435,8 @@ pub struct ToolView {
     /// What a `speech` (`action: speak`) or `tts` call says aloud, while it plays and once it
     /// played. The transcript shows it as Dial's own words; a failed call has none.
     pub spoken: Option<String>,
+    /// The model response that requested the call; calls with the same number were batched.
+    pub batch: u32,
 }
 
 impl ToolView {
@@ -539,6 +541,7 @@ impl ToolView {
             changed_paths,
             facts,
             spoken,
+            batch: tool.batch,
         }
     }
 }

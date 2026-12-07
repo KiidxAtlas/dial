@@ -2430,6 +2430,49 @@ test(`${browserName}: Workers animate Working… only while actively running`, a
   } finally { await page.close(); }
 });
 
+test(`${browserName}: calls Dial batched are joined by one green line`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.sidebar').waitFor();
+    await page.evaluate(() => {
+      const tool = (key, batch) => ({
+        kind: 'tool', key, activity: 'read', target: `src/${key}.rs`, outcome: null, check: false, state: 'succeeded',
+        label: 'read', progress: null, input: null, output: null, facts: [], changedPaths: [], images: [], batch,
+      });
+      window.__preview.snap = {
+        ...window.__preview.snap,
+        turnRunning: false,
+        entries: [
+          { kind: 'user', text: 'Look around', images: 0 },
+          tool('a', 1), tool('b', 1), tool('c', 2), tool('d', 3), tool('e', 3), tool('f', 3),
+          { kind: 'assistant', text: 'Done.', reasoning: '', streaming: false, abandoned: false },
+        ],
+      };
+    });
+    const run = page.locator('.run').last();
+    await run.locator('.line').click();
+    const calls = run.locator('.call');
+    await calls.nth(5).waitFor();
+    const shape = await calls.evaluateAll(rows => rows.map(row => [row.classList.contains('batched'), row.classList.contains('batch-link')]));
+    assert.deepEqual(shape, [[true, true], [true, false], [false, false], [true, true], [true, true], [true, false]]);
+    const line = await calls.nth(0).evaluate(row => {
+      const style = getComputedStyle(row, '::before');
+      const dots = [row, row.nextElementSibling].map(r => r.querySelector('.dot').getBoundingClientRect());
+      const box = row.getBoundingClientRect();
+      const top = box.top + parseFloat(style.top), left = box.left + parseFloat(style.left) + parseFloat(style.width) / 2;
+      return {
+        color: style.backgroundColor,
+        fromDot: Math.abs(top - (dots[0].top + dots[0].height / 2)),
+        toDot: Math.abs(top + parseFloat(style.height) - (dots[1].top + dots[1].height / 2)),
+        centered: Math.abs(left - (dots[0].left + dots[0].width / 2)),
+      };
+    });
+    assert.notEqual(line.color, 'rgba(0, 0, 0, 0)');
+    assert.ok(line.fromDot <= 1.5 && line.toDot <= 1.5 && line.centered <= 1.5, JSON.stringify(line));
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: Companion chat shows how many of its sessions are working`, async () => {
   const page = await browser.newPage();
   try {

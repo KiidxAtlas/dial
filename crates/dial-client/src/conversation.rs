@@ -73,6 +73,9 @@ pub struct ToolEntry {
     pub card: Option<ToolCard>,
     /// The settled result; `None` while the call runs.
     pub result: Option<ToolOutcome>,
+    /// The model response that requested this call. Calls sharing a number were requested
+    /// together in one response (a batch); the number only orders and groups them.
+    pub batch: u32,
 }
 
 /// The card the terminal renders for a call (`tool_card`).
@@ -200,6 +203,12 @@ pub struct Conversation {
     /// Assistant fragments and argument-only drafts produced since the last attempt boundary.
     attempt_rows: Vec<usize>,
     speculative_tools: Vec<usize>,
+    /// The number given to tool rows from the current model response (see [`ToolEntry::batch`]).
+    batch: u32,
+    /// Whether a tool row already holds the current batch number.
+    batch_used: bool,
+    /// The response that produced the current batch has ended; the next tool row starts a new one.
+    batch_closed: bool,
 }
 
 impl Conversation {
@@ -250,6 +259,7 @@ impl Conversation {
 
     fn set_turn_running(&mut self, running: bool) {
         self.turn_running = running;
+        self.end_batch();
         self.waiting_for_background = false;
         self.turn_started_at_ms = running.then(|| {
             SystemTime::now()
@@ -717,7 +727,13 @@ impl Conversation {
     }
 
     /// Append a tool row, index it by call id and track it as running until it settles.
-    fn push_tool(&mut self, tool: ToolEntry) -> usize {
+    fn push_tool(&mut self, mut tool: ToolEntry) -> usize {
+        if self.batch_closed {
+            self.batch += 1;
+            self.batch_closed = false;
+        }
+        tool.batch = self.batch;
+        self.batch_used = true;
         let settled = tool.result.is_some();
         let call_id = tool.call_id.clone();
         self.entries.push(Entry::Tool(Box::new(tool)));
@@ -771,6 +787,8 @@ impl Conversation {
             self.tool_rows.remove(&call_id);
         }
         self.turn_streamed = false;
+        // The retry's calls are a different response from the discarded ones.
+        self.end_batch();
     }
 
     /// Drop every row and the tool routing built over them.
@@ -802,7 +820,18 @@ impl Conversation {
     fn end_model_request(&mut self) -> bool {
         self.finish_streaming();
         self.attempt_rows.clear();
+        self.end_batch();
         true
+    }
+
+    /// The model response behind the current batch is over. Calls can be reported before or
+    /// after their response's boundary event, so a boundary closes the batch only once it
+    /// holds a call; the next call row then starts a new batch.
+    fn end_batch(&mut self) {
+        if self.batch_used {
+            self.batch_closed = true;
+            self.batch_used = false;
+        }
     }
 
     fn finish_streaming(&mut self) {
@@ -904,6 +933,8 @@ impl Conversation {
                         abandoned: false,
                     }));
                 }
+                // One recorded assistant message is one response: its calls are one batch.
+                self.end_batch();
                 for call in message["tool_calls"].as_array().into_iter().flatten() {
                     let function = &call["function"];
                     let arguments = match &function["arguments"] {

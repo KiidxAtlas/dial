@@ -893,6 +893,92 @@ fn completed_inference_keeps_earlier_rounds_out_of_later_retry_discard() {
     }
 }
 
+/// Batch numbers of the tool rows, in order.
+fn batches(view: &Conversation) -> Vec<u32> {
+    view.entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Tool(tool) => Some(tool.batch),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn calls_from_one_model_response_share_a_batch() {
+    let call = |id: &str| json!({"event":"tool_call","call_id":id,"name":"read","summary":""});
+    let args = |id: &str| json!({"event":"tool_arguments","id":id,"name":"read","delta":"{}"});
+    let result =
+        |id: &str| json!({"event":"tool_result","call_id":id,"text":"ok","is_error":false});
+    let done = json!({"event":"inference_done","id":"i"});
+    // Calls reported before their response's boundary, with streamed arguments.
+    let mut view = Conversation::new();
+    feed(
+        &mut view,
+        vec![
+            args("a"),
+            args("b"),
+            call("a"),
+            call("b"),
+            done.clone(),
+            result("a"),
+            result("b"),
+            args("c"),
+            call("c"),
+            done.clone(),
+            result("c"),
+            args("d"),
+            args("e"),
+            call("d"),
+            call("e"),
+            done.clone(),
+        ],
+    );
+    let live = batches(&view);
+    assert_eq!(live[0], live[1]);
+    assert_ne!(live[1], live[2]);
+    assert_ne!(live[2], live[3]);
+    assert_eq!(live[3], live[4]);
+    // Calls reported after their response's boundary, without streamed arguments.
+    let mut view = Conversation::new();
+    feed(
+        &mut view,
+        vec![
+            done.clone(),
+            call("a"),
+            call("b"),
+            result("a"),
+            result("b"),
+            done.clone(),
+            call("c"),
+            result("c"),
+            done.clone(),
+            call("d"),
+            call("e"),
+        ],
+    );
+    let after = batches(&view);
+    assert_eq!(after[0], after[1]);
+    assert_ne!(after[1], after[2]);
+    assert_ne!(after[2], after[3]);
+    assert_eq!(after[3], after[4]);
+    // History: each assistant message's calls are one batch, even back to back.
+    let message = |ids: &[&str]| {
+        json!({"role":"assistant","content":"","tool_calls":
+        ids.iter().map(|id| json!({"id":id,"function":{"name":"read","arguments":"{}"}})).collect::<Vec<_>>()})
+    };
+    let mut view = Conversation::new();
+    view.load_history(
+        Some("s1"),
+        &[message(&["a", "b"]), message(&["c"]), message(&["d", "e"])],
+    );
+    let history = batches(&view);
+    assert_eq!(history[0], history[1]);
+    assert_ne!(history[1], history[2]);
+    assert_ne!(history[2], history[3]);
+    assert_eq!(history[3], history[4]);
+}
+
 #[test]
 fn harness_written_user_records_never_show_as_the_users_words() {
     let mut view = Conversation::default();
