@@ -684,7 +684,8 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
     let mut collab = RpcChild::start(&env, &server);
     let mut settings = RpcChild::start(&env, &server);
     settings.send(1, "set_settings", json!({"scope":"project","values":{
-        "voice.live.voice":"fixture-voice", "voice.stt.enabled":false, "voice.tts.backend":"piper"
+        "voice.live.voice":"fixture-voice", "voice.stt.enabled":false, "voice.tts.backend":"piper",
+        "voice.tts.piper_program":std::env::current_exe().unwrap()
     }}));
     assert_eq!(settings.result(1)["saved"], true);
     collab.send(2, "live_start", json!({}));
@@ -715,7 +716,7 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
             events.push(collab.next());
         }
     };
-    spoken_error(5, "Piper needs voice.tts.piper_model");
+    spoken_error(5, "Piper needs a voice.");
     settings.send(6, "set_settings", json!({"scope":"project","values":{
         "voice.tts.backend":"say", "voice.tts.say_program":env.project.path().join("missing-say")
     }}));
@@ -803,7 +804,7 @@ fn active_voice_picks_up_speaker_setup_and_reopens_with_the_saved_recognizer() {
 
 #[cfg(unix)]
 #[test]
-fn live_tts_queues_progress_without_blocking_tools_and_final_has_a_deadline() {
+fn live_tts_queues_progress_without_blocking_tools_and_final_waits_for_it() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
@@ -816,7 +817,7 @@ fn live_tts_queues_progress_without_blocking_tools_and_final_has_a_deadline() {
         "#!/bin/sh\ncat > \"$3\"\ncat \"$3\" >> synth.txt\nprintf '\\n' >> synth.txt\n",
     )
     .unwrap();
-    std::fs::write(&player, "#!/bin/sh\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\nif grep -q Checking \"$1\"; then sleep 30; fi\n").unwrap();
+    std::fs::write(&player, "#!/bin/sh\nif grep -q Checking \"$1\"; then\n  while [ ! -f release-player ]; do sleep 0.05; done\nfi\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n").unwrap();
     for path in [&tts, &player] {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -870,29 +871,35 @@ fn live_tts_queues_progress_without_blocking_tools_and_final_has_a_deadline() {
         );
         thread::sleep(Duration::from_millis(10));
     }
-    let settled = Instant::now();
     server.release_stalled_response();
     let (result, turn_events) = rpc.result_with_events(3);
     assert_eq!(result["text"], "All done.");
     events.extend(turn_events);
-    let final_end = |event: &Value| {
-        event["event"] == "live_speech" && event["phase"].is_null() && event["speaking"] == false
-    };
-    while !events.iter().any(final_end) {
+    // The text reply settles independently of audio. The fake player has not completed
+    // the progress line, so no clip may have finished yet.
+    assert!(!project.join("played.txt").exists());
+    std::fs::write(project.join("release-player"), "").unwrap();
+    let queue_drained =
+        |event: &Value| event["event"] == "live_speech_queue" && event["delta"] == -1;
+    while !events.iter().any(queue_drained) {
         events.push(rpc.next());
     }
-    assert!(
-        settled.elapsed() < Duration::from_secs(10),
-        "final waited for the blocked progress player"
-    );
     let speech: Vec<_> = events
         .iter()
-        .filter(|e| e["event"] == "live_speech")
+        .filter(|e| {
+            matches!(
+                e["event"].as_str(),
+                Some("live_speech" | "live_speech_queue")
+            )
+        })
         .collect();
-    assert_eq!(speech.len(), 4, "{speech:?}");
+    assert_eq!(speech.len(), 6, "{speech:?}");
+    assert_eq!(speech[0]["delta"], 1);
+    assert_eq!(speech[5]["delta"], -1);
+    let speech = &speech[1..5];
     assert_eq!(speech[0]["phase"], "progress");
     assert_eq!(speech[1]["phase"], "progress");
-    assert_eq!(speech[1]["cancelled"], true);
+    assert_eq!(speech[1]["cancelled"], false);
     assert!(speech[2]["phase"].is_null());
     assert_eq!(speech[2]["speaking"], true);
     // The progress update is one clip, not split at its sentences.
@@ -919,6 +926,7 @@ fn live_tts_queues_progress_without_blocking_tools_and_final_has_a_deadline() {
     assert_eq!(restarted["muted"], true);
     rpc.send(9, "live_mute", json!({"muted":false}));
     assert_eq!(rpc.result(9)["muted"], false);
+    std::fs::remove_file(project.join("release-player")).unwrap();
     rpc.send(7, "send", json!({"text":"Check with voice again"}));
     let progress = |event: &Value| event["event"] == "live_speech" && event["phase"] == "progress";
     loop {
@@ -2003,7 +2011,7 @@ fn live_listen_passes_images_to_the_provider() {
     for path in [&mic, &stt] {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    // Trailing silence must outlast the default end-of-speech pause (1200 ms at 16 kHz).
+    // Trailing silence must outlast the default live endpoint (1800 ms at 16 kHz).
     let pcm: Vec<_> = [0x2000_i16.to_le_bytes().repeat(12_000), vec![0; 60_000]].concat();
     let model = project.join("speech.pcm");
     std::fs::write(&model, pcm).unwrap();
@@ -2179,8 +2187,8 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
         "#!/bin/sh\ncp \"$4\" recognized.wav\nprintf 'Please pause there.\\n'\n",
     );
     let mut pcm = Vec::new();
-    // Trailing silence must outlast the default end-of-speech pause (1200 ms at 16 kHz).
-    for (sample, frames) in [(0x0a00_i16, 3_840), (0x2000, 7_680), (0, 24_000)] {
+    // Trailing silence must outlast the live end-of-speech pause (1.8 s at 16 kHz).
+    for (sample, frames) in [(0x0a00_i16, 3_840), (0x2000, 7_680), (0, 32_000)] {
         for _ in 0..frames {
             pcm.extend(sample.to_le_bytes());
         }
@@ -2434,11 +2442,17 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
     );
     let recognize = program(
         "fake-whisper",
-        "#!/bin/sh\nprintf 'And check the tests too.\\n'\n",
+        "#!/bin/sh\n# Only recognize audio that contains both phrases and the pause between them.\ntest \"$(wc -c < \"$4\")\" -gt 80000 || exit 1\nprintf 'And check the tests too.\\n'\n",
     );
-    // Ordinary speech: well under the playback echo reference (0.165), above a quiet room.
+    // A mid-sentence pause must not route half the request to the running turn.
     let mut pcm = Vec::new();
-    for (sample, frames) in [(0_i16, 8_000), (0x0600, 16_000), (0, 24_000)] {
+    for (sample, frames) in [
+        (0_i16, 8_000),
+        (0x0600, 8_000),
+        (0, 24_000),
+        (0x0500, 8_000),
+        (0, 32_000),
+    ] {
         for _ in 0..frames {
             pcm.extend(sample.to_le_bytes());
         }
@@ -2449,6 +2463,11 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
         "\n[voice.live]\nbarge_in=true\n[voice.stt]\nenabled=true\ncapture='command'\ncapture_command=[{recorder:?}]\nbackend='whisper-cpp'\nwhisper_cpp_program={recognize:?}\nwhisper_cpp_model={model:?}\n[voice.tts]\nbackend='espeak'\nespeak_program={tts:?}\nplayer=[{player:?}]\n",
         model = project.join("speech.pcm"),
     );
+    std::fs::write(
+        project.join("speech.pcm.json"),
+        r#"{"audio":{"sample_rate":16000},"phoneme_id_map":{}}"#,
+    )
+    .unwrap();
     std::fs::write(
         &config,
         std::fs::read_to_string(&config).unwrap() + &settings,

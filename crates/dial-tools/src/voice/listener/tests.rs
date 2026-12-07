@@ -59,7 +59,140 @@ fn quiet_speech_with_nothing_playing_is_one_utterance() {
     assert_eq!(steps.len(), 2);
     let total: usize = pieces.iter().map(Vec::len).sum();
     assert!(total >= speech.len(), "the whole utterance is kept");
-    assert!(!pipeline.hearing());
+    assert!(!pipeline.speaking());
+}
+
+#[test]
+fn quiet_first_words_clear_the_absolute_floor_after_room_calibration() {
+    let mut pipeline = pipeline();
+    run(&mut pipeline, &silence(300), Gate::Open);
+    let quiet = voiced(9_600, 0.022);
+    assert!(
+        quiet
+            .chunks(FRAME)
+            .all(|frame| (0.008..0.020).contains(&wav::rms(frame)))
+    );
+    assert!(matches!(
+        run(&mut pipeline, &quiet, Gate::Open).as_slice(),
+        [Step::Hearing(None)]
+    ));
+    let steps = run(&mut pipeline, &silence(2_000), Gate::Open);
+    let [Step::Utterance(pieces)] = steps.as_slice() else {
+        panic!("quiet speech was discarded")
+    };
+    assert!(pieces[0].windows(quiet.len()).any(|w| w == quiet));
+}
+
+#[test]
+fn a_mid_sentence_pause_keeps_both_phrases_in_one_transcription() {
+    let mut pipeline = pipeline();
+    run(&mut pipeline, &silence(600), Gate::Open);
+    let first = voiced(9_600, 0.1);
+    assert!(matches!(
+        run(&mut pipeline, &first, Gate::Open).as_slice(),
+        [Step::Hearing(None)]
+    ));
+    assert!(pipeline.speaking());
+    assert!(
+        run(&mut pipeline, &silence(1_500), Gate::Open).is_empty(),
+        "a thinking pause must not submit the first phrase"
+    );
+    assert!(
+        !pipeline.speaking(),
+        "the indicator goes quiet while capture stays open"
+    );
+    let second = voiced(9_600, 0.06);
+    assert!(run(&mut pipeline, &second, Gate::Open).is_empty());
+    assert!(pipeline.speaking());
+    let steps = run(&mut pipeline, &silence(2_000), Gate::Open);
+    let [Step::Utterance(pieces)] = steps.as_slice() else {
+        panic!("expected one utterance")
+    };
+    assert!(
+        pieces
+            .iter()
+            .any(|piece| piece.windows(first.len()).any(|w| w == first))
+    );
+    assert!(
+        pieces
+            .iter()
+            .any(|piece| piece.windows(second.len()).any(|w| w == second))
+    );
+}
+
+#[test]
+fn a_short_first_word_survives_a_gap_before_speech_can_be_confirmed() {
+    let mut pipeline = pipeline();
+    run(&mut pipeline, &silence(600), Gate::Open);
+    let first = voiced(1_440, 0.07);
+    assert!(run(&mut pipeline, &first, Gate::Open).is_empty());
+    assert!(run(&mut pipeline, &silence(120), Gate::Open).is_empty());
+    assert!(matches!(
+        run(&mut pipeline, &voiced(1_920, 0.1), Gate::Open).as_slice(),
+        [Step::Hearing(None)]
+    ));
+    let steps = run(&mut pipeline, &silence(2_000), Gate::Open);
+    let [Step::Utterance(pieces)] = steps.as_slice() else {
+        panic!("expected one utterance")
+    };
+    assert!(pieces[0].windows(first.len()).any(|w| w == first));
+}
+
+#[test]
+fn an_isolated_tap_in_a_pause_does_not_relight_hearing() {
+    let mut pipeline = pipeline();
+    run(&mut pipeline, &silence(600), Gate::Open);
+    run(&mut pipeline, &voiced(9_600, 0.1), Gate::Open);
+    run(&mut pipeline, &silence(600), Gate::Open);
+    assert!(!pipeline.speaking());
+    assert!(run(&mut pipeline, &voiced(FRAME, 0.4), Gate::Open).is_empty());
+    assert!(!pipeline.speaking());
+}
+
+#[test]
+fn playback_starting_during_the_first_word_keeps_the_onset_candidate() {
+    let mut pipeline = pipeline();
+    run(&mut pipeline, &silence(600), Gate::Open);
+    let first = voiced(1_920, 0.2);
+    assert!(run(&mut pipeline, &first, Gate::Open).is_empty());
+    let steps = run(&mut pipeline, &voiced(3_840, 0.25), PLAYING);
+    assert_eq!(steps, [Step::Hearing(None)]);
+    assert_eq!(utterances(&run(&mut pipeline, &silence(2_000), PLAYING)), 1);
+}
+
+#[test]
+fn the_recording_cap_applies_during_a_pause() {
+    let mut pipeline = Pipeline::new(&SttConfig {
+        max_recording_secs: 1,
+        ..Default::default()
+    });
+    run(&mut pipeline, &silence(600), Gate::Open);
+    assert_eq!(
+        run(&mut pipeline, &voiced(9_600, 0.1), Gate::Open),
+        [Step::Hearing(None)]
+    );
+    let steps = run(&mut pipeline, &silence(450), Gate::Open);
+    let [Step::Utterance(pieces)] = steps.as_slice() else {
+        panic!("must close at the cap without waiting for speech to resume")
+    };
+    assert!(pieces.iter().map(Vec::len).sum::<usize>() <= 16_000);
+}
+
+#[test]
+fn a_tap_and_broadband_noise_do_not_show_hearing_or_reach_stt() {
+    let mut pipeline = pipeline();
+    run(&mut pipeline, &silence(600), Gate::Open);
+    assert!(
+        run(&mut pipeline, &voiced(FRAME, 0.4), Gate::Open).is_empty(),
+        "one loud frame is not speech"
+    );
+    let clatter: Vec<_> = (0..FRAME * 15)
+        .map(|i| if i % 2 == 0 { 0.2 } else { -0.2 })
+        .collect();
+    assert!(run(&mut pipeline, &clatter, Gate::Open).is_empty());
+    assert!(run(&mut pipeline, &silence(2_000), Gate::Open).is_empty());
+    assert!(!pipeline.speaking());
+    assert!(pipeline.flush().is_empty());
 }
 
 #[test]
@@ -68,7 +201,7 @@ fn back_to_back_utterances_are_each_reported_in_order() {
     let mut mic = silence(600);
     for _ in 0..3 {
         mic.extend(voiced(8_000, 0.2));
-        mic.extend(silence(1_400)); // just past the default end-of-speech pause
+        mic.extend(silence(2_000)); // past the default live endpoint
     }
     let steps = run(&mut pipeline, &mic, Gate::Open);
     assert_eq!(utterances(&steps), 3, "{steps:?}");
@@ -213,7 +346,7 @@ fn speech_over_playback_stops_it_and_keeps_the_first_word() {
         panic!("{steps:?}")
     };
     assert!(trigger.rms > trigger.threshold && trigger.voiced_ms == 300);
-    assert!(pipeline.hearing());
+    assert!(pipeline.speaking());
     // Playback was stopped; the rest of the utterance and its pause arrive ungated.
     let steps = run(&mut pipeline, &silence(2_000), Gate::Open);
     let [Step::Utterance(pieces)] = steps.as_slice() else {
@@ -231,7 +364,7 @@ fn an_utterance_under_way_when_playback_starts_keeps_recording() {
     let steps = run(&mut pipeline, &mic, Gate::Open);
     assert_eq!(steps, vec![Step::Hearing(None)]);
     let mut rest = voiced(8_000, 0.2);
-    rest.extend(silence(1_500));
+    rest.extend(silence(2_000));
     let steps = run(&mut pipeline, &rest, PLAYING);
     assert_eq!(utterances(&steps), 1, "{steps:?}");
 }
@@ -300,7 +433,7 @@ fn one_capture_hears_consecutive_utterances_and_closes_on_stop() {
     push(&silence(600));
     for _ in 0..2 {
         push(&voiced(8_000, 0.2));
-        push(&silence(1_500));
+        push(&silence(2_000));
     }
     let speech = dir.path().join("mic.pcm");
     std::fs::write(&speech, pcm).unwrap();

@@ -244,6 +244,11 @@ categories and use relevant sources, reading listed paths if excerpts are unavai
 Supplying a source does not establish that the answer relied on it.
 
 Live voice (`docs/voice.md`): `live_start` (optional `voice`, `instructions`, `muted`), `live_mute` (`muted`), `live_stop`, and `live_listen` (records one utterance and runs it as a turn; not available over ACP). While a live session is active, `send` text gets its instructions, and unmuted answers are read aloud. A successful `live_listen` result includes `playback_started`: when false, listen again without waiting for a `live_speech` event, even if the user has since enabled spoken replies.
+
+Clients that schedule automatic speech can track `live_speech_queue` events: add the event's
+`delta` to the pending lane count (`1` on first enqueue, `-1` on drain or stop). Wait for zero
+before starting an announcement, even if an individual clip's `live_speech` has ended.
+
 Approval responses must name the currently pending `approval_id`; future/stale/replayed decisions fail.
 The `approval` event carries `approval_id`, `tool`, `summary` and, when the request belongs to a call card, the call's `call_id`. `approval_resolved` (`approval_id`) follows once the request is decided, so clients can retire it.
 When `approval_preview` is present, its `session` and `project` fields describe the available reusable matchers (`null` means that scope is not offered). `unavailableReason` explains why an approval cannot be reused, when known. `always` means the current session, not every project; `project` requests a saved rule. Display metadata does not grant access or change the engine's policy.

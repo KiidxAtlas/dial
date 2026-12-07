@@ -11,10 +11,10 @@ use crate::voice::{
     speakable::speakable,
     tts::Audio,
 };
+use dial_desktop_companion::mind::{envelope_body, strip_envelope, visible_partial};
 use std::collections::HashMap;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
-const PROGRESS_GRACE: Duration = Duration::from_secs(3);
 /// A side reply later than this is no longer a reply to what was just said.
 const SIDE_REPLY_DEADLINE: Duration = Duration::from_secs(10);
 /// Displayed side replies are clipped to this many characters.
@@ -747,11 +747,24 @@ pub(in crate::rpc) struct Lane {
     session: LiveSession,
     spoken_replies: Option<Arc<AtomicBool>>,
     audio: Arc<Mutex<()>>,
-    queue: Mutex<Option<mpsc::Sender<Clip>>>,
+    queue: Mutex<PlaybackQueue>,
     /// The final reply was handed over (or the turn ended): nothing else joins the lane.
     closed: AtomicBool,
     /// Something was queued, so the lane reports when it finishes.
     used: AtomicBool,
+}
+
+#[derive(Default)]
+struct PlaybackQueue {
+    sender: Option<mpsc::Sender<Clip>>,
+    last: Option<(String, Arc<AtomicBool>)>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Enqueue {
+    Queued,
+    Duplicate,
+    Closed,
 }
 
 impl Lane {
@@ -764,13 +777,20 @@ impl Lane {
             && !self.closed.load(Ordering::SeqCst)
     }
 
-    fn enqueue(&self, clip: Clip) -> bool {
+    fn enqueue(&self, clip: Clip) -> Enqueue {
         let mut queue = live_state(&self.queue);
         if self.closed.load(Ordering::SeqCst) {
-            return false;
+            return Enqueue::Closed;
         }
-        self.used.store(true, Ordering::SeqCst);
-        let queue = queue.get_or_insert_with(|| {
+        if queue
+            .last
+            .as_ref()
+            .is_some_and(|(text, cancel)| text == &clip.text && !cancel.load(Ordering::SeqCst))
+        {
+            return Enqueue::Duplicate;
+        }
+        let last = (clip.text.clone(), clip.cancel.clone());
+        let sender = queue.sender.get_or_insert_with(|| {
             let (send, receive) = mpsc::channel();
             let (live, session, control, audio, out) = (
                 self.live.clone(),
@@ -779,35 +799,41 @@ impl Lane {
                 self.audio.clone(),
                 self.out.clone(),
             );
-            thread::spawn(move || drain(&live, &session, &control, &audio, &out, receive));
+            // A client must not start a delegation announcement in the gaps between clips.
+            out.emit(json!({"event":"live_speech_queue","delta":1}));
+            thread::spawn(move || {
+                drain(&live, &session, &control, &audio, &out, receive);
+                out.emit(json!({"event":"live_speech_queue","delta":-1}));
+            });
             send
         });
-        queue.send(clip).is_ok()
+        if sender.send(clip).is_err() {
+            return Enqueue::Closed;
+        }
+        queue.last = Some(last);
+        self.used.store(true, Ordering::SeqCst);
+        Enqueue::Queued
     }
 
-    /// Read a side reply in the lane. Like progress, a later interruption or the final reply's
-    /// grace period cancels it.
+    /// Read a side reply in the same lane as progress and the final reply.
     fn aside(&self, text: &str) -> bool {
         let text = speakable(text, self.session.speech_limit().min(SIDE_REPLY_CHARS));
         if text.is_empty() {
             return false;
         }
         let cancel = self.control.progress();
-        self.enqueue(clip(text, Some("side_reply"), &cancel))
+        self.enqueue(clip(text, Some("side_reply"), &cancel)) == Enqueue::Queued
     }
 
-    /// Close the lane; returns whether it was open.
-    fn close(&self) -> bool {
+    fn close(&self) {
         let mut queue = live_state(&self.queue);
-        queue.take();
-        !self.closed.swap(true, Ordering::SeqCst)
+        self.closed.store(true, Ordering::SeqCst);
+        queue.sender.take();
     }
 }
 
 pub(in crate::rpc) struct Stream {
     lane: Arc<Lane>,
-    queued_final: bool,
-    queued_progress: bool,
     companion: Option<CompanionAck>,
 }
 
@@ -821,10 +847,8 @@ struct CompanionAck {
 /// Identify the handoff envelope before returning it to Desktop. Desktop still validates the
 /// plan and is the only owner that can schedule it.
 fn delegates(text: &str) -> bool {
-    text.trim_end()
-        .rsplit_once("```collab")
-        .and_then(|(_, block)| block.strip_suffix("```"))
-        .and_then(|body| serde_json::from_str::<Value>(body.trim()).ok())
+    envelope_body(text)
+        .and_then(|body| serde_json::from_str::<Value>(&body).ok())
         .is_some_and(|plan| plan["action"] == "delegate")
 }
 
@@ -864,8 +888,6 @@ impl Stream {
                 closed: AtomicBool::new(false),
                 used: AtomicBool::new(false),
             }),
-            queued_final: false,
-            queued_progress: false,
             companion: desktop.and_then(|(goal, _)| goal).map(|goal| CompanionAck {
                 goal: goal.to_owned(),
                 delivered: None,
@@ -885,7 +907,6 @@ impl Stream {
 
     pub(in crate::rpc) fn discard_attempt(&mut self) {
         self.lane.control.discard_attempt();
-        self.queued_final = false;
     }
 
     pub(in crate::rpc) fn before_tool_batch(
@@ -930,7 +951,7 @@ impl Stream {
         if !self.needs_ack() || interrupt.load(Ordering::SeqCst) {
             return;
         }
-        let lead = lead.split("```collab").next().unwrap_or_default();
+        let lead = visible_partial(lead);
         let limit = self.lane.session.speech_limit().min(200);
         let opening = opening_speech
             .map(str::trim)
@@ -966,7 +987,8 @@ impl Stream {
             && !interrupt.load(Ordering::SeqCst)
             && self
                 .lane
-                .enqueue(clip(text.clone(), Some("progress"), &cancel));
+                .enqueue(clip(text.clone(), Some("progress"), &cancel))
+                == Enqueue::Queued;
         if is_opening {
             if spoken {
                 state.last_progress = Some(Instant::now());
@@ -988,6 +1010,8 @@ impl Stream {
     }
 
     fn final_speech(&self, text: &str) -> String {
+        // Desktop strips the handoff envelope from the transcript; speech must match it.
+        let text = strip_envelope(text);
         let limit = self.lane.session.speech_limit();
         let Some(ack) = self
             .companion
@@ -1059,17 +1083,14 @@ impl Stream {
         {
             return "Speech dropped: live progress is limited to one update every 5 seconds.";
         }
-        state.last_progress = Some(now);
-        drop(state);
         let cancel = self.lane.control.progress();
-        if self
-            .lane
-            .enqueue(clip(text.clone(), Some("progress"), &cancel))
-        {
-            self.queued_progress = true;
-            "Queued for speech."
-        } else {
-            "Speech dropped: live playback is unavailable."
+        match self.lane.enqueue(clip(text, Some("progress"), &cancel)) {
+            Enqueue::Queued => {
+                state.last_progress = Some(now);
+                "Queued for speech."
+            }
+            Enqueue::Duplicate => "Speech dropped: identical to the previous line.",
+            Enqueue::Closed => "Speech dropped: live playback is unavailable.",
         }
     }
 
@@ -1084,37 +1105,27 @@ impl Stream {
             return false;
         }
         let text = self.final_speech(final_text);
-        if !text.is_empty() && (self.queued_progress || self.lane.used.load(Ordering::SeqCst)) {
-            // Progress updates and side replies get a short grace period, then the reply plays.
-            let cancel = self.lane.control.progress();
-            thread::spawn(move || {
-                thread::sleep(PROGRESS_GRACE);
-                cancel.store(true, Ordering::SeqCst);
-            });
-        }
-        // The whole reply is synthesized once it settles and plays as one clip.
-        if !text.is_empty() {
-            let cancel = self.lane.control.attempt();
-            self.queued_final = self.lane.enqueue(clip(text, None, &cancel));
-        }
+        // The whole reply plays after any clips already in the lane, without cancelling them.
+        let queued_final = !text.is_empty()
+            && self
+                .lane
+                .enqueue(clip(text, None, &self.lane.control.attempt()))
+                == Enqueue::Queued;
         self.lane
             .control
             .final_committed
-            .store(self.queued_final, Ordering::SeqCst);
+            .store(queued_final, Ordering::SeqCst);
         self.lane.close();
-        self.queued_final
+        queued_final
     }
 }
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        let open = self.lane.close();
-        let used = self.lane.used.load(Ordering::SeqCst);
-        if used && open {
-            // Abandoned without a final reply: stop what is still queued.
-            self.lane.control.stop();
-        }
-        if !used {
+        // Even if the turn fails before producing a final reply, let accepted lines drain.
+        // User cancellation already stops the playback control independently of the turn.
+        self.lane.close();
+        if !self.lane.used.load(Ordering::SeqCst) {
             // Nothing was queued for speech: heard utterances need not wait for it.
             self.lane.control.finished.store(true, Ordering::SeqCst);
         }

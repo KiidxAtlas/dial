@@ -110,11 +110,20 @@ Desktop. This is a request-format error, not a microphone or speech backend prob
 Voice mode keeps one microphone open for the whole session, like a phone call. It opens when you
 start voice mode and closes only when you turn the microphone off, end voice mode, or the session
 ends. Nothing reopens it between turns, so you can talk at any time: while Dial is idle, while it
-works, while it reads a reply or a worker update, or several times in a row. Every utterance is
-kept. When Dial is free it is sent at once; otherwise it shows as **Queued** in the voice panel and
-is sent, in order, once the current turn and any reply being read finish. Speech is never refused
-or dropped while the microphone is open. See the
+works, while it reads a reply or a worker update, or several times in a row. Once an utterance is
+transcribed, Dial sends it when idle or steers the running turn when possible. If it has to wait,
+it appears as **Queued** and keeps its place in the order it was spoken. See the
 [decision record](adr-voice-continuous-capture.md) for the design.
+
+Hands-free voice waits for about **1.8 seconds of silence** by default before submitting. A
+continuation during that pause stays in the same recording and goes to the agent as one request.
+The continuous microphone adds 600 ms to `voice.stt.end_silence_ms` (default 1200, total capped
+at 5000 ms); press-to-talk timing is unchanged. A continuation after the endpoint is a new
+utterance, not a rewrite of a request Dial has already started.
+
+**Hearing you…** means Dial has confirmed speech and still detects recent voiced audio. The
+level meter can move for background noise without showing that label, and the label can clear
+during a pause while Dial continues to capture the same request.
 
 With **Talk over replies** (`voice.live.barge_in`) on, speaking over a reply, progress update, or
 worker update stops that audio and nothing else: the current turn, delegated work, and the
@@ -186,8 +195,8 @@ Desktop chat or the Companion conversation with the speaker icon to the right of
 This applies to typed and spoken turns, whether the mic is open or closed. With the speaker off,
 the tool is not offered. Delegated Companion jobs, subagents and background sessions never get it.
 Each update queues without waiting for playback, is limited to 200 characters, and is accepted at
-most once every five seconds. When the final reply is ready, it waits up to three seconds for
-progress, then cancels any remaining updates and plays the reply.
+most once every five seconds. The final reply waits for queued updates to finish. Identical
+consecutive lines in the queue are played only once.
 
 For both typed and spoken Companion turns, the engine shows one short acknowledgment before
 the first tool batch or a delegation handoff. With **Speak replies** on, it also reads the line
@@ -197,6 +206,7 @@ speaker off, the acknowledgment stays text-only. A simple answer without tools o
 no separate acknowledgment. **Stop** cancels the turn and pending playback; talking over playback
 stops the audio, not the work. With spoken replies enabled, automatic delegation notices can be
 read once nothing is being heard, queued or read; the microphone stays open while they play.
+Companion reads one short first-person sentence and leaves detailed job status and diagnostics in the widget. If the model can't supply a suitable sentence, Companion announces only the job and its known state.
 
 Live voice synthesizes each read-out whole and plays it as one continuous clip, so replies are
 never broken up at sentence boundaries. This applies to every TTS backend (`say`, eSpeak NG,
@@ -215,14 +225,15 @@ finishes.
 These events let a client run a hands-free conversation without polling:
 
 - `live_listening` (`listening`) reports the session microphone opening (`listening: true`, with the capture `source` and whether `talk_over` is possible) or closing (`listening: false` with `reason`: `muted`, `stopped`, `restarted`, or `error` with a `message`).
-- `live_level` (`level`, `speech`) reports the microphone about ten times a second while it is open (or while `live_listen` records): `level` is the loudest RMS since the last report (0 is silence; speech is roughly 0.02 to 0.3), and `speech` is true while an utterance is being heard.
+- `live_level` (`level`, `speech`) reports the microphone about ten times a second while it is open (or while `live_listen` records). `level` is the loudest RMS since the last report (0 is silence). For the continuous microphone, `speech` indicates recent voiced audio in a confirmed utterance, not the full endpoint wait. For one-shot `live_listen`, it reports whether the endpointer is inside an utterance.
 - `live_hearing` (`utterance_id`, `hearing`) brackets each utterance the session microphone hears. `over_playback: true` marks speech that began over a read-out; with talk-over on, that read-out ends with `live_speech` `cancelled: true, talk_over: true`.
 - `live_utterance` (`utterance_id`, `text`, `queued`) reports what an utterance said. Non-empty text becomes a turn; `queued: true` means it waits for earlier speech or playback. Speech heard while a turn runs steers that turn instead and is marked `steered: true` (see "Speaking while Companion works" below). Empty text was noise. A failed transcription arrives as `live_error` with the `utterance_id` instead.
 - `live_side_reply` (`utterance_id`, `text`, `spoken`) is Companion's short answer to steering speech. `spoken: false` means it is shown as text only (muted or stopped). A failed side reply arrives as `live_error` with `phase: "side_reply"` and does not affect the turn.
 - `live_queue` (`queued`: `[{utterance_id, text}]`) lists heard speech not yet sent, oldest first, whenever it changes.
 - `live_transcript` (`text`) arrives as a turn starts from heard speech (with `utterance_id`) or as soon as `live_listen` has recognized the speech, before the turn runs, so the client can show what was heard while Dial works.
 - `live_turn_done` (`utterance_id`, `request_id: "utterance:<id>"`, then `result` or `error`) settles a turn started from the session microphone, in place of an RPC response. Its `result` has the same shape as a `live_listen` response.
-- `live_speech` (`speaking`) brackets each read-out: `true` when it starts, then `false` when it finishes, is stopped (`cancelled: true`, plus `talk_over: true` when the user's speech stopped it), or fails. Tool-queued speech and its errors carry `phase: "progress"`; side replies carry `phase: "side_reply"`. Clients using `live_listen` turn by turn should wait for both the turn response and the final ending event before listening again.
+- `live_speech` (`speaking`) brackets each read-out: `true` when it starts, then `false` when it finishes, is stopped (`cancelled: true`, plus `talk_over: true` when the user's speech stopped it), or fails. Tool-queued speech and its errors carry `phase: "progress"`; side replies carry `phase: "side_reply"`.
+- `live_speech_queue` (`delta`) adds `1` when a model playback lane first queues speech and subtracts `1` when the lane drains, even if playback was stopped. The lane remains occupied between clips and while they synthesize. Clients should wait for the turn response and for this count to return to zero before announcing a delegation update or starting another `live_listen` automatically.
 - `live_playback` is a diagnostic record for each spoken clip: `reason` (`clip_end`, `barge_in`,
   `stopped`, `superseded`, `error`, or `skipped`), `clip` (always 0: each read-out is one clip),
   `samples_played` of `samples_total` at `sample_rate`, and `underruns` for streamed

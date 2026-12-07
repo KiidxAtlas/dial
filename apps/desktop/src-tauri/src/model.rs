@@ -2111,10 +2111,12 @@ impl Model {
                 }
                 "live_hearing" => {
                     let hearing = event.body["hearing"].as_bool().unwrap_or_default();
-                    if hearing && let Some(id) = event.body["utterance_id"].as_u64() {
-                        self.voice.hearing_utterance(id);
+                    if let Some(id) = event.body["utterance_id"].as_u64() {
+                        if hearing {
+                            self.voice.hearing_utterance(id);
+                        }
+                        self.voice.hearing_changed(id, hearing);
                     }
-                    self.voice.hearing_changed(hearing);
                 }
                 "live_queue" => {
                     let queued = event.body["queued"]
@@ -2129,6 +2131,11 @@ impl Model {
                     let level = event.body["level"].as_f64().unwrap_or_default();
                     let speech = event.body["speech"].as_bool().unwrap_or_default();
                     self.voice.heard_level(level, speech);
+                }
+                "live_speech_queue" => {
+                    if let Some(delta) = event.body["delta"].as_i64() {
+                        self.voice.speech_queue_changed(delta);
+                    }
                 }
                 "live_speech" => {
                     let speaking = event.body["speaking"].as_bool().unwrap_or_default();

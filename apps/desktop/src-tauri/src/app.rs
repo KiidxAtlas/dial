@@ -804,6 +804,16 @@ pub(crate) fn with_running_identity_chat(
     }
 }
 
+fn register_identity_tools(tab: &Tab, chat: Option<&collab::Chat>) {
+    // Research is unattended and read-only. Registering these tools also occupies the
+    // engine's actor slot, even though the concurrent state read can already report readonly.
+    if !chat.is_some_and(|chat| chat.is_research_tab(tab.id))
+        && let Some(engine) = &tab.engine
+    {
+        crate::identities::agent::register(engine);
+    }
+}
+
 /// Run the same reducer and follow-up commands for visible and hidden projects.
 fn drain_project(
     host: &collab::Host<'_>,
@@ -838,9 +848,8 @@ fn drain_project(
             if identity_host.is_some()
                 && (connected
                     || (tab.session().is_some() && tab.session() != previous_session.as_deref()))
-                && let Some(engine) = tab.engine.as_ref()
             {
-                crate::identities::agent::register(engine);
+                register_identity_tools(tab, collab_chat.as_deref());
             }
             if let Some(browser) = browser_state {
                 let active_identity = || {

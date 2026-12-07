@@ -765,12 +765,7 @@ impl Live {
             .iter()
             .find_map(|entry| match entry {
                 Entry::Assistant(reply) if !reply.abandoned => {
-                    let text = reply
-                        .text
-                        .split("```collab")
-                        .next()
-                        .unwrap_or_default()
-                        .trim();
+                    let text = dial_desktop_companion::mind::visible_partial(&reply.text).trim();
                     (!text.is_empty()).then(|| tail(text, PARTIAL_LIMIT))
                 }
                 _ => None,
@@ -909,7 +904,7 @@ mod tests {
         let live = super::Live::of(&model, true);
         assert!(live.working);
         assert_eq!(live.activity.as_deref(), Some("Microphone listening"));
-        model.voice.heard_level(0.1, true);
+        model.voice.hearing_changed(1, true);
         assert_eq!(
             super::Live::of(&model, true).activity.as_deref(),
             Some("Hearing you…")

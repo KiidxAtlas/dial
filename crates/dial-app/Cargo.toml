@@ -13,6 +13,7 @@ dial-storage.workspace = true
 dial-tools.workspace = true
 dial-computer.workspace = true
 dial-agent.workspace = true
+dial-desktop-companion.workspace = true
 dial-ui.workspace = true
 dial-protocol.workspace = true
 anyhow.workspace = true

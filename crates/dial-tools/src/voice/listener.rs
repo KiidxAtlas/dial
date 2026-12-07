@@ -30,6 +30,8 @@ use std::{
 /// Room echo outlasts the player process by a little; keep gating for this long after it ends.
 const ECHO_TAIL: Duration = Duration::from_millis(250);
 const RESIDUAL_GATE: f32 = 0.012;
+/// A brief continuation stays in capture, before we commit to STT or start/steer a turn.
+const CONTINUATION_MS: u32 = 600;
 
 /// What the continuous listener reports. Utterance ids count up from one per listener and
 /// arrive in order: `Hearing`, then `Heard`, then exactly one `Transcript` for each id.
@@ -172,7 +174,11 @@ impl Pipeline {
     pub(super) fn new(stt: &SttConfig) -> Self {
         let limit_ms = u32::try_from(stt.max_recording_secs.clamp(1, 600)).unwrap_or(600) * 1000;
         let config = EndpointerConfig {
-            end_silence_ms: stt.end_silence_ms.clamp(100, 5000),
+            end_silence_ms: stt
+                .end_silence_ms
+                .clamp(100, 5000)
+                .saturating_add(CONTINUATION_MS)
+                .min(5000),
             min_speech_ms: stt.min_speech_ms.clamp(50, 5000),
             // Pause-free speech commits a segment at least once per recording cap.
             max_segment_ms: EndpointerConfig::default().max_segment_ms.min(limit_ms),
@@ -180,7 +186,7 @@ impl Pipeline {
         };
         Self {
             config,
-            endpointer: Endpointer::new(config),
+            endpointer: Endpointer::live(config),
             onset: None,
             pieces: Vec::new(),
             hearing: false,
@@ -189,8 +195,8 @@ impl Pipeline {
         }
     }
 
-    pub(super) fn hearing(&self) -> bool {
-        self.hearing
+    fn speaking(&self) -> bool {
+        self.hearing && self.endpointer.recently_voiced()
     }
 
     fn capture(&mut self, samples: &mut [f32], at: Instant, playback: &Playback) -> Vec<Step> {
@@ -227,13 +233,15 @@ impl Pipeline {
         let mut steps = Vec::new();
         match gate {
             // An utterance already under way keeps recording over playback.
-            Gate::Playback { threshold, voice } if !self.hearing => {
+            Gate::Playback { threshold, voice }
+                if !self.hearing && !self.endpointer.in_speech() =>
+            {
                 let onset = self.onset.get_or_insert_with(Onset::new);
                 if let Some((pre_roll, trigger)) = onset.push(samples, threshold, voice) {
                     self.onset = None;
                     // Onset was measured against playback; recalibrating on the first word
                     // could mistake it for room noise.
-                    self.endpointer = Endpointer::new(EndpointerConfig {
+                    self.endpointer = Endpointer::live(EndpointerConfig {
                         calibrate_ms: 0,
                         ..self.config
                     });
@@ -263,26 +271,32 @@ impl Pipeline {
 
     fn feed(&mut self, samples: &[f32], steps: &mut Vec<Step>) {
         for frame in samples.chunks(FRAME) {
-            if self.hearing {
-                self.samples += frame.len();
-            }
+            let was_in_speech = self.endpointer.in_speech();
             for EndpointerEvent::Segment(segment) in self.endpointer.push(frame) {
                 self.pieces.push(segment);
-                // An utterance ends at a pause, or at the recording cap: speech that goes on
-                // past the cap continues as the next utterance, nothing is cut.
-                if !self.endpointer.in_speech() || self.samples >= self.limit {
+            }
+            if !self.endpointer.in_speech() && (was_in_speech || !self.pieces.is_empty()) {
+                // Also close a confirmed talk-over that didn't reach the STT minimum.
+                self.finish(steps);
+            } else if self.endpointer.in_speech() {
+                self.samples += frame.len();
+                if !self.hearing && self.endpointer.confirmed_speech() {
+                    self.hearing = true;
+                    steps.push(Step::Hearing(None));
+                }
+                // Enforce the utterance cap even during a pause, independently of STT segments.
+                if self.samples >= self.limit {
+                    for EndpointerEvent::Segment(segment) in self.endpointer.finish_at_limit() {
+                        self.pieces.push(segment);
+                    }
                     self.finish(steps);
                 }
-            }
-            if self.endpointer.in_speech() && !self.hearing {
-                self.hearing = true;
-                steps.push(Step::Hearing(None));
             }
         }
     }
 
     fn finish(&mut self, steps: &mut Vec<Step>) {
-        if !self.pieces.is_empty() {
+        if self.hearing || !self.pieces.is_empty() {
             if !self.hearing {
                 steps.push(Step::Hearing(None));
             }
@@ -443,6 +457,7 @@ fn run(
         // Playback references and recorder chunks are compared before either endpointing
         // or queuing audio for transcription, independently of the platform's player.
         let mut loudest = 0f32;
+        let mut last_audio = None;
         let mut reported = Instant::now();
         let ended = loop {
             if stop.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
@@ -455,6 +470,7 @@ fn run(
             }
             match rx.recv_timeout(Duration::from_millis(40)) {
                 Ok(Ok(mut chunk)) => {
+                    last_audio = Some(Instant::now());
                     loudest = loudest.max(wav::rms(&chunk.samples));
                     deliver(
                         pipeline.capture(&mut chunk.samples, chunk.at, playback),
@@ -470,7 +486,8 @@ fn run(
             if reported.elapsed() >= LEVEL_INTERVAL {
                 events(ListenEvent::Level(Level {
                     rms: std::mem::take(&mut loudest),
-                    speech: pipeline.hearing(),
+                    speech: last_audio.is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+                        && pipeline.speaking(),
                 }));
                 reported = Instant::now();
             }

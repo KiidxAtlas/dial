@@ -2538,6 +2538,7 @@ dependencies = [
  "dial-build-info",
  "dial-computer",
  "dial-core",
+ "dial-desktop-companion",
  "dial-llm",
  "dial-protocol",
  "dial-storage",
