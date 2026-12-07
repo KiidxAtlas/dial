@@ -1442,6 +1442,105 @@ available); offline fixture checks do not establish better local-model task succ
 The scripted `offline_compare.py` harness is a transport and wrapper regression tool. Its tool
 scripts are not a model benchmark and its results must not be reported as model quality.
 
+### One-command suite report
+
+`make bench-suite` runs the existing suites against one Dial build and writes one report. It is a
+thin wrapper over `examples/benchmarks/bench_suite.py`, which only orchestrates existing owners:
+`dial benchmark` runs and grades each suite, `compare.py` compares against a baseline, and the
+retained Harbor adapter plus `harbor_diagnostics.py` handle Harbor.
+
+```sh
+make bench-suite DRY_RUN=1                       # plan, record identities, run nothing
+make bench-suite MODEL=<loaded-model-id>        # local LM Studio, allow_remote=false
+make bench-suite DIAL_BIN=target/local/dial REPS=1 SUITES=local,efficiency \
+  BASELINE=target/benchmarks/suite-<earlier>
+make bench-suite HARBOR=1                        # adds Harbor: uses a Claude subscription grant
+```
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `DIAL_BIN` | `dial` on `PATH` | Executable under test. Its path, SHA-256, `--version`, revision and dirty flag are recorded; a revision different from the checkout `HEAD` is noted. |
+| `BENCH_PROFILE` (or `PROFILE=*.toml`) | `local-tasks-profiles.toml` | Machine profile for `local` and `efficiency`. Make's `PROFILE` is Cargo's build profile, so only a `.toml` value is taken as the benchmark profile. |
+| `MODEL` | the single loaded LM Studio model | Substituted into the profiles' `model` lines. With several or no loaded models the run refuses to start (a dry run records the model as unknown). |
+| `SUITES` | `local,efficiency,headline` | `local` = `local-tasks.toml` with the profile; `efficiency` = `efficiency.toml`; `headline` = the `bench-headline` contract (`local-tasks.toml` with `HEADLINE_PROFILES`). If `headline` would repeat the `local` command exactly, its result is reused and marked `reused`, not rerun. |
+| `HARBOR=1` | off | Opt-in Harbor run; see below. |
+| `REPS` | the profile's `repetitions` | 1–10; written into the copied profiles and used as Harbor `n_attempts`. |
+| `BASELINE` | none | An earlier suite directory (or its `summary.json`), compared suite by suite; or one `dial benchmark` report, compared with the matching suite. |
+
+A profile with `allow_remote = true` is refused unless `ALLOW_REMOTE=1`. Profiles are copied
+into the output with the model and repetitions filled in; the source files are not modified.
+
+Output goes to `$(CARGO_TARGET_DIR)/benchmarks/suite-<timestamp>/`: the effective
+`profiles.toml`/`headline-profiles.toml`, one directory per suite with its raw `report.json` and
+`run.log` (Harbor: `harbor/job.json`, `jobs/`, `run.log`, `diagnostics.json`, `build.log`), then
+`summary.json` and `summary.md`. Per suite and configuration the summary records checked
+correctness (independently checked successes / outcome-checked cases, as in `compare.py`),
+completion (cases whose agent finished its last turn without an agent error), summed and median
+case time, tokens, requests, tool calls and tool errors, invalid-run reasons, the baseline
+verdict (regressed cases and matched-success latency ratio) and the model IDs. A measurement
+that is missing or incomplete in any case is `null` in JSON and `unknown` in Markdown, never zero.
+The command exits 1 when a requested suite failed or was skipped or the baseline comparison
+found a correctness regression, and 2 for invalid inputs.
+
+**Harbor** needs Docker on an arm64 host, the `harbor` CLI (`HARBOR_COMMAND`, default
+`harbor run --config {config}`), a retained site with `dial_harbor.py` and `dataset/`
+(`HARBOR_SITE`, default `benchmarks/harbor-current/` or else the newest
+`benchmarks/harbor-site-*/`), and a Linux arm64 `dial`. `HARBOR_DIAL_BIN` reuses an existing
+Linux aarch64 ELF; otherwise the checkout, including uncommitted changes, is cross-built with the
+repository `Dockerfile`'s `build` stage (`--platform linux/arm64`). The binary's version is read
+in a container and written as the staged site's `revision`, which the adapter checks. A missing
+prerequisite marks Harbor `skipped` with the reason in both summaries and on stderr, and fails the
+command. The adapter fixes its own model (Sonnet 4.6 via the existing Claude subscription grant),
+not `MODEL`, and the Harbor binary is built from the checkout, not `DIAL_BIN`; both identities are
+recorded. The Harbor CLI invocation was not exercised in this checkout (no `harbor` installed).
+
+`--dry-run` (`DRY_RUN=1`) still probes the binary identity and the Harbor prerequisites and writes
+the effective profiles plus a summary whose suites are `planned`; it runs no benchmark, build or
+model. Offline contract: `python3 -m unittest discover -s examples/benchmarks -p 'test_bench_suite.py'`.
+
+### Local vs Sonnet
+
+`make benchmark-local` and `make benchmark-sonnet` run the `bench-suite` task set on two models
+with one shared, generated profile, so their reports compare directly. `bench_suite.py --target`
+does the run; `examples/benchmarks/bench_targets.py` only resolves the model and renders the profile.
+
+```sh
+make benchmark-local DRY_RUN=1          # resolve the loaded LM Studio model, run nothing
+make benchmark-local REPS=1 SUITES=local
+make benchmark-sonnet DRY_RUN=1         # resolve Sonnet 5.5 from Dial's catalog, run nothing
+make benchmark-sonnet                   # real run: spends Anthropic quota
+make benchmark-compare                  # latest local vs latest sonnet report
+```
+
+| Target | Model resolution | Fails when |
+| --- | --- | --- |
+| `benchmark-local` | `GET <server>/api/v0/models`; the one entry with `state = "loaded"` and type `llm`/`vlm` (embeddings are skipped). The server is Dial's `LM_STUDIO_BASE_URL` (its `/v1` stripped), else `LMSTUDIO_URL`, else `http://127.0.0.1:1234`; the run pins `LM_STUDIO_BASE_URL` so Dial uses that same server. `MODEL=<id>` picks among several loaded models and must itself be loaded. | The server is unreachable; no chat model is loaded (loaded embeddings are listed); several are loaded and no `MODEL=` (they are listed). |
+| `benchmark-sonnet` | `dial models anthropic --json` from `DIAL_BIN`, entries whose provider is `anthropic` only (never OpenRouter). `MODEL` defaults to `5.5`; `5.5`, `5-5` and `sonnet-5.5` match `claude-sonnet-5-5` or one dated `claude-sonnet-5-5-YYYYMMDD` (the undated ID wins over snapshots); a full `claude-sonnet-*` ID must match exactly. Requests use Dial's configured Anthropic sign-in or API key (shared auth). | The version is not in the catalog (the available Sonnet IDs are listed; there is no fallback), several dated snapshots match, the entry is unavailable, or `MODEL` is not a Sonnet. |
+
+Resolution also runs under `DRY_RUN=1`, so a dry run fails exactly like the real one;
+`python3 examples/benchmarks/bench_targets.py resolve local|sonnet` prints the resolved target alone.
+
+Both targets share `DIAL_BIN` (default `dial` on `PATH`), `SUITES` (default
+`local,efficiency,headline`; `headline` is reused from `local` since the profiles are identical),
+`REPS` and the limits in `bench_targets.SHARED_LIMITS`: 3 repetitions, a 180-second case deadline,
+`minimum_correctness = 1.0` and a 32768-token context budget. Only `allow_remote` (false for local,
+true for Sonnet; the target itself is the opt-in), the configuration name, provider and model differ.
+The context budget is a harness budget: the local runtime caps it to the loaded context, and the
+summary notes when the loaded context is smaller. `BENCH_PROFILE` is refused with `--target`.
+
+Output uses the bench-suite layout under `suite-<timestamp>-local/` or `suite-<timestamp>-sonnet/`.
+`summary.json` adds a `target` object (name, provider, exact model ID and how it was resolved; for
+local also the loaded and maximum context, quantization, architecture and server) and
+`model.provider`; `summary.md` adds a `Target:` line and notes.
+
+`make benchmark-compare` finds the newest completed (non-dry-run) summary for each target under
+`$(CARGO_TARGET_DIR)/benchmarks` (`LOCAL_REPORT=`/`SONNET_REPORT=` pin directories) and prints, per
+suite, both correctness, time and token figures plus `compare.py`'s case verdict with local as the
+baseline (cases local passed that Sonnet failed). It warns when repetitions or binaries differ. For
+the full JSON comparison of one suite run
+`python3 examples/benchmarks/compare.py <local-dir>/local/report.json <sonnet-dir>/local/report.json`.
+Offline contract: `python3 -m unittest discover -s examples/benchmarks -p 'test_bench_targets.py'`.
+
 ### Experimental settings ledger
 
 Every `experimental.*` setting stays behind its flag until a headline comparison shows it helps

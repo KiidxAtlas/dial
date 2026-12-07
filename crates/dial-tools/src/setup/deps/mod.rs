@@ -6,10 +6,13 @@
 
 pub mod bundled_node;
 pub mod bundled_python;
+mod espeak;
 mod kokoro;
+pub mod lsp_prebuilt;
 pub mod plan;
 pub mod prebuilt;
 pub mod run;
+pub mod source_build;
 pub mod updates;
 
 use std::path::{Path, PathBuf};
@@ -34,11 +37,16 @@ pub enum Method {
     UvTool(&'static str),
     /// A Homebrew formula. Homebrew installs into its own prefix, without sudo.
     Brew(&'static str),
+    /// Build a pinned Nix flake into the Nix store; retain it with a private output link.
+    NixBuild(&'static str),
     /// Needs the user: a service, a model file, or a privileged install. Dial shows the hint.
     Manual(&'static str),
     /// A pinned release archive from the project's own download, verified by SHA-256 and unpacked
     /// into Dial's install directory. Used only when no package manager above is available.
     Download(prebuilt::Prebuilt),
+    /// A pinned source archive built with CMake (from uv) and the system compilers, installed
+    /// into Dial's install directory. Used where no prebuilt above runs on this machine.
+    Cmake(&'static source_build::CmakeSource),
     /// A Go program installed with `go install <package>` using normal GOBIN/GOPATH settings.
     Go(&'static str),
     /// A rustup component (`rustup component add <name>`), which lands in the Rust toolchain.
@@ -102,9 +110,10 @@ macro_rules! uv_lsp {
     };
 }
 
-/// A language server from a Homebrew formula.
-macro_rules! brew_lsp {
-    ($program:literal, $title:literal, $formula:literal) => {
+/// A language server from Homebrew where it is installed, otherwise the project's pinned release
+/// for this platform (Windows, Linux, macOS without Homebrew), otherwise `$hint`.
+macro_rules! release_lsp {
+    ($program:literal, $title:literal, $formula:literal, $prebuilt:expr, $hint:expr) => {
         Recipe {
             id: $program,
             title: $title,
@@ -112,7 +121,11 @@ macro_rules! brew_lsp {
             program: $program,
             base: Base::Install,
             artifact: "",
-            methods: &[Method::Brew($formula)],
+            methods: &[
+                Method::Brew($formula),
+                Method::Download($prebuilt),
+                Method::Manual($hint),
+            ],
         }
     };
 }
@@ -183,12 +196,21 @@ pub const RECIPES: &[Recipe] = &[
     },
     Recipe {
         id: "espeak-ng",
-        title: "espeak-ng",
+        title: "eSpeak NG (standalone voice; not needed for Kokoro)",
         requires: &[],
         program: "espeak-ng",
         base: Base::Install,
         artifact: "",
-        methods: &[Method::Brew("espeak-ng")],
+        methods: &[
+            Method::Brew("espeak-ng"),
+            Method::Download(prebuilt::ESPEAK_NG),
+            Method::Cmake(&espeak::SOURCE),
+            Method::Manual(if cfg!(target_os = "linux") {
+                "install espeak-ng with your distribution’s package manager (Debian/Ubuntu: apt install espeak-ng), then check again"
+            } else {
+                "install eSpeak NG from https://github.com/espeak-ng/espeak-ng and put espeak-ng on PATH; Kokoro does not need it"
+            }),
+        ],
     },
     Recipe {
         id: "piper",
@@ -213,7 +235,14 @@ pub const RECIPES: &[Recipe] = &[
         program: "whisper-cli",
         base: Base::Install,
         artifact: "",
-        methods: &[Method::Brew("whisper-cpp")],
+        methods: &[
+            Method::Brew("whisper-cpp"),
+            Method::Download(prebuilt::WHISPER_CPP),
+            Method::Cmake(&source_build::WHISPER_CPP),
+            Method::Manual(
+                "install whisper-cli from https://github.com/ggml-org/whisper.cpp and put it on PATH, then run setup to download the model",
+            ),
+        ],
     },
     Recipe {
         // Video frames and audio clips for the `read`, `video` and `audio` tools.
@@ -279,24 +308,24 @@ pub const RECIPES: &[Recipe] = &[
             Method::Brew("gopls"),
         ],
     },
-    Recipe {
-        id: "lua-language-server",
-        title: "lua-language-server",
-        requires: &[],
-        program: "lua-language-server",
-        base: Base::Install,
-        artifact: "",
-        methods: &[Method::Brew("lua-language-server")],
-    },
-    Recipe {
-        id: "zls",
-        title: "zls",
-        requires: &[],
-        program: "zls",
-        base: Base::Install,
-        artifact: "",
-        methods: &[Method::Brew("zls")],
-    },
+    release_lsp!(
+        "lua-language-server",
+        "lua-language-server",
+        "lua-language-server",
+        lsp_prebuilt::LUA_LANGUAGE_SERVER,
+        if cfg!(target_env = "musl") {
+            "lua-language-server publishes no musl build: on Alpine run `apk add lua-language-server`, or build it from https://github.com/LuaLS/lua-language-server and put bin/lua-language-server on PATH"
+        } else {
+            "install lua-language-server from https://github.com/LuaLS/lua-language-server/releases and put bin/lua-language-server on PATH"
+        }
+    ),
+    release_lsp!(
+        "zls",
+        "zls",
+        "zls",
+        lsp_prebuilt::ZLS,
+        "install the zls release that matches your Zig version from https://github.com/zigtools/zls/releases and put zls on PATH"
+    ),
     npm_lsp!(
         "bash-language-server",
         "bash-language-server",
@@ -378,13 +407,83 @@ pub const RECIPES: &[Recipe] = &[
     uv_lsp!("basedpyright-langserver", "basedpyright", "basedpyright"),
     uv_lsp!("ruff", "Ruff", "ruff"),
     uv_lsp!("ty", "ty", "ty"),
-    brew_lsp!("marksman", "marksman", "marksman"),
-    brew_lsp!("texlab", "texlab", "texlab"),
-    brew_lsp!("jdtls", "Eclipse JDT language server", "jdtls"),
-    brew_lsp!("elixir-ls", "ElixirLS", "elixir-ls"),
-    brew_lsp!("gleam", "Gleam", "gleam"),
-    brew_lsp!("helm_ls", "helm-ls", "helm-ls"),
-    brew_lsp!("nixd", "nixd", "nixd"),
+    release_lsp!(
+        "marksman",
+        "marksman",
+        "marksman",
+        lsp_prebuilt::MARKSMAN,
+        "install marksman from https://github.com/artempyanykh/marksman/releases and put it on PATH"
+    ),
+    release_lsp!(
+        "texlab",
+        "texlab",
+        "texlab",
+        lsp_prebuilt::TEXLAB,
+        "texlab publishes no build for this system: run `cargo install --locked --git https://github.com/latex-lsp/texlab --tag v5.26.0 texlab` (needs Rust), then check again"
+    ),
+    Recipe {
+        id: "jdtls",
+        title: "Eclipse JDT language server",
+        requires: &[],
+        program: "jdtls",
+        base: Base::Install,
+        artifact: "",
+        // Homebrew's formula brings its own JDK and Python. The pinned release runs on the Java
+        // 21+ and Python 3 already on PATH; see `download_runtimes`.
+        methods: &[Method::Brew("jdtls"), Method::Download(prebuilt::JDTLS)],
+    },
+    Recipe {
+        id: "elixir-ls",
+        title: "ElixirLS",
+        requires: &[],
+        program: "elixir-ls",
+        base: Base::Install,
+        artifact: "",
+        // The release is a launcher that builds ElixirLS with the user's own Elixir and OTP, so it
+        // always matches the BEAM the project compiles with; see `download_runtimes`.
+        methods: &[
+            Method::Brew("elixir-ls"),
+            Method::Download(prebuilt::ELIXIR_LS),
+        ],
+    },
+    release_lsp!(
+        "gleam",
+        "Gleam",
+        "gleam",
+        lsp_prebuilt::GLEAM,
+        "install Gleam from https://gleam.run/getting-started/installing/ and put gleam on PATH"
+    ),
+    release_lsp!(
+        "helm_ls",
+        "helm-ls",
+        "helm-ls",
+        lsp_prebuilt::HELM_LS,
+        "helm-ls publishes no build for this system: run `go install github.com/mrjosh/helm-ls@v0.5.5` and put the result on PATH as helm_ls, then check again"
+    ),
+    Recipe {
+        id: "nixd",
+        title: "nixd",
+        requires: &[],
+        program: "nixd",
+        base: Base::Install,
+        artifact: "result/bin/nixd",
+        methods: if cfg!(windows) {
+            &[Method::Manual(
+                "nixd needs Nix, which is not supported on native Windows. Use Dial and Nix in a Linux environment such as WSL instead.",
+            )]
+        } else {
+            &[
+                Method::Brew("nixd"),
+                // nix-community/nixd 2.9.4, with its upstream flake.lock.
+                Method::NixBuild(
+                    "github:nix-community/nixd/5c2068140c96b62057fd660477fe5864b1f256fc#nixd",
+                ),
+                Method::Manual(
+                    "install Nix from https://nixos.org/download/, then check again to install nixd",
+                ),
+            ]
+        },
+    },
     // Delve, the Go debug adapter (`dlv dap`), offered when the `dap` tool needs it.
     Recipe {
         id: "dlv",
@@ -606,6 +705,98 @@ pub fn recipe(id: &str) -> Option<&'static Recipe> {
     RECIPES.iter().find(|recipe| recipe.id == id)
 }
 
+/// A program a downloaded release launches through rather than bundles. It must be on `PATH`
+/// (Java also from `JAVA_HOME`) before Dial downloads the release, and new enough to run it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Runtime {
+    pub title: &'static str,
+    pub program: &'static str,
+    pub version_args: &'static [&'static str],
+    pub min: (u64, u64, u64),
+    /// How to install it on this platform; Dial does not install language runtimes itself.
+    pub hint: &'static str,
+}
+
+const JAVA: Runtime = Runtime {
+    title: "Java 21+ (JDK)",
+    program: "java",
+    version_args: &["--version"],
+    min: (21, 0, 0),
+    hint: if cfg!(windows) {
+        "install a JDK 21 or newer (for example `winget install EclipseAdoptium.Temurin.21.JDK`) so java is on PATH or JAVA_HOME is set"
+    } else if cfg!(target_os = "macos") {
+        "install Homebrew so Dial can use its jdtls formula, or install a JDK 21 or newer (https://adoptium.net) and set JAVA_HOME"
+    } else {
+        "install a JDK 21 or newer with your package manager (Debian/Ubuntu: apt install openjdk-21-jdk-headless) or from https://adoptium.net"
+    },
+};
+
+/// jdtls' launcher is a Python script: `bin/jdtls` runs `python3`, `bin/jdtls.bat` runs `python`.
+const PYTHON: Runtime = Runtime {
+    title: "Python 3.9+",
+    program: if cfg!(windows) { "python" } else { "python3" },
+    version_args: &["--version"],
+    min: (3, 9, 0),
+    hint: if cfg!(windows) {
+        "install Python 3 from https://www.python.org/downloads/windows/ (or `winget install Python.Python.3.12`) with \"Add python.exe to PATH\"; the Microsoft Store alias does not work"
+    } else if cfg!(target_os = "macos") {
+        "install Homebrew so Dial can use its jdtls formula, or install Python 3 from https://www.python.org/downloads/macos/"
+    } else {
+        "install python3 with your package manager (Debian/Ubuntu: apt install python3)"
+    },
+};
+
+/// ElixirLS 0.31 builds with Elixir 1.16 or newer (Erlang/OTP comes with it).
+const ELIXIR: Runtime = Runtime {
+    title: "Elixir 1.16+ with Erlang/OTP",
+    program: "elixir",
+    version_args: &["--short-version"],
+    min: (1, 16, 0),
+    hint: if cfg!(windows) {
+        "install Erlang/OTP and Elixir with the Windows installers from https://elixir-lang.org/install.html#windows so elixir is on PATH"
+    } else if cfg!(target_os = "macos") {
+        "install Homebrew so Dial can use its elixir-ls formula, or install Elixir and Erlang/OTP (https://elixir-lang.org/install.html, e.g. with asdf or mise)"
+    } else {
+        "install Elixir 1.16+ and Erlang/OTP from https://elixir-lang.org/install.html (distribution packages are often older; asdf or mise give current versions)"
+    },
+};
+
+/// ElixirLS' installer fetches its sources with git.
+const GIT: Runtime = Runtime {
+    title: "git",
+    program: "git",
+    version_args: &["--version"],
+    min: (0, 0, 0),
+    hint: if cfg!(windows) {
+        "install Git for Windows from https://git-scm.com/download/win (or `winget install Git.Git`)"
+    } else if cfg!(target_os = "macos") {
+        "install the Xcode Command Line Tools (xcode-select --install) or Homebrew"
+    } else {
+        "install git with your package manager (Debian/Ubuntu: apt install git)"
+    },
+};
+
+/// Runtimes the pinned download of `id` needs from the system; empty for self-contained ones.
+pub fn download_runtimes(id: &str) -> &'static [Runtime] {
+    match id {
+        "jdtls" => &[JAVA, PYTHON],
+        "elixir-ls" => &[ELIXIR, GIT],
+        _ => &[],
+    }
+}
+
+/// Where a runtime is found: Java honors `JAVA_HOME` first, as jdtls' launcher does.
+pub fn find_runtime(runtime: &Runtime, env: &Env, java_home: Option<&Path>) -> Option<PathBuf> {
+    if runtime.program == "java"
+        && let Some(home) = java_home
+        && let Some(java) =
+            crate::platform::fs::executable_candidate(&home.join("bin").join("java"))
+    {
+        return Some(java);
+    }
+    env.find(runtime.program)
+}
+
 /// Dial's own install directory for one dependency.
 pub fn install_dir(user_dir: &Path, id: &str) -> PathBuf {
     crate::config::paths::tools_dir(user_dir).join(id)
@@ -644,7 +835,8 @@ pub fn locate(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
     installed(recipe, env).or_else(|| env.find(recipe.program))
 }
 
-/// What Dial itself installed for `recipe`: its artifact, or the binary of a direct download.
+/// What Dial itself installed for `recipe`: its artifact, or the binary of a direct download or
+/// source build.
 fn installed(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
     if recipe.id == "kokoro" {
         return crate::voice::kokoro::installed(&env.user_dir);
@@ -663,11 +855,12 @@ fn installed(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
     recipe
         .methods
         .iter()
-        .find_map(|method| match method {
+        .filter_map(|method| match method {
             Method::Download(prebuilt) => Some(dir.join(prebuilt.binary)),
+            Method::Cmake(source) => Some(dir.join(source.binary)),
             _ => None,
         })
-        .filter(|path| path.exists())
+        .find(|path| path.exists())
 }
 
 /// The default whisper.cpp model (`ggml-base.en.bin`) from whisper.cpp's own download source.
@@ -751,6 +944,8 @@ pub fn settings_for(id: &str, location: &Path) -> Vec<(String, String)> {
         "gopls" => lsp("gopls", &value),
         "lua-language-server" => lsp("lua-language-server", &value),
         "zls" => lsp("zls", &value),
+        "jdtls" => lsp("jdtls", &value),
+        "elixir-ls" => lsp("elixirls", &value),
         _ => Vec::new(),
     }
 }

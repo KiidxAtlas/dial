@@ -1,38 +1,47 @@
 use super::*;
-use std::sync::mpsc;
+use crate::voice::wav;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+
+type Chunk = Result<Vec<f32>, String>;
+
+/// Feed queued microphone chunks to an onset detector until playback ends or is cancelled,
+/// as the listener does while our audio plays.
+fn detect(
+    rx: &mpsc::Receiver<Chunk>,
+    playback_ended: &AtomicBool,
+    cancel: &AtomicBool,
+    mut gate: impl FnMut() -> (f32, bool),
+) -> Option<(Vec<f32>, BargeTrigger)> {
+    let mut onset = Onset::new();
+    while !cancel.load(Ordering::SeqCst) && !playback_ended.load(Ordering::SeqCst) {
+        let Ok(Ok(samples)) = rx.try_recv() else {
+            break;
+        };
+        let (threshold, voice) = gate();
+        if let Some(found) = onset.push(&samples, threshold, voice) {
+            return Some(found);
+        }
+    }
+    None
+}
 
 #[test]
 fn playback_echo_and_short_bursts_do_not_confirm() {
-    let envelope = PlaybackEnvelope::default();
-    envelope.observe(0.30);
     let mut onset = Onset::new();
     for _ in 0..60 {
-        assert!(
-            onset
-                .push(&[0.13; FRAME], envelope.threshold(), true)
-                .is_none()
-        );
+        assert!(onset.push(&[0.13; FRAME], 0.165, true).is_none());
     }
     for _ in 0..8 {
-        assert!(
-            onset
-                .push(&[0.40; FRAME], envelope.threshold(), true)
-                .is_none()
-        );
+        assert!(onset.push(&[0.40; FRAME], 0.165, true).is_none());
     }
     for _ in 0..4 {
-        assert!(
-            onset
-                .push(&[0.0; FRAME], envelope.threshold(), true)
-                .is_none()
-        );
+        assert!(onset.push(&[0.0; FRAME], 0.165, true).is_none());
     }
     for _ in 0..8 {
-        assert!(
-            onset
-                .push(&[0.40; FRAME], envelope.threshold(), true)
-                .is_none()
-        );
+        assert!(onset.push(&[0.40; FRAME], 0.165, true).is_none());
     }
 }
 
@@ -95,13 +104,11 @@ fn monitor_chunks(chunks: Vec<Vec<f32>>) -> Option<(Vec<f32>, BargeTrigger)> {
     }
     // Dropping the sender ends monitoring like the end of playback would.
     drop(send);
-    let envelope = PlaybackEnvelope::default();
-    envelope.observe(0.30);
     detect(
         &rx,
         &AtomicBool::new(false),
         &AtomicBool::new(false),
-        || (envelope.threshold(), true),
+        || (0.165, true),
     )
 }
 
@@ -165,7 +172,7 @@ fn remainder_stream_keeps_every_sample_and_reports_its_length() {
 }
 
 #[test]
-fn peak_envelope_from_pcm_matches_file_and_stream_without_rewriting_bytes() {
+fn pcm_reference_matches_file_and_stream_without_rewriting_bytes() {
     use std::io::{Cursor, Read};
     struct Fragmented(Cursor<Vec<u8>>);
     impl Read for Fragmented {
@@ -185,8 +192,49 @@ fn peak_envelope_from_pcm_matches_file_and_stream_without_rewriting_bytes() {
     let copied = copy_pcm(&mut reader, &mut forwarded, &stream).unwrap();
     assert_eq!(copied as usize, wav.len() - 44);
     assert_eq!(forwarded, wav[44..]);
-    assert!((stream.threshold() - 0.1375).abs() < 0.0001);
-    assert_eq!(file.threshold(), stream.threshold());
+    assert_eq!(stream.clip_samples(), file.clip_samples());
+    let start = Instant::now();
+    file.start_reference(start);
+    for reference in [&file, &stream] {
+        let mut mic = [0.21; FRAME];
+        assert!(
+            reference
+                .subtract_echo(&mut mic, start + Duration::from_millis(30))
+                .is_some()
+        );
+        assert!(wav::rms(&mic) < 0.001);
+    }
+}
+
+#[test]
+fn say_aifc_pcm_is_a_playback_reference() {
+    // `say` writes FORM/AIFC with twos (signed 16-bit big endian), not FORM/AIFF.
+    let count = FRAME * 2;
+    let mut file = b"FORM\0\0\0\0AIFCCOMM\0\0\0\x16\0\x01".to_vec();
+    file.extend_from_slice(&(count as u32).to_be_bytes());
+    file.extend_from_slice(&[0, 16, 0x40, 0x0c, 0xfa, 0, 0, 0, 0, 0, 0, 0]); // 16 kHz
+    file.extend_from_slice(b"twosSSND");
+    file.extend_from_slice(&(8 + 2 * count as u32).to_be_bytes());
+    file.extend_from_slice(&[0; 8]); // no offset or blocking
+    for _ in 0..count {
+        file.extend_from_slice(&0x2000_i16.to_be_bytes());
+    }
+    let form_len = (file.len() - 8) as u32;
+    file[4..8].copy_from_slice(&form_len.to_be_bytes());
+    let temp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(temp.path(), file).unwrap();
+    let envelope = PlaybackEnvelope::default();
+    let start = Instant::now();
+    envelope.start_reference(start);
+    file_envelope(temp.path(), &envelope);
+    assert_eq!(envelope.clip_samples(), Some((count as u64, 16_000)));
+    let mut mic = [0.20; FRAME];
+    assert!(
+        envelope
+            .subtract_echo(&mut mic, start + Duration::from_millis(30))
+            .is_some()
+    );
+    assert!(wav::rms(&mic) < 0.001);
 }
 
 #[test]

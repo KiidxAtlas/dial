@@ -140,8 +140,25 @@ fn respond(
     let streaming = request["stream"] == true;
     requests.lock().push(request);
     arrived.send(()).expect("notify provider request arrival");
-    let mut delta = replies
-        .pop_front()
+    // A reply keyed on request text answers the request that contains it, wherever it is in
+    // the script, so a concurrent side request cannot take the main turn's reply.
+    let body_text = String::from_utf8_lossy(&body);
+    let keyed = replies.iter().position(|reply| {
+        reply["when_request_contains"]
+            .as_str()
+            .is_some_and(|marker| body_text.contains(marker))
+    });
+    let next = keyed.or_else(|| {
+        replies
+            .iter()
+            .position(|reply| reply.get("when_request_contains").is_none())
+    });
+    let mut delta = next
+        .and_then(|index| replies.remove(index))
+        .map(|reply| match reply.get("when_request_contains") {
+            Some(_) => reply["reply"].clone(),
+            None => reply,
+        })
         .unwrap_or_else(|| json!({"role":"assistant", "content":"done"}));
     if let Some(reply) = delta
         .as_object_mut()

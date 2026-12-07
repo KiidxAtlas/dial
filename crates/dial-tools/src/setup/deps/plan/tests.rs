@@ -37,6 +37,113 @@ pub(crate) fn fake_tools(root: &Path, tools: &[&str]) -> Env {
 }
 
 #[test]
+fn missing_native_voice_tools_never_require_brew() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = fake_tools(tmp.path(), &[]);
+    for id in ["espeak-ng", "whisper-cpp"] {
+        let result = plan(recipe(id).unwrap(), &env);
+        if cfg!(all(windows, target_arch = "x86_64"))
+            || (id == "espeak-ng"
+                && matches!(
+                    prebuilt::current_platform(),
+                    Some("linux-x64" | "win32-arm64")
+                ))
+            || (id == "whisper-cpp"
+                && matches!(
+                    prebuilt::current_platform(),
+                    Some("linux-x64" | "linux-arm64" | "win32-arm64")
+                )
+                && !crate::setup::deps::source_build::prebuilt_blocked(recipe(id).unwrap()))
+        {
+            assert!(result.unwrap().fetch.is_some(), "{id}");
+        } else {
+            assert!(
+                matches!(result, Err(Blocked::Manual(_))),
+                "{id}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn launcher_releases_require_their_runtimes_before_downloading() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    for (id, runtimes, binary) in [
+        ("jdtls", ["java", python], prebuilt::JDTLS.binary),
+        ("elixir-ls", ["elixir", "git"], prebuilt::ELIXIR_LS.binary),
+    ] {
+        let recipe = recipe(id).unwrap();
+        for present in runtimes {
+            let tmp = tempfile::tempdir().unwrap();
+            let env = fake_tools(tmp.path(), &[present]);
+            match missing_runtime(recipe, "1", &env, None) {
+                Some(Blocked::Manual(hint)) => {
+                    assert!(hint.contains("not found on PATH"), "{hint}")
+                }
+                other => panic!("{id} with only {present}: {other:?}"),
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let env = fake_tools(tmp.path(), &runtimes);
+        assert_eq!(missing_runtime(recipe, "1", &env, None), None, "{id}");
+        if prebuilt::current_platform().is_none() {
+            continue;
+        }
+        let planned = plan(recipe, &env).unwrap();
+        let dest = install_dir(&env.user_dir, id);
+        assert_eq!(planned.fetch.unwrap().dest, dest);
+        assert_eq!(planned.expected, dest.join(binary));
+        if id == "elixir-ls" {
+            let [step] = &planned.steps[..] else {
+                panic!("{:?}", planned.steps)
+            };
+            assert_eq!(Path::new(&step.program), env.find("elixir").unwrap());
+            assert_eq!(
+                step.args,
+                [dest.join("quiet_install.exs").display().to_string()]
+            );
+            assert_eq!(step.env, [("MIX_ENV".to_owned(), "prod".to_owned())]);
+        } else {
+            assert!(planned.steps.is_empty());
+        }
+    }
+}
+
+#[test]
+fn java_home_satisfies_the_jdtls_java_runtime() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let tmp = tempfile::tempdir().unwrap();
+    let env = fake_tools(tmp.path(), &[python]);
+    let jdtls = recipe("jdtls").unwrap();
+    assert!(missing_runtime(jdtls, "1", &env, None).is_some());
+    let home = tmp.path().join("jdk");
+    let java = fake_tools(&home, &["java"]).path.remove(0);
+    std::fs::rename(java, home.join("bin")).unwrap();
+    assert_eq!(missing_runtime(jdtls, "1", &env, Some(&home)), None);
+}
+
+#[test]
+fn nixd_uses_a_pinned_nix_store_output_or_explains_its_platform_requirement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = fake_tools(tmp.path(), &["nix"]);
+    let recipe = recipe("nixd").unwrap();
+    if cfg!(windows) {
+        assert!(setup_blocker(recipe, &env).unwrap().contains("WSL"));
+    } else {
+        let plan = plan(recipe, &env).unwrap();
+        let link = plan.destination.join("result");
+        assert_eq!(plan.expected, link.join("bin/nixd"));
+        assert_eq!(plan.steps[0].args[4], link.display().to_string());
+        assert!(plan.steps[0].args[5].ends_with("5c2068140c96b62057fd660477fe5864b1f256fc#nixd"));
+        assert!(
+            setup_blocker(recipe, &fake_tools(tmp.path().join("empty").as_path(), &[]))
+                .unwrap()
+                .contains("install Nix")
+        );
+    }
+}
+
+#[test]
 fn bun_prefers_npm_into_dial_dir_and_never_uses_sudo() {
     let tmp = tempfile::tempdir().unwrap();
     let env = fake_tools(tmp.path(), &["npm", "brew"]);
@@ -59,6 +166,7 @@ fn bun_prefers_npm_into_dial_dir_and_never_uses_sudo() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn falls_back_to_brew_when_npm_is_absent() {
     let tmp = tempfile::tempdir().unwrap();
@@ -106,8 +214,22 @@ fn preview_accounts_for_uv_installed_first() {
     assert!(plan(whisper, &env).is_err());
     assert_eq!(setup_blocker(whisper, &env), None);
     let preview = super::super::run::preview_text(whisper.id, &env);
-    assert!(preview.contains("install uv"), "{preview}");
-    assert!(preview.contains("uv tool install mlx-whisper"), "{preview}");
+    let prerequisite = format!(
+        "Also sets up first: {}",
+        super::super::run::preview_text("uv", &env)
+    );
+    let prereq_start = preview
+        .find(&prerequisite)
+        .unwrap_or_else(|| panic!("missing uv prerequisite: {preview}"));
+    let install_start = preview
+        .lines()
+        .find(|line| line.starts_with("Runs: ") && line.ends_with(" tool install mlx-whisper"))
+        .and_then(|line| preview.find(line))
+        .unwrap_or_else(|| panic!("missing mlx-whisper install command: {preview}"));
+    assert!(
+        prereq_start + prerequisite.len() <= install_start,
+        "{preview}"
+    );
 }
 
 #[test]
@@ -131,7 +253,12 @@ fn no_package_manager_is_reported_plainly() {
     // Bun can be downloaded on supported platforms, so only the package managers that
     // remain are named when nothing is on PATH.
     let blocked = plan(recipe("gopls").unwrap(), &env);
-    assert_eq!(blocked, Err(Blocked::NoPackageManager(vec!["brew", "go"])));
+    let managers = if cfg!(target_os = "macos") {
+        vec!["brew", "go"]
+    } else {
+        vec!["go"]
+    };
+    assert_eq!(blocked, Err(Blocked::NoPackageManager(managers)));
     if prebuilt::current_platform().is_some() {
         assert!(plan(recipe("bun").unwrap(), &env).is_ok());
     }

@@ -12,6 +12,7 @@ permissions:
 jobs:
   route:
     runs-on: ubuntu-22.04
+    timeout-minutes: 5
     outputs:
       scope: ${{ steps.select.outputs.scope }}
     steps:

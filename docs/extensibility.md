@@ -484,6 +484,12 @@ from other tools and Smithery installs follow the same rule. npm
 and PyPI packages are pinned to the version the registry lists; `npx`, `uvx` or `docker` must be on
 PATH. Config names are the last segment of the listing name (`io.github.acme/notes` → `notes`).
 
+A global install preserves existing MCP entries whose command or URL is supplied by the current
+project configuration. The new entry must work as a standalone global definition; Dial does not
+copy project settings into it or overwrite an existing server. If Dial reports that an enabled
+entry needs a `program` or `url`, check the server named in the error, not just the one being
+installed. Complete that entry in the scope where it should run, or remove it if it is obsolete.
+
 Configured servers start connecting while Dial opens, in parallel with the session and the first
 agent, each within its own startup budget. The first model request does not wait for servers still
 connecting. Each ready server joins at a turn's first request independently of slower servers;

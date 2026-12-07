@@ -46,6 +46,7 @@ fn list(layout: &Layout, config: &Config, scan: &ModelScan, role: Option<Role>) 
         Some("acme"),
         role,
         scan,
+        false,
     )
 }
 
@@ -324,4 +325,111 @@ fn explicit_embedding_override_takes_precedence_over_local_checkpoint_readiness(
         assert_eq!(result.state, ReadinessState::NeedsSetup);
         assert_eq!(result.reason_code.as_deref(), Some("embedding_override"));
     }
+}
+
+#[test]
+fn companion_assignment_saves_the_exact_route_without_readiness() {
+    use crate::config::settings_store::{self, Scope};
+
+    let (_dir, layout, mut config, scan) = fixture();
+    let primary = entry(&config, "opaque", Default::default());
+    let mut second = primary.clone();
+    second.selection.base_url = Some("https://second.invalid/v1".into());
+    config.model_favorites.push(second.selection.clone());
+    let mut different_provider = primary.clone();
+    different_provider.selection.provider = "other".into();
+    different_provider.selection.base_url = Some("https://other.invalid/v1".into());
+    config
+        .model_favorites
+        .push(different_provider.selection.clone());
+    scan.publish(
+        scan.begin(),
+        vec![primary, second.clone(), different_provider],
+    )
+    .unwrap();
+
+    let current = config.selection();
+    let rows = inventory_list(
+        &layout,
+        &config,
+        &current,
+        None,
+        Some(Role::Chat),
+        &scan,
+        true,
+    );
+    let matching: Vec<_> = rows.iter().filter(|r| r["model_id"] == "opaque").collect();
+    assert_eq!(matching.len(), 3);
+    let exact = matching
+        .iter()
+        .find(|r| r["base_url"] == "https://second.invalid/v1")
+        .unwrap();
+    let id = exact["route_id"].as_str().unwrap();
+    assert_eq!(exact["role_readiness"]["chat"]["state"], "unverified");
+    let apply = |params| set_role_model_for_scan(&layout, &config, &params, None, Some(&scan));
+    let bare =
+        apply(json!({"role":"companion","provider":"acme","model_id":"opaque","inventory":true}))
+            .unwrap_err();
+    assert!(
+        bare.to_string()
+            .contains("More than one endpoint or account")
+    );
+    assert!(apply(json!({"role":"companion","provider":"other","model_id":"opaque","inventory":true,"route_id":id})).is_err());
+
+    // A failed diagnostic must not prevent saving the selected Companion route.
+    let mut registry = RoleVerifiers::default();
+    registry.register(Role::Chat, |ctx| {
+        assert_eq!(
+            ctx.entry.selection.base_url.as_deref(),
+            Some("https://second.invalid/v1")
+        );
+        Readiness::new(ReadinessState::NeedsSetup, Evidence::Probe)
+    });
+    let result = verify_with(
+        (&layout, &config),
+        &current,
+        &scan,
+        &json!({"role":"chat","provider":"acme","model_id":"opaque","route_id":id}),
+        Arc::new(AtomicBool::new(false)),
+        || Ok((layout.clone(), config.clone())),
+        &registry,
+    )
+    .unwrap();
+    assert_eq!(result["readiness"]["state"], "needs_setup");
+    assert!(apply(json!({"role":"small","provider":"acme","model_id":"opaque","inventory":true,"route_id":id})).is_err());
+    for role in ["task", "companion"] {
+        apply(json!({"role":role,"provider":"acme","model_id":"opaque","inventory":true,"route_id":id})).unwrap();
+        let layer = settings_store::load_layer(&layout, Scope::Global).unwrap();
+        let saved: ModelSelection = layer["model_roles"][role].clone().try_into().unwrap();
+        assert_eq!(saved.provider, "acme");
+        assert_eq!(saved.model, "opaque");
+        assert_eq!(saved.base_url, second.selection.base_url);
+        assert_eq!(preference(&config, &saved), id);
+    }
+
+    let ordinary = |role, model_id| json!({"role":role,"provider":"acme","model_id":model_id});
+    assert!(apply(ordinary("companion", "nonexistent")).is_err());
+    let discovered = scan.snapshot();
+    let expected = select_chat(
+        &config,
+        &current,
+        &layout.user_dir,
+        "acme",
+        "opaque",
+        discovered.as_deref(),
+    )
+    .unwrap();
+    set_role_model(
+        &layout,
+        &config,
+        &ordinary("companion", "opaque"),
+        discovered.as_deref(),
+    )
+    .unwrap();
+    let layer = settings_store::load_layer(&layout, Scope::Global).unwrap();
+    let saved: ModelSelection = layer["model_roles"]["companion"]
+        .clone()
+        .try_into()
+        .unwrap();
+    assert_eq!(saved, expected);
 }

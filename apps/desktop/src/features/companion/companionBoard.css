@@ -14,18 +14,17 @@
   align-items: center;
   gap: var(--space-xs);
   flex-wrap: wrap;
-  padding: var(--space-sm) clamp(10px, 3%, 24px);
+  padding: 6px clamp(10px, 3%, 24px);
 }
 .companion-pills button {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-sm);
-  height: 28px;
-  padding: 0 var(--space-xs) 0 var(--space-md);
+  gap: 6px;
+  height: 26px;
+  padding: 0 4px 0 10px;
   border-radius: 999px;
-  border: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -33,11 +32,10 @@
 .companion-pills button[aria-expanded='true'] {
   color: var(--text-strong);
   background: var(--active);
-  border-color: var(--border-strong);
 }
 .companion-count {
-  min-width: 20px;
-  padding: 1px 6px;
+  min-width: 18px;
+  padding: 0 5px;
   border-radius: 999px;
   background: var(--hover);
   color: var(--text-muted);

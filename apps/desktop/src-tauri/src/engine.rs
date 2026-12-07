@@ -280,21 +280,30 @@ pub enum Command {
         method: Option<String>,
         instructions: Option<String>,
     },
-    /// Start voice mode: the engine reads each final answer aloud.
+    /// Start voice mode: the engine opens the session microphone, sends what it hears as turns
+    /// (queued in order while busy) and reads each final answer aloud. The contexts apply to
+    /// every turn started from heard speech.
     LiveStart {
         instructions: Option<String>,
+        muted: Option<bool>,
+        client_context: Option<ClientContext>,
+        identity_context: Option<IdentityContext>,
     },
-    /// Record one utterance and run it as a turn.
+    /// Record one utterance and run it as a turn (engines without a session microphone).
     LiveListen {
         client_context: Option<ClientContext>,
         identity_context: Option<IdentityContext>,
     },
     /// Replace attachments for the next accepted live listen, including engine-started barge-in.
     LiveImages(Vec<LiveImage>),
-    /// Silence (or unsilence) spoken replies.
+    /// Silence (or unsilence) spoken replies. The microphone keeps listening.
     LiveMute(bool),
+    /// Close (`false`) or reopen the session microphone.
+    LiveMicrophone(bool),
     /// End voice mode.
     LiveStop,
+    /// End Companion microphone input without cancelling spoken replies.
+    LiveStopListening,
     /// Read text aloud (`None` stops reading), in or out of voice mode.
     LiveSpeak(Option<String>),
 }
@@ -612,10 +621,24 @@ impl Command {
                 }
                 (Purpose::Compact, "compact", params)
             }
-            Self::LiveStart { instructions } => {
-                let mut params = json!({"barge_in_events":true});
+            Self::LiveStart {
+                instructions,
+                muted,
+                client_context,
+                identity_context,
+            } => {
+                let mut params = json!({"listen":true});
+                if let Some(muted) = muted {
+                    params["muted"] = json!(muted);
+                }
                 if let Some(instructions) = instructions {
                     params["instructions"] = json!(instructions);
+                }
+                if let Some(ctx) = client_context.as_ref().filter(|ctx| !ctx.is_empty()) {
+                    params["client_context"] = json!(ctx);
+                }
+                if let Some(identity) = identity_context.as_ref() {
+                    params["identity_context"] = json!(identity);
                 }
                 (Purpose::LiveStart, "live_start", params)
             }
@@ -636,7 +659,17 @@ impl Command {
                 (Purpose::LiveImages, "live_images", json!({"images":images}))
             }
             Self::LiveMute(muted) => (Purpose::LiveMute, "live_mute", json!({ "muted": muted })),
+            Self::LiveMicrophone(open) => (
+                Purpose::LiveMute,
+                "live_mute",
+                json!({ "microphone": open }),
+            ),
             Self::LiveStop => (Purpose::LiveStop, "live_stop", json!({})),
+            Self::LiveStopListening => (
+                Purpose::LiveStop,
+                "live_stop",
+                json!({"keep_playback":true}),
+            ),
             Self::LiveSpeak(Some(text)) => (Purpose::Speak, "live_speak", json!({ "text": text })),
             Self::LiveSpeak(None) => (Purpose::Speak, "live_speak", json!({})),
         }

@@ -1,7 +1,4 @@
-//! The macOS HAL voice-activity detector runs on echo-cancelled input, with the default
-//! output as its reference. Unlike an AVAudioEngine app graph, it can cover external players.
-//! See Apple's WWDC23 “What’s new in voice processing”, 11:37, and AudioHardware.h.
-use std::sync::{Mutex, MutexGuard};
+//! Core Audio device selection for the Bluetooth microphone rule.
 
 #[repr(C)]
 struct Address {
@@ -19,13 +16,10 @@ const fn address(selector: &[u8; 4], scope: &[u8; 4]) -> Address {
 }
 
 const INPUT: Address = address(b"dIn ", b"glob");
-const ENABLE: Address = address(b"vAd+", b"inpt");
-const STATE: Address = address(b"vAdS", b"inpt");
 const DEVICES: Address = address(b"dev#", b"glob");
 const TRANSPORT: Address = address(b"tran", b"glob");
 const INPUT_STREAMS: Address = address(b"stm#", b"inpt");
 const NAME: Address = address(b"lnam", b"glob");
-static DETECTOR: Mutex<()> = Mutex::new(());
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -49,14 +43,6 @@ unsafe extern "C" {
         qualifier_size: u32,
         qualifier: *const (),
         data_size: &mut u32,
-    ) -> i32;
-    fn AudioObjectSetPropertyData(
-        object: u32,
-        property: &Address,
-        qualifier_size: u32,
-        qualifier: *const (),
-        data_size: u32,
-        data: &u32,
     ) -> i32;
 }
 
@@ -118,7 +104,7 @@ fn name(device: u32) -> Option<String> {
 }
 
 /// What playback monitoring should do with the system default microphone.
-pub(super) enum MonitorInput {
+pub(in crate::voice) enum MonitorInput {
     /// The default microphone is fine to keep open during playback.
     Default,
     /// The default microphone is a Bluetooth headset; monitor this other microphone instead.
@@ -129,7 +115,7 @@ pub(super) enum MonitorInput {
 
 /// Opening a Bluetooth headset's microphone switches it to the low-quality hands-free
 /// profile, which degrades and clips the speech being played. Prefer another microphone.
-pub(super) fn monitor_input() -> MonitorInput {
+pub(in crate::voice) fn monitor_input() -> MonitorInput {
     let Some(default) = get(1, &INPUT).filter(|&device| device != 0) else {
         return MonitorInput::Default;
     };
@@ -171,54 +157,8 @@ pub(super) fn monitor_input() -> MonitorInput {
         .map_or(MonitorInput::Unavailable, MonitorInput::Other)
 }
 
-fn enable(device: u32, value: u32) -> bool {
-    // SAFETY: Enable takes one UInt32 on the input scope; there is no qualifier.
-    unsafe { AudioObjectSetPropertyData(device, &ENABLE, 0, std::ptr::null(), 4, &value) == 0 }
-}
-
-pub(super) struct Detector {
-    device: u32,
-    previous: u32,
-    _lease: MutexGuard<'static, ()>,
-}
-
-impl Detector {
-    pub(super) fn start() -> Option<Self> {
-        let lease = DETECTOR.try_lock().ok()?;
-        let device = get(1, &INPUT)?; // kAudioObjectSystemObject
-        if device == 0 {
-            return None;
-        }
-        let previous = get(device, &ENABLE)?;
-        if previous == 0 && !enable(device, 1) {
-            return None;
-        }
-        let detector = Self {
-            device,
-            previous,
-            _lease: lease,
-        };
-        detector.voice()?;
-        Some(detector)
-    }
-
-    pub(super) fn voice(&self) -> Option<bool> {
-        // If the input route moved, do not count unreferenced samples as near-end speech.
-        (get(1, &INPUT) == Some(self.device)).then_some(())?;
-        get(self.device, &STATE).map(|state| state != 0)
-    }
-}
-
-impl Drop for Detector {
-    fn drop(&mut self) {
-        if self.previous == 0 {
-            enable(self.device, self.previous);
-        }
-    }
-}
-
 /// The HAL name of the current default microphone, for checking it matches cpal's naming.
 #[cfg(test)]
-pub(super) fn default_input_name() -> Option<String> {
+pub(in crate::voice) fn default_input_name() -> Option<String> {
     get(1, &INPUT).filter(|&device| device != 0).and_then(name)
 }

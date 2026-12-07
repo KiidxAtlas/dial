@@ -3,7 +3,7 @@
 // repository, the diff comes from Dial's own checkpoints instead: the file as it was before Dial
 // first edited it in this chat, compared with the file now.
 import { computed, ref, watch } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../../confirmation";
 import { diffHunks, type DiffHunk } from "../../diff";
 import { showToast, workspaceChange, workspaceFiles } from "../../bridge";
 import { addToPrompt, mention, showFile } from "../../workspace";

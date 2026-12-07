@@ -335,6 +335,77 @@ fn refuses_symlink_and_hardlink_targets() {
 }
 
 #[test]
+fn installs_do_not_get_blocked_by_existing_mcp_entries_completed_by_the_project() {
+    let (_home, _project, layout) = fixture();
+    let files = layout.config_files();
+    private_dir(files[1].parent().unwrap()).unwrap();
+    write_private(
+        &files[0],
+        b"[mcp.old_local]\nenabled = true\n[mcp.old_remote]\n",
+    )
+    .unwrap();
+    write_private(
+        &files[1],
+        b"[mcp.old_local]\nprogram = 'existing.cmd'\n[mcp.old_remote]\nurl = 'https://example.test/mcp'\n",
+    )
+    .unwrap();
+    let empty = toml::Table::new();
+    assert_eq!(load_config(&layout, &empty).unwrap().mcp.len(), 2);
+    let existing = load_layer(&layout, Scope::Global).unwrap();
+    let project = fs::read(&files[1]).unwrap();
+    let install = |name: &str, spec: &str| Change::Insert {
+        path: format!("mcp.{name}"),
+        value: toml::Value::Table(spec.parse().unwrap()),
+    };
+    let local = install("new_local", "program = 'new.cmd'\nargs = ['--stdio']");
+    let remote = install("new_remote", "url = 'https://example.test/new'");
+    for change in [local, remote] {
+        save_config(&layout, Scope::Global, &[change]).unwrap();
+    }
+    let saved = load_layer(&layout, Scope::Global).unwrap();
+    for name in ["old_local", "old_remote"] {
+        assert_eq!(saved["mcp"][name], existing["mcp"][name]);
+    }
+    assert_eq!(fs::read(&files[1]).unwrap(), project);
+    let reloaded = load_config(&layout, &empty).unwrap();
+    assert_eq!(reloaded.mcp.len(), 4);
+    assert_eq!(reloaded.mcp["new_local"].program, Path::new("new.cmd"));
+    assert_eq!(reloaded.mcp["new_local"].args, ["--stdio"]);
+    assert_eq!(
+        reloaded.mcp["new_remote"].url.as_deref(),
+        Some("https://example.test/new")
+    );
+
+    let before = fs::read(&files[0]).unwrap();
+    let invalid = [
+        install("broken", "enabled = true"),
+        Change::Remove {
+            path: "mcp.new_local.program".into(),
+        },
+        Change::Set {
+            path: "mcp.old_remote.args".into(),
+            value: toml::Value::Array(vec![]),
+        },
+    ];
+    for change in invalid {
+        let error = save_config(&layout, Scope::Global, &[change]).unwrap_err();
+        assert!(format!("{error:#}").contains("needs program or url"));
+        assert_eq!(fs::read(&files[0]).unwrap(), before);
+    }
+    for name in ["new_local", "old_local"] {
+        let error = save_config(
+            &layout,
+            Scope::Global,
+            &[install(name, "program = 'duplicate.cmd'")],
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("already configured"));
+        assert_eq!(fs::read(&files[0]).unwrap(), before);
+    }
+    assert_eq!(fs::read(&files[1]).unwrap(), project);
+}
+
+#[test]
 fn stale_insert_refuses_the_whole_batch_and_preserves_existing_bytes() {
     let (_home, _project, layout) = fixture();
     let install = |program: &str| Change::Insert {

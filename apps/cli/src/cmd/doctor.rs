@@ -33,6 +33,20 @@ pub(crate) fn run(
                 println!("{memory}");
             }
         }
+        Some(id) if id.starts_with("desktop-voice-") => {
+            let target = id.trim_start_matches("desktop-voice-");
+            let (kind, choice) = target
+                .split_once(':')
+                .map_or((target, None), |(kind, choice)| (kind, Some(choice)));
+            anyhow::ensure!(
+                yes == choice.is_some(),
+                "Voice setup requires an explicit confirmed choice"
+            );
+            let result = dial::setup::voice::desktop_setup(layout, kind, choice, &mut |line| {
+                eprintln!("{line}")
+            })?;
+            println!("{result}");
+        }
         Some(id) if id.starts_with("embeddings") => {
             let model = dial::setup::embeddings::model_from_id(id)
                 .ok_or_else(|| anyhow::anyhow!("unknown embedding model in {id}"))?;

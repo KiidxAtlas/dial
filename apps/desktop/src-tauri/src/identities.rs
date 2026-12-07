@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tauri::{AppHandle, Emitter};
 
+mod actions;
 pub(crate) mod agent;
 mod commands;
 pub mod fetch;
@@ -24,6 +25,7 @@ mod selection;
 #[cfg(test)]
 mod tests;
 
+pub use actions::{ActionDraft, ActionRun, IdentityAction};
 pub use commands::*;
 pub use selection::Preferences;
 
@@ -100,6 +102,7 @@ pub struct IdentityDef {
     pub files: Vec<IdentityFile>,
     pub links: Vec<IdentityLink>,
     pub docs: Vec<IdentityDoc>,
+    pub actions: Vec<IdentityAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -540,6 +543,7 @@ impl Store {
             files: Vec::new(),
             links: Vec::new(),
             docs: Vec::new(),
+            actions: Vec::new(),
         };
         let dir = root.join(&id);
         fs::create_dir_all(dir.join("files")).map_err(|e| e.to_string())?;
@@ -560,6 +564,10 @@ impl Store {
         def.name = new_name;
         def.created = now;
         def.updated = now;
+        for action in &mut def.actions {
+            action.on_load = false;
+            action.every_minutes = None;
+        }
         let dest_dir = self.root_dir()?.join(&new_id);
         fs::create_dir_all(dest_dir.join("files")).map_err(|e| e.to_string())?;
         fs::create_dir_all(dest_dir.join("links")).map_err(|e| e.to_string())?;

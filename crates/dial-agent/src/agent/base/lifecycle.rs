@@ -497,7 +497,7 @@ impl<'a> Agent<'a> {
             legacy_memory_migrated,
             pending_type: None,
             active_client_context: None,
-            live_speech: false,
+            spoken_replies: None,
             active_identity_context: None,
             identity_read_only_root: None,
             last_vcs_notice: None,
@@ -700,7 +700,7 @@ impl<'a> Agent<'a> {
             legacy_memory_migrated,
             pending_type: None,
             active_client_context: None,
-            live_speech: false,
+            spoken_replies: None,
             active_identity_context: None,
             identity_read_only_root: None,
             last_vcs_notice: None,
@@ -969,8 +969,8 @@ impl<'a> Agent<'a> {
 
     pub(in crate::agent) fn mode_notice(&self) -> Option<String> {
         let mut lines = Vec::new();
-        if self.live_speech && self.can_offer_live_speech() {
-            lines.push("Live voice: for a longer tool step, make a separate speech tool call (`action: speak`) before starting the work. Say what you're about to do in one short line, then proceed without waiting for playback. Skip quick steps and updates already given. Keep each line to 200 characters and send no more than one every five seconds; skip rate-limited updates rather than retrying or waiting. Put progress in the tool, not in assistant prose. Give the final answer separately without repeating the progress line.".to_owned());
+        if self.can_offer_live_speech() {
+            lines.push("Spoken replies are enabled: for a longer tool step, make a separate speech tool call (`action: speak`) before starting the work. Say what you're about to do in one short line, then proceed without waiting for playback. Skip quick steps and updates already given. Keep each line to 200 characters and send no more than one every five seconds; skip rate-limited updates rather than retrying or waiting. Put progress in the tool, not in assistant prose. Give the final answer separately without repeating the progress line.".to_owned());
         }
         if self.plan_mode {
             lines.push("Plan mode is on: read-only exploration; no edits or code execution. Submit the full plan with plan action=exit_plan and await approval.".to_owned());

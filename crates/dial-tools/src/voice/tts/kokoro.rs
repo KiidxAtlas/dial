@@ -39,6 +39,9 @@ pub(crate) fn complete(root: &Path) -> bool {
         TOKENS,
         LIBRARY,
         "model/espeak-ng-data/phontab",
+        "model/espeak-ng-data/phonindex",
+        "model/espeak-ng-data/phondata",
+        "model/espeak-ng-data/intonations",
         "model/espeak-ng-data/en_dict",
     ]
     .iter()
@@ -120,17 +123,35 @@ impl Drop for Engine {
     }
 }
 
+/// sherpa-onnx appends `/phontab` and other names to the data directory. Win32 does not
+/// normalize forward slashes in extended-length paths, so give the C runtime ordinary paths.
+fn sherpa_path(path: &Path) -> Result<CString> {
+    let text = path
+        .to_str()
+        .context("Kokoro requires a UTF-8 model path")?;
+    #[cfg(windows)]
+    let text = windows_sherpa_path(text);
+    Ok(CString::new(text.as_bytes())?)
+}
+
+#[cfg(any(windows, test))]
+fn windows_sherpa_path(text: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}").into();
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return rest.into();
+    }
+    text.into()
+}
+
 impl Engine {
     fn open(root: &Path) -> Result<Self> {
         ensure!(complete(root), "Kokoro installation is incomplete");
         let library_path = root.join(LIBRARY).canonicalize()?;
-        let paths = [MODEL, VOICES, TOKENS, ESPEAK].map(|part| -> Result<CString> {
-            let path = root.join(part);
-            Ok(CString::new(
-                path.to_str()
-                    .context("Kokoro requires a UTF-8 model path")?,
-            )?)
-        });
+        let paths = [MODEL, VOICES, TOKENS, ESPEAK].map(|part| sherpa_path(&root.join(part)));
         let [model, voices, tokens, espeak] = paths;
         let paths = [model?, voices?, tokens?, espeak?];
         // SAFETY: The config consists only of nullable C pointers, floats and integers.
@@ -253,3 +274,6 @@ pub(crate) fn synthesize(
 pub(crate) fn probe(root: &Path, output: &Path, cancel: &AtomicBool) -> Result<()> {
     Engine::open(root)?.synthesize("Kokoro is ready.", 1.0, output, cancel)
 }
+
+#[cfg(test)]
+mod tests;

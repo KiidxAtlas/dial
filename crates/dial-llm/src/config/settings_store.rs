@@ -68,7 +68,7 @@ pub fn review_model_config(
         .map(model_project_resets)
         .transpose()?
         .unwrap_or_default();
-    let (layers, _) = prepare_config(layout, scope, changes, &resets)?;
+    let (layers, _, _) = prepare_config(layout, scope, changes, &resets)?;
     fn diff(
         before: &toml::Table,
         after: &toml::Table,
@@ -437,7 +437,7 @@ pub fn preview_model_config(
     role: &str,
 ) -> Result<crate::config::types::Config> {
     let resets = model_project_resets(role)?;
-    let (_, config) = prepare_config(layout, scope, changes, &resets)?;
+    let (_, config, _) = prepare_config(layout, scope, changes, &resets)?;
     Ok(config)
 }
 
@@ -448,7 +448,7 @@ pub fn preview_config(
     changes: &[Change],
     overlay: &toml::Table,
 ) -> Result<crate::config::types::Config> {
-    let (layers, _) = prepare_config(layout, scope, changes, &[])?;
+    let (layers, _, _) = prepare_config(layout, scope, changes, &[])?;
     crate::config::types::Config::from_layers(layout, &layers[0], &layers[1], overlay)
 }
 
@@ -465,15 +465,10 @@ pub fn save_config_checked(
     let files = layout.config_files();
     let _global = interactive_lock(&files[0])?;
     let _project = interactive_lock(&files[1])?;
-    let (layers, config) = prepare_config(layout, scope, changes, &[])?;
+    let (layers, config, global) = prepare_config(layout, scope, changes, &[])?;
     check(&config)?;
-    if scope == Scope::Global {
-        check(&crate::config::types::Config::from_layers(
-            layout,
-            &layers[0],
-            &toml::Table::new(),
-            &toml::Table::new(),
-        )?)?;
+    if let Some(global) = global {
+        check(&global)?;
     }
     check(&crate::config::types::Config::from_layers(
         layout, &layers[0], &layers[1], overlay,
@@ -552,10 +547,10 @@ pub fn update_project_array(
     let files = layout.config_files();
     let _global = interactive_lock(&files[0])?;
     let _project = interactive_lock(&files[1])?;
-    let (layers, current) = prepare_config(layout, Scope::Project, &[], &[])?;
+    let (layers, current, _) = prepare_config(layout, Scope::Project, &[], &[])?;
     let mut items = array_at(&layers[1], path)?;
     update(&mut items, &current)?;
-    let (layers, config) = prepare_config(
+    let (layers, config, _) = prepare_config(
         layout,
         Scope::Project,
         &[Change::Set {
@@ -639,7 +634,7 @@ fn save_config_with_project_resets(
             "Model settings changed since review; select the model again. No settings saved."
         );
     }
-    let (layers, config) = prepare_config(layout, scope, changes, project_resets)?;
+    let (layers, config, _) = prepare_config(layout, scope, changes, project_resets)?;
     let selected_bytes = toml::to_string_pretty(&layers[selected])?;
     if reset_project {
         let project_bytes = toml::to_string_pretty(&layers[1])?;
@@ -706,12 +701,55 @@ fn remove_model_layer(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A catalog install adds a standalone server; it need not repair older global MCP fragments
+/// that load only because the project supplies their transport. For the standalone validation
+/// view only, treat those existing fragments as dormant. The merged config still validates as
+/// written, and no other fields or entries are exempt from validation.
+fn standalone_mcp_install_view(global: &toml::Table, project: &toml::Table) -> toml::Table {
+    let mut standalone = global.clone();
+    if let (Some(global), Some(project)) = (
+        standalone
+            .get_mut("mcp")
+            .and_then(toml::Value::as_table_mut),
+        project.get("mcp").and_then(toml::Value::as_table),
+    ) {
+        for (name, entry) in global {
+            let (Some(entry), Some(project_entry)) = (entry.as_table_mut(), project.get(name))
+            else {
+                continue;
+            };
+            let missing = |key| entry.get(key).is_none_or(|v| v.as_str() == Some(""));
+            if missing("program")
+                && !entry.contains_key("url")
+                && entry
+                    .get("enabled")
+                    .is_none_or(|v| v.as_bool() == Some(true))
+                && ["program", "url"].into_iter().any(|key| {
+                    project_entry
+                        .get(key)
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                })
+            {
+                entry.insert("enabled".into(), false.into());
+            }
+        }
+    }
+    standalone
+}
+
+type PreparedConfig = (
+    [toml::Table; 2],
+    crate::config::types::Config,
+    Option<crate::config::types::Config>,
+);
+
 fn prepare_config(
     layout: &Layout,
     scope: Scope,
     changes: &[Change],
     project_resets: &[Change],
-) -> Result<([toml::Table; 2], crate::config::types::Config)> {
+) -> Result<PreparedConfig> {
     layout.ensure_project_outside_storage()?;
     let selected = if scope == Scope::Global { 0 } else { 1 };
     check_other_layer_inserts(layout, scope, changes)?;
@@ -734,22 +772,32 @@ fn prepare_config(
         }
         layers[index] = layer;
     }
-    if scope == Scope::Global {
-        // A project override must not hide an invalid default for other projects.
-        crate::config::types::Config::from_layers(
+    let global = if scope == Scope::Global {
+        // A project override must not hide an invalid default for other projects. For pure
+        // MCP inserts, cross-layer insert preconditions guarantee the new names are absent
+        // from the project, so the standalone view only adjusts pre-existing entries.
+        let mcp_install = !changes.is_empty()
+            && changes.iter().all(|change| {
+                matches!(change, Change::Insert { path, .. }
+                if path.strip_prefix("mcp.").is_some_and(|name| !name.contains('.')))
+            });
+        let view = mcp_install.then(|| standalone_mcp_install_view(&layers[0], &layers[1]));
+        Some(crate::config::types::Config::from_layers(
             layout,
-            &layers[0],
+            view.as_ref().unwrap_or(&layers[0]),
             &toml::Table::new(),
             &toml::Table::new(),
-        )?;
-    }
+        )?)
+    } else {
+        None
+    };
     let config = crate::config::types::Config::from_layers(
         layout,
         &layers[0],
         &layers[1],
         &toml::Table::new(),
     )?;
-    Ok((layers, config))
+    Ok((layers, config, global))
 }
 
 /// One config layer as stored on disk (empty when the file does not exist). Used to show whether a

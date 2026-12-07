@@ -36,6 +36,7 @@ fn main() {
         &cwd,
         home.as_deref(),
         &recents.paths,
+        &launcher::workspace_app_data_roots(),
     )
     .map(|path| path.canonicalize().unwrap_or(path));
     if let Some(path) = workspace.as_ref().filter(|path| !path.is_dir()) {

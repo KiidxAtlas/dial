@@ -1,7 +1,7 @@
 // Recent projects: the list the welcome screen, the sidebar's project menu and the palette share,
 // and what can be done to one project.
 
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./confirmation";
 import { ref } from "vue";
 import { files, folders } from "./bridge";
 import { copyText } from "./sessionActions";

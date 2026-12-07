@@ -1,10 +1,9 @@
 //! Voice input and output: text-to-speech (the `tts` tool and spoken replies), push-to-talk
 //! dictation into the composer, and live voice sessions for protocol clients.
 //!
-//! Audio I/O is optional and detected at runtime. Native microphone capture uses `cpal` behind
-//! the `voice` cargo feature on macOS (CoreAudio needs no extra system libraries); everywhere else
-//! the microphone is read through an installed recorder program (`arecord`, `parecord`, `sox`,
-//! `ffmpeg`). For synthesis and transcription Dial uses local programs, the local Kokoro
+//! Audio I/O is optional and detected at runtime. The `voice` feature uses `cpal` for native
+//! CoreAudio and WASAPI microphone capture. Other builds use an installed recorder program
+//! (`arecord`, `parecord`, `sox`, `ffmpeg`). For synthesis and transcription Dial uses local programs, the local Kokoro
 //! library, or the OpenAI audio API. Missing backends produce runtime errors, not build failures.
 //!
 //! Configured programs are operator-owned, like hooks and MCP servers: they come from the user or
@@ -18,11 +17,12 @@ pub mod dictation;
 pub mod endpointer;
 pub mod gesture;
 pub(crate) use tts::kokoro;
+pub mod listener;
 pub mod live;
 pub(crate) mod process;
 pub mod speakable;
 pub mod stt;
-pub mod tool;
+pub use tts::tool;
 pub mod tts;
 pub mod tui;
 pub mod wav;

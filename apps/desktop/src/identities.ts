@@ -4,9 +4,10 @@
 
 import { reactive } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { confirmTrash, showToast, snapshot } from "./bridge";
+import { ask } from "./confirmation";
+import { showToast, snapshot } from "./bridge";
 import { ui } from "./ui";
 import { promptKey, type IdentityTurn } from "./identityTurns";
 
@@ -48,6 +49,18 @@ export interface IdentityDocFull extends IdentityDoc {
   content: string;
 }
 
+export interface IdentityActionDraft {
+  name: string;
+  prompt: string;
+  onLoad: boolean;
+  everyMinutes: number | null;
+}
+
+export interface IdentityAction extends IdentityActionDraft {
+  id: string;
+  revision: string;
+}
+
 export interface IdentityDef {
   version: number;
   id: string;
@@ -61,6 +74,7 @@ export interface IdentityDef {
   files: IdentityFile[];
   links: IdentityLink[];
   docs: IdentityDoc[];
+  actions: IdentityAction[];
 }
 
 export interface IdentitySummary {
@@ -249,6 +263,9 @@ export const identityApi = {
     }),
   duplicate: (id: string) => invoke<IdentityFull>("identities_duplicate", { id }),
   update: (id: string, patch: MetaPatch) => invoke<IdentityFull>("identities_update", { id, patch }),
+  saveAction: (id: string, actionId: string | null, draft: IdentityActionDraft) =>
+    invoke<IdentityAction>("identities_save_action", { id, actionId, draft }),
+  removeAction: (id: string, actionId: string) => invoke<void>("identities_remove_action", { id, actionId }),
   remove: (id: string) => invoke<void>("identities_delete", { id }),
   importAgentsMd: (id: string, path: string) => invoke<IdentityFull>("identities_import_agents_md", { id, path }),
   addFile: (id: string, path: string, note?: string) =>
@@ -483,10 +500,9 @@ export async function duplicateIdentity(id: string): Promise<IdentityFull> {
 }
 
 export async function deleteIdentity(id: string, name: string): Promise<boolean> {
-  if (!await confirmTrash(
-    "Delete Identity?",
+  if (!await ask(
     `“${name}” and all of its files, links, and documentation will be permanently deleted.`,
-    "Delete",
+    { title: "Delete Identity?", okLabel: "Delete", kind: "warning" },
   )) return false;
   await identityApi.remove(id);
   for (const [root, v] of Object.entries(identities.draftByRoot)) {
@@ -515,6 +531,12 @@ export function initIdentities() {
       });
       await refreshPreferences();
     }).catch(preferencesFailed);
+    void listen<{ name: string; id: string; reply: string }>("identity-delete-request", async ({ payload }) => {
+      const confirmed = await ask(`The agent asked to permanently delete “${payload.name}” (${payload.id}) and all its resources.`, {
+        title: "Delete Identity?", okLabel: "Delete Identity", kind: "warning",
+      }, AbortSignal.timeout(55_000));
+      await emit(payload.reply, confirmed);
+    }, { target: { kind: 'Webview', label: 'main' } });
     void listen<string | null>("identities-changed", ({ payload }) => {
       if (!payload) {
         for (const [root, id] of Object.entries(identities.draftByRoot)) {

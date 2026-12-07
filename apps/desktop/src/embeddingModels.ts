@@ -1,4 +1,4 @@
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./confirmation";
 import { setupApi, snapshot } from "./bridge";
 import { applySaved, engineCall, readable } from "./engineTools";
 import type { RoleModel } from "./imageModels";
@@ -42,14 +42,18 @@ export function isOllamaModelListed(name: string, rows: EmbeddingModel[]) {
 }
 
 let setupInProgress = false;
-export async function setupEmbeddingModel(name: string, root = snapshot.value?.workspace?.root): Promise<string | null> {
+export async function setupEmbeddingModel(name: string, root = snapshot.value?.workspace?.root, { confirm = true } = {}): Promise<string | null> {
   if (!root) throw new Error("Open a folder first");
   if (setupInProgress) throw new Error("Another embedding model setup is already running.");
   setupInProgress = true;
   try {
     const id = `embeddings:${name}`;
-    const plan = await setupApi.fix(id, false, root);
-    if (!await ask(plan, { title: `Download and use ${name}?`, okLabel: "Download and use", cancelLabel: "Cancel" })) return null;
+    if (confirm) {
+      const plan = await setupApi.fix(id, false, root);
+      if (!await ask(plan, { title: `Download and use ${name}?`, okLabel: "Download and use", cancelLabel: "Cancel" })) return null;
+    } else if (!embeddingCatalog.some(model => model.name === name)) {
+      throw new Error("Only suggested embedding models can be installed in one click.");
+    }
     const result = await setupApi.fix(id, true, root);
     // Setup is global, but the confirmation was for this workspace's endpoint. Don't
     // rebuild a different tab if the user navigated away while Ollama was downloading.

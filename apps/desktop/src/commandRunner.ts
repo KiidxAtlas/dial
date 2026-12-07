@@ -4,7 +4,7 @@
 // for real in the Terminal panel (`dial '/cmd args'` opens the terminal UI and runs it there).
 
 import { ref } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "./confirmation";
 import { engine, folders, openExternal, sessionToolsApi, setupApi, showToast, snapshot, type TerminalTask } from "./bridge";
 import { workspaceGitApi, type ReviewTarget } from "./workspaceGitApi";
 import { copyText } from "./sessionActions";

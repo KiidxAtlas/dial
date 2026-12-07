@@ -21,8 +21,10 @@ dial rpc (engine) ──stdio MCP──▶ dial-desktop --browser-mcp (bridge)
   installing or selecting one for new connections, Desktop checks the global MCP table with
   `dial config get mcp --json` in an empty project directory. It only sets `mcp.dial_desktop` if
   missing or pointing at the wrong bridge. Failed reads do not cause writes. `enabled = false`
-  stays off, and per-project overrides still apply when a session starts. Preview mode does not
-  register, and switching engines does not restart running work.
+  stays off, and per-project overrides still apply when a session starts. Preview mode and builds
+  launched from Dial’s per-session `.tmp/cargo-target/` directories do not register. If an older
+  build left a stale path, quit and reopen the installed Desktop app to refresh the entry for new
+  engine connections. Switching engines does not restart running work.
 - **The bridge** (`browser_mcp.rs`) is a stdio MCP server (one JSON-RPC message per line):
   `initialize`, `ping`, `tools/list`, `tools/call`. It holds no browser. Each call goes to the
   running app. With no app running it lists no tools, so Dial sessions in a terminal see nothing.

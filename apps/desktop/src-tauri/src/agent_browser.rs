@@ -1402,8 +1402,15 @@ pub fn needs_registration(saved: Option<&Value>, exe: &Path) -> bool {
 }
 
 /// Make sure Dial's settings start this binary as the browser's MCP server. Returns whether the
-/// setting was written.
+/// setting was written. Per-session Cargo builds must not take over the global entry.
 pub fn register(dial: &Path, exe: &Path) -> Result<bool, String> {
+    // Dial can clean up this build directory after the session ends, leaving a broken bridge.
+    if exe
+        .ancestors()
+        .any(|path| path.ends_with(".tmp/cargo-target"))
+    {
+        return Ok(false);
+    }
     let key = format!("mcp.{SERVER_NAME}");
     let timeout = Duration::from_secs(10);
     // Config resolves a project layer in the process cwd (and rejects the filesystem root,

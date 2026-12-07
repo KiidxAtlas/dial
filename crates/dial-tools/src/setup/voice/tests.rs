@@ -119,6 +119,52 @@ fn ready_custom_backends_do_not_install_or_change_settings() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn inline_setup_checks_without_writing_and_can_enable_only_dictation() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let program = home.path().join("whisper");
+    let model = home.path().join("model.bin");
+    executable(&program);
+    std::fs::write(&model, b"model").unwrap();
+    let overlay = toml::Table::new();
+    let changes: Vec<_> = [
+        ("voice.stt.backend", "whisper-cpp".into()),
+        (
+            "voice.stt.whisper_cpp_program",
+            program.display().to_string(),
+        ),
+        ("voice.stt.whisper_cpp_model", model.display().to_string()),
+    ]
+    .into_iter()
+    .map(|(path, value)| Change::Set {
+        path: path.into(),
+        value: value.into(),
+    })
+    .collect();
+    settings_store::save_config_checked(&layout, Scope::Project, &changes, &overlay, |_| Ok(()))
+        .unwrap();
+    let file = &layout.config_files()[1];
+    let before = std::fs::read(file).unwrap();
+    let no_install = &mut |_: &str| panic!("enable-only must not install anything");
+    let report = desktop_setup(&layout, "microphone", None, no_install).unwrap();
+    assert_eq!(
+        report,
+        serde_json::json!({"ready":false,"options":[{"id":"enable","label":"Enable dictation"}]})
+    );
+    assert!(desktop_setup(&layout, "speaker", Some("enable"), no_install).is_err());
+    assert_eq!(std::fs::read(file).unwrap(), before);
+    let old = settings_store::load_config(&layout, &overlay).unwrap();
+    let enabled = desktop_setup(&layout, "microphone", Some("enable"), no_install).unwrap();
+    assert_eq!(enabled, serde_json::json!({"ready":true,"options":[]}));
+    let new = settings_store::load_config(&layout, &overlay).unwrap();
+    assert!(new.voice.stt.enabled);
+    assert_eq!(new.voice.tts, old.voice.tts);
+    assert_eq!(new.voice.stt.whisper_cpp_model, Some(model));
+}
+
 #[test]
 fn cancellation_and_missing_custom_program_fail_without_writing_settings() {
     let home = tempfile::tempdir().unwrap();

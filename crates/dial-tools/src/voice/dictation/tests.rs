@@ -30,18 +30,24 @@ fn abort_stops_stalled_transcription_without_partial_text() {
 fn stopping_capture_preserves_queued_speech_and_shutdown_tail() {
     let (tx, rx) = std::sync::mpsc::channel();
     let speech = vec![0.1; 4000];
-    tx.send(Ok(speech[..1600].to_vec())).unwrap();
+    tx.send(Ok(super::super::capture::Captured::new(
+        speech[..1600].to_vec(),
+    )))
+    .unwrap();
     let mut endpointer = Endpointer::new(EndpointerConfig::default());
     let mut segments = Vec::new();
     stop_and_drain(
         &rx,
         || {
-            tx.send(Ok(speech[1600..].to_vec())).unwrap();
+            tx.send(Ok(super::super::capture::Captured::new(
+                speech[1600..].to_vec(),
+            )))
+            .unwrap();
             drop(tx);
         },
         &AtomicBool::new(false),
         |chunk| {
-            segments.extend(endpointer.push(&chunk.unwrap()));
+            segments.extend(endpointer.push(&chunk.unwrap().samples));
             Ok(())
         },
     )

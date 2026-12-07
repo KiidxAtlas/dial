@@ -72,6 +72,46 @@ The Python SDK fixtures now exercise a pre-tool refusal and an aliased `before_c
 
 The [standalone client check](client-contracts.md#compatibility-policy) links `dial-client` and its `dial-protocol` dependency, not engine crates. It negotiates with the supplied executable and checks both a successful read and a coded refusal. Run it against each supported release before claiming cross-release compatibility. Extract another library only for a demonstrated second consumer that needs neither the agent loop nor its private state; the root facade is not a separately versioned SDK.
 
+## Local Model Climb: next-release experiments
+
+Goal: help local models reach a verified change and finish sooner without narrowing their tools or
+relaxing approvals, sandboxing, or complete-call validation. Use the existing loop and verification
+path. Select by local route and available capabilities, not by model name. Keep hosted behavior and
+current defaults unchanged during the trial.
+
+### Starting baseline
+
+One 4-bit Qwen 4 35B A3B instance through LM Studio ran three paired trials each on a first-file
+task and a pagination fix. The arms had the same tool inventory, approvals, and 65-second limit.
+An isolated scorer checked the files independently; Dial did not feed its results to the model.
+
+| Metric | Default prompt | Short replacement |
+|---|---:|---:|
+| Final artifacts passing the scorer | 6/6 | 6/6 |
+| Median time to first passing artifact | 8.35 s | 8.99 s |
+| Median time from first pass to turn end | 9.76 s | 37.75 s |
+| Clean CLI exits | 3/6 | 0/6 |
+
+Keep the default prompt as the control. These are two small tasks on one model, not a general
+result for local models or shorter prompts. No novelty hit was recorded. Keep the local-only
+novelty shadow switch as a diagnostic, separate from the verification-feedback experiment.
+
+### First release candidate: concise verification feedback
+
+1. Compare the existing verification result with the same result plus a short cue to summarize and
+   finish **if nothing remains**. Both arms must see the same checks and outcomes. Source the cue
+   from Dial's verification state, not from model claims or text printed by a tool. Only qualifying
+   checks on the current changes may trigger it. Failed, skipped, stale, or incomplete checks and
+   open requirements must not be treated as completion. Do not auto-finish the turn.
+2. Start with Qwen and a second local model family on the same server; then repeat on a second
+   serving backend. Pin model, quantization, backend version, tools, and budgets within each pair.
+   Alternate arm order and report warm and cold runs separately. Cover first artifacts, existing-repo
+   fixes, and debugging tasks where more work legitimately remains after a passing check.
+3. Report time to first pass, time after pass, final checked success, and clean exits separately by
+   model and task. Include premature finishes and results that went stale after a later edit. Keep
+   the experiment opt-in until it shows repeatable gains without worse correctness, completion, or
+   safety outcomes across the tested local routes. Do not ship a Qwen-specific rule from this pilot.
+
 **Rollout gate:** baseline first; land one change at a time. Keep a result table by model and task class with trial counts and uncertainty. Promote a default only on repeatable benefit without worse checked outcomes or a safety failure. If the evidence is weak, retain the previous behavior and record what would distinguish the alternatives. No live-model improvement is established by this plan or the offline repair tests.
 
 ### Reproduce the offline evidence

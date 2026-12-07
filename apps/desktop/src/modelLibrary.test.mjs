@@ -5,6 +5,7 @@ import vue from '@vitejs/plugin-vue';
 import { createSSRApp, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { downloadProgress } from './modelDownloadProgress.ts';
+import { answerConfirmation } from '../dev/confirmation-fixture.mjs';
 
 test('model download meter uses only measured values and keeps wire bytes separate from selection size', () => {
   const start = { running: true, expectedBytes: 1e9, percent: null, completedFiles: null, totalFiles: null, receivedBytes: null, completedBytes: null, totalBytes: null };
@@ -47,26 +48,29 @@ test('local suggestions and default Hub format follow the native host capability
     const firstDownload = html.match(/aria-label="Download ([^"]+)"/)[1];
     assert.equal(firstDownload, appleSilicon ? 'Qwen2.5 Coder 1.5B (MLX)' : 'SmolLM2 1.7B Instruct (GGUF)');
     assert.match(html, />\s*Show models\s*</); // Preview never contacts the Hub; the live library lists models on open.
-    assert.ok(!html.includes('aria-label="Search Hugging Face models"'), 'preview does not search the Hub');
-    assert.match(html, new RegExp(`aria-checked="true"[^>]*>${appleSilicon ? 'MLX' : 'GGUF'}</button>`));
+    assert.equal((html.match(/<input\b/g) ?? []).length, 1, platform);
+    assert.match(html, /aria-label="Search models".*<h3\b[^>]*>\s*Suggested\b/s);
+    if (appleSilicon) assert.match(html, /aria-checked="true"[^>]*>MLX<\/button>/);
+    else assert.doesNotMatch(html, /role="radiogroup"[^>]*aria-label="Model format"/);
   }
   ui.modelLibrarySection = 'Embedding models';
   const embeddings = await render();
   assert.match(embeddings, /aria-pressed="true"[^>]*>Embedding models<\/button>/);
   assert.match(embeddings, /Available embedding models/);
   assert.match(embeddings, /Suggested Ollama models/);
+  assert.equal((embeddings.match(/<input\b/g) ?? []).length, 1);
   assert.match(embeddings, /disabled[^>]*aria-label="Download and use embeddinggemma"/);
   assert.doesNotMatch(embeddings, /Browse Hugging Face|SmolLM2|Choose a downloaded model for this session/);
   ui.modelLibrarySection = 'Decision models';
   const decisions = await render();
   assert.match(decisions, /aria-pressed="true"[^>]*>Decision models<\/button>/);
   assert.match(decisions, /Available decision models/);
+  assert.equal((decisions.match(/<input\b/g) ?? []).length, 1);
   assert.match(decisions, /Open a project with a connected Dial engine/);
   assert.doesNotMatch(decisions, /Browse Hugging Face|embeddinggemma|Choose a downloaded model for this session/);
 });
 
-// Exercise the real bridge and dialog plugin against a fake native IPC boundary. No window,
-// executable, model or network download is needed. Middleware mode opens no server port.
+// Exercise the real bridge against fake native IPC, answering consent separately in Dial.
 function fakeIpc(t, invoke) {
   const previous = globalThis.window;
   t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
@@ -84,12 +88,12 @@ test('embedding setup reviews first, assigns only after consent, and applies in 
       const workspaceRoot = '/project';
       snapshot.value = { workspace: { root: workspaceRoot } };
       const calls = [];
+      await answerConfirmation(s, server, prompt => {
+        calls.push(['confirm', prompt.message]);
+        return confirm;
+      });
       fakeIpc(s, async (cmd, args) => {
         calls.push([cmd, args]);
-        if (cmd === 'plugin:dialog|message') {
-          assert.equal(args.message, 'Review plan');
-          return confirm ? 'Download and use' : 'Cancel';
-        }
         if (cmd === 'doctor_fix') {
           if (!args.apply) return 'Review plan';
           if (switches) snapshot.value = { workspace: { root: '/other' } };
@@ -101,7 +105,7 @@ test('embedding setup reviews first, assigns only after consent, and applies in 
       assert.equal(await setupEmbeddingModel('embeddinggemma', workspaceRoot), confirm ? 'Setup finished' : null);
       const id = 'embeddings:embeddinggemma';
       assert.deepEqual(calls[0], ['doctor_fix', { id, apply: false, workspaceRoot }]);
-      assert.equal(calls[1][0], 'plugin:dialog|message');
+      assert.deepEqual(calls[1], ['confirm', 'Review plan']);
       assert.deepEqual(calls.slice(2), confirm ? [
         ['doctor_fix', { id, apply: true, workspaceRoot }],
         ...(!switches ? [['apply_saved_settings', { workspaceRoot }]] : []),
@@ -123,8 +127,8 @@ test('a confirmed model selection survives helper setup, but never bypasses eith
     await t.test(name, async s => {
       const selections = [];
       let prompts = 0, helpers = 0;
+      await answerConfirmation(s, server, () => { prompts++; return modelConsent; });
       fakeIpc(s, async (cmd, args) => {
-        if (cmd === 'plugin:dialog|message') { prompts++; return modelConsent ? 'Yes' : 'No'; }
         if (cmd === 'model_hub_setup') { helpers++; return helperConsent; }
         assert.equal(cmd, 'model_download_start'); selections.push(args);
         return missing && !helpers ? null : { running: true };
@@ -143,17 +147,17 @@ test('image search uses the text-to-image catalog; downloads require consent for
   t.after(() => server.close());
   const { modelDownloads } = await server.ssrLoadModule('/src/bridge.ts');
   const calls = [];
+  await answerConfirmation(t, server, prompt => { calls.push(['confirm', prompt.message]); return true; });
   fakeIpc(t, async (cmd, args) => {
     calls.push([cmd, args]);
     if (cmd === 'model_hub_search') return [{ id: 'org/artist', pipeline_tag: 'text-to-image' }];
-    if (cmd === 'plugin:dialog|message') return 'Yes';
     if (cmd === 'model_download_start') return { running: true };
     assert.fail(cmd);
   });
   const [row] = await modelDownloads.search('artist', 'Images');
   assert.deepEqual(calls, [['model_hub_search', { query: 'artist', format: 'Images', sort: 'downloads' }]]);
   await modelDownloads.start(row.id, '4 GB', 4e9);
-  assert.equal(calls[1][0], 'plugin:dialog|message');
+  assert.deepEqual(calls[1], ['confirm', 'Download org/artist (about 4 GB) from Hugging Face to this computer? This does not switch your session model.']);
   assert.deepEqual(calls[2], ['model_download_start', { repo: row.id, file: null, expectedBytes: 4e9 }]);
 });
 
@@ -165,8 +169,8 @@ test('file removal requires consent and only sends the selected snapshot entry t
     await t.test(consent ? 'confirmed' : 'declined', async s => {
       const selected = { repo: 'org/m', revision: 'abc', file: 'nested/q4.gguf' };
       const calls = [];
+      await answerConfirmation(s, server, () => consent);
       fakeIpc(s, async (cmd, args) => {
-        if (cmd === 'plugin:dialog|message') return consent ? 'Remove file' : 'No';
         calls.push([cmd, args]);
       });
       const removed = await modelDownloads.removeFile(selected.repo, { revision: selected.revision, path: selected.file, bytes: 42 });

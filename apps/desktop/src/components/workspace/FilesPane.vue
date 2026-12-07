@@ -3,7 +3,7 @@
 // be mentioned in the prompt so the agent reads it. Git-ignored entries are hidden unless asked for,
 // and changed files carry their Git status letter.
 import { computed, onMounted, reactive, ref, watch } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../../confirmation";
 import { files as fileActions, showToast, workspaceChange, workspaceFiles } from "../../bridge";
 import { useFileTreeSearch } from "../../fileTreeSearch";
 import { openMenu, ui, type MenuItem } from "../../ui";

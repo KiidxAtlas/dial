@@ -49,11 +49,11 @@ test('parseInstallArgs forwards CLI/Desktop flags cleanly', () => {
     cliVersion: null,
     help: false
   })
-  assert.deepEqual(parseInstallArgs(['--desktop', '--desktop-version', 'v0.4.0']), {
-    installerArgs: ['--desktop', '--desktop-version', 'v0.4.0'],
+  assert.deepEqual(parseInstallArgs(['--desktop', '--desktop-version', 'desktop-v0.4.4']), {
+    installerArgs: ['--desktop', '--desktop-version', 'desktop-v0.4.4'],
     cliOnly: false,
     desktopOnly: true,
-    desktopVersion: 'v0.4.0',
+    desktopVersion: 'desktop-v0.4.4',
     cliVersion: null,
     help: false
   })

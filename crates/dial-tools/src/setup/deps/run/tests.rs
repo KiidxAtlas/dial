@@ -9,6 +9,53 @@ fn parses_bun_versions() {
 }
 
 #[test]
+fn runtime_versions_accept_ga_releases_without_minor_parts() {
+    for (text, want) in [
+        ("openjdk 21 2023-09-19\nOpenJDK Runtime", Some((21, 0, 0))),
+        ("openjdk 21.0.2 2024-01-16 LTS", Some((21, 0, 2))),
+        ("Python 3.12.1", Some((3, 12, 1))),
+        ("1.16.0", Some((1, 16, 0))),
+        ("git version 2.43.0.windows.1", Some((2, 43, 0))),
+        ("no version", None),
+    ] {
+        assert_eq!(runtime_version(text), want, "{text}");
+    }
+}
+
+/// Launcher health checks never start the language server: jdtls answers --help, ElixirLS runs
+/// the elixir_check script beside its (possibly symlinked) launcher.
+#[cfg(unix)]
+#[test]
+fn launcher_health_uses_non_server_entry_points() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let script = |name: &str, body: &str| {
+        let path = tmp.path().join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    // A launcher that would block forever if started as a server.
+    let jdtls = script(
+        "jdtls",
+        r#"[ "$1" = --help ] && echo "usage: jdtls [-h]" && exit 0; sleep 60"#,
+    );
+    assert!(health("jdtls", &jdtls, None).is_ok());
+    let silent = script("jdtls-silent", "exit 0");
+    assert!(health("jdtls", &silent, None).is_err());
+
+    let launcher = script("language_server.sh", "sleep 60");
+    let link = tmp.path().join("elixir-ls");
+    std::os::unix::fs::symlink(&launcher, &link).unwrap();
+    let missing = health("elixir-ls", &link, None).unwrap_err();
+    assert!(missing.to_string().contains("elixir_check"), "{missing}");
+    script("elixir_check.sh", "exit 0");
+    assert!(health("elixir-ls", &link, None).is_ok());
+    script("elixir_check.sh", "exit 1");
+    assert!(health("elixir-ls", &link, None).is_err());
+}
+
+#[test]
 fn cancelling_after_a_step_starts_terminates_its_descendant() {
     #[cfg(unix)]
     let (program, args) = ("sh", vec!["-c", "sleep 15 & echo $!; wait"]);
@@ -179,4 +226,61 @@ fn installs_probes_and_reselects_the_pinned_kokoro() {
         panic!("unexpected reinstall: {line}")
     })
     .unwrap();
+}
+
+/// Real downloads, a private install directory, and native binaries. CI runs this on
+/// each desktop OS; the ordinary offline unit suite must not depend on the network.
+#[test]
+#[ignore = "downloads the native eSpeak and Whisper runtimes and the English Whisper model"]
+fn native_voice_setup_round_trip_without_homebrew() {
+    use crate::voice::{VoiceEnv, process as voice_process, tts};
+    let tmp = tempfile::tempdir().unwrap();
+    // cmake itself is commonly next to brew on macOS. Preserve just the build
+    // tools from that prefix rather than making Homebrew a hidden prerequisite.
+    #[cfg(unix)]
+    let fixture_bin = tmp.path().join("toolchain");
+    let mut env = Env::current(&tmp.path().join("Dial home"));
+    #[cfg(unix)]
+    {
+        fs::create_dir(&fixture_bin).unwrap();
+        for name in ["cmake", "make", "cc", "c++", "ninja", "pkg-config"] {
+            if let Some(tool) = env.find(name) {
+                std::os::unix::fs::symlink(tool, fixture_bin.join(name)).unwrap();
+            }
+        }
+    }
+    // Source-build fallbacks may need a compiler. Keep the normal toolchain
+    // available but do not let a preinstalled voice tool or Brew mask the route.
+    env.path.retain(|dir| {
+        ["brew", "whisper-cli", "espeak-ng"]
+            .iter()
+            .all(|name| crate::platform::fs::executable_candidate(&dir.join(name)).is_none())
+    });
+    #[cfg(unix)]
+    env.path.insert(0, fixture_bin);
+    let cancel = AtomicBool::new(false);
+    let espeak = install("espeak-ng", &env, &cancel, &mut |line| eprintln!("{line}")).unwrap();
+    let wave = tmp.path().join("test speech.wav");
+    let spec = tts::command(
+        &tts::TtsBackend::Espeak(espeak),
+        &VoiceEnv::default(),
+        &wave,
+    )
+    .unwrap();
+    voice_process::run(
+        &spec,
+        Some(b"This is a speech test."),
+        &cancel,
+        PROBE_TIMEOUT,
+    )
+    .unwrap();
+    let wav = fs::read(wave).unwrap();
+    assert!(wav.starts_with(b"RIFF") && wav[44..].iter().any(|&b| b != 0));
+    // install() also loads the model and runs a transcription probe before success.
+    let whisper = install("whisper-cpp", &env, &cancel, &mut |line| {
+        eprintln!("{line}")
+    })
+    .unwrap();
+    assert_eq!(locate(recipe("whisper-cpp").unwrap(), &env), Some(whisper));
+    assert!(is_ready(recipe("whisper-cpp").unwrap(), &env));
 }

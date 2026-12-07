@@ -32,7 +32,17 @@ impl Agent<'_> {
             && engine.pending_refusal().is_none()
             && !self.interrupt.load(Ordering::SeqCst)
         {
-            ui.before_tool_batch();
+            let opening_speech = reply
+                .tool_calls
+                .first()
+                .filter(|call| {
+                    call.name == "tts"
+                        && self.can_offer_live_speech()
+                        && round.argument_errors.is_empty()
+                        && call_form_error(call, schemas, &turn.names).is_none()
+                })
+                .and_then(|call| call.arguments["text"].as_str());
+            ui.before_tool_batch(&reply.text, opening_speech);
         }
         // Past the stronger guidance, an identical repeat is answered with its earlier result
         // instead of running again. Only the repeated call set qualifies; anything else runs.

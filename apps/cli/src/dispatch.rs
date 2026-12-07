@@ -44,7 +44,7 @@ fn supplied_options<'a>(
 /// The model role of a Desktop Companion child process (`DIAL_COMPANION_SESSION`). It selects the
 /// model only: tools, skills and approvals stay those of a normal launch, so a Companion turn,
 /// typed or spoken, can read, edit and run with the user's approvals. Desktop confines research
-/// workers itself by switching them to read-only approval before they receive a task.
+/// workers itself by launching them with read-only approval.
 fn companion_role(cli: &Cli, print_worker: bool, session: Option<&str>) -> Option<&'static str> {
     if !matches!(cli.command, Some(Command::Rpc { .. })) || print_worker {
         return None;

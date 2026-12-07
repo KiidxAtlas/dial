@@ -45,7 +45,7 @@ export async function installMediaTools(tools: readonly MediaTool[]) {
   reviewing = true;
   try {
     const plan = await reviewCapabilities(items);
-    const { ask } = await import("@tauri-apps/plugin-dialog");
+    const { ask } = await import("./confirmation");
     if (!await ask(plan, { title: "Set up recording support?", okLabel: "Install", cancelLabel: "Not now" })) return;
     const result = await installCapabilities(items);
     showToast(result.error || result.notice || "Recording support is set up and verified");

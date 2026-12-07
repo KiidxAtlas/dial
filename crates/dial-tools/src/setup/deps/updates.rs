@@ -583,6 +583,23 @@ fn inspect_with_brew(
                     return Ok(update);
                 }
             }
+            // These launchers start a language server for any argument, so no version query is
+            // safe; the pinned release changes only with Dial itself.
+            Method::Download(prebuilt)
+                if private
+                    && !super::download_runtimes(recipe.id).is_empty()
+                    && path == dir.join(prebuilt.binary) =>
+            {
+                return manual(
+                    recipe,
+                    path,
+                    env,
+                    format!(
+                        "Dial's pinned {} {} launcher has no safe version query; run setup again after updating Dial to install a newer pinned release",
+                        recipe.title, prebuilt.version
+                    ),
+                );
+            }
             Method::Download(prebuilt) if private && path == dir.join(prebuilt.binary) => {
                 return upstream(recipe, path, env, prebuilt, query);
             }
@@ -1724,7 +1741,13 @@ fn upstream(
     prebuilt: super::prebuilt::Prebuilt,
     query: &mut QueryFn<'_>,
 ) -> Result<Candidate> {
-    let version_query = query(&step(path, &["--version"], env))?;
+    // helm_ls rejects --version; its `version` subcommand reports the build instead.
+    let version_args: &[&str] = if recipe.id == "helm_ls" {
+        &["version"]
+    } else {
+        &["--version"]
+    };
+    let version_query = query(&step(path, version_args, env))?;
     ensure!(
         version_query.code == 0,
         "version query failed: {}",
@@ -1740,6 +1763,12 @@ fn upstream(
         "mlx-serve" => "ddalcu/mlx-serve",
         "bun" => "oven-sh/bun",
         "uv" => "astral-sh/uv",
+        "lua-language-server" => "LuaLS/lua-language-server",
+        "zls" => "zigtools/zls",
+        "marksman" => "artempyanykh/marksman",
+        "texlab" => "latex-lsp/texlab",
+        "gleam" => "gleam-lang/gleam",
+        "helm_ls" => "mrjosh/helm-ls",
         _ => bail!("no upstream release source mapped"),
     };
     let curl = env
@@ -1861,6 +1890,15 @@ fn archive_reported_version(id: &str, current: &str) -> String {
             .split_whitespace()
             .find(|s| s.starts_with("master-"))
             .unwrap_or(current.trim())
+            .to_owned()
+    } else if id == "helm_ls" {
+        // `Helm-ls version: v0.5.5` (or `master` for unversioned builds); its commit hash and build
+        // date must not be read as a version.
+        current
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("Helm-ls version:"))
+            .unwrap_or(current.trim())
+            .trim()
             .to_owned()
     } else {
         current

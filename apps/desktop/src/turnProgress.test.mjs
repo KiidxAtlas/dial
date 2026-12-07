@@ -31,6 +31,16 @@ test('elapsed time accompanies indeterminate model phases, but not output or num
   }
 });
 
+test('a background wait supersedes stale model and tool status, but not user prompts', () => {
+  const snap = { ...active, waitingForBackground: true, stats: { running: 1 }, modelProgress: { phase: 'generating' } };
+  assert.deepEqual(turnProgress(snap, 65), {
+    label: 'Waiting for background work…', showElapsed: true, meta: '1m 5s elapsed',
+  });
+  assert.equal(turnProgress({ ...snap, question: {} }).label, 'Waiting for your answer');
+  assert.equal(turnProgress({ ...snap, waitingForBackground: false }).label, 'Running a tool…');
+  assert.equal(turnProgress({ ...snap, turnRunning: false }), null);
+});
+
 test('recognizes streamed reasoning and answers from engines without telemetry, not history', () => {
   for (const [streaming, text, reasoning, label] of [
     [true, '', 'hmm', 'Thinking…'], [true, 'Hi', 'hmm', 'Generating response…'],

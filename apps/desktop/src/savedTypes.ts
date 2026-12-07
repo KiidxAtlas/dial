@@ -9,6 +9,7 @@ import { focusComposer, openMenu, ui, type MenuItem } from "./ui";
 import type { OpenSnapshot } from "./types";
 import { markdownImages } from "./typeExtract";
 import { enqueuePrompt } from "./queue";
+import { matchesTypeModel, typeModel } from "./typeModelPreference";
 
 export type FieldKind =
   | "text" | "longtext" | "markdown" | "list" | "steps" | "image" | "images"
@@ -316,13 +317,24 @@ export async function sendInType(id: string, text: string, attachments: Paramete
     }
     const first = !session;
     if (!session) session = await startTypeSession(id, root);
-    const target = () => {
+    const target = (): OpenSnapshot | null => {
       const s = snapshot.value;
-      return ui.typeOpen === id && s?.workspace?.root === root && s.sessionId === session && ready() ? s : null;
+      const workspace = s?.workspace;
+      return s && workspace && ui.typeOpen === id && workspace.root === root && s.sessionId === session && ready() ? { ...s, workspace } : null;
     };
     if (!session || !(await until(() => !!target(), 10000))) throw new Error("Dial is not ready yet; try again in a moment");
     const destination = target();
     if (!destination) return false;
+    const choice = typeModel.value;
+    // An empty claimed session can be retried if the engine rejected its initial model.
+    if (choice && !destination.entries.length && !matchesTypeModel(destination.model, choice)) {
+      const listed = destination.models.find((model) => matchesTypeModel(model, choice));
+      if (!await engine.setModel(destination, choice.provider, choice.modelId, listed?.roleReadiness !== undefined)) return false;
+      if (!await until(() => {
+        const current = target();
+        return !!current && current.engineId === destination.engineId && matchesTypeModel(current.model, choice);
+      }, 5000)) throw new Error("Dial did not confirm the Types model. Try again before sending.");
+    }
     if (first) {
       // Named while the session is idle: the engine refuses a rename during a turn.
       const t = types.list.find((x) => x.id === id);

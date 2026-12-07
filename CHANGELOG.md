@@ -17,6 +17,59 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-05
+
+- Interactive turns can finish while explicitly backgrounded shell jobs keep running. Desktop distinguishes waits for required background work from model activity and keeps the elapsed time when you reopen a running chat.
+
+- Desktop moves Types and Identities below Chats and just above Recently Deleted in the sidebar.
+- Desktop and Companion offer local dictation and spoken-reply setup at the controls that use them. Windows builds include native microphone capture and explicit window/installer icon configuration. Companion Research now launches with read-only approval and checks the worker's effective policy before sending the task.
+
+- Windows Desktop no longer opens AppData as a project on launch. It reopens the most recent existing project instead, or shows the welcome screen if there isn't one.
+- Computer use now guides Dial to inspect, act, and verify when a native shortcut fails, using authorized desktop screenshots, mouse, and keyboard as a fallback rather than immediately asking the user to take over.
+- Desktop’s sidebar now follows Light, Dark, or Match system across all color themes. Light mode uses softer outlines around the composer and other controls.
+- From a Dial checkout, `make cli` runs the local terminal build and `make gui` launches Desktop with the engine from the same checkout, without replacing an installed copy. See [Windows setup](docs/windows.md#run-an-unreleased-checkout).
+- Desktop Companion’s Conversation and Work model pickers save the chosen chat route without making a test request first.
+
+- The speech tool and automatic spoken acknowledgments now follow the session's speaker switch, not the microphone. Only Desktop chat and Companion conversations with spoken replies on can offer the speech tool; delegated workers and background sessions never get it.
+
+- Live voice now subtracts the reply waveform from microphone audio during playback and its short echo tail, instead of relying on a loudness comparison. This prevents matched speaker leakage from becoming a transcript or triggering barge-in while still letting you talk over replies ([voice](docs/voice.md#live-voice)).
+
+- Desktop Companion’s speaker button controls spoken replies and delegation updates independently of the microphone, and remembers the setting across restarts ([voice](docs/voice.md#live-voice)).
+
+- Companion acknowledges typed and spoken requests before starting tools or handing off work, without waiting for playback. It uses text only when muted and doesn't speak the acknowledgment twice ([voice](docs/voice.md#live-voice)).
+
+- Desktop Companion no longer drops a reply's plan, such as a delegated job, when your next message was queued while it worked. The queued message starts the moment the reply lands, and Companion used to look only at the newest turn, so the earlier reply was never handled. Replies from a turn that finished before a delegation update are also recorded now.
+
+- Spoken replies are no longer broken up at sentence boundaries. Live voice and Desktop Companion synthesize the whole reply once it settles and play it as one continuous clip, for every TTS backend (`say`, eSpeak NG, Kokoro, Piper, OpenAI and Windows playback), instead of playing the first sentence early and the rest as a second clip. Progress updates, side replies and worker announcements are also one clip each. Barge-in, Stop, mute and the speech queue order are unchanged. Over RPC, `live_playback` now always reports `clip: 0` ([voice](docs/voice.md#live-voice)).
+
+- `make bench-suite` runs the local-tasks, efficiency and headline suites (Harbor opt-in with `HARBOR=1`) against one Dial build and writes raw reports plus one `summary.json`/`summary.md` under `$(CARGO_TARGET_DIR)/benchmarks/suite-<time>/`, recording the binary hash/version, model, correctness, completion, time, tokens, tool calls/errors and a `BASELINE` comparison, with missing values left unknown. `DRY_RUN=1` plans without running anything ([benchmarks](docs/benchmarks.md#one-command-suite-report)).
+
+- `make benchmark-local` and `make benchmark-sonnet` run the `bench-suite` task set on the model loaded in LM Studio (`allow_remote = false`, recording its exact ID and loaded context) and on Anthropic Sonnet 5.5 (`MODEL=` overrides; the exact ID comes from Dial's model catalog and a missing version fails instead of falling back), sharing one profile so the reports compare. `make benchmark-compare` puts the latest two side by side ([benchmarks](docs/benchmarks.md#local-vs-sonnet)).
+
+- Desktop Companion uses the chat model picker for both roles, saves the selected endpoint and account, and lets you repair ambiguous older assignments without editing config.
+
+- CI refreshes shared Rust caches on build-input changes, runs web and Python checks before the Rust suite, and reports testing phase timings. Container CI catches source changes and validates Compose-only changes without an image build.
+
+- Fixed first-use browser dependency installation with Bun 1.3.14 by shipping a compatible lockfile without changing the pinned browser packages.
+
+- Fixed global MCP installs failing when an existing MCP entry gets its command or URL from the current project. The fix applies to local and hosted servers, without replacing existing entries.
+
+- The Desktop sidebar’s project button shows the current Desktop version beside the chevron.
+
+- Desktop now confirms Undo, Identity deletion, and other interface actions in a Dial dialog instead of an operating-system popup. File and folder pickers remain native.
+
+- Health & setup no longer suggests Homebrew on Windows. Standalone eSpeak NG, whisper.cpp and previously Brew-only language servers have platform-specific setup routes or name the prerequisite that is actually missing. Kokoro does not require a separate eSpeak installation.
+
+- Live voice is now hands-free like a phone call. The engine keeps one microphone open for the whole voice session, from start until you turn the microphone off, end voice mode, or the session ends, instead of reopening it for each turn. Everything you say is kept: sent at once when Dial is idle, or shown as **Queued** and sent in order after the current turn and any reply being read, including while Dial works, reads a reply or a worker update, or when you speak several times in a row. Talking over audio stops only the audio; turns, delegated work and the microphone carry on. Dial's own replies do not trigger it (macOS voice-processing echo cancellation on the default input; a playback-relative gate elsewhere). Worker updates are read aloud without closing the microphone. **Mute replies** no longer closes the microphone; tap the orb to turn the microphone off and on. The Bluetooth headset rule still applies: Dial listens through another microphone, or closes the headset microphone while a reply plays. This also fixes the busy “the microphone is already listening” error. Over RPC, `live_start` takes `listen: true` (plus `client_context` and `identity_context` for heard turns), `live_mute` takes `microphone` independently of `muted`, and new `live_listening`, `live_hearing`, `live_utterance`, `live_queue` and `live_turn_done` events replace `live_queued`, `live_monitor`, `live_barge_in_done` and turn-time `live_listen` monitoring. `live_listen` still records one utterance for clients that do not opt in. See [the decision record](docs/adr-voice-continuous-capture.md).
+
+- Speaking while Companion works no longer waits for the turn. The audio stops at once, your words appear right away as your note in the running turn, and Companion answers them aloud in a sentence or two, written by the conversation model from what you said and what it is doing now, not a canned “got it”. The turn keeps going: running tools are not interrupted, and it reads your words before its next model request, so “use staging instead” changes what it does next. Its final reply still plays afterwards. Only Stop, mute or abort cancel a turn. When muted, the answer is shown as text. Local models that need exclusive compute skip the spoken answer and only take the steering. Over RPC, `live_utterance` carries `steered: true` for such speech (no `live_transcript` or `live_turn_done` follows), the new `live_side_reply` event carries the answer, and its audio and errors use `phase: "side_reply"` ([voice](docs/voice.md#speaking-while-companion-works)).
+
+- Added a local-only, opt-in `DIAL_EXPERIMENT_NOVELTY_SHADOW=1` trial to observe reasoning novelty hits without canceling the request.
+
+- Fixed Companion's automatic status updates about delegated jobs stopping after one tool call with “this turn used its 1-step limit”. They now follow `harness.max_steps` like other turns (`0` means unlimited), so Companion can check a job's real state before reporting.
+
+- Companion now knows what each delegated job is doing without searching its journal. The Desktop app reads each job's session journal and adds, for in-flight and finished jobs: the current step (the running tool and a short summary of its arguments, or where the last turn ended, instead of “current step: unknown”), the last three tool calls, the latest check, test or build result with pass and fail counts and the first failing test or error line, the files changed, any approval or question it waits on, and its last reply text, shortened. These facts appear in Companion's briefing and in finished, failed and stalled notices, limited to about 600 characters per job and labeled as untrusted session data. A job is no longer flagged as stalled while its session keeps writing, including streamed output in the `.streams` file next to its journal.
+
 ## [0.4.4] - 2026-12-04
 
 - Small local models on lean routes now see a short signature for key loadable tools (`web_search`, `web_fetch`, background `jobs`, `browser` and `ask`) in the system prompt: the parameters or actions each takes, what it is for, and the exact name to load. They can reach these tools before needing them instead of guessing. Hosted routes and context-overflow fallbacks keep the plain names-only inventory.
@@ -3515,7 +3568,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.5...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -3576,3 +3629,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.2]: https://github.com/KiidxAtlas/dial/tree/v0.4.2
 [0.4.3]: https://github.com/KiidxAtlas/dial/tree/v0.4.3
 [0.4.4]: https://github.com/KiidxAtlas/dial/tree/v0.4.4
+[0.4.5]: https://github.com/KiidxAtlas/dial/tree/v0.4.5
