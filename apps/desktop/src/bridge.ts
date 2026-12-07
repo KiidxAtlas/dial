@@ -17,6 +17,7 @@ import { draftFor } from './drafts';
 import type { KeyProvider } from './providerKeys';
 import { LastSubmission } from './promptEdit';
 import { restartDone, settingOwner, trackSettingChange } from './settingsFeedback';
+import { applySettingsChange, settingsApplyNote } from './engineTools';
 import { ui } from './ui';
 import type { UndoReply } from './undoReport';
 import { activeIdentityId, recordIdentityTurn, settleIdentitySelection } from "./identities";
@@ -314,7 +315,7 @@ export async function connect() {
   try {
     if (!subscribed) {
       partial.push(await listen<SnapshotEvent>("snapshot", e => receive(e.payload)));
-      partial.push(await listen<string>("toast", e => showToast(e.payload)));
+      partial.push(await listen<string>("toast", ({ payload }) => voiceToast(payload)));
       partial.push(await listen<{ root: string; session: string }>("attach-session", async ({ payload }) => {
         if (snapshot.value?.workspace?.root !== payload.root) return;
         const { openTaskTerminal } = await import("./commandRunner");
@@ -771,9 +772,78 @@ export async function restartForSettings(snap: OpenSnapshot) {
 }
 
 export const desktopVoiceSetup = useVoiceSetup();
+export const piperSetupBusy = ref(false);
+export const piperSetupRevision = ref(0);
+let piperSetupOffer: number | undefined;
+
+const piperProgress = new Map<string, string>([
+  ['Piper needs a voice.', 'Downloading and verifying the Piper voice…'],
+  ['Piper is not installed.', 'Installing and testing Piper…'],
+  ['Piper needs a program and voice.', 'Installing Piper and downloading its voice…'],
+]);
+export function piperSetupProgress(problem?: string) {
+  return piperProgress.get(problem ?? '') ?? 'Setting up Piper…';
+}
+
+export async function requestDesktopVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget, choice?: string) {
+  const installingPiper = choice === 'piper';
+  if (installingPiper) {
+    if (piperSetupBusy.value) throw new Error('Piper setup is already running.');
+    piperSetupBusy.value = true;
+    if (piperSetupOffer !== undefined) dismissToast(piperSetupOffer);
+    piperSetupOffer = undefined;
+  }
+  try {
+    const report = await invoke<VoiceSetupReport>('voice_setup', { ...sessionDestination(snap), kind, choice });
+    if (installingPiper && report.ready && sameSessionWorker(snapshot.value, snap)) {
+      const outcome = await applySettingsChange({ ...snap, turnRunning: snapshot.value.turnRunning });
+      showToast(`Piper voice is ready.${settingsApplyNote(outcome)}`);
+      piperSetupRevision.value++;
+    }
+    return report;
+  } finally {
+    if (installingPiper) piperSetupBusy.value = false;
+  }
+}
+
+async function offerPiperSetup(open: OpenSnapshot, problem: string) {
+  let report: VoiceSetupReport;
+  try {
+    report = await requestDesktopVoiceSetup(open, 'speaker');
+  } catch {
+    if (sameSessionWorker(snapshot.value, open) && !piperSetupBusy.value) showToast(problem);
+    return;
+  }
+  if (!sameSessionWorker(snapshot.value, open) || piperSetupBusy.value || report.ready) return;
+  if (piperSetupOffer !== undefined) dismissToast(piperSetupOffer);
+  piperSetupOffer = undefined;
+  const currentProblem = report.problem ?? problem;
+  const choice = report.options.find(option => option.id === 'piper');
+  if (!choice || !report.problem || !piperProgress.has(report.problem) || report.setupBlocker) {
+    showToast([currentProblem, report.setupBlocker].filter(Boolean).join(' '));
+    return;
+  }
+  piperSetupOffer = showToast(currentProblem, { action: { label: choice.label, run: () => {
+    if (!sameSessionWorker(snapshot.value, open) || piperSetupBusy.value) return;
+    // Keep progress visible through the engine's setup timeout, not the default six seconds.
+    const progress = showToast(piperSetupProgress(currentProblem), { ms: 16 * 60_000 });
+    void requestDesktopVoiceSetup(open, 'speaker', 'piper').then(result => {
+      if (!result.ready) showToast(result.setupBlocker || result.problem || 'Piper is not ready yet. Try setting it up again.');
+    }, error => showToast(`Could not set up Piper: ${error}`)).finally(() => dismissToast(progress));
+  } } });
+}
+
+function voiceToast(message: string) {
+  const snap = snapshot.value;
+  const problem = message.startsWith('Voice: ') ? message.slice('Voice: '.length) : '';
+  if (!piperProgress.has(problem) || !snap?.workspace) {
+    showToast(message);
+    return;
+  }
+  if (!piperSetupBusy.value) void offerPiperSetup({ ...snap, workspace: snap.workspace }, problem);
+}
 function checkVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget, resume: () => unknown) {
-  const destination = sessionDestination(snap);
-  return desktopVoiceSetup.check(kind, (kind, choice) => invoke<VoiceSetupReport>('voice_setup', { ...destination, kind, choice }), () => {
+  return desktopVoiceSetup.check(kind, (kind, choice) => requestDesktopVoiceSetup(snap, kind, choice), () => {
     const current = snapshot.value;
     if (current?.workspace?.root === snap.workspace.root && current.engineId === snap.engineId && current.sessionId === snap.sessionId) return resume();
   });

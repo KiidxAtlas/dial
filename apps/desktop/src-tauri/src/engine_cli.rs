@@ -352,10 +352,14 @@ pub fn voice_setup(
             LIST_TIMEOUT
         },
     )?;
+    let report: Option<serde_json::Value> = serde_json::from_str(&output.stdout).ok();
+    if let Some(error) = report.as_ref().and_then(|report| report["error"].as_str()) {
+        return Err(error.to_owned());
+    }
     if !output.success {
         return Err(failed(&output, "Voice setup"));
     }
-    serde_json::from_str(&output.stdout).map_err(|_| "This Dial engine doesn't support in-context voice setup. Update the engine and try again.".into())
+    report.ok_or_else(|| "This Dial engine doesn't support in-context voice setup. Update the engine and try again.".into())
 }
 
 /// One stored sign-in of an OAuth provider.

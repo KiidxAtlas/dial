@@ -8,9 +8,11 @@ const { prompt, busy, error } = setup;
   <section v-if="prompt || busy" class="voice-setup" aria-label="Voice setup">
     <p v-if="busy" role="status">{{ prompt ? 'Setting up voice…' : 'Checking voice…' }}</p>
     <template v-else-if="prompt">
+      <p v-if="prompt.problem">{{ prompt.problem }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
-      <p v-else-if="!prompt.options.length">No automatic voice setup is available on this system.</p>
-      <p v-else>{{ prompt.kind === 'microphone'
+      <p v-else-if="prompt.setupBlocker">{{ prompt.setupBlocker }}</p>
+      <p v-else-if="!prompt.options.length && !prompt.problem">No automatic voice setup is available on this system.</p>
+      <p v-else-if="!prompt.problem">{{ prompt.kind === 'microphone'
         ? 'Set up local dictation to use your microphone. Spoken replies are optional.'
         : 'Choose a local voice for spoken replies. This does not turn on your microphone.' }}</p>
       <div class="voice-setup-actions">

@@ -20,6 +20,7 @@ import CompactionTrigger from "./settings/CompactionTrigger.vue";
 import AppearanceSettings from "./AppearanceSettings.vue";
 import UpdatesSettings from "./UpdatesSettings.vue";
 import HealthSettings from "./HealthSettings.vue";
+import PiperVoiceSetup from "./PiperVoiceSetup.vue";
 import MaintenanceSettings from "./MaintenanceSettings.vue";
 import NotificationSettings from "./NotificationSettings.vue";
 import TypeSettings from "./TypeSettings.vue";
@@ -226,6 +227,7 @@ const all = computed(() => (page.value?.settings ?? []).map(s => isCompactionSet
   : s));
 const companionVoice = computed(() => ["voice.live.barge_in", "voice.live.instructions"]
   .flatMap(key => all.value.find(s => s.key === key) ?? []));
+const piperSelected = computed(() => all.value.some(s => s.key === "voice.tts.backend" && s.value === "piper"));
 const engineTabs = computed(() => {
   const tabs = [...new Set(all.value.map(s => s.tab))];
   const rank = (t: string) => (ENGINE_ORDER.includes(t) ? ENGINE_ORDER.indexOf(t) : ENGINE_ORDER.length);
@@ -763,6 +765,7 @@ async function restartEngine() {
                   :percent="percentTrigger" :tokens="tokenTrigger" :snap="project" :scope="scope" />
                 <SettingRow v-else-if="project && !(hasTriggerPicker && isCompactionThreshold(s.key))"
                   :setting="s" :snap="project" :page-scope="scope" />
+                <PiperVoiceSetup v-if="project && s.key === 'voice.tts.backend' && piperSelected" :snap="project" />
               </template>
             </SGroup>
           </template>

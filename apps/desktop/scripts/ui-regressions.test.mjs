@@ -1761,6 +1761,172 @@ test(`${browserName}: Kokoro setup downloads and selects in one click, only repo
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Piper voice setup in Health retries an offline download and reloads only after verification`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(async () => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.piperCalls = [];
+      let ready = false;
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'doctor_report') return { notes: [], capabilities: [
+          { id: 'kokoro', name: 'Kokoro-82M local voice', installed: false, setupBlocker: '' },
+        ] };
+        if (cmd === 'voice_setup') {
+          window.piperCalls.push([args.kind, args.choice ?? null]);
+          if (args.choice === 'piper') await new Promise((resolve, reject) => {
+            window.finishPiper = (success) => {
+              if (success) { ready = true; resolve(); }
+              else reject('Could not download the Piper voice. Check your internet connection and try again.');
+            };
+          });
+          return ready ? { ready, options: [] }
+            : { ready, problem: 'Piper needs a voice.', options: [{ id: 'piper', label: 'Download one' }] };
+        }
+        if (cmd === 'engine_call' && args.method === 'apply_settings') {
+          window.piperCalls.push(['apply_settings']);
+          return { applied: 'live' };
+        }
+        return invoke(cmd, args);
+      };
+      const { ui } = await import('/src/ui.ts');
+      ui.settingsTab = 'health';
+      ui.settingsOpen = true;
+    });
+    const dialog = page.getByRole('dialog', { name: 'Settings' });
+    const download = dialog.getByRole('button', { name: 'Download one', exact: true });
+    await dialog.getByText('Piper needs a voice.', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.piperCalls), [['speaker', null]]);
+    await download.click();
+    await dialog.getByText('Downloading and verifying the Piper voice…', { exact: true }).waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Setting up…' }).isDisabled(), true);
+    await page.evaluate(() => window.finishPiper(false));
+    await dialog.getByRole('alert').filter({ hasText: 'Check your internet connection' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.piperCalls), [['speaker', null], ['speaker', 'piper']]);
+    // Speech failure can also offer setup while Settings is open. The two entry points share one install.
+    await page.evaluate(() => window.__preview.emit('toast', 'Voice: Piper needs a voice.'));
+    const offer = page.locator('.toast').getByRole('button', { name: 'Download one', exact: true });
+    await offer.waitFor();
+    await download.click();
+    await offer.waitFor({ state: 'hidden' });
+    await page.evaluate(() => {
+      window.__preview.emit('toast', 'Voice: Piper needs a voice.');
+      window.finishPiper(true);
+    });
+    await page.getByText('Piper voice is ready.', { exact: true }).waitFor();
+    await dialog.getByText('Piper needs a voice.', { exact: true }).waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.piperCalls), [
+      ['speaker', null], ['speaker', 'piper'], ['speaker', null], ['speaker', 'piper'], ['apply_settings'], ['speaker', null],
+    ]);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: choosing Piper in Voice settings offers setup without starting it`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(async () => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      let backend = 'auto';
+      window.voiceChecks = [];
+      function publishSettings() {
+        const snap = window.__preview.snap;
+        const settingsPage = { savedRevision: (snap.settingsPage?.savedRevision ?? 0) + 1, tabs: ['Voice'], settings: [{
+          key: 'voice.tts.backend', tab: 'Voice', section: 'Read-aloud', label: 'Speech program', value: backend,
+          control: { type: 'select', options: [
+            { value: 'auto', label: 'Automatic' }, { value: 'piper', label: 'Piper' }, { value: 'kokoro', label: 'Kokoro' },
+          ] },
+        }] };
+        window.__preview.patch({ settingsPage });
+        return settingsPage.savedRevision;
+      }
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'refresh_settings') return publishSettings();
+        if (cmd === 'write_setting' && args.write.key === 'voice.tts.backend') {
+          backend = args.write.value;
+          publishSettings();
+          return { saved: true };
+        }
+        if (cmd === 'voice_setup') {
+          window.voiceChecks.push([args.kind, args.choice ?? null]);
+          return { ready: false, problem: 'Piper needs a program and voice.', options: [{ id: 'piper', label: 'Set up Piper' }] };
+        }
+        return invoke(cmd, args);
+      };
+      const { ui } = await import('/src/ui.ts');
+      ui.settingsTab = 'engine:Voice';
+      ui.settingsOpen = true;
+    });
+    const dialog = page.getByRole('dialog', { name: 'Settings' });
+    const piper = dialog.getByRole('radio', { name: 'Piper', exact: true });
+    await piper.waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Set up Piper', exact: true }).count(), 0);
+    await piper.click();
+    await dialog.getByText('Piper needs a program and voice.', { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Set up Piper', exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.voiceChecks), [['speaker', null]]);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Piper speech failure offers only available setup and installs on click`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.piperChoices = [];
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'voice_setup') {
+          window.piperChoices.push(args.choice ?? null);
+          if (!args.choice) return window.piperReport;
+          await new Promise(resolve => { window.finishPiper = resolve; });
+          return { ready: true, options: [] };
+        }
+        if (cmd === 'engine_call' && args.method === 'apply_settings') return { applied: 'live' };
+        return invoke(cmd, args);
+      };
+    });
+    const emit = (problem, report) => page.evaluate(({ problem, report }) => {
+      window.piperReport = { ready: false, ...report };
+      window.__preview.emit('toast', `Voice: ${problem}`);
+    }, { problem, report });
+    const toasts = page.locator('.toasts');
+    const customProblem = 'Piper’s configured program is unavailable. Restore it or reset the program to Piper.';
+    await emit('Piper is not installed.', { problem: customProblem, options: [] });
+    await toasts.getByText(customProblem, { exact: true }).waitFor();
+    assert.equal(await toasts.getByRole('button', { name: 'Set up Piper', exact: true }).count(), 0);
+
+    for (const [problem, label] of [
+      ['Piper needs a voice.', 'Download one'],
+      ['Piper needs a program and voice.', 'Set up Piper'],
+      ['Piper is not installed.', 'Set up Piper'],
+    ]) {
+      await emit(problem, { problem, options: [{ id: 'piper', label }] });
+      const toast = page.locator('.toast').filter({ has: page.getByText(problem, { exact: true }) });
+      await toast.getByRole('button', { name: label, exact: true }).waitFor();
+      if (problem !== 'Piper is not installed.') {
+        await toast.getByRole('button', { name: 'Dismiss' }).click();
+        await toast.waitFor({ state: 'hidden' });
+      }
+    }
+    assert.deepEqual(await page.evaluate(() => window.piperChoices), [null, null, null, null]);
+    await toasts.getByRole('button', { name: 'Set up Piper', exact: true }).click();
+    const progress = toasts.getByText('Installing and testing Piper…', { exact: true });
+    await progress.waitFor();
+    await page.evaluate(() => window.finishPiper());
+    await toasts.getByText('Piper voice is ready.', { exact: true }).waitFor();
+    await progress.waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.piperChoices), [null, null, null, null, 'piper']);
+  } finally { await page.close(); }
+});
+
 for (const [name, path, expected] of [
   ['providerScenarios', '/dev/ui-preview.html?state=idle', 7],
   ['sessionScenarios', '/dev/ui-preview.html?state=idle', 8],

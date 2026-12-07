@@ -1,12 +1,17 @@
 import { ref } from 'vue';
 
 export type VoiceTarget = 'microphone' | 'speaker';
-export type VoiceSetupReport = { ready: boolean; options: { id: string; label: string }[] };
+export type VoiceSetupReport = {
+  ready: boolean;
+  options: { id: string; label: string }[];
+  problem?: string;
+  setupBlocker?: string | null;
+};
 export type VoiceSetupRequest = (kind: VoiceTarget, choice?: string) => Promise<VoiceSetupReport>;
 
 /** Expansion and downloads are user actions, separate from checking the current configuration. */
 export function useVoiceSetup() {
-  const prompt = ref<{ kind: VoiceTarget; options: VoiceSetupReport['options'] } | null>(null);
+  const prompt = ref<(Omit<VoiceSetupReport, 'ready'> & { kind: VoiceTarget }) | null>(null);
   const busy = ref(false);
   const error = ref('');
   let revision = 0;
@@ -30,7 +35,7 @@ export function useVoiceSetup() {
       const report = await request(kind);
       if (expected !== revision) return;
       if (report.ready) await resume();
-      else prompt.value = { kind, options: report.options };
+      else prompt.value = { kind, options: report.options, problem: report.problem, setupBlocker: report.setupBlocker };
     } catch (cause) {
       if (expected === revision) {
         prompt.value = { kind, options: [] };

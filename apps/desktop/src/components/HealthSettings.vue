@@ -9,9 +9,14 @@ import { needsEngineInstall, updates } from "../updates";
 import { ui } from "../ui";
 import Icon from "./Icon.vue";
 import SGroup from "./settings/SGroup.vue";
+import PiperVoiceSetup from "./PiperVoiceSetup.vue";
 import SRow from "./settings/SRow.vue";
 
 const preview = computed(() => snapshot.value?.connection.state === "preview");
+const voiceSession = computed(() => {
+  const snap = snapshot.value;
+  return snap?.workspace && snap.connection.state === 'live' ? { ...snap, workspace: snap.workspace } : null;
+});
 
 // ── Capabilities ─────────────────────────────────────────────────────────────
 
@@ -189,6 +194,7 @@ onMounted(() => { void load(); void loadLink(); });
           <p v-if="kokoroNotice" role="status" class="s-desc">{{ kokoroNotice }}</p>
         </template>
       </SRow>
+      <PiperVoiceSetup v-if="voiceSession" :snap="voiceSession" :disabled="locked" />
     </SGroup>
 
     <SGroup title="Terminal command" description="Use the engine Desktop runs from your own terminal.">
