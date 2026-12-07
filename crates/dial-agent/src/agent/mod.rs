@@ -546,7 +546,8 @@ pub struct Agent<'a> {
     pending_type: Option<TypeContext>,
     /// Transient UI state attached by a client (e.g. Dial Desktop) for the active turn only.
     active_client_context: Option<ClientContext>,
-    live_speech: bool,
+    /// Shared with the interactive client's playback lane only for its current turn.
+    spoken_replies: Option<Arc<AtomicBool>>,
     /// Active Identity persona attached by a client (e.g. Dial Desktop) for the active turn only.
     active_identity_context: Option<IdentityContext>,
     /// Read-only resource root temporarily mounted for `active_identity_context`.

@@ -29,15 +29,15 @@ fn companion_voice_prompt_requests_spoken_progress() {
     let params = voice.request().2;
     let prompt = params["identity_context"]["agents_md"].as_str().unwrap();
     for instruction in [
-        "When the live voice notice offers `speech` (`action: speak`)",
-        "one short progress line before starting a longer tool step yourself or handing off delegated work",
-        "Make the speech call first, not in the same batch as the work",
-        "when you first learn a delegated job finished or failed, unless that outcome was already announced",
+        "Before tools or a handoff on a user turn",
+        "If the user enabled spoken replies and `speech` (`action: speak`) is offered, make that your first and only call in the batch",
+        "without waiting for playback",
+        "it stays text-only when the speaker is off",
+        "For an immediate conversational answer, lead with the answer instead",
+        "Only when the speech tool is offered, use it for new delegated completions or failures",
         "200 characters",
-        "no more than one every five seconds",
-        "Skip quick steps, repeats, and rate-limited updates",
-        "Use the tool, not assistant prose, for progress",
-        "Give the final answer separately without repeating the progress line",
+        "send at most one every five seconds",
+        "Do not repeat the acknowledgment in your final reply",
     ] {
         assert!(prompt.contains(instruction), "missing {instruction:?}");
     }

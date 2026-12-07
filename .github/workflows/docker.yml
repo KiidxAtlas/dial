@@ -1,34 +1,10 @@
 name: Container image
-# Builds the source Dockerfile only when container inputs change; every CI run building it took
-# about ten minutes. The release workflow builds and smoke-tests the published image itself.
+# Route by the checked-out Git tree, not an event path list that can miss source changes.
+# The release workflow builds and smoke-tests its own published image.
 on:
   push:
     branches: [main]
-    paths:
-      - Dockerfile
-      - Dockerfile.release
-      - .dockerignore
-      - runtimes/python/**
-      - scripts/prepare-python.py
-      - scripts/runtime_payload.py
-      - docker-compose.yml
-      - docker-compose.sandbox.yml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/docker.yml
   pull_request:
-    paths:
-      - Dockerfile
-      - Dockerfile.release
-      - .dockerignore
-      - runtimes/python/**
-      - scripts/prepare-python.py
-      - scripts/runtime_payload.py
-      - docker-compose.yml
-      - docker-compose.sandbox.yml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/docker.yml
 
 permissions:
   contents: read
@@ -38,15 +14,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  route:
+    name: Select container checks
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.select.outputs.image }}
+      compose: ${{ steps.select.outputs.compose }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: select
+        env:
+          BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
+          PUSH_FORCED: ${{ toJSON(github.event.forced) }}
+        run: python3 scripts/ci_route.py docker >> "$GITHUB_OUTPUT"
+
+  compose:
+    name: Validate Compose configuration
+    needs: route
+    if: needs.route.outputs.compose == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          docker compose config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.sandbox.yml config --quiet
+
   docker:
     name: Container image
-    # Cargo.lock changes on every Rust dependency bump; those Dependabot PRs skip the image
-    # and main rebuilds it after merging. Docker base-image bumps still build here.
-    if: >-
-      github.event_name != 'pull_request' ||
-      !startsWith(github.head_ref, 'dependabot/') ||
-      startsWith(github.head_ref, 'dependabot/docker/')
+    needs: route
+    if: needs.route.outputs.image == 'true'
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -64,5 +67,3 @@ jobs:
           docker run --rm dial:ci --version
           docker run --rm dial:ci --help >/dev/null
           docker run --rm --network=none --entrypoint /usr/local/bin/dial -e PATH= dial:ci __installed-smoke --require-bundled-python
-      - name: Validate compose file
-        run: docker compose config --quiet

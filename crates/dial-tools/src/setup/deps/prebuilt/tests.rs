@@ -217,3 +217,208 @@ fn flat_zip_extraction_keeps_files_at_the_root() {
     extract_zip(&path, &dest, false).unwrap();
     assert!(dest.join("llama-server.exe").is_file());
 }
+
+#[test]
+fn flat_and_single_file_downloads_unpack_at_the_install_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tar = {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(10);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "tool", &b"#!/bin/sh\n"[..])
+            .unwrap();
+        builder.into_inner().unwrap()
+    };
+    let xz = tmp.path().join("tool.tar.xz");
+    let mut packed = Vec::new();
+    lzma_rs::xz_compress(&mut &tar[..], &mut packed).unwrap();
+    fs::write(&xz, packed).unwrap();
+    let binary = tmp.path().join("tool-linux-x64");
+    fs::write(&binary, b"#!/bin/sh\n").unwrap();
+    for (index, (archive, format)) in [
+        (
+            tgz(tmp.path(), &[("tool", b"#!/bin/sh\n")]),
+            Format::FlatTarGz,
+        ),
+        (xz, Format::FlatTarXz),
+        (binary, Format::Binary("tool")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dest = tmp.path().join(format!("out-{index}"));
+        fs::create_dir_all(&dest).unwrap();
+        unpack(&archive, format, &dest).unwrap();
+        assert!(
+            crate::platform::fs::is_executable(&dest.join("tool")) || cfg!(windows),
+            "{format:?}"
+        );
+        assert_eq!(fs::read(dest.join("tool")).unwrap(), b"#!/bin/sh\n");
+    }
+}
+
+#[test]
+fn single_file_download_names_must_be_plain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("download");
+    fs::write(&file, b"x").unwrap();
+    for name in ["../escape", "bin/tool", "/abs", ""] {
+        assert!(
+            unpack(&file, Format::Binary(name), tmp.path()).is_err(),
+            "{name}"
+        );
+    }
+}
+
+/// Builds a `.tar.gz` holding files and symlinks under `top/`, like whisper.cpp's Linux release.
+fn tgz_with_links(dir: &Path, top: &str, files: &[&str], links: &[(&str, &str)]) -> PathBuf {
+    let path = dir.join(format!("{top}.tar.gz"));
+    let encoder =
+        flate2::write::GzEncoder::new(File::create(&path).unwrap(), flate2::Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
+    for (link, target) in links {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        builder
+            .append_link(&mut header, format!("{top}/{link}"), target)
+            .unwrap();
+    }
+    for name in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(2);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, format!("{top}/{name}"), &b"ok"[..])
+            .unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap();
+    path
+}
+
+#[test]
+fn whisper_pins_every_release_platform_it_ships() {
+    for (platform, format, name) in [
+        ("linux-x64", Format::TarGz, "whisper-bin-ubuntu-x64.tar.gz"),
+        (
+            "linux-arm64",
+            Format::TarGz,
+            "whisper-bin-ubuntu-arm64.tar.gz",
+        ),
+        ("win32-x64", Format::Zip, "whisper-bin-x64.zip"),
+        ("win32-arm64", Format::Zip, "whisper-bin-win-cpu-arm64.zip"),
+    ] {
+        let asset = WHISPER_CPP.asset(platform).unwrap();
+        assert_eq!(asset.format, format, "{platform}");
+        assert_eq!(
+            asset.url,
+            format!("https://github.com/ggml-org/whisper.cpp/releases/download/b5454/{name}")
+        );
+        assert!(valid_test_digest(asset.sha256), "{platform}");
+    }
+    for platform in [
+        "darwin-arm64",
+        "darwin-x64",
+        "linux-x64-musl",
+        "linux-arm64-musl",
+    ] {
+        assert!(WHISPER_CPP.asset(platform).is_none(), "{platform}");
+    }
+}
+
+fn valid_test_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Member names and links copied from the b5454 archives: Linux keeps `.so` symlinks beside
+/// `whisper-cli` under one folder; Windows keeps the DLLs beside it under `Release/`.
+#[test]
+fn whisper_release_layouts_put_the_cli_where_setup_expects_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let linux = tgz_with_links(
+        tmp.path(),
+        "whisper-bin-ubuntu-arm64",
+        &[
+            "whisper-cli",
+            "libwhisper.so.1.9.5",
+            "libggml.so.1.0.0",
+            "libggml-cpu.so",
+        ],
+        &[
+            ("libwhisper.so.1", "libwhisper.so.1.9.5"),
+            ("libggml.so.1", "libggml.so.1.0.0"),
+        ],
+    );
+    let windows = tmp.path().join("whisper-bin-win-cpu-arm64.zip");
+    let mut writer = zip::ZipWriter::new(File::create(&windows).unwrap());
+    for name in [
+        "whisper-cli.exe",
+        "whisper.dll",
+        "ggml.dll",
+        "libomp140.aarch64.dll",
+    ] {
+        writer
+            .start_file(
+                format!("Release/{name}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(b"MZ").unwrap();
+    }
+    writer.finish().unwrap();
+    let out = tmp.path().join("windows");
+    fs::create_dir_all(&out).unwrap();
+    unpack(&windows, Format::Zip, &out).unwrap();
+    for name in ["whisper-cli.exe", "whisper.dll", "libomp140.aarch64.dll"] {
+        assert!(out.join(name).is_file(), "{name}");
+    }
+    if cfg!(unix) {
+        let out = tmp.path().join("linux");
+        fs::create_dir_all(&out).unwrap();
+        unpack(&linux, Format::TarGz, &out).unwrap();
+        assert!(crate::platform::fs::is_executable(&out.join("whisper-cli")));
+        assert_eq!(fs::read(out.join("libwhisper.so.1")).unwrap(), b"ok");
+        assert_eq!(fs::read(out.join("libggml.so.1")).unwrap(), b"ok");
+        assert_eq!(WHISPER_CPP.binary, "whisper-cli");
+    }
+}
+
+/// Checks downloaded release archives against their pins and layout. Run with
+/// `DIAL_WHISPER_ARCHIVES=<dir holding the four b5454 assets> cargo test -- --ignored`.
+#[test]
+#[ignore = "needs the real whisper.cpp release archives"]
+fn real_whisper_archives_match_their_pins_and_unpack() {
+    let dir =
+        PathBuf::from(std::env::var_os("DIAL_WHISPER_ARCHIVES").expect("DIAL_WHISPER_ARCHIVES"));
+    for asset in WHISPER_CPP.assets {
+        let archive = dir.join(asset.url.rsplit('/').next().unwrap());
+        assert_eq!(
+            sha256_file(&archive).unwrap(),
+            asset.sha256,
+            "{}",
+            asset.url
+        );
+        if cfg!(windows) && asset.format == Format::TarGz {
+            continue;
+        }
+        let out = tempfile::tempdir().unwrap();
+        unpack(&archive, asset.format, out.path()).unwrap();
+        let cli = if asset.format == Format::Zip {
+            "whisper-cli.exe"
+        } else {
+            "whisper-cli"
+        };
+        assert!(out.path().join(cli).is_file(), "{}", asset.url);
+        if asset.format == Format::TarGz {
+            assert!(
+                out.path().join("libwhisper.so.1").is_file(),
+                "{}",
+                asset.url
+            );
+        }
+    }
+}

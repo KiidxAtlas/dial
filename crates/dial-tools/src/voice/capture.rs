@@ -18,11 +18,26 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// One message from a running capture: samples, or a terminal error.
-pub type Chunk = Result<Vec<f32>, String>;
+pub type Chunk = Result<Captured, String>;
+
+pub struct Captured {
+    pub samples: Vec<f32>,
+    /// When the producer received the end of this chunk, before listener queueing.
+    pub at: Instant,
+}
+
+impl Captured {
+    pub(super) fn new(samples: Vec<f32>) -> Self {
+        Self {
+            samples,
+            at: Instant::now(),
+        }
+    }
+}
 
 /// A running microphone capture. Dropping it stops the capture.
 pub struct Capture {
@@ -63,11 +78,6 @@ impl Capture {
     /// Human-readable name of the capture source, for status messages.
     pub fn source(&self) -> &str {
         &self.source
-    }
-
-    #[cfg(all(feature = "voice", target_os = "macos"))]
-    pub(super) fn is_native(&self) -> bool {
-        self.child.lock().is_ok_and(|child| child.is_none())
     }
 
     fn start_command(config: &SttConfig) -> Result<(Capture, mpsc::Receiver<Chunk>)> {
@@ -134,7 +144,7 @@ impl Capture {
                             None => wav::pcm16le_into(bytes, &mut samples),
                         };
                         carry = rest;
-                        if tx.send(Ok(samples.clone())).is_err() {
+                        if tx.send(Ok(Captured::new(samples.clone()))).is_err() {
                             break;
                         }
                     }
@@ -226,7 +236,7 @@ fn recorder(config: &SttConfig) -> Result<CommandSpec> {
             });
         }
     }
-    let hint = if !native::AVAILABLE && cfg!(target_os = "macos") {
+    let hint = if !native::AVAILABLE && cfg!(any(target_os = "macos", windows)) {
         " (this build has no native capture: rebuild with `--features voice`)"
     } else {
         ""
@@ -278,6 +288,7 @@ pub fn recorder_candidates(os: &str) -> Vec<CommandSpec> {
     };
     match os {
         "macos" => vec![sox, ffmpeg("avfoundation", ":0")],
+        "windows" => vec![sox],
         _ => vec![
             CommandSpec::new("arecord")
                 .arg("-q")
@@ -300,9 +311,9 @@ pub fn recorder_candidates(os: &str) -> Vec<CommandSpec> {
     }
 }
 
-#[cfg(all(feature = "voice", target_os = "macos"))]
+#[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
 mod native {
-    use super::{Capture, Chunk};
+    use super::{Capture, Captured, Chunk};
     use crate::voice::wav::{self, Resampler, SAMPLE_RATE};
     use anyhow::{Context, Result};
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -329,7 +340,7 @@ mod native {
             let mut out = Vec::with_capacity(self.mono.len());
             self.resampler.process(&self.mono, &mut out);
             if !out.is_empty() {
-                let _ = self.tx.send(Ok(out));
+                let _ = self.tx.send(Ok(Captured::new(out)));
             }
         }
     }
@@ -494,7 +505,7 @@ mod native {
     }
 }
 
-#[cfg(not(all(feature = "voice", target_os = "macos")))]
+#[cfg(not(all(feature = "voice", any(target_os = "macos", windows))))]
 mod native {
     use super::{Capture, Chunk};
     use anyhow::Result;
@@ -507,14 +518,17 @@ mod native {
         _cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<(Capture, mpsc::Receiver<Chunk>)> {
         anyhow::bail!(
-            "native microphone capture is not compiled into this build (it needs the `voice` feature on macOS); set voice.stt.capture = \"command\" to use a recorder program"
+            "native microphone capture requires a macOS or Windows build with the `voice` feature; set voice.stt.capture = \"command\" to use a recorder program"
         )
     }
 }
 
 /// The index of the device named `wanted`: an exact name, else the one name containing it
 /// (ignoring case). `None` when nothing or several devices match.
-#[cfg_attr(not(all(feature = "voice", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "voice", any(target_os = "macos", windows))),
+    allow(dead_code)
+)]
 fn pick_device(names: &[String], wanted: &str) -> Option<usize> {
     if let Some(exact) = names.iter().position(|name| name == wanted) {
         return Some(exact);
@@ -543,7 +557,7 @@ pub fn drain(rx: &mpsc::Receiver<Chunk>, out: &mut Vec<f32>) -> Option<String> {
         .map_err(|e| e == mpsc::RecvTimeoutError::Disconnected);
     loop {
         match next {
-            Ok(Ok(samples)) => out.extend_from_slice(&samples),
+            Ok(Ok(chunk)) => out.extend_from_slice(&chunk.samples),
             Ok(Err(error)) => return Some(error),
             Err(true) => return Some("microphone capture ended".into()),
             Err(false) => return None,

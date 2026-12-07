@@ -7,7 +7,7 @@ import { VM_PROVIDERS, type AppVmMachine, type AppVmReadiness } from "../../appR
 import { openExternal } from "../../bridge";
 
 const VM_DOCS_URL =
-  "https://github.com/KiidxAtlas/dial-desktop/blob/main/docs/app-runtime-packaging.md#registered-virtual-machines";
+  "https://github.com/KiidxAtlas/dial/blob/main/apps/desktop/docs/app-runtime-packaging.md#registered-virtual-machines";
 
 const props = defineProps<{
   machines: AppVmMachine[];

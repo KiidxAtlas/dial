@@ -7,8 +7,7 @@ use crate::engine::{Engine, Update};
 use dial_client::Message;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri::{AppHandle, Emitter, Listener, Manager};
 
 const TOOL: &str = "identity_manage";
 const DELETE_TOOL: &str = "identity_delete";
@@ -82,6 +81,18 @@ enum Action {
         id: String,
         doc_id: String,
     },
+    #[serde(rename = "save_action")]
+    SaveShortcut {
+        id: String,
+        action_id: Option<String>,
+        name: String,
+        prompt: String,
+    },
+    #[serde(rename = "remove_action")]
+    RemoveShortcut {
+        id: String,
+        action_id: String,
+    },
     Switch {
         id: String,
     },
@@ -97,9 +108,10 @@ fn registration() -> Value {
     let parameters = json!({
             "type":"object", "required":["action"], "additionalProperties":false,
             "properties": {
-                "action":{"enum":["list","get","create","update","duplicate","add_file","update_file","remove_file","add_link","update_link","remove_link","add_doc","update_doc","remove_doc","switch","use_default"]},
+                "action":{"enum":["list","get","create","update","duplicate","add_file","update_file","remove_file","add_link","update_link","remove_link","add_doc","update_doc","remove_doc","save_action","remove_action","switch","use_default"]},
                 "id":string, "name":string, "description":string, "accent":string, "icon":string,
                 "file_id":string, "link_id":string, "doc_id":string,
+                "action_id":string, "prompt":string,
                 "content":{"type":"string","description":"Inline file bytes as UTF-8 (or base64 if set), or documentation text. No local paths."},
                 "base64":{"type":"boolean"}, "note":string, "url":string, "title":string, "usage":string, "topic":string,
                 "patch":patch
@@ -107,7 +119,7 @@ fn registration() -> Value {
     });
     json!({"tools":[{
         "name": TOOL,
-        "description": "Manage reusable Dial Desktop Identities after approval. Mutations and chat switching also require the user to unlock agent access in Identities. Use list/get for IDs and current metadata. Edits to identities selected in other chats are refused. Switch/use_default applies only to this chat, starting with its next request.",
+        "description": "Manage reusable Dial Desktop Identities after approval. Mutations and chat switching also require unlocked agent access. Use list/get for metadata and action IDs. save_action takes id, name, prompt and optional action_id to edit a manual action. Only users can configure automatic actions. Edits to identities selected in other chats are refused. Switch/use_default applies to this chat, starting with its next request.",
         "parameters": parameters
     }, {
         "name": DELETE_TOOL,
@@ -159,7 +171,9 @@ impl Action {
             | Self::RemoveLink { id, .. }
             | Self::AddDoc { id, .. }
             | Self::UpdateDoc { id, .. }
-            | Self::RemoveDoc { id, .. } => Some(id),
+            | Self::RemoveDoc { id, .. }
+            | Self::SaveShortcut { id, .. }
+            | Self::RemoveShortcut { id, .. } => Some(id),
             _ => None,
         }
     }
@@ -324,6 +338,28 @@ fn call(
                 actor.remove_doc(&id, &doc_id)?;
                 Ok(Effect::change(id, json!({"removedDoc": doc_id})))
             }
+            Action::SaveShortcut {
+                id,
+                action_id,
+                name,
+                prompt,
+            } => {
+                let action = actor.save_action(
+                    &id,
+                    action_id.as_deref(),
+                    super::ActionDraft {
+                        name,
+                        prompt,
+                        on_load: false,
+                        every_minutes: None,
+                    },
+                )?;
+                Ok(Effect::change(id, json!({"savedAction": action.id})))
+            }
+            Action::RemoveShortcut { id, action_id } => {
+                actor.remove_action(&id, &action_id)?;
+                Ok(Effect::change(id, json!({"removedAction": action_id})))
+            }
             Action::Switch { .. } | Action::UseDefault => {
                 let id = if let Action::Switch { id } = action {
                     Some(id)
@@ -418,16 +454,35 @@ pub(crate) fn handle(app: &AppHandle, tab: &crate::tabs::Tab, root: &str, update
     );
     let started = std::time::Instant::now();
     let callback_app = app.clone();
-    let mut dialog = app.dialog()
-        .message(format!("The agent asked to permanently delete ‘{}’ ({}) and all its resources. Confirm only if you want this Identity deleted.", def.name, def.id))
-        .title("Delete Identity?")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom("Delete Identity".into(), "Cancel".into()));
-    let parent = app.get_webview_window("main");
-    if let Some(window) = &parent {
-        dialog = dialog.parent(window);
+    // Only the main webview gets this single-use reply address. The engine cannot
+    // supply an answer through the tool arguments or reuse a previous approval.
+    let response = format!("identity-delete-reply-{:032x}", rand::random::<u128>());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let listener = app.once(response.clone(), move |event| {
+        let _ = tx.send(event.payload() == "true");
+    });
+    if app
+        .emit_to(
+            tauri::EventTarget::webview("main"),
+            "identity-delete-request",
+            json!({ "name": def.name, "id": def.id, "reply": response }),
+        )
+        .is_err()
+    {
+        app.unlisten(listener);
+        reply(
+            app,
+            engine,
+            &call_id,
+            Err("Could not show Identity deletion confirmation".into()),
+        );
+        return;
     }
-    dialog.show(move |ok| {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ok = rx
+            .recv_timeout(std::time::Duration::from_secs(55))
+            .unwrap_or(false);
+        callback_app.unlisten(listener);
         // The protocol's default host-tool timeout is 60 seconds. Do not act on a late click.
         if started.elapsed() >= std::time::Duration::from_secs(55) {
             return;

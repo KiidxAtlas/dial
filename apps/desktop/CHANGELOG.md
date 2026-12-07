@@ -8,6 +8,21 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+- Desktop builds in Dial’s per-session Cargo directories no longer overwrite the global Desktop tools bridge with a temporary path.
+- Running workers in the Workers panel show an animated **Working…** label that respects reduced motion.
+- The Companion chat header is now a single compact row of Memory, Research, and Working on. Delegation status text no longer appears there.
+- The speaker button beside the microphone opts an open chat into spoken replies, independently of the microphone and Companion. New chats are silent by default.
+- The Identity editor has an Actions list for saved prompts. Run them in the active chat, on Identity load, at a repeating interval, or both.
+- Click a sidebar Identity to turn it on or off for the current chat. The pencil opens the editor without changing the chat’s selection.
+- `/clear` starts a fresh chat and moves the old one to Recently Deleted. **New chat** keeps the old chat and is now labeled in the sidebar.
+- The Chats sidebar keeps the search and folder icons visible beside **New chat**.
+- Settings puts Companion, Types, Identities, Appearance, Updates, and Usage & stats directly after Overview. Use the Companion, Types, and Identities pages to show or hide those sections in the main sidebar.
+- **Settings → Types** lets you choose a default model for new Type conversations without changing the model for ordinary chats.
+- **Settings → Models → Providers** explains how to sign in through Antigravity CLI and can check whether the engine can list its models.
+- **Model library** filters out unrelated and manual-setup routes for image, embedding, and decision roles. **Download & use** handles setup and assignment for suggested local image and embedding models.
+- The Model Library puts one search field at the top and shows suggested models before Hugging Face results. Public browsing and file lists no longer need the Hugging Face download helper.
+- Desktop downloads, installer scripts, and support links now use the Dial monorepo.
+
 ## [0.4.4] - 2026-12-04
 
 ### Companion
@@ -300,18 +315,5 @@ engine are released separately; the engine's notes are in its own
 - Browser, files and terminal panels; self-updating app and Dial engine management; Windows
   signing; release workflow.
 
-[Unreleased]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.4.3...HEAD
-[0.4.3]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.4.2...v0.4.3
-[0.4.2]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.4.1...v0.4.2
-[0.4.1]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.5...v0.4.0
-[0.3.5]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.4...v0.3.5
-[0.3.4]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.3...v0.3.4
-[0.3.3]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.2...v0.3.3
-[0.3.2]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.1...v0.3.2
-[0.3.1]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.3.0...v0.3.1
-[0.3.0]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.2.1...v0.3.0
-[0.2.1]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.1.2...v0.2.0
-[0.1.2]: https://github.com/KiidxAtlas/dial-desktop/compare/v0.1.1...v0.1.2
-[0.1.1]: https://github.com/KiidxAtlas/dial-desktop/releases/tag/v0.1.1
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.4...main
+[0.4.4]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.4

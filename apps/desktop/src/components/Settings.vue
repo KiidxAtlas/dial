@@ -2,7 +2,7 @@
 // Settings: a sidebar of pages grouped by purpose, and the page. Desktop pages work without an
 // engine; engine pages come from its settings reference and save through `dial config`.
 import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
 import type { OpenSnapshot, Setting, SettingScope, Snapshot } from "../types";
 import { resetSettingRow, restartForSettings, settings, settingsPage } from "../bridge";
 import { appearance, type Theme } from "../appearance";
@@ -37,11 +37,12 @@ import SGroup from "./settings/SGroup.vue";
 import SRow from "./settings/SRow.vue";
 import SDefaultThinking from "./settings/SDefaultThinking.vue";
 import SSwitch from "./settings/SSwitch.vue";
+import SidebarSectionSetting from "./settings/SidebarSectionSetting.vue";
 import SSegmented from "./settings/SSegmented.vue";
 import "./settings/settings.css";
 
 type IconName = keyof typeof PATHS;
-type DesktopPage = "overview" | "appearance" | "companion" | "notifications" | "types" | "updates" | "health" | "maintenance" | "library" | "providers" | "roles" | "images" | "training" | "integrations" | ProjectTab;
+type DesktopPage = "overview" | "appearance" | "companion" | "notifications" | "types" | "identities" | "updates" | "health" | "maintenance" | "library" | "providers" | "roles" | "images" | "training" | "integrations" | ProjectTab;
 /** A desktop page, or `engine:<tab>` for one of the engine's tabs. */
 type PageId = DesktopPage | `engine:${string}`;
 
@@ -71,17 +72,18 @@ const DESKTOP: { title: string; pages: PageInfo[] }[] = [
     title: "",
     pages: [
       { id: "overview", label: "Overview", icon: "gear", about: "The settings most people change, in one place." },
+      { id: "companion", label: "Companion", icon: "chat", about: "Choose the models Companion uses, customize live voice, and open its project memory.", words: "sidebar conversation model work model task workers voice talk over replies instructions memory" },
+      { id: "types", label: "Types", icon: "folder", about: "Choose a model for new Type chats, where Types are saved, and whether they appear in the sidebar.", words: "type default conversation model collection save project folder global location storage" },
+      { id: "identities", label: "Identities", icon: "identity", about: "Choose whether Identities appear in the sidebar." },
+      { id: "appearance", label: "Appearance", icon: "sun", about: "Theme, zoom, what answers draw, and the background behind sessions, on this computer.", words: "theme dark light system zoom in out size background image wallpaper dim interactive cards diagrams charts mermaid calculator answers" },
+      { id: "updates", label: "Updates", icon: "download", about: "Update the app, engine and installed runtimes, or choose which engine Desktop runs.", words: "version upgrade install check runtime engine path binary dial_bin diagnostics warnings shell environment browser tools reconnect desktop copy" },
       { id: "usage", label: "Usage & stats", icon: "activity", about: "Plan limits, tokens and cost.", words: "subscription rate limits spending" },
     ],
   },
   {
     title: "App",
     pages: [
-      { id: "appearance", label: "Appearance", icon: "sun", about: "Theme, zoom, what answers draw, and the background behind sessions, on this computer.", words: "theme dark light system zoom in out size background image wallpaper dim interactive cards diagrams charts mermaid calculator answers" },
-      { id: "companion", label: "Companion", icon: "chat", about: "Choose the models Companion uses, customize live voice, and open its project memory.", words: "conversation model work model task workers voice talk over replies instructions memory" },
       { id: "notifications", label: "Notifications", icon: "volume", about: "Desktop alerts while Dial works in the background.", words: "alert notify desktop notifications sound finished needs you" },
-      { id: "types", label: "Types", icon: "folder", about: "Where new Types are saved: in the app for every project, or in this project.", words: "type collection save project folder global location storage where new types" },
-      { id: "updates", label: "Updates", icon: "download", about: "Update the app, engine and installed runtimes, or choose which engine Desktop runs.", words: "version upgrade install check runtime engine path binary dial_bin diagnostics warnings shell environment browser tools reconnect desktop copy" },
       { id: "health", label: "Health & setup", icon: "shield", about: "What Dial can use on this computer, what is missing, what it keeps and runs, and safe cleanups.", words: "doctor setup install capability language server lsp voice kokoro read aloud whisper piper ollama llama mlx runtime path terminal command cli fix missing check storage disk space gc garbage clean cleanup cache images purge archive processes ps running stop kill memory local model server rules stream" },
     ],
   },
@@ -148,20 +150,17 @@ const props = defineProps<{ snap: Snapshot }>();
 const emit = defineEmits<{ openCompanionMemory: [root: string] }>();
 const project = computed(() => (props.snap.workspace ? (props.snap as OpenSnapshot) : null));
 /** Pages that work without a project. */
-const NO_PROJECT = new Set<PageId>(["overview", "usage", "appearance", "notifications", "updates", "health", "providers", "library"]);
+const NO_PROJECT = new Set<PageId>(["overview", "companion", "types", "identities", "usage", "appearance", "notifications", "updates", "health", "providers", "library"]);
 const groupsShown = computed(() =>
   project.value ? DESKTOP : DESKTOP.map((g) => ({ ...g, pages: g.pages.filter((p) => NO_PROJECT.has(p.id)) })).filter((g) => g.pages.length),
 );
-/** The menu: the model pages collapse into one "Models" entry that opens the last one used. It
-    sits with Overview at the top, not alone between two headed groups. */
+/** Model pages collapse into one entry under App that opens the last model page used. */
 const lastModelPage = ref<PageId>("providers");
 const navGroups = computed(() => {
   const groups = groupsShown.value.filter((g) => !g.pages.some((p) => isModelPage(p.id)));
   if (groups.length === groupsShown.value.length) return groups;
   const models: PageInfo = { id: lastModelPage.value, label: "Models", icon: "brain", about: "" };
-  return groups[0]?.title === ""
-    ? [{ ...groups[0], pages: [...groups[0].pages, models] }, ...groups.slice(1)]
-    : [{ title: "", pages: [models] }, ...groups];
+  return groups.map((g) => g.title === "App" ? { ...g, pages: [models, ...g.pages] } : g);
 });
 const modelTabs = computed(() => groupsShown.value.flatMap((g) => g.pages).filter((p) => isModelPage(p.id)));
 
@@ -659,6 +658,9 @@ async function restartEngine() {
         </SPage>
         <RolesPresets v-else-if="project && current === 'roles'" :snap="project" />
         <RolesPresets v-else-if="project && current === 'companion'" :snap="project" companion :description="desktopPage?.about">
+          <template #before-roles>
+            <SidebarSectionSetting section="companion" name="Companion chat" />
+          </template>
           <SGroup title="Live voice">
             <template v-if="companionVoice.length" #aside>
               <SSegmented v-model="scope" :options="scopeOptions" label="Save voice settings for" />
@@ -692,7 +694,16 @@ async function restartEngine() {
         <SPage v-else-if="desktopPage && current !== 'providers'" :title="desktopPage.label" :description="desktopPage.about">
           <AppearanceSettings v-if="current === 'appearance'" />
           <NotificationSettings v-else-if="current === 'notifications'" />
-          <TypeSettings v-else-if="current === 'types'" />
+          <template v-else-if="current === 'companion'">
+            <SidebarSectionSetting section="companion" name="Companion chat" />
+            <p class="s-note">Open a project to change Companion’s models and voice settings or view its memory.</p>
+          </template>
+          <template v-else-if="current === 'types'">
+            <SidebarSectionSetting section="types" name="Types" />
+            <TypeSettings v-if="project" :snap="project" />
+            <p v-else class="s-note">Open a project to choose the Types model and where new Types are saved.</p>
+          </template>
+          <SidebarSectionSetting v-else-if="current === 'identities'" section="identities" name="Identities" />
           <template v-else-if="current === 'health'">
             <HealthSettings />
             <details class="advanced">

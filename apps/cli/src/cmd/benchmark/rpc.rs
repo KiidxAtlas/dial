@@ -124,6 +124,9 @@ fn request(
     let context = || format!("waiting for benchmark RPC {method} (request {})", id.get());
     // The silence window starts at dispatch, so a silent first response is bounded too.
     metrics.last_progress_at = Some(Instant::now());
+    if method == "send" {
+        metrics.stall_recorder.send_started_now();
+    }
     let mut last_pass = None;
     let mut inference_nodes = std::collections::HashSet::new();
     let result = loop {
@@ -160,6 +163,15 @@ fn request(
         }
         observe(metrics, event);
     };
+    if method == "send" {
+        let outcome = result
+            .as_ref()
+            .ok()
+            .and_then(|value| value["outcome"].as_str())
+            // A settled send without an explicit outcome is a completed turn (see completed_turns).
+            .or_else(|| result.as_ref().ok().map(|_| "completed"));
+        metrics.stall_recorder.send_finished_now(outcome);
+    }
     if let Some((mark, open_declared_deliverables, starts_at_pass)) = last_pass {
         metrics.post_check_timings.push(PostCheckTiming {
             send_id: id.get(),
@@ -300,6 +312,7 @@ fn retain_efficiency(metrics: &mut RunMetrics, state: &Value, send: Option<u64>)
 }
 
 fn observe(m: &mut RunMetrics, event: &Value) {
+    m.stall_recorder.observe_now(event);
     if let Some(kind) = event["event"].as_str() {
         m.last_child_event = Some(ChildEvent {
             kind: kind.to_owned(),
@@ -616,6 +629,7 @@ pub fn run_configured(
         last_progress_at: Some(started),
         ..RunMetrics::default()
     };
+    metrics.stall_recorder.start(started);
     let mut ledger_read = false;
     let mut trace_snapshot: Option<Value> = None;
     let (mut trace_sends, mut trace_snapshots) = (0u64, 0u64);
@@ -774,8 +788,21 @@ pub fn run_configured(
         metrics.token_usage_incomplete = true;
     }
     metrics.whole_execution = Some(metrics.derive_whole_execution());
+    metrics.stall = metrics
+        .stall_recorder
+        .finish(dial::benchmark::stall::FinishFacts {
+            case_end_ms: metrics.elapsed_ms,
+            tool_trace: metrics.tool_trace.as_ref(),
+            reasoning_tokens: metrics.reasoning_tokens,
+            output_tokens: metrics.output_tokens,
+            usage_complete: metrics.token_usage_observed && !metrics.token_usage_incomplete,
+            // The child inherits this environment; the shadow applies only on local routes.
+            shadow_enabled: std::env::var_os("DIAL_EXPERIMENT_NOVELTY_SHADOW")
+                .is_some_and(|value| value == "1"),
+        });
     drop(connection);
     drop(child);
+    keep_sessions(user_home, &case.id);
     // Not joined: a grandchild that escaped the process group can keep stderr open after the
     // child is killed. The reader exits on its own once the pipe closes.
     drop(diagnostic_reader);
@@ -786,6 +813,50 @@ pub fn run_configured(
         return Err(AgentFailure { metrics, detail }.into());
     }
     Ok(metrics)
+}
+
+/// Opt-in measurement aid: with `DIAL_BENCHMARK_KEEP_SESSIONS=<dir>`, copies this case's session
+/// journals out of the temporary home before it is deleted, into `<dir>/<case>-<unix ms>/`. Off by
+/// default; agent behavior and reports are unchanged. Copy failures are reported, not fatal.
+fn keep_sessions(user_home: &Path, case_id: &str) {
+    let Some(root) = std::env::var_os("DIAL_BENCHMARK_KEEP_SESSIONS") else {
+        return;
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    let safe: String = case_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let target = Path::new(&root).join(format!("{safe}-{stamp}"));
+    let copy = || -> std::io::Result<()> {
+        for project in std::fs::read_dir(user_home.join("projects"))? {
+            let sessions = project?.path().join("sessions");
+            let Ok(entries) = std::fs::read_dir(&sessions) else {
+                continue;
+            };
+            for entry in entries {
+                let path = entry?.path();
+                if path.is_file()
+                    && let Some(name) = path.file_name()
+                {
+                    std::fs::create_dir_all(&target)?;
+                    std::fs::copy(&path, target.join(name))?;
+                }
+            }
+        }
+        Ok(())
+    };
+    if let Err(error) = copy() {
+        eprintln!("benchmark case {case_id}: could not keep session journals: {error}");
+    }
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ import { isCurrentConversationModel, useConversationModelChoice } from "../conve
 import { readable } from "../engineTools";
 import { discoverImageModels } from "../imageModelDiscovery";
 import { imageModelLabel, type ImageRoute, type RoleModel } from "../imageModels";
-import { legacyInventoryNotice, readInventory, roleOptionLabel, roleSelectable, verifyModelRole, withReadiness } from "../roleInventory";
+import { legacyInventoryNotice, libraryRoleOffered, prepareLibraryRole, readInventory, roleOptionLabel, roleSelectable, verifyModelRole, withReadiness } from "../roleInventory";
 import ModelReadiness from "./ModelReadiness.vue";
 import { modelRowName } from "../modelName";
 import { buildPickerGroups, usableModels } from "../modelPicker";
@@ -14,7 +14,7 @@ import { typeSessionOnScreen } from "../savedTypes";
 import type { ModelOption, OpenSnapshot } from "../types";
 import { ui } from "../ui";
 
-const props = defineProps<{ kind: 'chat' | 'image'; inventoryRevision?: number }>();
+const props = defineProps<{ kind: 'chat' | 'image'; query: string; inventoryRevision?: number }>();
 const image = computed(() => props.kind === 'image');
 const name = computed(() => image.value ? 'image' : 'chat');
 const live = computed(() => {
@@ -33,7 +33,6 @@ const notice = ref('');
 const verifying = ref('');
 const imageRows = ref<RoleModel[]>([]);
 const imageRoute = ref<ImageRoute | null>(null);
-const query = ref('');
 const selection = ref('');
 const loading = ref(false);
 const assigning = ref(false);
@@ -88,7 +87,6 @@ onMounted(() => {
       error.value = '';
       notice.value = '';
       chatInventory.value = null;
-      query.value = '';
       selection.value = '';
       imageRows.value = [];
       imageRoute.value = null;
@@ -101,22 +99,19 @@ watch(() => chatSession.value?.sessionId, () => { selection.value = ''; });
 
 const key = (provider: string, id: string) => `${provider}\u0000${id}`;
 const isCurrent = (row: (typeof models.value)[number]) => isCurrentConversationModel(row, chatSession.value?.model);
-const chatModels = computed(() => chatInventory.value === null ? usableModels(models.value, isCurrent) : chatInventory.value.map((row): ModelOption => ({
-  provider: row.provider, modelId: row.model_id, label: modelRowName(row),
-  contextWindow: row.context_window ?? null, reasoning: row.reasoning ?? false,
-  vision: row.role_readiness?.chat?.capabilities?.vision ?? row.vision ?? false,
-  configured: row.sources?.some(s => s === 'main' || s === 'favorite' || s.startsWith('role:') || s.startsWith('profile:')) ?? false,
-  listed: row.sources?.includes('listing'), local: row.sources?.includes('local') ?? false,
-  catalogOnly: row.sources?.length ? row.sources.every(s => s === 'catalog') : false,
-  localEngine: row.local_engine, roleReadiness: row.role_readiness,
-})));
-const chatGroups = computed(() => buildPickerGroups(chatModels.value, {
-  query: query.value, filter: 'all', inlineLimit: Infinity, isCurrent,
+// The composer picker's model set; the role inventory only adds readiness to the routes it shows.
+const chatModels = computed(() => usableModels(models.value, isCurrent).map((row): ModelOption => {
+  const wire = chatByKey.value.get(key(row.provider, row.modelId));
+  return wire?.role_readiness ? { ...row, roleReadiness: wire.role_readiness } : row;
 }));
+const chatGroups = computed(() => buildPickerGroups(chatModels.value, {
+  query: props.query, filter: 'all', inlineLimit: Infinity, isCurrent,
+}));
+const availableImages = computed(() => imageRows.value.filter(row => libraryRoleOffered(row, 'image')));
 const imageGroups = computed(() => {
-  const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const words = props.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const groups = new Map<string, RoleModel[]>();
-  for (const row of imageRows.value) {
+  for (const row of availableImages.value) {
     const provider = row.provider_label ?? row.provider;
     const text = `${row.label} ${row.model_id} ${row.provider} ${provider}`.toLowerCase();
     if (!words.every(word => text.includes(word))) continue;
@@ -128,7 +123,7 @@ const imageGroups = computed(() => {
 const chatByKey = computed(() => new Map(chatInventory.value?.map(row => [key(row.provider, row.model_id), row])));
 const chatWire = (id: string) => chatByKey.value.get(id);
 const groups = computed(() => image.value
-  ? imageGroups.value.map(([title, rows]) => ({ title, choices: rows.map(row => ({ key: key(row.provider, row.model_id), label: roleOptionLabel(row, 'image', imageModelLabel(row)), disabled: !roleSelectable(row, 'image') })) }))
+  ? imageGroups.value.map(([title, rows]) => ({ title, choices: rows.map(row => ({ key: key(row.provider, row.model_id), label: imageModelLabel(row), disabled: false })) }))
   : chatGroups.value.map(({ title, rows }) => ({ title, choices: rows.map(row => {
     const id = key(row.provider, row.modelId);
     const wire = chatWire(id);
@@ -136,9 +131,9 @@ const groups = computed(() => image.value
     return { key: id, label: wire ? roleOptionLabel(wire, 'chat', label) : label, disabled: wire ? !roleSelectable(wire, 'chat') : false };
   }) })));
 const selectedReady = computed(() => groups.value.some(group => group.choices.some(row => row.key === selection.value && !row.disabled)));
-const statusRows = computed(() => (image.value ? imageGroups.value.flatMap(([, rows]) => rows)
-  : chatGroups.value.flatMap(group => group.rows.flatMap(row => chatWire(key(row.provider, row.modelId)) ?? [])))
-  .filter(row => row.role_readiness?.[name.value] || row.setup_hint));
+const statusRows = computed(() => image.value ? [] : chatGroups.value
+  .flatMap(group => group.rows.flatMap(row => chatWire(key(row.provider, row.modelId)) ?? []))
+  .filter(row => row.role_readiness?.chat || row.setup_hint));
 
 async function verify(row: RoleModel) {
   const snap = live.value;
@@ -150,8 +145,7 @@ async function verify(row: RoleModel) {
   try {
     const result = await verifyModelRole(role, row, snap.workspace.root);
     if (!result || !mounted || id !== loadVersion) return;
-    if (role === 'image') imageRows.value = withReadiness(imageRows.value, row, role, result);
-    else if (chatInventory.value) chatInventory.value = withReadiness(chatInventory.value, row, role, result);
+    if (chatInventory.value) chatInventory.value = withReadiness(chatInventory.value, row, role, result);
   } catch (e) {
     if (mounted && id === loadVersion) error.value = readable(e);
   } finally {
@@ -166,7 +160,7 @@ const currentImage = computed(() => {
   if (!role) return '';
   return imageRows.value.find(row => key(row.provider, row.model_id) === key(role.provider, role.model))?.label || role.model;
 });
-const hasModels = computed(() => image.value ? imageRows.value.length > 0 : chatModels.value.length > 0);
+const hasModels = computed(() => image.value ? availableImages.value.length > 0 : chatModels.value.length > 0);
 const canSelect = computed(() => image.value ? !!live.value : !!chatSession.value);
 
 async function useSelected() {
@@ -178,11 +172,16 @@ async function useSelected() {
   }
   const row = imageGroups.value.flatMap(([, rows]) => rows).find(row => key(row.provider, row.model_id) === selection.value);
   const snap = live.value;
-  if (!row || !snap) return;
+  if (!row || !snap || snap.turnRunning) return;
+  const id = loadVersion;
+  const here = () => mounted && image.value && id === loadVersion && live.value?.workspace.root === snap.workspace.root && live.value.engineId === snap.engineId && live.value.sessionId === snap.sessionId;
   assigning.value = true;
+  error.value = '';
   try {
-    if (await assignListedRole('image', row, snap.workspace.root) &&
-        mounted && image.value && live.value?.workspace.root === snap.workspace.root && live.value.engineId === snap.engineId) await load();
+    const ready = await prepareLibraryRole('image', row, snap.workspace.root);
+    if (ready && here() && await assignListedRole('image', ready, snap.workspace.root) && here()) await load();
+  } catch (e) {
+    if (here()) error.value = readable(e);
   } finally {
     assigning.value = false;
   }
@@ -205,17 +204,16 @@ async function useSelected() {
       <p v-if="notice">{{ notice }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-if="loading" role="status">{{ image ? 'Checking the image model catalog…' : 'Requesting chat model discovery…' }}</p>
-      <p v-else-if="!hasModels && !error">No {{ name }} models listed yet. Start a configured provider or download a model below, then click Refresh.</p>
+      <p v-else-if="!hasModels && !error">{{ image ? 'No usable image generators found. Refresh to check your connected providers and local models.' : 'No chat models listed yet. Start a configured provider or download a model below, then click Refresh.' }}</p>
       <template v-if="hasModels">
         <div class="controls">
-          <input v-model="query" :aria-label="`Filter available ${name} models`" :placeholder="`Filter ${name} models…`" />
           <select v-model="selection" :aria-label="`Available ${name} model`" :disabled="!canSelect || loading || busy || !!verifying || !groups.length">
             <option value="" disabled>Choose a model…</option>
             <optgroup v-for="group in groups" :key="group.title" :label="group.title">
               <option v-for="row in group.choices" :key="row.key" :value="row.key" :disabled="row.disabled">{{ row.label }}</option>
             </optgroup>
           </select>
-          <button class="btn btn-secondary" type="button" :disabled="!selectedReady || !canSelect || loading || busy || !!verifying" @click="useSelected">
+          <button class="btn btn-secondary" type="button" :disabled="!selectedReady || !canSelect || loading || busy || !!verifying || (image && live.turnRunning)" @click="useSelected">
             {{ settingUpEngineLabel ? `Setting up ${settingUpEngineLabel}…` : busy ? 'Applying…' : image ? 'Use for images' : 'Use in this chat' }}
           </button>
         </div>
@@ -241,7 +239,7 @@ async function useSelected() {
 h3, p { margin: 0; }
 p { color: var(--text-muted); }
 p[role='alert'] { color: var(--danger); }
-input, select {
+select {
   min-width: 0;
   color: var(--text);
   background: var(--surface);
@@ -250,7 +248,6 @@ input, select {
   padding: 6px 9px;
   font: inherit;
 }
-input { flex: 1 1 140px; }
 select { flex: 2 1 210px; }
 .status-list { min-width: 0; overflow-wrap: anywhere; }
 .status-list summary { color: var(--text-muted); cursor: pointer; }

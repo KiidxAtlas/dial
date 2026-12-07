@@ -3,7 +3,7 @@ import { createReadStream, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// Tauri updater key from dial-desktop/src-tauri/tauri.release.conf.json.
+// Tauri updater key from apps/desktop/src-tauri/tauri.release.conf.json in the Dial monorepo.
 const desktopKey = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlBRERBOEM2MkQ5MThDQUYKUldTdmpKRXR4cWpkbW9PUnBZQ3lrM2xjajJrQTZjWlJEcGJpM0pPTklyRmhlR1BXSUpiQlZGemMK'
 
 export async function verifyDesktopAsset(assetPath, encodedSignature, encodedKey = desktopKey) {

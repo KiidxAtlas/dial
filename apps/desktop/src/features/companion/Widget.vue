@@ -4,6 +4,8 @@ import { displayModelName } from "../../modelName";
 import type { CollabFinding } from "../../types";
 import Icon from "../../components/Icon.vue";
 import CompanionResearchResults from "./CompanionResearchResults.vue";
+import VoiceSetupPrompt from '../../components/VoiceSetupPrompt.vue';
+import { useVoiceSetup, type VoiceTarget } from '../../voiceSetup';
 import { MAX_FILE_BYTES } from "../../attachmentFormats";
 import { createMarkdownStream } from "../../markdown";
 import {
@@ -26,6 +28,13 @@ const view = ref<View>({ revision: -1, generation: null, reply: null, expanded: 
 const draft = ref('');
 const images = ref<{ id: string; url: string; data: string; source: string }[]>([]);
 const startingVoice = ref(false);
+const setup = useVoiceSetup();
+function checkVoice(kind: VoiceTarget, resume: () => unknown) {
+  const generation = view.value.generation;
+  if (generation === null || setup.busy.value) return;
+  if (!view.value.expanded) void act(g => transport.expand(g, true));
+  void setup.check(kind, (target, choice) => transport.voiceSetup(generation, target, choice), resume);
+}
 const status = ref('');
 const sending = ref(false);
 const stopping = ref(false);
@@ -80,7 +89,7 @@ const foldedLine = computed(() => {
 const isResearching = computed(() => !!mind.value?.tasks.some((task) => task.state === 'running'));
 const canCapture = computed(() => !!view.value.canCapture && !!transport.capture);
 const busy = computed(() => live.value.working && !asking.value);
-const canStop = computed(() => busy.value || (!!view.value.voice && !asking.value));
+const canStop = computed(() => !asking.value && (busy.value || !!view.value.voice || !!live.value.reading));
 const primaryLabel = computed(() => stopping.value ? 'Stopping…' : canStop.value ? (view.value.voice ? 'Stop voice' : 'Stop') : asking.value ? 'Send answer' : 'Send');
 const canSend = computed(() => !sending.value && !stopping.value && (asking.value ? !!draft.value.trim() : !view.value.voice && !!(draft.value.trim() || images.value.length)));
 
@@ -157,6 +166,7 @@ void transport.subscribe((next) => {
     captureMenu.value = false;
     researchOpen.value = false;
     startingVoice.value = false;
+    setup.clear();
     researchTopic.value = '';
     researchBusy.value = false;
     menu.value = null;
@@ -263,7 +273,12 @@ function syncVoiceImages() {
   });
 }
 
-async function toggleVoice() {
+function toggleVoice() {
+  if (view.value.voice) void switchMicrophone();
+  else checkVoice('microphone', switchMicrophone);
+}
+
+async function switchMicrophone() {
   const { generation, voice } = view.value;
   if (generation === null || startingVoice.value) return;
   startingVoice.value = !voice;
@@ -416,7 +431,8 @@ async function toggleReply() {
 
 function toggleSpeech() {
   const next = !view.value.speakReplies;
-  void act((generation) => transport.prefs(generation, next));
+  if (next) checkVoice('speaker', () => act(generation => transport.prefs(generation, true)));
+  else void act(generation => transport.prefs(generation, false));
 }
 
 async function copyReply() {
@@ -605,6 +621,8 @@ function focusEditor(event: FocusEvent | PointerEvent) {
       </button>
     </div>
 
+    <VoiceSetupPrompt v-if="view.expanded" :setup="setup" />
+
     <div v-if="images.length" class="attachments" aria-label="Attached images">
       <div v-for="(image, index) in images" :key="image.id" class="thumb" :title="image.source">
         <button
@@ -674,9 +692,9 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         type="button"
         class="tool-btn mic"
         :aria-pressed="!!view.voice"
-        :disabled="stopping || startingVoice"
-        :title="view.voice ? `${view.voice} · click to stop` : 'Voice mode'"
-        aria-label="Voice mode"
+        :disabled="stopping || startingVoice || (!view.voice && setup.busy.value)"
+        :title="view.voice ? `${view.voice} · Turn microphone off` : 'Turn microphone on'"
+        aria-label="Microphone"
         @click="toggleVoice"
       >
         <Icon name="mic" :size="14" />
@@ -685,8 +703,9 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         type="button"
         class="tool-btn"
         :aria-pressed="speaking"
-        :title="speaking ? 'Mute spoken replies' : 'Speak replies'"
-        aria-label="Speak replies"
+        :disabled="!speaking && setup.busy.value"
+        :title="speaking ? 'Turn spoken replies off (text only)' : 'Turn spoken replies on (microphone not required)'"
+        aria-label="Spoken replies"
         @click="toggleSpeech"
       >
         <Icon :name="speaking ? 'volume' : 'volumeOff'" :size="14" />

@@ -1,27 +1,46 @@
 <script setup lang="ts">
 // The model switcher in the composer, like `/model` in a terminal agent: search, pick, and set
 // how hard the model thinks. The choice applies to this session.
-import { computed, nextTick, ref, toRef, watch } from "vue";
+import { computed, nextTick, ref, toRef, useId, watch } from "vue";
 import type { LocalModelRemoval, ModelOption, OpenSnapshot } from "../types";
 import { engine, models, settings, settingsPage, showToast } from "../bridge";
 import { engineCall, loadModes, modes, READ_ONLY_TOOLS_LABEL } from "../engineTools";
 import { focusComposer, ui } from "../ui";
-import { buildPickerGroups, pickerProviders, usableModels } from "../modelPicker";
+import { buildPickerGroups, isOnDeviceModel, pickerProviders, usableModels } from "../modelPicker";
 import { displayModelName } from "../modelName";
 import { engineName, engineOptionLabel, isCurrentConversationModel, useConversationModelChoice } from "../conversationModelChoice";
 import { lastRequestLabel, selectedRoute, type RequestObservation } from '../setupState';
 import { normalizeArrowKey } from "../macKeys";
 import Icon from "./Icon.vue";
 import ModesMenu from "./ModesMenu.vue";
-const props = defineProps<{ snap: OpenSnapshot }>();
+import type { RolePickerOption } from "../modelPicker";
+const props = defineProps<{ snap: OpenSnapshot; role?: {
+  label: string;
+  options: RolePickerOption[];
+  selected?: RolePickerOption;
+  savedLabel?: string;
+  thinking?: string | null;
+  disabled: boolean;
+  choose: (option: RolePickerOption | null, thinking?: string) => Promise<unknown>;
+} }>();
+const emit = defineEmits<{ refresh: [] }>();
+const titleId = useId();
+const roleOpen = ref(false);
+const opened = computed({
+  get: () => props.role ? roleOpen.value : ui.modelPickerOpen,
+  set: (value) => { if (props.role) roleOpen.value = value; else ui.modelPickerOpen = value; },
+});
+const fallback = 'Main model (fallback)';
+const savingRole = ref(false);
+const trigger = ref<HTMLButtonElement | null>(null);
 
 const dialog = ref<HTMLDialogElement | null>(null);
 const search = ref<HTMLInputElement | null>(null);
 const query = ref("");
 const active = ref(0);
-const filter = toRef(ui, 'modelPickerFilter');
+const filter = props.role ? ref('all') : toRef(ui, 'modelPickerFilter');
 const expandedProviders = ref<Set<string>>(new Set());
-const downloadedOnly = computed(() => filter.value === "downloaded");
+const onDeviceOnly = computed(() => filter.value === "on-device");
 const details = ref<{ row: ModelOption; plan?: LocalModelRemoval; error?: string } | null>(null);
 const managing = ref(false);
 const modesPage = ref(false);
@@ -30,7 +49,7 @@ function showModes() {
   modesPage.value = true;
   open();
 }
-defineExpose({ showModes });
+defineExpose({ showModes, open });
 /** Read-only session modes, named next to the model so it is clear Dial won't change files. */
 const activeModes = computed(() => {
   const m = props.snap.connection.state === "live" ? modes.value : null;
@@ -40,7 +59,7 @@ const activeModes = computed(() => {
 // Modes can change from the menu, a slash command or another client; re-read between turns.
 watch(
   () => [props.snap.sessionId, props.snap.connection.state, props.snap.turnRunning] as const,
-  ([, state, running]) => state === "live" && !running && void loadModes(),
+  ([, state, running]) => !props.role && state === "live" && !running && void loadModes(),
   { immediate: true },
 );
 
@@ -76,7 +95,7 @@ function cannotRemove(row: ModelOption) {
   return "";
 }
 
-watch([() => props.snap.workspace.root, () => props.snap.sessionId, filter, () => ui.modelPickerOpen], () => { details.value = null; });
+watch([() => props.snap.workspace.root, () => props.snap.sessionId, filter, opened], () => { details.value = null; });
 
 const current = computed(() => props.snap.model);
 /** The `model` setting: what new sessions start with (Settings › Overview › Default model). */
@@ -85,7 +104,7 @@ const defaultModel = computed(() => {
   return typeof value === "string" && value ? value : null;
 });
 watch(() => ui.modelPickerOpen, (open) => {
-  if (open && !settingsPage.value && props.snap.connection.state === "live" && !props.snap.historyLoading) void settings.load(props.snap);
+  if (!props.role && open && !settingsPage.value && props.snap.connection.state === "live" && !props.snap.historyLoading) void settings.load(props.snap);
 });
 function changeDefault() {
   close(false);
@@ -97,20 +116,22 @@ watch([() => ui.modelPickerOpen, () => props.snap.workspace.root, () => props.sn
   let active = true;
   cleanup(() => { active = false; });
   lastRequest.value = null;
-  if (!ui.modelPickerOpen || props.snap.turnRunning || props.snap.connection.state !== 'live') return;
+  if (props.role || !ui.modelPickerOpen || props.snap.turnRunning || props.snap.connection.state !== 'live') return;
   try {
     const data = await engineCall<{session_id: string; last_request: RequestObservation | null}>('evidence', {action: 'model_request'}, props.snap.workspace.root);
     if (active && data.session_id === props.snap.sessionId) lastRequest.value = data.last_request;
   } catch { /* Older engines have no request evidence. */ }
 }, { immediate: true });
 const usable = computed(() => props.snap.connection.state === "live" || props.snap.connection.state === "preview");
-const isCurrent = (m: ModelOption) => isCurrentConversationModel(m, current.value);
+const isCurrent = (m: ModelOption) => props.role ? m === props.role.selected : isCurrentConversationModel(m, current.value);
+const roleOption = (m: ModelOption) => props.role ? m as RolePickerOption : undefined;
 
-const cleanedModels = computed(() => usableModels(models.value, isCurrent));
+const cleanedModels = computed(() => props.role?.options ?? usableModels(models.value, isCurrent));
 const providers = computed(() => pickerProviders(cleanedModels.value));
+const hasOnDeviceModels = computed(() => cleanedModels.value.some(isOnDeviceModel));
 
 watch(providers, (list) => {
-  if (filter.value !== "all" && filter.value !== "downloaded" && !list.some((p) => p.provider === filter.value)) {
+  if (filter.value !== "all" && !onDeviceOnly.value && !list.some((p) => p.provider === filter.value)) {
     filter.value = "all";
   }
 });
@@ -129,8 +150,9 @@ const groups = computed(() =>
     isCurrent,
   }),
 );
-const flat = computed(() => groups.value.flatMap((g) => g.rows));
-const levels = computed(() => (current.value?.thinkingSettable ? current.value.levels : []));
+const flat = computed(() => [...(props.role ? [null] : []), ...groups.value.flatMap((g) => g.rows)]);
+const levels = computed(() => props.role ? props.role.selected?.row?.thinking_levels ?? [] : (current.value?.thinkingSettable ? current.value.levels : []));
+const selectedThinking = computed(() => props.role ? props.role.thinking : current.value?.thinking);
 const thinkingLabel = computed(() => {
   const m = current.value;
   if (!m?.thinkingSettable) return null;
@@ -184,17 +206,21 @@ async function warmCurrentModel() {
     warming.value = false;
   }
 }
-function open() {
-  if (!usable.value) return;
-  ui.modelPickerOpen = true;
+function open(initialQuery = '') {
+  if (!usable.value || props.role?.disabled) return;
+  if (initialQuery) filter.value = 'all';
+  query.value = initialQuery;
+  opened.value = true;
 }
 
 function close(refocus = true) {
   dialog.value?.close();
-  ui.modelPickerOpen = false;
+  opened.value = false;
   query.value = "";
   expandedProviders.value = new Set();
-  if (refocus) focusComposer();
+  if (props.role) {
+    if (refocus) nextTick(() => trigger.value?.focus());
+  } else if (refocus) focusComposer();
 }
 
 const { choose: chooseConversationModel, changingEngine, settingUpEngineLabel, ensureRuntimeInstalled } =
@@ -221,11 +247,21 @@ async function changeEngine(m: ModelOption, event: Event) {
   finally { changingEngine.value = false; }
 }
 
-function choose(m: ModelOption) {
-  void chooseConversationModel(m, close);
+async function chooseRole(option: RolePickerOption | null, level?: string) {
+  if (!props.role || savingRole.value || props.role.disabled) return;
+  savingRole.value = true;
+  // Close before any verification confirmation so it receives modal focus.
+  if (level === undefined) close();
+  try { await props.role.choose(option, level); }
+  finally { savingRole.value = false; }
+}
+function choose(m: ModelOption | null) {
+  if (props.role) void chooseRole(m ? roleOption(m)! : null);
+  else if (m) void chooseConversationModel(m, close);
 }
 function think(level: string) {
-  void engine.setThinking(props.snap, level);
+  if (props.role) void chooseRole(props.role.selected ?? null, level);
+  else void engine.setThinking(props.snap, level);
 }
 
 function onKey(event: KeyboardEvent) {
@@ -243,7 +279,7 @@ function onKey(event: KeyboardEvent) {
   } else if (key === "Enter" && n) {
     event.preventDefault();
     const pick = flat.value[active.value];
-    if (pick) choose(pick);
+    if (pick !== undefined) choose(pick);
   } else if (key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
@@ -269,17 +305,22 @@ watch(dialog, (panel) => {
     return;
   }
   panel.showModal();
-  void engine.discoverModels();
-  active.value = Math.max(0, flat.value.findIndex(isCurrent));
+  if (!props.role) void engine.discoverModels();
+  active.value = Math.max(0, (query.value ? flat.value.findIndex(Boolean) : flat.value.findIndex(m => !!m && isCurrent(m))));
   search.value?.focus({ preventScroll: true });
   scrollActive();
 }, { flush: 'post' });
-watch([query, filter], () => (active.value = 0));
+watch([query, filter], () => (active.value = props.role && query.value && flat.value.length > 1 ? 1 : 0));
 </script>
 
 <template>
   <div class="picker">
-    <button
+    <button v-if="role" ref="trigger" type="button" class="s-select role-trigger"
+      :aria-label="role.label" aria-haspopup="dialog" :aria-expanded="opened" :disabled="role.disabled || savingRole"
+      @click.stop="open()">
+      <span class="truncate">{{ role.savedLabel ?? fallback }}</span>
+    </button>
+    <button v-else
       class="trigger"
       aria-haspopup="dialog"
       :disabled="!usable"
@@ -292,7 +333,7 @@ watch([query, filter], () => (active.value = 0));
       <Icon name="chevronDown" :size="12" />
     </button>
     <button
-      v-for="name in activeModes"
+      v-for="name in role ? [] : activeModes"
       :key="name"
       class="mode-chip"
       :title="`${name} mode is on: Dial explores and plans without changing files. Click to change.`"
@@ -301,22 +342,22 @@ watch([query, filter], () => (active.value = 0));
       {{ name }}
     </button>
 
-      <dialog v-if="ui.modelPickerOpen" ref="dialog" class="menu" aria-labelledby="model-picker-title" @click.stop="backdropClick" @cancel.prevent="close()" @keydown.esc.stop.prevent="close()">
+      <dialog v-if="opened" ref="dialog" class="menu" :aria-labelledby="titleId" @click.stop="backdropClick" @cancel.prevent="close()" @keydown.esc.stop.prevent="close()">
         <header class="picker-head">
           <span class="picker-glyph"><Icon name="chip" :size="20" /></span>
           <div>
-            <h2 id="model-picker-title">{{ modesPage ? 'Session modes' : 'Choose a model' }}</h2>
-            <p>{{ modesPage ? 'How Dial works in this conversation.' : snap.turnRunning ? 'Your choice applies to the next turn.' : 'For this conversation only.' }}</p>
+            <h2 :id="titleId">{{ modesPage ? 'Session modes' : 'Choose a model' }}</h2>
+            <p>{{ role?.label ?? (modesPage ? 'How Dial works in this conversation.' : snap.turnRunning ? 'Your choice applies to the next turn.' : 'For this conversation only.') }}</p>
           </div>
           <button class="refresh dismiss" aria-label="Close picker" @click="close()"><Icon name="cross" :size="16" /></button>
         </header>
-        <div v-if="snap.connection.state === 'live'" class="filters tabs" role="group" aria-label="Session settings">
+        <div v-if="!role && snap.connection.state === 'live'" class="filters tabs" role="group" aria-label="Session settings">
           <button :aria-pressed="!modesPage" @click="modesPage = false; nextTick(() => search?.focus())">Model</button>
           <button :aria-pressed="modesPage" @click="showModes">Session modes</button>
         </div>
         <ModesMenu v-if="modesPage && snap.connection.state === 'live'" :snap="snap" />
         <template v-else>
-        <div v-if="current?.managedLocal && snap.connection.state === 'live'" class="resident-bar">
+        <div v-if="!role && current?.managedLocal && snap.connection.state === 'live'" class="resident-bar">
           <span class="resident-status">
             <span class="dot" :class="{ on: current.resident }" aria-hidden="true" />
             {{ current.resident ? 'Loaded in memory' : 'Idle (loads on next turn)' }}
@@ -332,14 +373,14 @@ watch([query, filter], () => (active.value = 0));
         <div class="search">
           <Icon name="search" :size="15" />
           <input ref="search" v-model="query" aria-label="Search models" placeholder="Search models" spellcheck="false" @keydown="onKey" />
-          <button class="refresh" title="Reload the model list" @click="engine.refreshModels()">
+          <button class="refresh" title="Reload the model list" @click="role ? emit('refresh') : engine.refreshModels()">
             <Icon name="refresh" :size="13" />
           </button>
         </div>
         <!-- One row of filters: where models come from, then each provider. -->
         <div class="providers" role="group" aria-label="Show models from">
           <button :aria-pressed="filter === 'all'" @click="filter = 'all'">All</button>
-          <button :aria-pressed="filter === 'downloaded'" @click="filter = 'downloaded'">Downloaded</button>
+          <button :aria-pressed="onDeviceOnly" @click="filter = 'on-device'">On-device</button>
           <template v-if="providers.length > 1">
             <button
               v-for="p in providers"
@@ -353,12 +394,17 @@ watch([query, filter], () => (active.value = 0));
         </div>
 
         <div class="list">
-          <p v-if="downloadedOnly && cleanedModels.length && !cleanedModels.some((m) => m.local)" class="empty">
-            No downloaded models found by Dial. After adding a local model, reload this list.
+          <button v-if="role" type="button" class="row" :class="{ active: active === 0, current: !role.savedLabel }"
+            :aria-current="!role.savedLabel || undefined" @mouseenter="active = 0" @click="choose(null)">
+            <span class="name">{{ fallback }}</span>
+            <Icon v-if="!role.savedLabel" class="tick" name="check" :size="14" />
+          </button>
+          <p v-if="onDeviceOnly && cleanedModels.length && !hasOnDeviceModels" class="empty">
+            No on-device models found by Dial. After adding a local model, reload this list.
           </p>
           <div v-else-if="!cleanedModels.length" class="empty none">
             <span>Couldn’t find any models yet. Sign in to a provider or download a model, then reload.</span>
-            <button class="btn btn-secondary" @click="engine.refreshModels()"><Icon name="refresh" :size="13" /> Reload</button>
+            <button class="btn btn-secondary" @click="role ? emit('refresh') : engine.refreshModels()"><Icon name="refresh" :size="13" /> Reload</button>
           </div>
           <p v-else-if="!groups.length" class="empty">No model matches “{{ query }}”.</p>
           <template v-for="group in groups" :key="group.title">
@@ -370,7 +416,7 @@ watch([query, filter], () => (active.value = 0));
             >
               Show all {{ group.hiddenCount }} {{ group.title }} models…
             </button>
-            <div v-for="m in group.rows" :key="`${m.provider}/${m.modelId}`" class="model-line">
+            <div v-for="m in group.rows" :key="roleOption(m)?.row?.route_id ?? `${m.provider}/${m.modelId}`" class="model-line">
               <button
                 class="row"
                 :aria-current="isCurrent(m) || undefined"
@@ -379,7 +425,7 @@ watch([query, filter], () => (active.value = 0));
                 @click="choose(m)"
               >
                 <span class="name truncate">{{ m.label }}</span>
-                <span class="id truncate" :title="`${m.provider}/${m.modelId}`">{{ m.provider }}/{{ displayModelName(m.modelId) }}</span>
+                <span class="id truncate" :title="roleOption(m)?.routeLabel ?? `${m.provider}/${m.modelId}`">{{ m.provider }}/{{ displayModelName(m.modelId) }}<template v-if="roleOption(m)?.routeLabel"> · {{ roleOption(m)?.routeLabel }}</template></span>
                 <span class="tags">
                   <span v-if="fitBadge(m)" class="tag fit" :class="fitBadge(m)!.tone" :title="fitBadge(m)!.tip">{{ fitBadge(m)!.label }}</span>
                   <span v-if="m.reasoning" class="tag" title="Supports reasoning"><Icon name="brain" :size="11" /></span>
@@ -389,16 +435,16 @@ watch([query, filter], () => (active.value = 0));
                 </span>
                 <Icon v-if="isCurrent(m)" class="tick" name="check" :size="14" />
               </button>
-              <select v-if="m.local && m.localEngine && snap.connection.state === 'live'" class="engine-select" :aria-label="`Inference engine for ${m.label}`" title="Choose an inference engine for this model (uninstalled runtimes download on select)" :value="m.localEngine.choices.includes(m.localEngine.selected) ? m.localEngine.selected : ''" :disabled="changingEngine || snap.turnRunning" @change="changeEngine(m, $event)">
+              <select v-if="!role && m.local && m.localEngine && snap.connection.state === 'live'" class="engine-select" :aria-label="`Inference engine for ${m.label}`" title="Choose an inference engine for this model (uninstalled runtimes download on select)" :value="m.localEngine.choices.includes(m.localEngine.selected) ? m.localEngine.selected : ''" :disabled="changingEngine || snap.turnRunning" @change="changeEngine(m, $event)">
                 <option v-if="!m.localEngine.choices.includes(m.localEngine.selected)" value="" disabled>Choose an engine…</option>
                 <option v-for="id in m.localEngine.choices" :key="id" :value="id">{{ engineOptionLabel(m.localEngine, id) }}</option>
               </select>
-              <button v-if="downloadedOnly && snap.connection.state === 'live'" class="refresh" :aria-label="`Details for ${m.label}`" title="Model details" @click="inspectModel(m)">···</button>
+              <button v-if="!role && onDeviceOnly && m.local && snap.connection.state === 'live'" class="refresh" :aria-label="`Details for ${m.label}`" title="Model details" @click="inspectModel(m)">···</button>
             </div>
           </template>
         </div>
         <p v-if="changingEngine" class="empty" role="status">{{ settingUpEngineLabel ? `Downloading & setting up ${settingUpEngineLabel}…` : 'Preparing the engine choice…' }}</p>
-        <div v-if="downloadedOnly" class="model-details">
+        <div v-if="!role && onDeviceOnly && cleanedModels.some((m) => m.local)" class="model-details">
           <p v-if="!details">Choose a model above to load it, or get more from the model library.</p>
           <template v-else>
             <strong>{{ details.row.label }}</strong>
@@ -421,17 +467,19 @@ watch([query, filter], () => (active.value = 0));
           <div class="chips">
             <button
               class="chip"
-              :class="{ on: !current?.thinking }"
-              :title="current?.local ? 'Adaptive local effort: medium for planning, low for routine tool steps, minimal on recovery' : undefined"
+              :class="{ on: !selectedThinking }"
+              :disabled="savingRole"
+              :title="!role && current?.local ? 'Adaptive local effort: medium for planning, low for routine tool steps, minimal on recovery' : undefined"
               @click="think('default')"
             >
-              {{ current?.local ? 'Auto' : 'Default' }}<span v-if="current?.defaultThinking" class="faint"> ({{ current.defaultThinking }})</span>
+              {{ !role && current?.local ? 'Auto' : 'Default' }}<span v-if="!role && current?.defaultThinking" class="faint"> ({{ current.defaultThinking }})</span>
             </button>
             <button
               v-for="level in levels"
               :key="level"
               class="chip"
-              :class="{ on: current?.thinking === level }"
+              :class="{ on: selectedThinking === level }"
+              :disabled="savingRole"
               @click="think(level)"
             >
               {{ level }}
@@ -444,7 +492,7 @@ watch([query, filter], () => (active.value = 0));
           <button class="link" title="Helper models for background work, and saved model sets" @click="close(false); ui.settingsTab = 'roles'; ui.settingsOpen = true"><Icon name="list" :size="13" /> Roles &amp; presets…</button>
         </div>
         <div class="foot">
-          <span v-if="snap.connection.state === 'live'" class="default-model">
+          <span v-if="!role && snap.connection.state === 'live'" class="default-model">
             New sessions use <span :class="{ mono: defaultModel }" :title="defaultModel ?? undefined">{{ defaultModel ?? "the engine default" }}</span> ·
             <button class="link" title="Change the default in Settings" @click="changeDefault">Change</button>
           </span>
@@ -456,6 +504,8 @@ watch([query, filter], () => (active.value = 0));
 </template>
 
 <style scoped>
+.role-trigger { width: 240px; max-width: 100%; text-align: left; }
+.role-trigger .truncate { display: block; }
 .engine-select { max-width: 9em; align-self: center; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); padding: 3px; font-size: var(--text-xs); }
 .resident-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-muted); }
 .resident-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }

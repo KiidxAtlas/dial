@@ -424,7 +424,12 @@ impl Event {
     pub fn request_id(&self) -> Option<RequestId> {
         let id = &self.body["request_id"];
         id.as_u64().map(RequestId).or_else(|| {
-            let sequence = id.as_str()?.strip_prefix("barge-in:")?.parse().ok()?;
+            let id = id.as_str()?;
+            let sequence = id
+                .strip_prefix("utterance:")
+                .or_else(|| id.strip_prefix("barge-in:"))?
+                .parse()
+                .ok()?;
             RequestId::for_voice_turn(sequence)
         })
     }

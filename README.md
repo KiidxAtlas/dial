@@ -76,7 +76,7 @@ On first launch Dial asks which model to use. Then you tell it what you want.
 <br>
 
 On macOS and graphical Linux the installer also sets up the
-[Dial Desktop](https://github.com/KiidxAtlas/dial-desktop) app. It's the same agent in a native
+[Dial Desktop](https://dial.rootatlas.dev/desktop) app. It's the same agent in a native
 window, with your chats side by side, approvals inline, and changes you can review before keeping them.
 
 ## Install
@@ -88,7 +88,7 @@ window, with your chats side by side, approvals inline, and changes you can revi
 
 `dial.rootatlas.dev/install` serves the website's installer. It installs the `dial` CLI by running
 the release's own `install.sh`, and on macOS and graphical Linux it also installs
-[Dial Desktop](https://github.com/KiidxAtlas/dial-desktop). For the CLI alone (a server, a
+[Dial Desktop](https://dial.rootatlas.dev/desktop). For the CLI alone (a server, a
 container, an SSH host), add `--cli`:
 
 ```sh
@@ -144,6 +144,13 @@ its current client before resuming it in another; the saved conversation has one
 > [!TIP]
 > Small local models (under about 7B parameters) often produce broken tool calls. If results are
 > poor, try a larger model.
+
+## Run from a checkout
+
+From the repository root, `make cli` builds and runs the terminal UI; `make gui` launches
+Desktop with the engine built from the same checkout. Neither replaces an installed copy.
+See [Windows setup](docs/windows.md#run-an-unreleased-checkout) or the
+[Desktop development prerequisites](apps/desktop/README.md#setup).
 
 ## Learn more
 

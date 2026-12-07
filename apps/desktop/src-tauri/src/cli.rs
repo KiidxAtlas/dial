@@ -11,6 +11,7 @@ Usage: dial-desktop [OPTIONS] [WORKSPACE] [-- RPC_ARGS...]
 
 Opens the Dial desktop app on WORKSPACE. Without one it uses the current directory when started
 from a project in a terminal, else the most recently opened folder, else it asks for a folder.
+On Windows, AppData folders are not opened automatically.
 
 Options:
   --dial PATH         Dial engine binary (default: $DIAL_BIN, else the engine chosen in

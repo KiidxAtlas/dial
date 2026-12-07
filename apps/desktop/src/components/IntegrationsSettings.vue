@@ -4,7 +4,7 @@
 // `ssh_hosts`, `get_settings` and `computer_status`; changes save through `set_setting`/
 // `reset_setting` and reload the running session. The relay is a `dial relay` process Desktop owns.
 import { computed, onMounted, ref } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
 import { sessionToolsApi, showToast, snapshot } from "../bridge";
 import { applySaved, engineCall, readable } from "../engineTools";
 import {

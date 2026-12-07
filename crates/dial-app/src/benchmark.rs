@@ -4,6 +4,7 @@ pub mod dashboard;
 mod integration_tests;
 pub mod records;
 pub mod runtime;
+pub mod stall;
 use crate::config::types::LeanLocal;
 pub use crate::workspace_copy::{clone_project, freeze_source};
 use anyhow::{Context, Result, bail, ensure};
@@ -205,6 +206,13 @@ pub struct RunMetrics {
     /// the usage totals. Absent means no progress was observed, not zero tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inflight_progress: Option<InflightProgress>,
+    /// Execution-stall and reasoning-loop metrics derived from observed child events. Absent in
+    /// legacy reports and when no send was dispatched; its unknown fields are `null`, not zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall: Option<stall::StallMetrics>,
+    /// Harness-side event recorder behind `stall`; never serialized.
+    #[serde(skip)]
+    pub stall_recorder: stall::StallRecorder,
     /// Most recent child event seen by the harness, used only to describe a stall in a failure.
     #[serde(skip)]
     pub last_child_event: Option<ChildEvent>,

@@ -13,6 +13,7 @@
 use crate::{ApprovalRequest, Event, Message, Ready, RequestId};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One row of the conversation, in display order.
 #[derive(Debug, Clone, PartialEq)]
@@ -183,6 +184,8 @@ pub struct Conversation {
     question: Option<Value>,
     todo: Vec<Value>,
     turn_running: bool,
+    turn_started_at_ms: Option<u64>,
+    waiting_for_background: bool,
     /// The request whose response settles the running turn, when the frontend tracked one.
     turn_request: Option<RequestId>,
     /// Whether assistant text streamed during the current turn. A response's text is shown
@@ -234,6 +237,28 @@ impl Conversation {
     pub fn turn_running(&self) -> bool {
         self.turn_running
     }
+
+    /// When this client observed the active turn start, in Unix milliseconds.
+    pub fn turn_started_at_ms(&self) -> Option<u64> {
+        self.turn_started_at_ms
+    }
+
+    /// Whether the controller is parked on owned work rather than calling the model.
+    pub fn waiting_for_background(&self) -> bool {
+        self.turn_running && self.waiting_for_background
+    }
+
+    fn set_turn_running(&mut self, running: bool) {
+        self.turn_running = running;
+        self.waiting_for_background = false;
+        self.turn_started_at_ms = running.then(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64
+        });
+    }
+
     /// Events were lost: reload both history and live state with [`Conversation::load_snapshot`].
     pub fn needs_reload(&self) -> bool {
         self.needs_reload
@@ -316,7 +341,12 @@ impl Conversation {
         self.approvals = pending;
         self.question = (!question.is_null()).then(|| question.clone());
         self.todo.clone_from(todo);
-        self.turn_running = busy;
+        if !busy || !self.turn_running {
+            self.set_turn_running(busy);
+        } else if self.needs_reload {
+            // A dropped event may have ended the wait. Recovery doesn't replay live transitions.
+            self.waiting_for_background = false;
+        }
         self.turn_request = None;
         self.turn_streamed = false;
         self.last_seq = Some(seq);
@@ -352,7 +382,9 @@ impl Conversation {
     /// Drop what only the old connection could answer, and settle what it left running.
     fn void_connection_state(&mut self) {
         self.finish_streaming();
-        if std::mem::take(&mut self.turn_running) {
+        let was_running = self.turn_running;
+        self.set_turn_running(false);
+        if was_running {
             self.entries.push(Entry::Error(
                 "the turn was still running when its connection was replaced; its outcome is unknown"
                     .into(),
@@ -385,7 +417,7 @@ impl Conversation {
             text: text.to_owned(),
             images,
         }));
-        self.turn_running = true;
+        self.set_turn_running(true);
         self.turn_request = None;
         self.turn_streamed = false;
         self.attempt_rows.clear();
@@ -403,7 +435,7 @@ impl Conversation {
     /// response settles the turn.
     pub fn expect_turn(&mut self, request: RequestId) {
         self.finish_streaming();
-        self.turn_running = true;
+        self.set_turn_running(true);
         self.turn_request = Some(request);
         self.turn_streamed = false;
         self.attempt_rows.clear();
@@ -586,6 +618,20 @@ impl Conversation {
                 open
             }
             "notice" => {
+                if self.turn_running
+                    && event
+                        .session_id()
+                        .is_none_or(|id| Some(id) == self.session_id())
+                    && event
+                        .request_id()
+                        .is_none_or(|id| self.turn_request.is_none_or(|request| request == id))
+                {
+                    match body["background_wait"]["state"].as_str() {
+                        Some("started") => self.waiting_for_background = true,
+                        Some("ended") => self.waiting_for_background = false,
+                        _ => {}
+                    }
+                }
                 if body["kind"] == "retry" {
                     self.abandon_attempt();
                 } else {
@@ -621,7 +667,7 @@ impl Conversation {
             }
             "fatal" => {
                 self.finish_streaming();
-                self.turn_running = false;
+                self.set_turn_running(false);
                 self.entries.push(Entry::Error(text("message").to_owned()));
                 true
             }
@@ -747,6 +793,7 @@ impl Conversation {
         self.approvals.clear();
         self.question = None;
         self.todo.clear();
+        self.set_turn_running(false);
         true
     }
 
@@ -772,7 +819,7 @@ impl Conversation {
     /// A turn's response: keep its final text when nothing streamed in this turn, report failures.
     fn settle_turn(&mut self, result: Result<&Value, String>) {
         self.finish_streaming();
-        self.turn_running = false;
+        self.set_turn_running(false);
         self.turn_request = None;
         self.attempt_rows.clear();
         let streamed = std::mem::take(&mut self.turn_streamed);

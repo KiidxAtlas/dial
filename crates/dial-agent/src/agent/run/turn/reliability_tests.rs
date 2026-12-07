@@ -1541,6 +1541,28 @@ fn companion_notice_offers_tools_keeps_data_literal_and_does_not_replace_user_in
 }
 
 #[test]
+fn companion_notice_respects_unlimited_max_steps_after_a_tool_call() {
+    let server = llm::fake::serve(vec![
+        response("", Some(("read", json!({"path":"status.txt"})))),
+        slots(),
+        response("The delegated job is still running.", None),
+    ]);
+    with_agent(
+        "[compaction]\nenabled=false\n[harness]\nmax_steps=0\n",
+        |agent| {
+            connect(agent, &server.url);
+            std::fs::write(agent.workspace.root().join("status.txt"), "running\n").unwrap();
+            let report = agent
+                .turn_companion_notice("Give the user a brief Companion status update", &mut NullUi)
+                .unwrap();
+            assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+            assert!(!report.text.contains("step limit"), "{}", report.text);
+        },
+    );
+    assert_eq!(completion_requests(&server).len(), 2);
+}
+
+#[test]
 fn most_of_the_time_budget_used_asks_once_to_prioritize_finishing() {
     let server = llm::fake::serve(vec![
         response("", Some(("write", json!({"path":"first","content":"x\n"})))),

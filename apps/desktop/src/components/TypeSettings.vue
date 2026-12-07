@@ -1,10 +1,31 @@
 <script setup lang="ts">
-// Where new Types are saved: with the app, so every project has them, or in the open project.
+// Defaults for new Type conversations and where to save new Types.
 import { computed } from "vue";
+import { engine } from "../bridge";
+import { displayModelName } from "../modelName";
+import { chatRoleLabel, usableModels, type RolePickerOption } from "../modelPicker";
 import { setTypeLocation, typeLocation, type TypeScope } from "../savedTypes";
+import { matchesTypeModel, typeModel } from "../typeModelPreference";
+import type { OpenSnapshot } from "../types";
+import ModelPicker from "./ModelPicker.vue";
 import SGroup from "./settings/SGroup.vue";
 import SRow from "./settings/SRow.vue";
 import SSegmented from "./settings/SSegmented.vue";
+
+const props = defineProps<{ snap: OpenSnapshot }>();
+const options = computed(() => usableModels(props.snap.models, (model) =>
+  model.provider === props.snap.model?.provider && model.modelId === props.snap.model.modelId));
+const selected = computed(() => {
+  const choice = typeModel.value;
+  return choice ? options.value.find((model) => matchesTypeModel(model, choice)) : undefined;
+});
+const savedLabel = computed(() => {
+  const choice = typeModel.value;
+  return choice ? chatRoleLabel({ ...choice, label: selected.value?.label ?? displayModelName(choice.modelId) }) : undefined;
+});
+async function chooseModel(option: RolePickerOption | null) {
+  typeModel.value = option ? { provider: option.provider, modelId: option.modelId } : null;
+}
 
 const PLACES: { value: TypeScope; label: string }[] = [
   { value: "app", label: "In the app" },
@@ -19,6 +40,13 @@ const note = computed(() => {
 </script>
 
 <template>
+  <SGroup title="Conversation">
+    <SRow label="Default Types model" description="Used for new Type chats on this computer. Existing chats keep their model. The fallback uses Dial’s normal default.">
+      <ModelPicker :snap="snap" :role="{ label: 'Default Types model', options, selected, savedLabel,
+        disabled: snap.connection.state !== 'live' && snap.connection.state !== 'preview', choose: chooseModel }"
+        @refresh="engine.refreshModels(snap)" />
+    </SRow>
+  </SGroup>
   <SGroup title="Save new types">
     <SRow label="Where" description="Types you already have stay where they are; both places are always listed.">
       <SSegmented

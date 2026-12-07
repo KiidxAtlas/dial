@@ -9,7 +9,7 @@ import { queuedRefresh } from "../queuedRefresh";
 import { folders, showToast, workspaceChange } from "../bridge";
 import { relativeTo } from "../paths";
 import { aiReviewView, gitLogView, worktreesView } from "../commandRunner";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../confirmation";
 import { needsGitIdentity, paneErrorText } from "../paneErrors";
 import Icon from "./Icon.vue";
 // Each panel (and the terminal emulator, editor and browser code behind it) loads on first visit.

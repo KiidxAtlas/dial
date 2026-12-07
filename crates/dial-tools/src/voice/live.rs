@@ -1,5 +1,7 @@
-//! Protocol-scoped live voice sessions: spoken replies, mute, and one-shot listening.
+//! Protocol-scoped live voice sessions: spoken replies, mute, and one-shot listening. The
+//! continuous session microphone is [`super::listener::Listener`].
 pub use super::barge_in::{BargeTrigger, PlaybackEnvelope};
+pub use super::listener::{ListenEvent, Listener, Playback};
 use super::{VoiceEnv, speakable, tts};
 use anyhow::{Result, ensure};
 use std::sync::{
@@ -13,6 +15,7 @@ use std::sync::{
 pub struct LiveSession {
     env: VoiceEnv,
     instructions: String,
+    voice_override: Option<String>,
     muted: Arc<AtomicBool>,
     piper: Arc<Mutex<Option<tts::Piper>>>,
 }
@@ -24,10 +27,15 @@ pub fn start(
     instructions: Option<&str>,
 ) -> Result<LiveSession> {
     let mut env = env.clone();
-    let voice = voice.map_or_else(|| env.voice.live.voice.clone(), str::to_owned);
-    if !voice.is_empty() {
-        ensure!(super::valid_voice(&voice), "invalid live voice name");
-        env.voice.tts.voice = voice;
+    let voice = voice.unwrap_or(&env.voice.live.voice);
+    let voice_override = if voice.is_empty() {
+        None
+    } else {
+        ensure!(super::valid_voice(voice), "invalid live voice name");
+        Some(voice.to_owned())
+    };
+    if let Some(voice) = &voice_override {
+        env.voice.tts.voice.clone_from(voice);
     }
     let instructions = instructions
         .unwrap_or(&env.voice.live.instructions)
@@ -40,6 +48,7 @@ pub fn start(
     Ok(LiveSession {
         env,
         instructions,
+        voice_override,
         muted: Arc::new(AtomicBool::new(false)),
         piper: Default::default(),
     })
@@ -49,6 +58,24 @@ impl LiveSession {
     /// The voice replies are spoken with (the configured default when none was requested).
     pub fn voice(&self) -> &str {
         &self.env.voice.tts.voice
+    }
+    /// Refresh speaker settings without replacing the recognizer or stopping the microphone.
+    pub fn update_speaker(&mut self, saved: &VoiceEnv) {
+        let mut tts = saved.voice.tts.clone();
+        if let Some(voice) = &self.voice_override {
+            tts.voice.clone_from(voice);
+        }
+        if self.env.voice.tts != tts || self.env.voice.openai != saved.voice.openai {
+            self.env.voice.tts = tts;
+            self.env.voice.openai.clone_from(&saved.voice.openai);
+            self.piper = Default::default();
+        }
+    }
+
+    /// A new listener uses saved dictation settings; an open listener keeps its own snapshot.
+    pub fn update_recognizer(&mut self, saved: &VoiceEnv) {
+        self.env.voice.stt.clone_from(&saved.voice.stt);
+        self.env.voice.openai.clone_from(&saved.voice.openai);
     }
     /// The user's text with the session instructions in front, when any are set.
     pub fn prompt_for(&self, text: &str) -> String {
@@ -91,19 +118,23 @@ impl LiveSession {
         audio.play_with_envelope(&self.env, cancel, envelope)
     }
 
-    pub fn barge_in_enabled(&self) -> bool {
-        self.env.voice.live.barge_in && self.env.voice.stt.enabled && !self.is_muted()
+    /// Speech recognition is configured; the session microphone can open.
+    pub fn can_listen(&self) -> bool {
+        self.env.voice.stt.enabled
     }
 
-    pub fn monitor_playback(
+    /// Speech over a reply stops it (`voice.live.barge_in`).
+    pub fn talk_over_enabled(&self) -> bool {
+        self.env.voice.live.barge_in
+    }
+
+    /// Open the one continuous microphone for this session (see [`Listener`]).
+    pub fn listen(
         &self,
-        envelope: &PlaybackEnvelope,
-        ended: &AtomicBool,
-        cancel: &AtomicBool,
-        confirm: impl FnOnce(BargeTrigger) -> Option<Arc<AtomicBool>>,
-        level: &mut dyn FnMut(super::dictation::Level),
-    ) -> Option<Result<String>> {
-        super::barge_in::monitor(&self.env, envelope, ended, cancel, confirm, level)
+        playback: Arc<Playback>,
+        events: super::listener::EventSink,
+    ) -> Result<Listener> {
+        Listener::start(&self.env, playback, events)
     }
 
     /// Records one utterance until trailing silence and returns its transcript, reporting the

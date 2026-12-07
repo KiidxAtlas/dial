@@ -11,7 +11,7 @@ fn desktop_plugins_are_granted_only_to_the_local_app_webview() {
         "plugin:event|listen",
         "plugin:event|unlisten",
         "plugin:app|version",
-        "plugin:dialog|message",
+        "plugin:event|emit",
         "plugin:dialog|open",
         "plugin:dialog|save",
         "plugin:opener|open_url",

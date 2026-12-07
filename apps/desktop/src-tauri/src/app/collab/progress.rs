@@ -1,0 +1,451 @@
+//! What a delegated session did, read from its journal: the tool it is running, its last tool
+//! calls, its latest check verdict, the files it changed and its last words. Everything here is
+//! session output, so it is kept short and handed to Companion only as untrusted data.
+
+use dial_desktop_companion::mind::Progress;
+use serde_json::Value;
+use std::collections::VecDeque;
+
+/// Tool calls kept for the "recent tools" fact and to find the running one.
+const KEPT_TOOLS: usize = 8;
+/// File names kept; the total is counted separately.
+const KEPT_FILES: usize = 8;
+/// Characters of session text kept per fact before the renderer clips it further.
+const KEPT_TEXT: usize = 400;
+
+#[derive(Debug)]
+struct ToolCall {
+    key: String,
+    label: String,
+    summary: String,
+    phase: String,
+    seq: u64,
+}
+
+/// Facts accumulated from one session journal, fed record by record as it grows.
+#[derive(Debug, Default)]
+pub(super) struct JournalProgress {
+    seq: u64,
+    cwd: Option<String>,
+    tools: VecDeque<ToolCall>,
+    /// The latest non-tool step that is still going ("thinking", "writing a reply").
+    activity: Option<(String, u64)>,
+    /// How the latest turn ended, cleared when a new user turn starts.
+    turn_end: Option<(String, u64)>,
+    verdict: Option<String>,
+    files: VecDeque<String>,
+    files_total: usize,
+    last_text: Option<String>,
+}
+
+/// The facts one look at a journal yields, before live state from the engine is added.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Snapshot {
+    /// The running tool with a short argument summary, or the latest other step.
+    pub step: Option<String>,
+    pub progress: Progress,
+}
+
+impl JournalProgress {
+    /// Feed one complete journal line. Records that cannot matter are skipped before parsing.
+    pub(super) fn feed(&mut self, line: &[u8]) {
+        let Ok(text) = std::str::from_utf8(line) else {
+            return;
+        };
+        let relevant = text.contains("\"runtime\"")
+            || text.contains("\"type\":\"session\"")
+            || text.contains("\"role\":\"user\"");
+        if !relevant {
+            return;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        self.seq += 1;
+        match record["type"].as_str() {
+            Some("session") => {
+                if let Some(cwd) = record["cwd"].as_str() {
+                    self.cwd = Some(cwd.to_owned());
+                }
+            }
+            Some("message") if record["message"]["role"] == "user" => {
+                self.turn_end = None;
+                self.activity = None;
+            }
+            Some("runtime") => self.runtime(&record["node"]),
+            _ => {}
+        }
+    }
+
+    fn runtime(&mut self, node: &Value) {
+        let result = &node["result"];
+        let phase = result["phase"].as_str().unwrap_or("running");
+        let running = phase == "running";
+        match node["kind"].as_str() {
+            Some("tool") => self.tool(node, phase),
+            Some("reasoning") => self.activity_step(running, "thinking"),
+            Some("inference") => self.activity_step(running, "waiting for the model"),
+            Some("assistant") => {
+                self.activity_step(running, "writing a reply");
+                if let Some(text) = result["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                    self.last_text = Some(clip(text, KEPT_TEXT));
+                }
+            }
+            Some("completion") => {
+                let data = &result["data"];
+                for path in data["changed_files"].as_array().into_iter().flatten() {
+                    if let Some(path) = path.as_str().or_else(|| path["path"].as_str()) {
+                        self.file(path);
+                    }
+                }
+                let outcome = data["changeset"]["outcome"]
+                    .as_str()
+                    .or_else(|| data["outcome"].as_str())
+                    .unwrap_or(phase);
+                let mut end = format!("turn ended ({outcome})");
+                if let Some(error) = data["error"].as_str().filter(|e| !e.trim().is_empty()) {
+                    end.push_str(": ");
+                    end.push_str(&clip(error, 160));
+                }
+                self.turn_end = Some((end, self.seq));
+                self.activity = None;
+                // A finished turn runs nothing; a tool still marked running was cut off.
+                for tool in &mut self.tools {
+                    if tool.phase == "running" || tool.phase == "needs_input" {
+                        tool.phase = "interrupted".into();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn activity_step(&mut self, running: bool, step: &str) {
+        if running {
+            self.activity = Some((step.to_owned(), self.seq));
+        } else if self.activity.as_ref().is_some_and(|(s, _)| s == step) {
+            self.activity = None;
+        }
+    }
+
+    fn tool(&mut self, node: &Value, phase: &str) {
+        let label = node["label"].as_str().unwrap_or("tool").to_owned();
+        let key = node["call_id"]
+            .as_str()
+            .or_else(|| node["id"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let presentation = &node["presentation"];
+        let target = presentation["target"].as_str().unwrap_or_default();
+        let summary = if target.trim().is_empty() {
+            label.clone()
+        } else {
+            format!("{label}: {}", clip(target, 80))
+        };
+        let seq = self.seq;
+        match self.tools.iter_mut().find(|tool| tool.key == key) {
+            Some(tool) => {
+                tool.phase = phase.to_owned();
+                tool.summary = summary;
+                tool.seq = seq;
+            }
+            None => {
+                self.tools.push_back(ToolCall {
+                    key,
+                    label: label.clone(),
+                    summary,
+                    phase: phase.to_owned(),
+                    seq,
+                });
+                while self.tools.len() > KEPT_TOOLS {
+                    self.tools.pop_front();
+                }
+            }
+        }
+        if phase == "running" || phase == "needs_input" {
+            return;
+        }
+        let result = &node["result"];
+        let changed = result["execution"]["changed_paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        for path in changed {
+            self.file(path);
+        }
+        if let Some(verdict) = verdict(&label, target, presentation, result, phase) {
+            self.verdict = Some(verdict);
+        }
+    }
+
+    fn file(&mut self, path: &str) {
+        let path = match &self.cwd {
+            Some(cwd) => path
+                .strip_prefix(cwd.as_str())
+                .map(|rest| rest.trim_start_matches('/'))
+                .filter(|rest| !rest.is_empty())
+                .unwrap_or(path),
+            None => path,
+        };
+        if let Some(at) = self.files.iter().position(|seen| seen == path) {
+            let seen = self.files.remove(at).unwrap_or_default();
+            self.files.push_back(seen);
+            return;
+        }
+        self.files_total += 1;
+        self.files.push_back(path.to_owned());
+        while self.files.len() > KEPT_FILES {
+            self.files.pop_front();
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Snapshot {
+        let waiting = |tool: &&ToolCall| tool.phase == "running" || tool.phase == "needs_input";
+        let running: Vec<&ToolCall> = self.tools.iter().filter(waiting).collect();
+        let step = if let Some(latest) = running.iter().max_by_key(|tool| tool.seq) {
+            let more = running.len() - 1;
+            let verb = if latest.phase == "needs_input" {
+                "waiting for input on"
+            } else {
+                "running"
+            };
+            Some(if more > 0 {
+                format!("{verb} {} (+{more} more running)", latest.summary)
+            } else {
+                format!("{verb} {}", latest.summary)
+            })
+        } else {
+            let last_tool = self
+                .tools
+                .back()
+                .map(|tool| (format!("after {}", tool.summary), tool.seq));
+            [self.activity.clone(), self.turn_end.clone(), last_tool]
+                .into_iter()
+                .flatten()
+                .max_by_key(|(_, seq)| *seq)
+                .map(|(step, _)| step)
+        };
+        let pending = running
+            .iter()
+            .rev()
+            .find(|tool| tool.phase == "needs_input" || tool.label == "ask")
+            .map(|tool| format!("question: {}", tool.summary));
+        let recent_tools = self
+            .tools
+            .iter()
+            .rev()
+            .take(3)
+            .rev()
+            .map(|tool| {
+                let outcome = match tool.phase.as_str() {
+                    "completed" | "answered" => "ok",
+                    other => other,
+                };
+                format!("{} → {outcome}", tool.summary)
+            })
+            .collect();
+        Snapshot {
+            step,
+            progress: Progress {
+                recent_tools,
+                verdict: self.verdict.clone(),
+                files_modified: self.files.iter().cloned().collect(),
+                files_total: self.files_total,
+                pending,
+                last_text: self.last_text.clone(),
+            },
+        }
+    }
+}
+
+fn clip(text: &str, limit: usize) -> String {
+    let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match plain.char_indices().nth(limit) {
+        Some((end, _)) => format!("{}…", &plain[..end]),
+        None => plain,
+    }
+}
+
+/// Words that make a shell command a check, test or build.
+const CHECK_WORDS: &[&str] = &[
+    "test",
+    "check",
+    "build",
+    "clippy",
+    "lint",
+    "tsc",
+    "typecheck",
+    "pytest",
+    "vitest",
+    "jest",
+    "fmt",
+];
+
+/// A finished `verify` call, or a shell command that runs a check, as one verdict line.
+fn verdict(
+    label: &str,
+    target: &str,
+    presentation: &Value,
+    result: &Value,
+    phase: &str,
+) -> Option<String> {
+    let name = clip(target, 60);
+    if label == "verify" {
+        let counts = &result["data"]["counts"];
+        let passed = counts["passed"].as_u64();
+        let failed = counts["failed"].as_u64();
+        let first = result["data"]["results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["status"].as_str().is_some_and(|s| s != "passed"))
+            .and_then(|item| item["name"].as_str())
+            .map(|name| clip(name, 100));
+        let ok = phase == "completed" && failed.unwrap_or(0) == 0;
+        let first = first.or_else(|| {
+            (!ok)
+                .then(|| first_error(result["text"].as_str()?))
+                .flatten()
+        });
+        return Some(render("verify", &name, ok, passed, failed, first));
+    }
+    let shell = matches!(label, "bash" | "shell" | "run") || presentation["tone"] == "shell";
+    let lowered = target.to_ascii_lowercase();
+    if !shell || !CHECK_WORDS.iter().any(|word| lowered.contains(word)) {
+        return None;
+    }
+    let text = result["text"].as_str().unwrap_or_default();
+    let exit = result["data"]["process"]["exit_code"]
+        .as_i64()
+        .or_else(|| result["execution"]["process"]["exit_code"].as_i64())
+        .or_else(|| exit_line(text));
+    let (passed, failed) = counts(text);
+    let ok = match exit {
+        Some(code) => code == 0 && failed.unwrap_or(0) == 0,
+        None => phase == "completed" && failed.unwrap_or(0) == 0,
+    };
+    let first = (!ok).then(|| first_failure(text)).flatten();
+    Some(render("run", &name, ok, passed, failed, first))
+}
+
+fn render(
+    kind: &str,
+    name: &str,
+    ok: bool,
+    passed: Option<u64>,
+    failed: Option<u64>,
+    first: Option<String>,
+) -> String {
+    let mut line = format!("{kind} {name}: {}", if ok { "passed" } else { "failed" });
+    if passed.is_some() || failed.is_some() {
+        let count = |n: Option<u64>| n.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+        line.push_str(&format!(
+            " ({} passed, {} failed)",
+            count(passed),
+            count(failed)
+        ));
+    }
+    if let Some(first) = first {
+        line.push_str("; first failure: ");
+        line.push_str(&first);
+    }
+    line
+}
+
+fn exit_line(text: &str) -> Option<i64> {
+    text.lines().rev().find_map(|line| {
+        line.trim()
+            .strip_prefix("[exit code: ")?
+            .strip_suffix(']')?
+            .parse()
+            .ok()
+    })
+}
+
+/// The number before `word` in `segment`, as in "12 passed".
+fn number_before(segment: &str, word: &str) -> Option<u64> {
+    let at = segment.find(word)?;
+    segment[..at]
+        .split_whitespace()
+        .last()?
+        .trim_matches(|c: char| !c.is_ascii_digit())
+        .parse()
+        .ok()
+}
+
+/// Pass and fail counts summed over cargo, node, pytest and vitest summary lines.
+fn counts(text: &str) -> (Option<u64>, Option<u64>) {
+    let (mut passed, mut failed) = (None::<u64>, None::<u64>);
+    let add = |slot: &mut Option<u64>, n: Option<u64>| {
+        if let Some(n) = n {
+            *slot = Some(slot.unwrap_or(0) + n);
+        }
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("test result:") {
+            add(&mut passed, number_before(rest, " passed"));
+            add(&mut failed, number_before(rest, " failed"));
+        } else if let Some(n) = line
+            .strip_prefix("ℹ pass ")
+            .or_else(|| line.strip_prefix("# pass "))
+        {
+            add(&mut passed, n.trim().parse().ok());
+        } else if let Some(n) = line
+            .strip_prefix("ℹ fail ")
+            .or_else(|| line.strip_prefix("# fail "))
+        {
+            add(&mut failed, n.trim().parse().ok());
+        } else if line.starts_with("Tests ") || (line.starts_with('=') && line.contains(" in ")) {
+            // vitest "Tests  3 failed | 9 passed (12)"; pytest "=== 1 failed, 9 passed in 0.1s ==="
+            add(&mut passed, number_before(line, " passed"));
+            add(&mut failed, number_before(line, " failed"));
+        }
+    }
+    (passed, failed)
+}
+
+/// The first failing test name in the output, else the first error line.
+fn first_failure(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        let name = line
+            .strip_prefix("---- ")
+            .and_then(|rest| rest.strip_suffix(" stdout ----"))
+            .or_else(|| {
+                line.strip_prefix("test ")
+                    .and_then(|rest| rest.strip_suffix(" ... FAILED"))
+            })
+            .or_else(|| {
+                line.strip_prefix("✖ ")
+                    .map(|rest| rest.split(" (").next().unwrap_or(rest))
+            })
+            .or_else(|| {
+                line.strip_prefix("FAILED ")
+                    .map(|rest| rest.split(" - ").next().unwrap_or(rest))
+            })
+            .or_else(|| {
+                line.strip_prefix("× ")
+                    .or_else(|| line.strip_prefix("FAIL "))
+            });
+        if let Some(name) = name.filter(|name| !name.trim().is_empty()) {
+            return Some(clip(name, 100));
+        }
+    }
+    first_error(text)
+}
+
+fn first_error(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.starts_with("error") || lower.contains("error:") || lower.contains("panicked at")
+        })
+        .map(|line| clip(line, 140))
+}
+
+#[cfg(test)]
+#[path = "progress_tests.rs"]
+mod tests;

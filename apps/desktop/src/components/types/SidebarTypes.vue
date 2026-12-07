@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from "vue";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask } from "../../confirmation";
 import { showToast } from "../../bridge";
 import { openMenu, ui } from "../../ui";
 import { createType, deleteType, openType, refreshTypes, typeApi, types, type Summary } from "../../savedTypes";

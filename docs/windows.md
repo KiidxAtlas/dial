@@ -88,6 +88,51 @@ architecture, and exact error code. A maintainer may need the faulting DLL from 
 Viewer's Application log to identify the cause; omit private paths and unrelated log contents.
 Do not download replacement DLLs from third-party sites or disable Windows security controls.
 
+## Reopening a project in Desktop
+
+When the Windows launcher starts Dial Desktop in AppData, Dial ignores that folder and
+reopens the most recently opened project that still exists, or shows the welcome screen
+if none is available. A folder passed explicitly to `dial-desktop.exe` still takes priority.
+
+## Run an unreleased checkout
+
+Build native Windows binaries from the `KiidxAtlas/dial` checkout, not from WSL. One-time setup:
+
+1. Install [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with
+   **Desktop development with C++**, including the Windows SDK and the MSVC tools for your architecture.
+   Install [Rust via rustup](https://rustup.rs/) with the native MSVC toolchain. The checkout pins
+   the Rust version in `rust-toolchain.toml`.
+2. Install [Git for Windows](https://git-scm.com/install/windows) and [MSYS2](https://www.msys2.org/).
+   Open the **MSYS** shell with your Windows PATH inherited, so it finds native `git`, `cargo`, and
+   (for Desktop) `node` and `pnpm`. For a default MSYS2 installation, start it from PowerShell with
+   `& 'C:\msys64\msys2_shell.cmd' -defterm -here -use-full-path -msys`, then install GNU Make
+   in that shell with `pacman -S --needed make`.
+3. For Desktop only, install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/),
+   Node.js 24 LTS and [Corepack](https://github.com/nodejs/corepack#manual-installs) or pnpm. If using
+   Corepack, run `corepack enable pnpm` once. Use the pnpm version pinned in the root `package.json`.
+
+In the MSYS shell, clone the repository and check out the branch, tag, or commit you want:
+
+```sh
+git clone https://github.com/KiidxAtlas/dial.git
+cd dial
+git checkout YOUR_REF  # replace YOUR_REF with the branch, tag, or commit
+```
+
+Then run either target from the repo root:
+
+```sh
+make cli   # build and open the native terminal UI
+make gui   # build the same engine, install locked JS dependencies, and launch Desktop
+```
+
+The first build downloads dependencies and can take a while. Desktop starts the checkout's
+`dial.exe` explicitly, even if you already have Dial installed. Neither target installs Dial or
+changes your PATH. Both open on the checkout and use your normal Dial settings; the binaries
+are local and unsigned, so [Windows application-control policies](#smart-app-control) still apply.
+To check the CLI build without opening the terminal UI, run `make cli ARGS=--version`.
+Quit the checkout's running app before rebuilding it on Windows, which can lock running executables.
+
 ## First run and LM Studio
 
 First run asks where the model should run: choose Local model to open Models without a hosted

@@ -3,7 +3,7 @@ name = "dial-desktop"
 # Versioned independently from [workspace.package] so Desktop can ship desktop-v*
 # updates without bumping the CLI/engine version. Keep in sync with
 # apps/desktop/package.json, apps/desktop/src-tauri/tauri.conf.json, and Cargo.lock.
-version = "0.4.4"
+version = "0.4.5"
 edition.workspace = true
 license.workspace = true
 description = "Native desktop interface for the Dial coding agent"
@@ -32,11 +32,12 @@ tauri-build = { version = "2", features = [] }
 # Local workspace dependency on the versioned `dial rpc` client (single lockfile, atomic updates).
 dial-client.workspace = true
 dial-desktop-companion.workspace = true
-tauri = { version = "2", features = ["unstable", "devtools"] }
+tauri = { version = "2", features = ["unstable", "devtools", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
+rand.workspace = true
 tempfile.workspace = true
 png.workspace = true
 sha2.workspace = true

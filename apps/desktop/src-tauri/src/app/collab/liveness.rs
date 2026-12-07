@@ -1,6 +1,7 @@
 //! Grounded liveness for delegated sessions: the host measures when a session last did anything,
 //! what step it is on and how long its journal is, so Companion reports facts instead of guessing.
 
+use super::progress::{JournalProgress, Snapshot};
 use dial_desktop_companion::mind::Liveness;
 use std::{
     collections::HashMap,
@@ -9,6 +10,9 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// A journal line longer than this is skipped for progress (it still counts as a line).
+const MAX_LINE: usize = 4 * 1024 * 1024;
 
 /// How long to wait before looking again for a journal that was not on disk yet.
 const SEARCH_RETRY: Duration = Duration::from_secs(10);
@@ -39,14 +43,23 @@ struct Journal {
     len: u64,
     lines: u64,
     modified: Option<SystemTime>,
+    /// The unfinished last line, held until its newline is written.
+    partial: Vec<u8>,
+    /// The partial line grew past [`MAX_LINE`]; drop the rest of it.
+    overlong: bool,
+    progress: JournalProgress,
 }
 
-/// What one look at a session's journal showed. The modification time changes only when the
-/// session writes, so callers compare it with the last one they counted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What one look at a session's journal showed. The modification time and `written` change only
+/// when the session writes (to its journal or its `.streams` sidecar), so callers compare them
+/// with the last ones they counted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct JournalFacts {
     pub lines: Option<u64>,
     pub modified: Option<SystemTime>,
+    /// Bytes in the journal and its sidecar together: grows with every write.
+    pub written: u64,
+    pub snapshot: Snapshot,
 }
 
 impl Journals {
@@ -93,27 +106,39 @@ impl Journals {
         };
         let len = meta.len();
         if len < entry.len {
-            // Rewritten in place (compaction, restore): count it again from the start.
+            // Rewritten in place (compaction, restore): read it again from the start.
             entry.len = 0;
             entry.lines = 0;
+            entry.partial.clear();
+            entry.overlong = false;
+            entry.progress = JournalProgress::default();
         }
         if len > entry.len {
             let old = entry.len;
-            if let Some((lines, read)) = count_lines(&path, old, len) {
+            if let Some((lines, read)) = read_lines(&path, old, len, entry) {
                 entry.lines += lines;
                 entry.len = old + read;
             }
         }
-        entry.modified = meta.modified().ok();
+        // Streamed text and running tool output go to the sidecar first; a write there is
+        // activity too.
+        let sidecar = fs::metadata(path.with_extension("streams")).ok();
+        entry.modified = meta
+            .modified()
+            .ok()
+            .max(sidecar.as_ref().and_then(|meta| meta.modified().ok()));
         JournalFacts {
             lines: Some(entry.lines),
             modified: entry.modified,
+            written: len + sidecar.map_or(0, |meta| meta.len()),
+            snapshot: entry.progress.snapshot(),
         }
     }
 }
 
-/// Newlines in `path` between `from` and `to`, and how many bytes were actually read.
-fn count_lines(path: &Path, from: u64, to: u64) -> Option<(u64, u64)> {
+/// Read `path` between `from` and `to`, feeding each complete line to the journal's progress.
+/// Returns the newlines seen and how many bytes were actually read.
+fn read_lines(path: &Path, from: u64, to: u64, entry: &mut Journal) -> Option<(u64, u64)> {
     let mut file = fs::File::open(path).ok()?;
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut file = file.take(to - from);
@@ -123,8 +148,25 @@ fn count_lines(path: &Path, from: u64, to: u64) -> Option<(u64, u64)> {
         match file.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => {
-                lines += buffer[..n].iter().filter(|byte| **byte == b'\n').count() as u64;
                 read += n as u64;
+                let mut rest = &buffer[..n];
+                while let Some(at) = rest.iter().position(|byte| *byte == b'\n') {
+                    lines += 1;
+                    if !entry.overlong {
+                        entry.partial.extend_from_slice(&rest[..at]);
+                        entry.progress.feed(&entry.partial);
+                    }
+                    entry.partial.clear();
+                    entry.overlong = false;
+                    rest = &rest[at + 1..];
+                }
+                if !entry.overlong {
+                    entry.partial.extend_from_slice(rest);
+                    if entry.partial.len() > MAX_LINE {
+                        entry.partial = Vec::new();
+                        entry.overlong = true;
+                    }
+                }
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => break,
@@ -169,15 +211,31 @@ pub(super) fn unix_seconds(at: SystemTime) -> Option<u64> {
     at.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
-/// Combine what the runner saw on the engine stream with what the journal shows.
+/// Combine what the runner saw on the engine stream and in the live engine state with what the
+/// journal shows. A live wait (approval, question) is the current step; otherwise the journal's
+/// running tool, then the live activity, then where the journal says the session last was.
 pub(super) fn liveness(
     stream_activity_at: Option<u64>,
-    step: Option<String>,
+    live_step: Option<String>,
+    waiting: Option<String>,
     journal: JournalFacts,
 ) -> Liveness {
+    let Snapshot { step, mut progress } = journal.snapshot;
+    let running = step
+        .as_deref()
+        .is_some_and(|step| step.starts_with("running ") || step.starts_with("waiting "));
+    let step = match &waiting {
+        Some(waiting) => Some(format!("waiting on {waiting}")),
+        None if running => step,
+        None => live_step.or(step),
+    };
+    if waiting.is_some() {
+        progress.pending = waiting;
+    }
     Liveness {
         last_activity_at: stream_activity_at.max(journal.modified.and_then(unix_seconds)),
         step,
         journal_lines: journal.lines,
+        progress,
     }
 }

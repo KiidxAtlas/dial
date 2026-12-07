@@ -98,8 +98,8 @@ async function chooseIdentity(id: string | null, name: string) {
   }
 }
 
-function selectOrEdit(item: IdentitySummary) {
-  if (activeId.value === item.id) void openIdentityEditor(item.id);
+function toggleIdentity(item: IdentitySummary) {
+  if (activeId.value === item.id) void chooseIdentity(null, "default Dial");
   else void chooseIdentity(item.id, item.name);
 }
 
@@ -114,7 +114,7 @@ function resourceSummary(item: IdentitySummary): string {
   if (item.linkCount) parts.push(`${item.linkCount} ${item.linkCount === 1 ? "link" : "links"}`);
   if (item.docCount) parts.push(`${item.docCount} ${item.docCount === 1 ? "doc" : "docs"}`);
   const detail = parts.length ? parts.join(" · ") : "No resources yet";
-  const prefix = activeId.value === item.id ? "Active in this session · click to edit" : "Click to switch this session to this Identity";
+  const prefix = activeId.value === item.id ? "Active in this session · click to turn off" : "Click to turn on for this session";
   return `${item.description ? `${item.description}\n` : ""}${detail}\n${prefix}`;
 }
 
@@ -210,9 +210,11 @@ function menu(event: MouseEvent, item: IdentitySummary) {
           @contextmenu.prevent="menu($event, item)"
         >
           <button
+            type="button"
             class="row"
             :title="resourceSummary(item)"
-            @click="selectOrEdit(item)"
+            :aria-pressed="activeId === item.id"
+            @click="toggleIdentity(item)"
           >
             <span class="glyph">{{ item.icon || "✦" }}</span>
             <span class="truncate name">{{ item.name }}</span>
@@ -363,13 +365,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   margin-right: 4px;
   border-radius: 6px;
   color: var(--text-faint);
-  opacity: 0;
-  transition: opacity 120ms var(--ease), background 120ms var(--ease), color 120ms var(--ease);
-}
-.row-wrap:hover .edit-btn,
-.row-wrap.active .edit-btn,
-.edit-btn:focus-visible {
-  opacity: 1;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
 }
 .edit-btn:hover {
   background: var(--hover);

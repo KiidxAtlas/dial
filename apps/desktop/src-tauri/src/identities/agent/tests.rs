@@ -28,6 +28,8 @@ fn default_lock_blocks_all_agent_mutation_routes_but_not_users() {
         json!({"action":"add_doc","id":"reviewer","title":"Readme","content":"notes"}),
         json!({"action":"update_doc","id":"reviewer","doc_id":"doc","patch":{}}),
         json!({"action":"remove_doc","id":"reviewer","doc_id":"doc"}),
+        json!({"action":"save_action","id":"reviewer","name":"Review","prompt":"Summarize"}),
+        json!({"action":"remove_action","id":"reviewer","action_id":"missing"}),
         json!({"action":"switch","id":"reviewer"}),
         json!({"action":"use_default"}),
     ];
@@ -251,4 +253,60 @@ fn unreadable_policy_fails_closed() {
             .contains("stays locked")
     );
     assert!(store.list().unwrap().is_empty());
+}
+
+#[test]
+fn unlocked_agent_manages_manual_actions_but_not_automatic_actions() {
+    let (dir, store) = fixture();
+    store.create("Reviewer", None, None, None).unwrap();
+    store.set_agent_locked(false).unwrap();
+    let created = manage(
+        &store,
+        json!({"action":"save_action","id":"reviewer","name":"Review","prompt":"Summarize"}),
+    )
+    .unwrap();
+    let id = created.output["savedAction"].as_str().unwrap();
+    let reopened = Store::new(Some(dir.path().to_owned()));
+    let before = reopened.get("reviewer").unwrap().def;
+    assert!(before.changed_by_agent);
+    assert_eq!(before.actions[0].prompt, "Summarize");
+    assert!(!before.actions[0].on_load);
+    assert_eq!(before.actions[0].every_minutes, None);
+
+    let automatic = reopened
+        .save_action(
+            "reviewer",
+            Some(id),
+            super::super::ActionDraft {
+                name: "Review".into(),
+                prompt: "Summarize again".into(),
+                on_load: true,
+                every_minutes: Some(5),
+            },
+        )
+        .unwrap();
+    assert_ne!(before.actions[0].revision, automatic.revision);
+    for args in [
+        json!({"action":"save_action","id":"reviewer","action_id":id,"name":"Review","prompt":"Replace it"}),
+        json!({"action":"remove_action","id":"reviewer","action_id":id}),
+    ] {
+        assert!(
+            manage(&reopened, args)
+                .unwrap_err()
+                .contains("Only the user")
+        );
+    }
+    assert_eq!(
+        reopened.get("reviewer").unwrap().def.actions,
+        vec![automatic]
+    );
+    let copy = reopened.duplicate("reviewer").unwrap();
+    assert!(!copy.def.actions[0].on_load);
+    assert_eq!(copy.def.actions[0].every_minutes, None);
+    manage(
+        &reopened,
+        json!({"action":"remove_action","id":copy.def.id,"action_id":id}),
+    )
+    .unwrap();
+    assert!(reopened.get(&copy.def.id).unwrap().def.actions.is_empty());
 }
