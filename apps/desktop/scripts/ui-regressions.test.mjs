@@ -154,6 +154,80 @@ test(`${browserName}: chat header icons stay visible next to New chat`, async ()
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Lantern Watch is removed and defaults to no background`, async () => {
+  for (const saved of [null, 'lantern-watch', 'warp']) {
+    const page = await browser.newPage();
+    try {
+      if (saved) await page.addInitScript(id => {
+        localStorage.setItem('dial.background', JSON.stringify({ id, placement: 'always' }));
+      }, saved);
+      await page.goto(origin + '/dev/ui-preview.html?state=empty');
+      await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+      assert.equal(await page.locator('main .backdrop').count(), saved === 'warp' ? 1 : 0);
+
+      await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+      const settings = page.getByRole('dialog', { name: 'Settings' });
+      await settings.getByRole('button', { name: 'Appearance', exact: true }).click();
+      const backgrounds = settings.getByRole('radiogroup', { name: 'Background', exact: true });
+      const selected = backgrounds.getByRole('radio', { name: saved === 'warp' ? 'Warp' : 'None', exact: true });
+      assert.equal(await selected.getAttribute('aria-checked'), 'true');
+      assert.equal(await backgrounds.getByRole('radio', { name: /Lantern Watch/ }).count(), 0);
+    } finally { await page.close(); }
+  }
+});
+
+test(`${browserName}: Flowline Library animates only the active shelf and honors reduced motion`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=empty');
+    await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await settings.getByRole('button', { name: 'Appearance', exact: true }).click();
+    const choice = settings.getByRole('radio', { name: /Flowline Library/ });
+    await choice.click();
+    assert.equal(await choice.getAttribute('aria-checked'), 'true');
+    const canvas = page.locator('main .backdrop canvas');
+    await canvas.waitFor({ state: 'attached' });
+
+    const { frames, stillFirst, stillLater, staticFrame, reduced, visibleMotion } = await canvas.evaluate(async el => {
+      const { PRESETS, paintCanvas, motionAllowed } = await import('/src/backgrounds.ts');
+      const preset = PRESETS.find(p => p.id === 'flowline-library');
+      const reduced = !motionAllowed();
+      const stillFirst = el.toDataURL();
+      // Detached canvases have no layout size; invoke the real painter at exact times.
+      const sample = document.createElement('canvas');
+      sample.width = 600; sample.height = 360;
+      const ctx = sample.getContext('2d');
+      // Page (bay 2, row 8), vase (bay 1, row 4), globe (window bay, row 6), and the quiet center.
+      const regions = [[176, 326, 30, 16], [22, 132, 46, 42], [528, 214, 42, 46], [230, 100, 140, 120]];
+      const image = (t) => {
+        preset.paint(ctx, sample.width, sample.height, t);
+        return regions.map(rect => ctx.getImageData(...rect).data);
+      };
+      const rest = image(0);
+      const frames = [4, 13, 28, 40].map(t => image(t).map((data, i) => data.some((v, j) => v !== rest[i][j])));
+      // Two actual animation frames must not change the mounted canvas when reduced.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const stillLater = el.toDataURL();
+      paintCanvas(el, preset, 40);
+      return { frames, stillFirst, stillLater, staticFrame: el.toDataURL(), reduced, visibleMotion: preset.moving };
+    });
+    assert.equal(visibleMotion, true);
+    assert.equal(reduced, true);
+    assert.equal(stillFirst, stillLater);
+    assert.equal(stillLater, staticFrame);
+    assert.deepEqual(frames, [
+      [true, false, false, false], // turning page
+      [false, true, false, false], // vase
+      [false, false, true, false], // globe
+      [false, false, false, false], // return to the resting composition
+    ]);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.waitForFunction(expected => document.querySelector('main .backdrop canvas').toDataURL() !== expected,
+      staticFrame, { timeout: 8000 });
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: Light and Dark theme the sidebar across color palettes`, async () => {
   const page = await browser.newPage({ colorScheme: 'light' });
   try {

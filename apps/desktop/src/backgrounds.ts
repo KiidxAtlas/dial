@@ -23,8 +23,7 @@ export interface BackgroundPrefs {
 }
 
 export const MAX_DIM = 0.9;
-/** Artwork starts behind a new session only: a conversation reads best on a plain surface. */
-export const DEFAULT_PREFS: BackgroundPrefs = { id: "lantern-watch", path: null, dim: 0.62, placement: "empty", motion: true };
+export const DEFAULT_PREFS: BackgroundPrefs = { id: "none", path: null, dim: 0.62, placement: "empty", motion: true };
 const STORAGE_KEY = "dial.background";
 
 /** Saved preferences, with anything missing or unknown replaced by its default. */

@@ -31,10 +31,10 @@ test("shared backgrounds and palettes live in @kiidxatlas/dial-* packages, never
   const forbiddenLocalFiles = [
     "asciiBackgrounds.ts",
     "orbitalEarth.ts",
-    "lanternWatch.ts",
     "nightExpress.ts",
     "crabBeach.ts",
     "cloudprint.ts",
+    "flowlineLibrary.ts",
     "koiPond.ts",
     "palettes.css",
   ];

@@ -1,8 +1,8 @@
 import { lighthouse, traceRoute } from "./asciiBackgrounds";
 import { cloudprint } from "./cloudprint";
 import { crabBeach } from "./crabBeach";
+import { flowlineLibrary } from "./flowlineLibrary";
 import { koiPond } from "./koiPond";
-import { lanternWatch, prepareLanternWatch } from "./lanternWatch";
 import { nightExpress, prepareNightExpress } from "./nightExpress";
 import { orbitalEarth } from "./orbitalEarth";
 import { dune, fireflies, warp } from "./primitives";
@@ -14,12 +14,11 @@ export {
   crabBeach,
   dune,
   fireflies,
+  flowlineLibrary,
   koiPond,
-  lanternWatch,
   lighthouse,
   nightExpress,
   orbitalEarth,
-  prepareLanternWatch,
   prepareNightExpress,
   traceRoute,
   warp,
@@ -35,6 +34,6 @@ export const PRESETS: Preset[] = [
   { id: "crab-beach", name: "Crab Beach", paint: crabBeach, moving: true },
   { id: "cloudprint", name: "Cloudprint", paint: cloudprint, moving: true },
   { id: "orbital-earth", name: "Orbital Earth", paint: orbitalEarth, moving: true },
-  { id: "lantern-watch", name: "Lantern Watch", paint: lanternWatch, prepare: prepareLanternWatch, moving: true },
   { id: "night-express", name: "Night Express", paint: nightExpress, prepare: prepareNightExpress, moving: true },
+  { id: "flowline-library", name: "Flowline Library", paint: flowlineLibrary, moving: true },
 ];

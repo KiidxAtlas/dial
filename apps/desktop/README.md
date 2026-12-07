@@ -328,12 +328,13 @@ continues. Local builds without the release config do not contact Azure.
   revisions and shared blobs stay in place, so it may not free disk space. **Delete entire repo**
   removes all locally cached files and revisions for that repository. Both actions ask first.
   Selecting a downloaded chat model in the composer starts loading it with a compatible Dial engine. During a turn, a new selection waits until the turn ends. The chat shows loading, prompt processing and generation when the engine reports them; engines without eager loading keep their first-prompt behavior. For Windows GGUF runtime prerequisites and a cold-start check, see [local inference on Windows](docs/windows-local-inference-smoke.md).
-- **Backgrounds** (Settings → Appearance): artwork behind your sessions, drawn by the app at the
-  window's resolution. Choose still artwork (Warp or Dune), animated artwork
-  (Fireflies, Trace Route, Koi Pond, Crab Beach, Cloudprint, or Orbital Earth), or your own image. Over a
-  background the composer and cards turn to frosted glass. Choose whether it shows behind every
-  session or only a new one (the default), how much a conversation dims it, and whether animated ones move.
+- **Backgrounds** (Settings → Appearance): no artwork is shown by default. Choose still or
+  animated artwork, or your own image. Over a background the composer and cards turn to frosted glass.
+  Choose whether it shows behind every session or only a new one (the default), how much a conversation
+  dims it, and whether animated ones move.
   They hold still when the system asks to reduce motion. Saved on this computer, for every project.
+  Flowline Library draws a full wall of books in colored curves. A page turns, and two stacks
+  reshape into a vase and a clock before settling back into books.
   Orbital Earth labels real spacecraft using representative orbital heights and inclinations from the
   [ILRS mission catalog](https://ilrs.gsfc.nasa.gov/missions/satellite_missions/index.html); positions are illustrative, not live.
 - **Conversation**: prompts, streamed answers with Markdown and syntax-highlighted code blocks

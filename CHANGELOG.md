@@ -17,6 +17,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Desktop adds Flowline Library, an animated bookshelf drawn in colored lines that reshape books into objects and turn a page.
+- Desktop removes the Lantern Watch background. New installs and anyone who had Lantern Watch selected now use no background; other selections are unchanged.
 - Desktop joins tool calls that Dial requested together in one model response with a solid green line through their dots when you expand a tool group, so batched calls are easy to spot. This works for live turns and reopened chats.
 - Desktop restores your reading position when you return to a chat, even if a short saved preview appears before the full conversation loads.
 - Tool results include more context without new calls: failed `bash` and `verify` checks can show a short, editable source excerpt; a single exact `search.text` hit can include numbered source; native Git labels paths with staged and unstaged changes; and exact `tools.discover` matches can show the callable action and required arguments. [Tools](docs/tools.md#compact-file-references-and-tool-context)
