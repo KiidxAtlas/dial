@@ -14,9 +14,11 @@ Desktop labels agent edits **Changed by agent**. An agent can switch only its ca
 
 ## Actions
 
-Open an Identity’s pencil editor and choose **Add action**. Give the saved prompt a name, then optionally select **When Identity loads**, enter a repeating interval in minutes, or set both. Existing Stack docs are still available from the editor header.
+Open an Identity’s pencil editor. In **Actions**, select **+** in **Manual actions** or **Scheduled actions** to open a popup over the Identity editor. Each action has a **Name**, a **Trigger** (when it runs), and an **Instruction** (what the agent does). Drag a manual action into **Scheduled actions**, or select its **Schedule** button, to set an automatic trigger without creating a duplicate. Set the trigger back to **Manual** to move it back.
 
-**Run now** sends the saved prompt in the current regular Desktop chat when that Identity is active and the chat is ready. Load actions run once per activation or when you open a chat with the Identity already selected. Newly enabled load triggers take effect on the next load. Repeating actions count from activation or the last attempt. They wait for the active chat to become ready; missed intervals are not replayed. These actions run only while the Identity is active in the chat on screen and Desktop is open. They use the chat’s normal tool approvals, and require an Identity-compatible engine.
+**Run on start** runs once when you activate the Identity or open a chat with it already selected. Newly enabled start triggers take effect on the next activation. You can combine this with a one-time date and time or a repeating interval. A one-time schedule waits until the date has passed and the Identity is active in a ready chat, then is cleared on the run attempt. Repeats count from activation or the last attempt; missed intervals are not replayed.
+
+**Run now** sends the instruction immediately in a ready chat without clearing a one-time schedule. Automatic actions run only while Desktop is open and the Identity is active in the regular chat on screen. They require an Identity-compatible engine and use the chat’s normal tool approvals.
 
 An Identity selected by an agent does not start automatic actions. Switch away and select it yourself to start them.
 

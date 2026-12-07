@@ -419,7 +419,7 @@ function currentUiFocus() {
 type PromptScope = { workspaceRoot: string; sessionId: string | null; engineId: OpenSnapshot['engineId']; typeId?: string | null };
 
 export const engine = {
-  async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null; identityAction?: { identityId: string; actionId: string; revision: string } }) {
+  async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null; identityAction?: { identityId: string; actionId: string; revision: string; scheduled?: boolean } }) {
     await settleIdentitySelection();
     const current = snapshot.value;
     if (!current || current.workspace?.root !== scope.workspaceRoot || current.sessionId !== scope.sessionId || current.engineId !== scope.engineId) {

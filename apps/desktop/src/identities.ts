@@ -54,6 +54,7 @@ export interface IdentityActionDraft {
   prompt: string;
   onLoad: boolean;
   everyMinutes: number | null;
+  scheduledAt?: number | null;
 }
 
 export interface IdentityAction extends IdentityActionDraft {

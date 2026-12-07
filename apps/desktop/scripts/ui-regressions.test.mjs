@@ -170,7 +170,7 @@ test(`${browserName}: sidebar Identity row toggles selection and pencil only edi
   } finally { await page.close(); }
 });
 
-test(`${browserName}: Identity actions save both triggers and send the saved prompt from the list`, async () => {
+test(`${browserName}: Identity actions are edited in a modal and move between manual and scheduled lists`, async () => {
   const page = await browser.newPage();
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
@@ -180,14 +180,21 @@ test(`${browserName}: Identity actions save both triggers and send the saved pro
       const invoke = ipc.invoke.bind(ipc);
       const item = { id: 'reviewer', name: 'Reviewer', icon: '◈', fileCount: 0, linkCount: 0, docCount: 0 };
       const full = { def: { ...item, files: [], links: [], docs: [], actions: [] }, agentsMd: '', links: [], docs: [], resourcesDir: '' };
+      let revision = 0;
       ipc.invoke = async (command, args) => {
         if (command === 'identities_get') return structuredClone(full);
         if (command === 'identities_save_action') {
-          const action = { ...args.draft, id: 'action-a', revision: 'revision-a' };
-          full.def.actions = [action];
+          const index = full.def.actions.findIndex(action => action.id === args.actionId);
+          const previous = full.def.actions[index];
+          const action = { ...args.draft, id: previous?.id ?? `action-${full.def.actions.length + 1}`, revision: `revision-${++revision}` };
+          if (previous) full.def.actions[index] = action;
+          else full.def.actions.push(action);
           return action;
         }
-        if (command === 'identities_remove_action') { full.def.actions = []; return; }
+        if (command === 'identities_remove_action') {
+          full.def.actions = full.def.actions.filter(action => action.id !== args.actionId);
+          return;
+        }
         if (command === 'send_prompt') { window.actionSend = args; return null; }
         return invoke(command, args);
       };
@@ -197,24 +204,59 @@ test(`${browserName}: Identity actions save both triggers and send the saved pro
     const sidebar = page.getByRole('region', { name: 'Identities' });
     await sidebar.getByRole('button', { name: /Reviewer/ }).click();
     await sidebar.getByRole('button', { name: 'Edit Identity' }).click();
-    const card = page.getByRole('region', { name: 'Actions' });
-    await card.getByRole('button', { name: 'Add action' }).click();
-    const editor = page.getByRole('region', { name: 'Action editor' });
-    await editor.getByLabel('Name').fill('Daily notes');
-    await editor.getByLabel('Prompt').fill('Summarize project notes.');
-    await editor.getByLabel('When Identity loads').check();
-    await editor.getByLabel('Repeat every (minutes)').fill('30');
+    const card = page.getByRole('region', { name: 'Actions', exact: true, includeHidden: true });
+    const manual = card.getByRole('region', { name: 'Manual actions', includeHidden: true });
+    const scheduled = card.getByRole('region', { name: 'Scheduled actions', includeHidden: true });
+    const add = manual.getByRole('button', { name: 'Add action', exact: true });
+    const editor = page.getByRole('dialog', { name: 'Action editor' });
+    await add.click({ timeout: 4000 });
+    await editor.waitFor();
+    assert.ok(await card.isVisible(), 'Identity overview stays rendered behind the modal');
+    assert.equal(await editor.evaluate(el => el.matches(':modal')), true);
+    await editor.getByLabel('Name', { exact: true }).fill('Unsaved');
+    await page.keyboard.press('Escape');
+    await editor.waitFor({ state: 'hidden' });
+    assert.equal(await add.evaluate(el => el === document.activeElement), true);
+    assert.equal(await manual.getByText('Unsaved', { exact: true }).count(), 0);
+
+    await add.click();
+    await editor.getByLabel('Name', { exact: true }).fill('Daily notes');
+    await editor.getByLabel('Instruction', { exact: true }).fill('Summarize project notes.');
     await editor.getByRole('button', { name: 'Save action' }).click();
-    await card.getByText('On load · Every 30 min', { exact: true }).waitFor();
-    await card.getByRole('button', { name: 'Run now' }).click();
+    const manualNotes = manual.getByRole('button', { name: /Daily notes/ });
+    await manualNotes.waitFor();
+    await manualNotes.dragTo(scheduled);
+    await editor.waitFor();
+    const save = editor.getByRole('button', { name: 'Save action' });
+    assert.equal(await save.isEnabled(), false, 'Dropping does not silently enable an automatic trigger');
+    assert.equal(await editor.getByLabel('Instruction', { exact: true }).inputValue(), 'Summarize project notes.');
+    await editor.getByLabel('Run on start').check();
+    await editor.getByLabel('Schedule', { exact: true }).selectOption('repeat');
+    await editor.getByLabel('Repeat every (minutes)').fill('30');
+    await save.click();
+    await scheduled.getByText('On start · Every 30 min', { exact: true }).waitFor();
+    assert.equal(await manualNotes.count(), 0);
+    await scheduled.getByRole('button', { name: 'Run now' }).click();
     await page.waitForFunction(() => !!window.actionSend);
     const sent = await page.evaluate(() => window.actionSend);
     assert.equal(sent.text, 'Summarize project notes.');
     assert.equal(sent.identityId, 'reviewer');
-    assert.deepEqual(sent.identityAction, { identityId: 'reviewer', actionId: 'action-a', revision: 'revision-a' });
-    await card.getByRole('button', { name: /Daily notes/ }).click();
+    assert.deepEqual(sent.identityAction, { identityId: 'reviewer', actionId: 'action-1', revision: 'revision-2' });
+
+    await scheduled.getByRole('button', { name: 'Add scheduled action' }).click();
+    await editor.getByLabel('Name', { exact: true }).fill('One-off review');
+    await editor.getByLabel('Instruction', { exact: true }).fill('Review these notes once.');
+    await editor.getByLabel('Schedule', { exact: true }).selectOption('once');
+    await editor.getByLabel('Run once at').fill('2099-05-10T14:30');
+    await save.click();
+    await scheduled.getByRole('button', { name: /One-off review/ }).waitFor();
+
+    await scheduled.getByRole('button', { name: /Daily notes/ }).click();
+    await editor.getByLabel('Trigger type', { exact: true }).selectOption('manual');
+    await save.click();
+    await manualNotes.click();
     await editor.getByRole('button', { name: 'Remove action' }).click();
-    await card.getByText('Save a prompt to run now, on load, or on a schedule.').waitFor();
+    await manual.getByText('No manual actions yet.', { exact: true }).waitFor();
   } finally { await page.close(); }
 });
 
@@ -232,7 +274,10 @@ test(`${browserName}: automatic Identity actions wait for a user activation and 
       const ipc = window.__dialDevInternals;
       const invoke = ipc.invoke.bind(ipc);
       const item = { id: 'reviewer', name: 'Reviewer', fileCount: 0, linkCount: 0, docCount: 0 };
-      const actions = [{ id: 'a', revision: 'r', name: 'Summary', prompt: 'Summarize notes.', onLoad: true, everyMinutes: 1 }];
+      const actions = [
+        { id: 'a', revision: 'r', name: 'Summary', prompt: 'Summarize notes.', onLoad: true, everyMinutes: 1 },
+        { id: 'b', revision: 's', name: 'Review', prompt: 'Review once.', onLoad: false, everyMinutes: null, scheduledAt: Date.now() + 150_000 },
+      ];
       let choice = { id: item.id, changedByAgent: true };
       window.actionSends = [];
       ipc.invoke = async (command, args) => {
@@ -240,7 +285,7 @@ test(`${browserName}: automatic Identity actions wait for a user activation and 
         if (command === 'identities_select') { choice = { id: args.id, changedByAgent: false }; return; }
         if (command === 'identities_list') return [item];
         if (command === 'identities_get') return { def: { ...item, actions } };
-        if (command === 'send_prompt') { window.actionSends.push(args.text); return null; }
+        if (command === 'send_prompt') { window.actionSends.push(args); return null; }
         return invoke(command, args);
       };
       identities.list = [item];
@@ -255,7 +300,13 @@ test(`${browserName}: automatic Identity actions wait for a user activation and 
     await row.click();
     await page.waitForFunction(() => window.actionSends.length === 1);
     await page.clock.fastForward(61_000);
-    assert.deepEqual(await page.evaluate(() => window.actionSends), ['Summarize notes.', 'Summarize notes.']);
+    assert.deepEqual(await page.evaluate(() => window.actionSends.map(args => args.text)), ['Summarize notes.', 'Summarize notes.']);
+    await page.clock.fastForward(31_000);
+    assert.deepEqual(await page.evaluate(() => window.actionSends.at(-1).identityAction), {
+      identityId: 'reviewer', actionId: 'b', revision: 's', scheduled: true,
+    });
+    await page.clock.fastForward(61_000);
+    assert.deepEqual(await page.evaluate(() => window.actionSends.map(args => args.text)), ['Summarize notes.', 'Summarize notes.', 'Review once.', 'Summarize notes.']);
   } finally { await page.close(); }
 });
 

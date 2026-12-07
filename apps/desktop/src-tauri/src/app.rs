@@ -2547,7 +2547,9 @@ async fn send_prompt<R: tauri::Runtime>(
             if identity_id.as_deref() != Some(action.identity_id.as_str()) {
                 return Err("The active Identity changed. The action was not sent.".into());
             }
-            identities.check_action_run(action, &text)?;
+            if identities.check_action_run(&action, &text)? {
+                crate::identities::changed(webview.app_handle(), Some(&action.identity_id));
+            }
         }
         let tab = inner.sessions.tabs_mut().active_mut();
         let type_context =

@@ -14,14 +14,14 @@ export function identityActionTarget(id: string): OpenSnapshot | null {
 }
 
 let sending = false;
-export async function runIdentityAction(id: string, action: IdentityAction) {
+export async function runIdentityAction(id: string, action: IdentityAction, scheduled = false) {
   const snap = identityActionTarget(id);
   if (!snap || sending) return false;
   sending = true;
   try {
     return await engine.send(action.prompt, [], {
       workspaceRoot: snap.workspace.root, sessionId: snap.sessionId, engineId: snap.engineId,
-      identityAction: { identityId: id, actionId: action.id, revision: action.revision },
+      identityAction: { identityId: id, actionId: action.id, revision: action.revision, ...(scheduled ? { scheduled: true } : {}) },
     });
   } finally { sending = false; }
 }
@@ -32,11 +32,13 @@ export class ActionTiming {
   private initialized = false;
   private pending = new Set<string>();
   private next = new Map<string, number>();
+  private attempted = new Set<string>();
 
   sync(actions: IdentityAction[], now: number) {
     const revisions = new Set(actions.map(a => a.revision));
     for (const key of this.pending) if (!revisions.has(key)) this.pending.delete(key);
     for (const key of this.next.keys()) if (!revisions.has(key)) this.next.delete(key);
+    for (const key of this.attempted) if (!revisions.has(key)) this.attempted.delete(key);
     for (const action of actions) {
       if (!this.initialized && action.onLoad) this.pending.add(action.revision);
       if (action.everyMinutes && !this.next.has(action.revision)) {
@@ -46,14 +48,18 @@ export class ActionTiming {
     this.initialized = true;
   }
 
-  take(actions: IdentityAction[], now: number): IdentityAction | undefined {
-    const action = actions.find(a => this.pending.has(a.revision)) ??
-      actions.find(a => (this.next.get(a.revision) ?? Infinity) <= now);
-    if (action) {
-      this.pending.delete(action.revision);
-      if (action.everyMinutes) this.next.set(action.revision, now + action.everyMinutes * 60_000);
+  take(actions: IdentityAction[], now: number): { action: IdentityAction; scheduled: boolean } | undefined {
+    const startup = actions.find(a => this.pending.has(a.revision));
+    const dated = !startup && actions.find(a => a.scheduledAt != null && a.scheduledAt <= now && !this.attempted.has(a.revision));
+    if (dated) {
+      this.attempted.add(dated.revision);
+      return { action: dated, scheduled: true };
     }
-    return action;
+    const action = startup ?? actions.find(a => (this.next.get(a.revision) ?? Infinity) <= now);
+    if (!action) return;
+    this.pending.delete(action.revision);
+    if (action.everyMinutes) this.next.set(action.revision, now + action.everyMinutes * 60_000);
+    return { action, scheduled: false };
   }
 }
 
@@ -74,7 +80,7 @@ export function startIdentityActions() {
         previous[0] !== target.workspace.root || previous[1] !== target.sessionId ||
         identitySwitchedByAgent(target.workspace.root, target.sessionId)) return;
     const due = timing.take(actions, Date.now());
-    if (due) void runIdentityAction(id, due);
+    if (due) void runIdentityAction(id, due.action, due.scheduled);
   };
   async function refresh(id: string) {
     const token = ++request;
