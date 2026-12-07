@@ -167,6 +167,7 @@ pub enum EntryView {
         reasoning: String,
         streaming: bool,
         abandoned: bool,
+        speech_queued: bool,
     },
     Tool(Box<ToolView>),
     Received {
@@ -178,6 +179,7 @@ pub enum EntryView {
         message: String,
         lane: Option<String>,
         notice_kind: Option<String>,
+        speech_queued: bool,
     },
     Error {
         message: String,
@@ -1307,6 +1309,7 @@ fn entry_view(
             reasoning: answer.reasoning.trim().to_owned(),
             streaming: answer.streaming,
             abandoned: answer.abandoned,
+            speech_queued: answer.speech_queued,
         },
         Entry::Tool(tool) => EntryView::Tool(Box::new(ToolView::new(index, tool, workspace))),
         Entry::Notice(notice) if let Some((sender, from_journal)) = sender => EntryView::Received {
@@ -1333,6 +1336,7 @@ fn entry_view(
             message: notice.message.clone(),
             lane: notice.lane.clone(),
             notice_kind: notice.kind.clone(),
+            speech_queued: notice.speech_queued,
         },
         Entry::Error(message) => EntryView::Error {
             message: message.clone(),

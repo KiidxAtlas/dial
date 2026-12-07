@@ -797,7 +797,7 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
               <div v-if="entry.images" class="images">
                 <Icon name="image" :size="13" />
                 {{ entry.images === 1 ? "1 image" : `${entry.images} images` }}
-                <button v-for="(image, n) in sentImagesFor(entry)" :key="n" class="sent-image" :title="`Enlarge ${image.name}`" @click="viewAttachment(image)"><img :src="image.url" :alt="image.name" loading="lazy" /></button>
+                <button v-for="(image, n) in sentImagesFor(entry)" :key="n" class="sent-image" :aria-label="`Enlarge ${image.name}`" :title="`Enlarge ${image.name}`" @click="viewAttachment(image)"><img :src="image.url" :alt="image.name" loading="lazy" /></button>
               </div>
             </div>
             <div class="actions" :class="{ shown: index === lastUser && !snap.turnRunning }">
@@ -838,8 +838,11 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
               :active="entry.streaming && !entry.text" :preview="snap.showThinking !== false"
               :match="current?.entry === index && current.field === 'reasoning' ? current : undefined" @toggle="toggleThought(index)" />
             <div v-if="entry.abandoned" class="aside">Discarded attempt</div>
-            <div v-if="current?.entry === index && current.field === 'text'" class="search-source"><small>Markdown source · Find match</small><FindText :text="entry.text" :match="current" /></div>
-            <Markdown v-show="current?.entry !== index || current.field !== 'text'" :class="{ abandoned: entry.abandoned }" :text="proposedMove?.index === index ? proposedMove.before : entry.text" :streaming="entry.streaming" :workspace-root="snap.workspace.root" />
+            <div :class="{ spoken: entry.speechQueued && entry.text.trim() }">
+              <span v-if="entry.speechQueued && entry.text.trim()" class="spoken-mark" role="img" aria-label="Queued for speech" title="Queued for speech"><Icon name="volume" :size="13" /></span>
+              <div v-if="current?.entry === index && current.field === 'text'" class="search-source"><small>Markdown source · Find match</small><FindText :text="entry.text" :match="current" /></div>
+              <Markdown v-show="current?.entry !== index || current.field !== 'text'" :class="{ abandoned: entry.abandoned }" :text="proposedMove?.index === index ? proposedMove.before : entry.text" :streaming="entry.streaming" :workspace-root="snap.workspace.root" />
+            </div>
             <div v-if="proposedMove?.index === index" class="chat-move-proposal">
               <p>Proposed move: <strong>{{ proposedMove.session?.title ?? proposedMove.chat ?? 'Current chat' }}</strong> → <span class="mono">{{ proposedMove.path }}</span></p>
               <button v-if="proposedMove.session" class="btn btn-secondary" @click="moveChatToProject(snap.workspace.root, proposedMove.session, proposedMove.path)">Review move…</button>
@@ -922,8 +925,8 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
           <div v-else-if="entry.kind === 'notice' && entry.noticeKind === 'steer'" class="user" aria-label="Your mid-turn note">
             <div class="bubble user-text"><FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template></div>
           </div>
-          <div v-else-if="entry.kind === 'notice' && entry.noticeKind === 'side_reply'" class="spoken" aria-label="Spoken reply while Dial works">
-            <span class="spoken-mark" role="img" aria-label="Spoken" title="Said aloud while working"><Icon name="volume" :size="13" /></span>
+          <div v-else-if="entry.kind === 'notice' && entry.speechQueued" class="spoken">
+            <span class="spoken-mark" role="img" aria-label="Queued for speech" title="Queued for speech"><Icon name="volume" :size="13" /></span>
             <div class="spoken-text"><FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template></div>
           </div>
           <div v-else-if="entry.kind === 'notice' && entry.lane === 'alert'" class="alert">

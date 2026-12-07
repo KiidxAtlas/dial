@@ -754,6 +754,7 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
                     reasoning,
                     streaming,
                     abandoned,
+                    speech_queued,
                 } = entry.as_ref()
                 {
                     let clean = if *streaming {
@@ -773,6 +774,7 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
                             reasoning: reasoning.clone(),
                             streaming: *streaming,
                             abandoned: *abandoned,
+                            speech_queued: *speech_queued,
                         });
                     }
                 }

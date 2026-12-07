@@ -21,7 +21,7 @@ import { applySettingsChange, settingsApplyNote } from './engineTools';
 import { ui } from './ui';
 import type { UndoReply } from './undoReport';
 import { activeIdentityId, recordIdentityTurn, settleIdentitySelection } from "./identities";
-import { useVoiceSetup, type VoiceTarget, type VoiceSetupReport } from './voiceSetup';
+import { isPiperModelChoice, useVoiceSetup, type VoiceTarget, type VoiceSetupReport } from './voiceSetup';
 import type {
   Answer,
   ApprovalMode,
@@ -808,12 +808,16 @@ const piperProgress = new Map<string, string>([
   ['Piper is not installed.', 'Installing and testing Piper…'],
   ['Piper needs a program and voice.', 'Installing Piper and downloading its voice…'],
 ]);
-export function piperSetupProgress(problem?: string) {
+export function piperSetupProgress(problem?: string, choice?: string) {
+  if (isPiperModelChoice(choice)) {
+    problem = problem === 'Piper is not installed.' || problem === 'Piper needs a program and voice.'
+      ? 'Piper needs a program and voice.' : 'Piper needs a voice.';
+  }
   return piperProgress.get(problem ?? '') ?? 'Setting up Piper…';
 }
 
 export async function requestDesktopVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget, choice?: string) {
-  const installingPiper = choice === 'piper';
+  const installingPiper = kind === 'speaker' && (choice === 'piper' || isPiperModelChoice(choice));
   if (installingPiper) {
     if (piperSetupBusy.value) throw new Error('Piper setup is already running.');
     piperSetupBusy.value = true;
@@ -845,8 +849,16 @@ async function offerPiperSetup(open: OpenSnapshot, problem: string) {
   if (piperSetupOffer !== undefined) dismissToast(piperSetupOffer);
   piperSetupOffer = undefined;
   const currentProblem = report.problem ?? problem;
+  if (report.options.some(option => isPiperModelChoice(option.id))) {
+    piperSetupOffer = showToast(currentProblem, { action: { label: 'Choose a Piper voice', run: () => {
+      if (!sameSessionWorker(snapshot.value, open)) return;
+      ui.settingsTab = 'engine:Voice';
+      ui.settingsOpen = true;
+    } } });
+    return;
+  }
   const choice = report.options.find(option => option.id === 'piper');
-  if (!choice || !report.problem || !piperProgress.has(report.problem) || report.setupBlocker) {
+  if (!choice || report.problem !== 'Piper is not installed.' || report.setupBlocker) {
     showToast([currentProblem, report.setupBlocker].filter(Boolean).join(' '));
     return;
   }

@@ -46,7 +46,9 @@ pub(crate) fn run(
                 eprintln!("{line}")
             }) {
                 Ok(result) => println!("{result}"),
-                Err(error) if choice == Some("piper") => {
+                Err(error)
+                    if choice.is_some_and(|id| id == "piper" || id.starts_with("piper:")) =>
+                {
                     // Keep the same Desktop JSON protocol on failure, and the CLI's exit status.
                     println!(
                         "{}",

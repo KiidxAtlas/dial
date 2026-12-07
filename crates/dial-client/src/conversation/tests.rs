@@ -56,6 +56,45 @@ fn background_wait_lives_with_the_running_turn_not_the_transcript() {
 }
 
 #[test]
+fn queued_speech_marks_only_the_answer_and_notices_that_will_be_read() {
+    let mut view = Conversation::new();
+    view.push_user("Check the build", 0);
+    feed(
+        &mut view,
+        vec![
+            json!({"event":"text", "delta":"Working on it."}),
+            json!({"event":"notice", "kind":"companion_ack", "message":"Checking.", "spoken":true}),
+            json!({"event":"notice", "kind":"side_reply", "message":"Still working.", "spoken":false}),
+            json!({"event":"text", "delta":"Build passed."}),
+        ],
+    );
+    view.apply(&response(
+        "send",
+        json!({"text":"Build passed.", "playback_started":true}),
+    ));
+    view.push_user("What else?", 0);
+    view.apply(&response(
+        "send",
+        json!({"text":"Nothing else.", "playback_started":false}),
+    ));
+    view.push_user("Summarize", 0);
+    view.apply(&response(
+        "live_listen",
+        json!({"text":"All clear.", "playback_started":true}),
+    ));
+    let marked: Vec<_> = view
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Assistant(answer) if answer.speech_queued => Some(answer.text.as_str()),
+            Entry::Notice(notice) if notice.speech_queued => Some(notice.message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(marked, ["Checking.", "Build passed.", "All clear."]);
+}
+
+#[test]
 fn a_streamed_turn_becomes_user_assistant_and_tool_rows() {
     let mut view = Conversation::new();
     view.push_user("fix it", 1);
@@ -92,6 +131,7 @@ fn a_streamed_turn_becomes_user_assistant_and_tool_rows() {
             reasoning: "think".into(),
             streaming: false,
             abandoned: false,
+            speech_queued: false,
         })
     );
     let Entry::Tool(tool) = &entries[2] else {

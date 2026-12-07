@@ -244,6 +244,8 @@ categories and use relevant sources, reading listed paths if excerpts are unavai
 Supplying a source does not establish that the answer relied on it.
 
 Live voice (`docs/voice.md`): `live_start` (optional `voice`, `instructions`, `muted`), `live_mute` (`muted`), `live_stop`, and `live_listen` (records one utterance and runs it as a turn; not available over ACP). While a live session is active, `send` text gets its instructions, and unmuted answers are read aloud. A successful `live_listen` result includes `playback_started`: when false, listen again without waiting for a `live_speech` event, even if the user has since enabled spoken replies.
+Turn results for `send` and `retry` also include `playback_started` when supported; it means the
+final answer was queued for speech, not that its audio has already started or finished playing.
 
 Clients that schedule automatic speech can track `live_speech_queue` events: add the event's
 `delta` to the pending lane count (`1` on first enqueue, `-1` on drain or stop). Wait for zero

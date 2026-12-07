@@ -1304,10 +1304,10 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
             "send",
             json!({"text":"Read the typed notes"}),
             true,
-            "typed notes",
+            Some("typed notes"),
         ),
-        (4, "live_listen", json!({}), true, "voice notes"),
-        (6, "live_listen", json!({}), false, "silently"),
+        (4, "live_listen", json!({}), true, None),
+        (6, "live_listen", json!({}), false, Some("silently")),
     ] {
         if id == 4 {
             rpc.send(3, "live_start", json!({}));
@@ -1324,15 +1324,19 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
             .enumerate()
             .filter(|(_, e)| e["kind"] == "companion_ack")
             .collect();
-        assert_eq!(acks.len(), 1, "{events:?}");
-        let (index, ack) = acks[0];
-        assert!(ack["message"].as_str().unwrap().contains(fragment), "{ack}");
-        assert_eq!(ack["spoken"], spoken);
-        let first_tool = events
-            .iter()
-            .position(|e| e["event"] == "tool_call")
-            .unwrap();
-        assert!(index < first_tool, "{events:?}");
+        if let Some(fragment) = fragment {
+            assert_eq!(acks.len(), 1, "{events:?}");
+            let (index, ack) = acks[0];
+            assert!(ack["message"].as_str().unwrap().contains(fragment), "{ack}");
+            assert_eq!(ack["spoken"], spoken);
+            let first_tool = events
+                .iter()
+                .position(|e| e["event"] == "tool_call")
+                .unwrap();
+            assert!(index < first_tool, "{events:?}");
+        } else {
+            assert!(acks.is_empty(), "{events:?}");
+        }
         if spoken {
             while !events.iter().any(|e| {
                 e["event"] == "live_speech" && e["phase"].is_null() && e["speaking"] == false
@@ -1432,7 +1436,7 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
     );
     assert_eq!(
         std::fs::read_to_string(project.join("played.txt")).unwrap(),
-        "I’ll check the typed notes.\nThe typed notes are ready.\nI’ll look into: Read the voice notes.\nThe voice notes are ready.\nOne spoken answer.\nI’ll inspect the schedule.\nI’ll read your summary.\nThe summary is ready.\n"
+        "I’ll check the typed notes.\nThe typed notes are ready.\nThe voice notes are ready.\nOne spoken answer.\nI’ll inspect the schedule.\nI’ll read your summary.\nThe summary is ready.\n"
     );
 }
 

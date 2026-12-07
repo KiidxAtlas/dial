@@ -30,16 +30,16 @@ pub(crate) fn espeak_data_dir(program: &Path) -> Option<PathBuf> {
         .then_some(share)
 }
 
-pub(crate) const DEFAULT_PIPER_VOICE: &str = "en_US-lessac-medium";
 pub(crate) const PIPER_NEEDS_VOICE: &str = "Piper needs a voice.";
 pub(crate) const PIPER_NEEDS_PROGRAM: &str = "Piper is not installed.";
 pub(crate) const PIPER_NEEDS_BOTH: &str = "Piper needs a program and voice.";
 pub(crate) const PIPER_CUSTOM_PROGRAM_MISSING: &str =
     "Piper’s configured program is unavailable. Restore it or reset the program to Piper.";
-pub(crate) const PIPER_CUSTOM_VOICE_MISSING: &str = "Piper’s configured voice is missing or incomplete. Restore its model and matching .onnx.json file, or clear the custom voice path to download the default.";
+pub(crate) const PIPER_CUSTOM_VOICE_MISSING: &str = "Piper’s configured voice is missing or incomplete. Restore its model and matching .onnx.json file, or clear the custom voice path to choose a download.";
 
-pub(crate) fn default_piper_model(home: &Path) -> PathBuf {
-    crate::config::paths::piper_models_dir(home).join(format!("{DEFAULT_PIPER_VOICE}.onnx"))
+// Recognize the old managed path for repair, but never offer or download Lessac.
+pub(crate) fn legacy_piper_model(home: &Path) -> PathBuf {
+    crate::config::paths::piper_models_dir(home).join("en_US-lessac-medium.onnx")
 }
 
 pub(crate) fn piper_model_ready(path: &Path) -> bool {
@@ -57,7 +57,14 @@ pub(crate) fn piper_model_ready(path: &Path) -> bool {
 pub(crate) fn piper_voice_problem(home: &Path, model: Option<&Path>) -> Option<&'static str> {
     match model {
         Some(path) if piper_model_ready(path) => None,
-        Some(path) if path != default_piper_model(home) => Some(PIPER_CUSTOM_VOICE_MISSING),
+        Some(path)
+            if path != legacy_piper_model(home)
+                && !super::piper::PIPER_VOICES
+                    .iter()
+                    .any(|voice| path == voice.model(home)) =>
+        {
+            Some(PIPER_CUSTOM_VOICE_MISSING)
+        }
         _ => Some(PIPER_NEEDS_VOICE),
     }
 }
@@ -189,7 +196,12 @@ fn piper_command(program: &Path, env: &VoiceEnv) -> Result<CommandSpec> {
     let cfg = &env.voice.tts;
     let model = cfg.piper_model.as_ref().context("Piper requires a model")?;
     let mut spec = CommandSpec::new(program).arg("--model").arg(model);
-    if !cfg.voice.is_empty() {
+    // Curated voices are single-speaker and do not use a custom speaker ID.
+    if !cfg.voice.is_empty()
+        && !super::piper::PIPER_VOICES
+            .iter()
+            .any(|voice| model == &voice.model(&env.user_dir))
+    {
         ensure!(super::valid_voice(&cfg.voice), "invalid TTS voice name");
         spec = spec.arg("--speaker").arg(&cfg.voice);
     }

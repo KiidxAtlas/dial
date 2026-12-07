@@ -288,14 +288,14 @@ impl SideReply {
                 *queued = noted;
             }
         }
-        let lane = turn.lane.clone().filter(|lane| lane.audible());
+        let spoken = turn
+            .lane
+            .as_ref()
+            .is_some_and(|lane| lane.audible() && lane.aside(&text));
         self.out.emit(
             json!({"event":"live_side_reply","utterance_id":self.utterance,
-            "text":text,"spoken":lane.is_some()}),
+            "text":text,"spoken":spoken}),
         );
-        if let Some(lane) = lane {
-            lane.aside(&text);
-        }
     }
 }
 
@@ -838,7 +838,6 @@ pub(in crate::rpc) struct Stream {
 }
 
 struct CompanionAck {
-    goal: String,
     delivered: Option<String>,
     opening_speech_queued: Option<bool>,
     acknowledged_in_batch: bool,
@@ -856,7 +855,7 @@ impl Stream {
     pub(in crate::rpc) fn start(
         live: &Arc<Mutex<LiveState>>,
         out: &Sender,
-        desktop: Option<(Option<&str>, &Config)>,
+        desktop: Option<(bool, &Config)>,
     ) -> Option<Self> {
         let mut state = live_state(live);
         stop_speech(&mut state);
@@ -888,12 +887,13 @@ impl Stream {
                 closed: AtomicBool::new(false),
                 used: AtomicBool::new(false),
             }),
-            companion: desktop.and_then(|(goal, _)| goal).map(|goal| CompanionAck {
-                goal: goal.to_owned(),
-                delivered: None,
-                opening_speech_queued: None,
-                acknowledged_in_batch: false,
-            }),
+            companion: desktop
+                .filter(|(companion, _)| *companion)
+                .map(|_| CompanionAck {
+                    delivered: None,
+                    opening_speech_queued: None,
+                    acknowledged_in_batch: false,
+                }),
         })
     }
 
@@ -918,7 +918,7 @@ impl Stream {
         self.discard_attempt();
         let pending = self.needs_ack();
         if let Some(ack) = &mut self.companion {
-            ack.acknowledged_in_batch = pending;
+            ack.acknowledged_in_batch = false;
             ack.opening_speech_queued = None;
         }
         if pending {
@@ -939,6 +939,7 @@ impl Stream {
         self.lane.out.emit(json!({
             "event":"notice", "kind":"companion_ack", "message":text, "spoken":spoken
         }));
+        ack.acknowledged_in_batch = true;
         ack.delivered = Some(text);
     }
 
@@ -960,21 +961,9 @@ impl Stream {
             .filter(|text| !text.is_empty());
         let is_opening = opening.is_some();
         let text = opening.unwrap_or_else(|| speakable(lead, limit.min(180)));
-        let text = if text.is_empty() {
-            let goal = &self
-                .companion
-                .as_ref()
-                .expect("pending acknowledgment")
-                .goal;
-            let excerpt = speakable(goal.lines().next().unwrap_or_default(), 100);
-            if excerpt.is_empty() {
-                "I’ll take a look.".to_owned()
-            } else {
-                format!("I’ll look into: {excerpt}")
-            }
-        } else {
-            text
-        };
+        if text.is_empty() {
+            return;
+        }
         let live = self.lane.live.clone();
         let mut state = live_state(&live);
         let cancel = if is_opening {

@@ -19,6 +19,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 - Desktop adds Flowline Library, an animated bookshelf drawn in colored lines that reshape books into objects and turn a page.
 - Desktop removes the Lantern Watch background. New installs and anyone who had Lantern Watch selected now use no background; other selections are unchanged.
+- Desktop shows the TTS speaker icon to the left of chat messages queued for automatic speech, before playback begins. [Voice](docs/voice.md#read-answers-aloud)
+- Companion skips the canned opening when it has no acknowledgment to say, instead of repeating your prompt as “I’ll look into: …”. [Voice](docs/voice.md#read-answers-aloud)
 - Opening a saved chat without a cached preview no longer parses its journal twice. Desktop copies only recent records for previews and writes preview files in the background.
 - Updating a few older chat rows no longer resends the rest of the transcript to the webview.
 - Desktop joins tool calls that Dial requested together in one model response with a solid green line through their dots when you expand a tool group, so batched calls are easy to spot. This works for live turns and reopened chats.
@@ -32,7 +34,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Desktop Identity actions open in a popup with a name, trigger, and instruction. Create scheduled actions directly or drag manual actions into the schedule to run on start, at a specific time, or at a repeating interval.
 - Right-click the Desktop sidebar to create a chat or folder. Chat folders can set a default Identity for chats created inside them.
 - Desktop chats can be dragged out of folders onto the Chats heading, an unfiled chat, or the blank space below the chat list.
-- Desktop can set up Piper with one click from Voice settings or a read-aloud notice, even when neither Piper nor Python is installed. Dial verifies the Lessac Medium voice files, tests speech before saving, and preserves custom program and voice paths.
+- Desktop offers Jarvis, Hfc Male, Ryan, Cori, and Mei when you select Piper in Voice settings, instead of downloading Lessac Medium by default. Dial verifies the chosen voice files and tests speech before switching.
 - Desktop Companion live voice waits about 1.8 seconds by default before submitting, keeping short mid-sentence pauses in one request. Quiet speech can clear the calibrated threshold in a quiet room, and the **Hearing you…** indicator follows confirmed speech rather than microphone level or the endpoint wait.
 - Desktop Companion reads delegation updates as one short spoken sentence. Job details, diagnostics, and journal data stay in the widget instead of being read aloud.
 - Desktop Companion plays queued model speech updates to completion in order before reading the final reply and skips consecutive duplicate lines.

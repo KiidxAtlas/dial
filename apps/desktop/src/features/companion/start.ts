@@ -3,6 +3,7 @@ import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { createApp } from 'vue';
 import Widget from './Widget.vue';
 import { idle, type Transport, type View } from './widgetTransport';
+import { previewPiperVoices } from '../../../dev/piper-voices';
 
 import { appearancePreference, applyAppearanceTo, systemThemeQuery } from "../../appearancePrefs";
 
@@ -186,7 +187,7 @@ function preview(): Transport {
       if (choice) voiceReady[kind] = true;
       return { ready: voiceReady[kind], options: kind === 'microphone'
         ? [{ id: 'whisper-cpp', label: 'Set up Whisper.cpp' }]
-        : [{ id: 'kokoro', label: 'Set up Kokoro (English)' }, { id: 'piper', label: 'Set up Piper (English)' }] };
+        : [{ id: 'kokoro', label: 'Set up Kokoro (English)' }, ...previewPiperVoices] };
     },
     async models() {
       return { current: currentModel, choices: [

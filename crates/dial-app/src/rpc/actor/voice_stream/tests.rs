@@ -458,7 +458,7 @@ fn side_replies_are_short_and_built_from_a_compact_turn_summary() {
 fn typed_companion_reply_plays_when_speaker_is_enabled_with_mic_off() {
     let config = Config::default();
     let live = Arc::new(Mutex::new(LiveState::default()));
-    let stream = Stream::start(&live, &sender(), Some((Some("typed question"), &config))).unwrap();
+    let stream = Stream::start(&live, &sender(), Some((true, &config))).unwrap();
     assert!(!stream.audible());
     assert!(live_state(&live).mic.is_none());
     let (send, receive) = mpsc::channel();
@@ -474,7 +474,7 @@ fn typed_companion_reply_queues_audio_without_a_microphone() {
     let config = Config::default();
     let live = Arc::new(Mutex::new(LiveState::default()));
     set_spoken_replies(&mut live_state(&live), true);
-    let stream = Stream::start(&live, &sender(), Some((Some("typed question"), &config))).unwrap();
+    let stream = Stream::start(&live, &sender(), Some((true, &config))).unwrap();
     let (send, receive) = mpsc::channel();
     live_state(&stream.lane.queue).sender = Some(send);
     assert!(stream.finish("Typed reply", &AtomicBool::new(false)));
@@ -490,7 +490,7 @@ fn companion_with_speaker_off_and_mic_open_queues_no_reply_audio() {
     open_mic(&live, &mut live_state(&live), &out, &Arc::default()).unwrap();
     let config = Config::default();
     set_spoken_replies(&mut live_state(&live), true);
-    let stream = Stream::start(&live, &out, Some((Some("spoken question"), &config))).unwrap();
+    let stream = Stream::start(&live, &out, Some((true, &config))).unwrap();
     let (send, receive) = mpsc::channel();
     live_state(&stream.lane.queue).sender = Some(send);
     set_spoken_replies(&mut live_state(&live), false);
@@ -508,7 +508,7 @@ fn closing_companion_mic_preserves_the_turns_reply_audio() {
     open_mic(&live, &mut live_state(&live), &out, &Arc::default()).unwrap();
     let config = Config::default();
     set_spoken_replies(&mut live_state(&live), true);
-    let stream = Stream::start(&live, &out, Some((Some("spoken question"), &config))).unwrap();
+    let stream = Stream::start(&live, &out, Some((true, &config))).unwrap();
     let (send, receive) = mpsc::channel();
     live_state(&stream.lane.queue).sender = Some(send);
     end_listening(&mut live_state(&live), &out, "stopped");
@@ -528,8 +528,7 @@ fn companion_reply_speech_never_reads_the_handoff_envelope_aloud() {
     ] {
         let live = Arc::new(Mutex::new(LiveState::default()));
         set_spoken_replies(&mut live_state(&live), true);
-        let stream =
-            Stream::start(&live, &sender(), Some((Some("typed question"), &config))).unwrap();
+        let stream = Stream::start(&live, &sender(), Some((true, &config))).unwrap();
         let (send, receive) = mpsc::channel();
         live_state(&stream.lane.queue).sender = Some(send);
         assert!(stream.finish(reply, &AtomicBool::new(false)), "{reply}");
@@ -538,12 +537,30 @@ fn companion_reply_speech_never_reads_the_handoff_envelope_aloud() {
 }
 
 #[test]
+fn companion_does_not_repeat_the_prompt_when_no_opening_was_written() {
+    let config = Config::default();
+    let live = Arc::new(Mutex::new(LiveState::default()));
+    set_spoken_replies(&mut live_state(&live), true);
+    let mut stream = Stream::start(&live, &sender(), Some((true, &config))).unwrap();
+    let (send, sink) = mpsc::channel();
+    live_state(&stream.lane.queue).sender = Some(send);
+    let interrupt = AtomicBool::new(false);
+
+    stream.before_tool_batch("", None, &interrupt);
+    assert!(
+        sink.try_recv().is_err(),
+        "no scripted opening should be queued"
+    );
+    assert!(stream.finish("Here’s the link.", &interrupt));
+    assert_eq!(sink.try_recv().unwrap().text, "Here’s the link.");
+}
+
+#[test]
 fn model_speech_finishes_in_order_before_the_final_reply() {
     let config = Config::default();
     let live = Arc::new(Mutex::new(LiveState::default()));
     set_spoken_replies(&mut live_state(&live), true);
-    let mut stream =
-        Stream::start(&live, &sender(), Some((Some("check the build"), &config))).unwrap();
+    let mut stream = Stream::start(&live, &sender(), Some((true, &config))).unwrap();
     let (send, sink) = mpsc::channel();
     live_state(&stream.lane.queue).sender = Some(send);
     let interrupt = AtomicBool::new(false);
@@ -599,7 +616,7 @@ fn only_consecutive_duplicate_lines_are_dropped_and_do_not_use_the_rate_limit() 
     let config = Config::default();
     let live = Arc::new(Mutex::new(LiveState::default()));
     set_spoken_replies(&mut live_state(&live), true);
-    let mut stream = Stream::start(&live, &sender(), Some((None, &config))).unwrap();
+    let mut stream = Stream::start(&live, &sender(), Some((false, &config))).unwrap();
     let (send, sink) = mpsc::channel();
     live_state(&stream.lane.queue).sender = Some(send);
     let interrupt = AtomicBool::new(false);

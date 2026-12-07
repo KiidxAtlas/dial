@@ -4010,6 +4010,7 @@ done
                 kind: Some("companion_ack".into()),
                 message: "I’ll check.".into(),
                 lane: None,
+                speech_queued: false,
             }),
         );
         let mut chat = Chat::default();

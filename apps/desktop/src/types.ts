@@ -89,10 +89,10 @@ export interface ToolEntry {
 
 export type Entry =
   | { kind: "user"; text: string; images: number }
-  | { kind: "assistant"; text: string; reasoning: string; streaming: boolean; abandoned: boolean }
+  | { kind: "assistant"; text: string; reasoning: string; streaming: boolean; abandoned: boolean; speechQueued?: boolean }
   | ToolEntry
   | { kind: "received"; sender: string; text: string; source: "live" | "workerNotice" | "peerNotice" | "journal" }
-  | { kind: "notice"; message: string; lane: string | null; noticeKind: string | null }
+  | { kind: "notice"; message: string; lane: string | null; noticeKind: string | null; speechQueued?: boolean }
   | { kind: "error"; message: string };
 
 export interface Approval {

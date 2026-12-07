@@ -541,6 +541,7 @@ fn published_snapshots_send_only_what_changed() {
         reasoning: String::new(),
         streaming: true,
         abandoned: false,
+        speech_queued: false,
     });
     let event = published.advance(next.clone()).unwrap();
     assert_eq!((event.seq, event.base), (2, 1));

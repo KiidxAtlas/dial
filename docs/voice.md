@@ -14,8 +14,11 @@ separate toggles, so installing a backend does not turn on the microphone or aut
 
 - In `/settings` → **Voice** → **Spoken replies**, turn on `voice.tts.auto_speak` to hear each final agent answer. It is off by default and independent of microphone input. Answers longer than `voice.tts.auto_speak_max_chars` are cut short.
 - Press the speech key, Esc, or send a new prompt to stop a read-out in progress. Starting microphone capture stops playback so it is not transcribed as your speech.
+- In Desktop chat, the TTS speaker icon appears to the left of an agent message when it is queued to be read aloud. Silent replies do not get the icon.
 - In Desktop, go to **Settings → Health & setup → Local voice** and click **Download and use** to select Kokoro-82M. Dial downloads and verifies about 130 MB, then tests synthesis before switching speech output. No Python, terminal, or API key is needed. This English voice runs offline after setup; microphone recognition is separate. An already-open hands-free session keeps its original voice settings until restarted.
-- In Desktop, select **Piper** under **Settings → Voice → Speech program**, then click **Set up Piper** if the program is missing or **Download one** if only the voice is missing. The same action appears in **Health & setup → Local voice** and in the read-aloud notice. Dial can install Piper, uv, and a private Python runtime without requiring you to install them first. It downloads the [Lessac Medium voice (US English)](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium), checks both the ONNX and its matching JSON, and tests speech before saving the settings. After setup, Piper runs offline. Failed downloads leave no partial voice files. Custom program and voice paths are never replaced.
+- In Desktop, select **Piper** under **Settings → Voice → Speech program**, then choose **Jarvis**, **Hfc Male**, **Ryan**, **Cori**, or **Mei**. Dial installs Piper if needed, verifies the selected ONNX model and its matching JSON, and tests speech before switching. Piper runs offline afterward. Lessac is no longer offered; existing models stay on disk, and your current voice keeps working until you switch. Failed downloads leave your settings unchanged.
+  - Sources: [Jarvis Medium](https://huggingface.co/jgkawell/jarvis), [Hfc Male, Ryan, and Cori Medium](https://huggingface.co/rhasspy/piper-voices), and [Mei High](https://huggingface.co/VINUK/piper-gpl-revamped-voices/tree/main/en/en_US/mei/high_extened). Dial downloads each voice directly from its upstream repository.
+  - In the terminal UI, supply a local `.onnx` and matching `.onnx.json` through `voice.tts.piper_model` before installing or selecting Piper in `/settings`.
 - Automatic Piper installation supports macOS on Apple Silicon and Intel, glibc Linux on arm64 and x64, and Windows on x64. Where Dial cannot install Piper automatically, you can use an existing compatible Piper program or choose another speech program.
   Windows uses its built-in WAV player. On Linux, playback needs an existing system audio player such as `paplay`, `aplay`, `pw-play`, or `ffplay`.
 - `voice.tts.backend` picks the program: `auto` (first installed), `say` (built into macOS), `piper`, `kokoro`, `espeak` (espeak-ng), or `openai`. To switch away from Kokoro, choose a different **Speech program** in `/settings` → **Voice**.
@@ -198,12 +201,13 @@ Each update queues without waiting for playback, is limited to 200 characters, a
 most once every five seconds. The final reply waits for queued updates to finish. Identical
 consecutive lines in the queue are played only once.
 
-For both typed and spoken Companion turns, the engine shows one short acknowledgment before
+For both typed and spoken Companion turns, the engine can show a short acknowledgment before
 the first tool batch or a delegation handoff. With **Speak replies** on, it also reads the line
 aloud. An opening `speech` call can supply the line; otherwise the engine uses the reply's lead
-text or a short line based on the request. Work doesn't wait for synthesis or playback. With the
-speaker off, the acknowledgment stays text-only. A simple answer without tools or a handoff has
-no separate acknowledgment. **Stop** cancels the turn and pending playback; talking over playback
+text. If neither is present, it skips the acknowledgment rather than reading the request back.
+Work doesn't wait for synthesis or playback. With the speaker off, the acknowledgment stays
+text-only. A simple answer without tools or a handoff has no separate acknowledgment.
+**Stop** cancels the turn and pending playback; talking over playback
 stops the audio, not the work. With spoken replies enabled, automatic delegation notices can be
 read once nothing is being heard, queued or read; the microphone stays open while they play.
 Companion reads one short first-person sentence and leaves detailed job status and diagnostics in the widget. If the model can't supply a suitable sentence, Companion announces only the job and its known state.

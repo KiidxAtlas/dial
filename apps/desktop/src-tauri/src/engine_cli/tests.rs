@@ -10,7 +10,7 @@ fn piper_voice_setup_uses_desktop_doctor_protocol_and_surfaces_plain_error() {
     std::fs::write(
         &program,
         r#"#!/bin/sh
-if [ "$*" != 'doctor --fix desktop-voice-speaker:piper --yes' ]; then
+if [ "$*" != 'doctor --fix desktop-voice-speaker:piper:mei --yes' ]; then
   echo 'unexpected voice setup arguments' >&2
   exit 2
 fi
@@ -28,7 +28,7 @@ exit 1
             dir.path(),
             Some(dir.path()),
             "speaker",
-            Some("piper")
+            Some("piper:mei")
         )
         .unwrap_err(),
         "Could not download the Piper voice. Check your internet connection and try again."

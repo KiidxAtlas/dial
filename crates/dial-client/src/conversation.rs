@@ -51,6 +51,8 @@ pub struct AssistantEntry {
     /// A provider retry discarded this partial attempt. It stays in the view for display, but its
     /// text never stands in for the turn's answer.
     pub abandoned: bool,
+    /// The engine queued this answer for automatic speech; playback may not have started yet.
+    pub speech_queued: bool,
 }
 
 /// A tool call.
@@ -164,6 +166,8 @@ pub struct NoticeEntry {
     pub kind: Option<String>,
     /// `context`, `divider` or `alert`, when sent.
     pub lane: Option<String>,
+    /// Whether this notice was queued for speech.
+    pub speech_queued: bool,
 }
 
 /// A pending approval with the call it belongs to.
@@ -651,6 +655,7 @@ impl Conversation {
                     message: text("message").to_owned(),
                     kind: body["kind"].as_str().map(str::to_owned),
                     lane: body["lane"].as_str().map(str::to_owned),
+                    speech_queued: body["spoken"] == true,
                 }));
                 true
             }
@@ -864,9 +869,13 @@ impl Conversation {
             }
         };
         let text = result["text"].as_str().unwrap_or_default();
+        let speech_queued = !text.trim().is_empty()
+            && result["playback_started"] == true
+            && result["interrupted"] != true;
         if !streamed && !text.is_empty() {
             let reply = Entry::Assistant(AssistantEntry {
                 text: text.to_owned(),
+                speech_queued,
                 ..AssistantEntry::default()
             });
             // A stopped turn is announced as a notice and also returned as the reply. Show it
@@ -884,12 +893,31 @@ impl Conversation {
                 }
                 _ => self.entries.push(reply),
             }
+        } else if streamed && speech_queued {
+            // Only the final answer was queued, not earlier model notes or discarded attempts.
+            let answer = self
+                .entries
+                .iter_mut()
+                .rev()
+                .take_while(|entry| !matches!(entry, Entry::User(_)))
+                .find_map(|entry| match entry {
+                    Entry::Assistant(answer)
+                        if !answer.abandoned && !answer.text.trim().is_empty() =>
+                    {
+                        Some(answer)
+                    }
+                    _ => None,
+                });
+            if let Some(answer) = answer.filter(|answer| answer.text.trim() == text.trim()) {
+                answer.speech_queued = true;
+            }
         }
         if result["interrupted"] == true {
             self.entries.push(Entry::Notice(NoticeEntry {
                 message: "Turn interrupted".into(),
                 kind: Some("interrupted".into()),
                 lane: Some("alert".into()),
+                speech_queued: false,
             }));
         }
     }
@@ -906,6 +934,7 @@ impl Conversation {
                         message: "Earlier conversation was compacted".into(),
                         kind: Some("compaction".into()),
                         lane: Some("divider".into()),
+                        speech_queued: false,
                     })),
                     Some(Harness::Notice(kind)) => {
                         let text = strip_notice_tags(&text);
@@ -914,6 +943,7 @@ impl Conversation {
                                 message: text,
                                 kind: Some(kind.into()),
                                 lane: Some("context".into()),
+                                speech_queued: false,
                             }));
                         }
                     }
@@ -931,6 +961,7 @@ impl Conversation {
                         reasoning,
                         streaming: false,
                         abandoned: false,
+                        speech_queued: false,
                     }));
                 }
                 // One recorded assistant message is one response: its calls are one batch.

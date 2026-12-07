@@ -2338,7 +2338,7 @@ impl ActorRuntime<'_> {
                     })
                     .flatten();
                 let desktop = surface.speaker_toggle().then_some((
-                    (surface == ReplySurface::Companion).then_some(goal.as_str()),
+                    surface == ReplySurface::Companion,
                     saved
                         .as_ref()
                         .unwrap_or_else(|| self.agent.effective_config()),
@@ -2435,9 +2435,9 @@ impl ActorRuntime<'_> {
         {
             result["run_id"] = json!(run.run_id);
         }
+        result["playback_started"] = json!(playback_started);
         if let Some(transcript) = transcript {
             result["transcript"] = json!(transcript);
-            result["playback_started"] = json!(playback_started);
         }
         Ok(result)
     }

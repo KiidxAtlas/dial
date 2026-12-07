@@ -325,11 +325,17 @@ pub fn voice_setup(
     kind: &str,
     choice: Option<&str>,
 ) -> Result<serde_json::Value, String> {
+    let piper_model = choice.is_some_and(|id| {
+        id.strip_prefix("piper:").is_some_and(|name| {
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+        })
+    });
     if !matches!(
         (kind, choice),
         ("microphone", None | Some("enable" | "whisper-cpp"))
             | ("speaker", None | Some("kokoro" | "piper"))
-    ) {
+    ) && !(kind == "speaker" && piper_model)
+    {
         return Err("Unknown voice setup choice".into());
     }
     let id = match choice {

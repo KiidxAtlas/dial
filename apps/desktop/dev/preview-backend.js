@@ -1,4 +1,5 @@
 import { appearancePreference } from '../src/appearancePrefs.ts';
+import { previewPiperVoices } from './piper-voices.ts';
 import pkg from '../package.json' with { type: 'json' };
 const { version } = pkg;
 
@@ -278,7 +279,7 @@ export async function startPreview() {
     const pick = (...values) => ({ type: 'select', options: values.map((value) => ({ value, label: value })) });
     return {
       savedRevision: ++settingsRevision,
-      tabs: ['Common', 'Appearance', 'Keys', 'Model', 'Connections', 'Safety', 'Tools', 'Memory', 'Learning', 'Experimental', 'Advanced'],
+      tabs: ['Common', 'Appearance', 'Keys', 'Model', 'Connections', 'Safety', 'Tools', 'Memory', 'Learning', 'Voice', 'Experimental', 'Advanced'],
       settings: [
         row('ui.show_turn_stats', 'Show turn stats', 'Common', 'Common', true, true),
         row('ui.show_thinking', 'Show reasoning', 'Appearance', 'Transcript', false, true),
@@ -310,6 +311,9 @@ export async function startPreview() {
         row('memory.enabled', 'Remember facts across sessions', 'Memory', 'Memory', true, true),
         row('memory.auto_recall', 'Recall facts automatically', 'Memory', 'Memory', false, true),
         row('learning.enabled', 'Learn from sessions', 'Learning', 'Learning', false, false),
+        row('voice.tts.backend', 'Speech program', 'Voice', 'Read-aloud', 'auto', 'auto', { type: 'select', options: [
+          { value: 'auto', label: 'Automatic' }, { value: 'piper', label: 'Piper' }, { value: 'kokoro', label: 'Kokoro' },
+        ] }),
         row('experimental.workers', 'Background workers', 'Experimental', 'Experimental', true, false),
         row('runtime.threads', 'Runtime threads', 'Advanced', 'Runtime', 'auto', 'auto', pick('auto', '4', '8')),
       ],
@@ -681,6 +685,12 @@ export async function startPreview() {
       }
       if (cmd === 'voice_setup') {
         checkDestination(args);
+        const project = projectLayer();
+        if (args.kind === 'speaker' && (project.get('voice.tts.backend') ?? globalSettings.get('voice.tts.backend')) === 'piper') {
+          if (previewPiperVoices.some(voice => voice.id === args.choice)) project.set('voice.tts.piper_voice', args.choice);
+          return project.has('voice.tts.piper_voice') ? { ready: true, options: previewPiperVoices }
+            : { ready: false, problem: 'Piper needs a program and voice.', options: previewPiperVoices };
+        }
         return { ready: true, options: [] };
       }
       if (cmd === 'voice_mute') {

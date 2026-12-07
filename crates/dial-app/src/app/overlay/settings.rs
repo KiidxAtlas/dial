@@ -216,7 +216,7 @@ fn voice_choices(
                 Err(error) => match crate::setup::voice::recipe_for(def.path, value) {
                     Some(id) => ChoiceAction::Install {
                         preview: format!("{}\n{}", crate::setup::deps::run::preview_text(id, &env), match id {
-                            "piper" => "Also prepares the en_US-lessac-medium voice model and matching JSON when no complete voice model is configured.",
+                            "piper" => "Keeps your configured voice. Choose a voice in Desktop Voice settings or set voice.tts.piper_model to a local model with a matching JSON file first.",
                             "mlx-whisper" => "Also prepares the configured MLX Whisper model in the Hugging Face cache when needed.",
                             _ => "Keeps existing configured models when usable.",
                         }),
