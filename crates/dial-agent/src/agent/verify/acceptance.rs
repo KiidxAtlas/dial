@@ -63,12 +63,17 @@ impl Agent<'_> {
         }
         // An explicit registration always returns the complete diagnostic.
         self.step_checks.registered_failures.clear();
-        let output = self.run_registered_checks(std::slice::from_ref(&check), ui);
+        let output = self.run_registered_checks(std::slice::from_ref(&check), ui, true);
         self.step_checks.registered_checked = Some(self.step_checks.revision());
         output
     }
 
-    fn run_registered_checks(&mut self, checks: &[FocusedCheck], ui: &mut dyn Ui) -> ToolOutput {
+    fn run_registered_checks(
+        &mut self,
+        checks: &[FocusedCheck],
+        ui: &mut dyn Ui,
+        show_source: bool,
+    ) -> ToolOutput {
         let mut results = Vec::new();
         let mut failures = Vec::new();
         let mut diagnostics = Vec::new();
@@ -81,6 +86,12 @@ impl Agent<'_> {
             if status != Some(super::verification::CheckStatus::Passed) {
                 let diagnostic = crate::agent::safety::guard::clip_evidence(&output.text, 2048);
                 failures.push(format!("{}: {diagnostic}", check.name));
+                if show_source
+                    && status == Some(super::verification::CheckStatus::CodeFailed)
+                    && let Some(source) = self.command_failure_source(&output)
+                {
+                    failures.push(source);
+                }
                 diagnostics.push((
                     check.clone(),
                     status.unwrap_or(super::verification::CheckStatus::Unverified),
@@ -139,7 +150,7 @@ impl Agent<'_> {
             return None;
         }
         let checks = self.step_checks.registered_acceptance.clone();
-        let output = self.run_registered_checks(&checks, ui);
+        let output = self.run_registered_checks(&checks, ui, false);
         self.step_checks.registered_checked = Some(self.step_checks.revision());
         Some(output)
     }

@@ -1388,7 +1388,7 @@ pub(in crate::tools) fn source_section(
     render_source_section(ws, hits, budget, false, false, |_, start, end| (start, end)).0
 }
 
-fn safe_source_path(path: &str) -> bool {
+pub(super) fn safe_source_path(path: &str) -> bool {
     path.len() <= 256
         && !path
             .chars()

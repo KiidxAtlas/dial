@@ -158,6 +158,23 @@ pub(super) fn run(
         text.push_str(&note);
     }
     let artifact = append_output_notes(&mut text, spool, &capture_error, &mut artifact_error);
+    let failure_source = if !success && !cancelled && !timed_out && code.is_some() {
+        // The retained log may contain a diagnostic that the bounded inline view elided.
+        let full = artifact
+            .as_deref()
+            .filter(|_| {
+                eof && original != inline_retained && elided == Some(0) && capture_error.is_none()
+            })
+            .and_then(|uri| {
+                ws.artifacts()?
+                    .read_text(uri, super::FULL_FILTER_MAX)
+                    .ok()
+                    .flatten()
+            });
+        super::failure_source_pointer(cwd, full.as_deref().unwrap_or(&text[..body_len]))
+    } else {
+        None
+    };
     let minimized = minimize_body(
         ws,
         command,
@@ -200,6 +217,8 @@ pub(super) fn run(
         terminal_allocated: false,
         job: None,
     });
+    let mut output = output;
+    crate::tools::code::diagnostics::attach_failure_source(&mut output, failure_source);
     Ok(finish_stop(output, cancelled, timed_out, &termination))
 }
 

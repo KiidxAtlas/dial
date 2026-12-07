@@ -610,6 +610,7 @@ impl Agent<'_> {
         let mut refused = None;
         let mut unexpected_failure = false;
         let mut grouped = std::collections::VecDeque::new();
+        let mut showed_failure_source = false;
         for (index, check) in selected.iter().enumerate() {
             // The reproduction just registered always executes; other checks may reuse passes.
             let reused = grouped.is_empty()
@@ -680,9 +681,19 @@ impl Agent<'_> {
                         text.push(format!("  {problem}"));
                     }
                     text.push(diagnostics(&output.text));
+                    if status == CheckStatus::CodeFailed
+                        && !showed_failure_source
+                        && let Some(source) = self.command_failure_source(output)
+                    {
+                        text.push(source);
+                        showed_failure_source = true;
+                    }
                 }
             }
             let mut result = json!({"name":check.name,"command":check.command,"status":name,"reused":reused,"ran":output.is_some(),"evidence_ref":self.step_checks.evidence.evidence_ref(&check.command)});
+            if let Some(process) = output.as_ref().and_then(ToolOutput::process_outcome) {
+                result["process"] = json!(process);
+            }
             if test_targets::exit_status_target(&check.name) {
                 result["evidence"] = json!("exit_status_only");
             }

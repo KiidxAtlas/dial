@@ -1842,6 +1842,37 @@ fn unsandboxed_backends() -> Vec<(&'static str, ShellBackend)> {
 }
 
 #[test]
+fn foreground_failure_source_preserves_exit_and_raw_output_across_backends() {
+    let (_dir, ws) = workspace();
+    let ws = ws.without_sandbox();
+    std::fs::write(ws.root().join("broken.rs"), "fn broken() {}\n").unwrap();
+    for (name, backend) in unsandboxed_backends() {
+        let ws = ws.clone().with_shell_backend(backend);
+        let cancel = AtomicBool::new(false);
+        let command = "printf '%s\\n' 'broken.rs:1: error: fixture'; exit 7";
+        let failed = launch(&ws, command, &cancel);
+        assert_eq!(
+            failed.process_outcome().unwrap().exit_code,
+            Some(7),
+            "{name}"
+        );
+        assert!(
+            failed.text.contains("broken.rs:1: error: fixture"),
+            "{name}"
+        );
+        assert!(!failed.text.contains("[broken.rs#"), "{name}");
+        let source =
+            crate::tools::code::diagnostics::failure_source(&ws, &failed, |_| true).unwrap();
+        assert!(source.contains("\n1:fn broken() {}\n"), "{name}: {source}");
+        let passed = launch(&ws, "echo 'broken.rs:1: error: fixture'", &cancel);
+        assert!(
+            crate::tools::code::diagnostics::failure_source(&ws, &passed, |_| true).is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn launch_zero_exit_after_terminal_diagnostic_preserves_exit_and_launch_facts() {
     // A curses program needs a real terminal on stdin and stdout, finds stdin at EOF, prints why
     // it cannot run, and exits 0. Each precondition fails with its own status, so a wrong launch

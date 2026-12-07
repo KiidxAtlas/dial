@@ -1154,6 +1154,27 @@ impl<'a> Agent<'a> {
         }
     }
 
+    pub(in crate::agent) fn command_failure_source(&self, output: &ToolOutput) -> Option<String> {
+        use crate::agent::safety::{approval, hooks};
+        if !self.tool_eligible("read")
+            || ["pre_tool_use", "post_tool_use"]
+                .into_iter()
+                .any(|event| hooks::wanted_for_tool(self.tool_hooks(), event, "read"))
+        {
+            return None;
+        }
+        tools::code::diagnostics::failure_source(&self.workspace, output, |path| {
+            let read = ToolCall {
+                id: String::new(),
+                name: "read".into(),
+                arguments: json!({"path":path}),
+                malformed_arguments: false,
+            };
+            !approval::denied_by_rule(&self.always, &read, self.workspace.root())
+                && approval::asked_by_rule(&self.always, &read, self.workspace.root()).is_none()
+        })
+    }
+
     /// `before_provider_request` for one model call made by this agent. Hook notices reach `ui`;
     /// `None` means send the borrowed request unchanged.
     pub(in crate::agent) fn provider_request_with(
@@ -2342,6 +2363,14 @@ impl<'a> Agent<'a> {
                             Some(offered_before.contains(&item.owner)),
                         );
                         entry["parameters"] = item.parameters.clone().into();
+                        if !load
+                            && selected.is_none()
+                            && name.eq_ignore_ascii_case(query.trim())
+                            && offered_before.contains(&item.owner)
+                            && let Some(call) = item.call_hint()
+                        {
+                            entry["call"] = call;
+                        }
                         entry
                     })
                     .collect();

@@ -49,6 +49,46 @@ fn verify_promotes_assertion_values_from_a_failed_check() {
     );
 }
 
+#[test]
+fn verify_shows_editable_source_for_a_failed_check() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("lint.rs"),
+        "fn broken() {}\nfn next() {}\n",
+    )
+    .unwrap();
+    let mut config = config();
+    config.verification.commands[1].command =
+        "echo 'lint.rs:1: error: lint rule broken'; exit 7".into();
+    let mut agent = hermetic_agent(&config, root.path());
+    let out = agent.verify_tool(&json!({"targets":["lint"]}), &mut NullUi);
+    assert!(out.is_error, "{}", out.text);
+    assert_eq!(
+        out.data.as_ref().unwrap()["results"][0]["process"]["exit_code"],
+        7,
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("[lint.rs#"), "{}", out.text);
+    assert!(
+        out.text.contains("\n1:fn broken() {}\n2:fn next() {}\n"),
+        "{}",
+        out.text
+    );
+    let header = out
+        .text
+        .lines()
+        .find(|line| line.starts_with("[lint.rs#"))
+        .unwrap();
+    let patch = format!("{header}\nPUT 1.=1:\n+fn repaired() {{}}\n");
+    let edit = tools::execute(&agent.workspace, "edit", &json!({"input":patch}), 5);
+    assert!(!edit.is_error, "{}", edit.text);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("lint.rs")).unwrap(),
+        "fn repaired() {}\nfn next() {}\n"
+    );
+}
+
 fn hermetic_agent<'a>(config: &'a Config, root: &Path) -> Agent<'a> {
     let backend = Backend::new(
         ProviderKind::Endpoint {

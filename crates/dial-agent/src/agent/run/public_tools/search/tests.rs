@@ -78,6 +78,19 @@ fn structure_and_text_are_closed_branches_with_native_grep_compatibility() {
                 .unwrap()
                 .is_empty()
         );
+        let mut text = call(
+            "search.text",
+            json!({"pattern":"foo", "literal":true, "path":"sample.rs"}),
+        );
+        decode(&mut text, &grouped).unwrap();
+        assert_eq!(text.name, "grep");
+        let output = run(agent, &text);
+        assert!(!output.is_error, "{}", output.text);
+        assert!(
+            output.text.contains("\n1:fn main() { foo(42); }\n"),
+            "{}",
+            output.text
+        );
         for ast in [Value::Bool(true), Value::Bool(false), Value::Null] {
             let mut native = call("grep", json!({"pattern":"foo", "ast":ast}));
             if ast.is_null() {

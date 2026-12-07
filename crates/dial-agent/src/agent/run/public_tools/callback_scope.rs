@@ -67,3 +67,17 @@ pub(in crate::agent) fn callback_route_available(route: &Route) -> bool {
         })
     })
 }
+
+/// Unlike callback admission, a hint needs positive evidence of this exact public spelling on
+/// the initiating request. A native owner or a callable sibling does not prove that evidence.
+pub(in crate::agent) fn discovery_call_available(
+    owner: &str,
+    operation: Option<(&str, &str)>,
+) -> bool {
+    CURRENT.with_borrow(|current| {
+        current.as_ref().is_some_and(|offer| match operation {
+            Some((public, action)) => offer.routes.contains(&(public, action, owner)),
+            None => offer.native.contains(owner),
+        })
+    })
+}

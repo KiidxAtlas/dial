@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 mod agent;
 mod callback_scope;
 pub(in crate::agent) use callback_scope::{
-    callback_owner_available, callback_route_available, with_callback_offer,
+    callback_owner_available, callback_route_available, discovery_call_available,
+    with_callback_offer,
 };
 mod execution;
 pub(in crate::agent) mod memory;

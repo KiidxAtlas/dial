@@ -30,6 +30,118 @@ static WARNING_HEADER: LazyLock<Regex> =
 static LOCATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*-->\s+\S+:\d+").expect("location pattern"));
 
+static SOURCE_LOCATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?P<path>(?:[A-Za-z]:[\\/])?[^:\r\n]+?):(?P<line>[0-9]+)(?::[0-9]+)?",
+        r"(?P<suffix>:?\s*|:\s*(?:(?:fatal )?error\b.*|AssertionError\s*))$",
+    ))
+    .expect("diagnostic source location pattern")
+});
+
+/// First location explicitly tied to a recognized error, Rust panic, or pytest assertion.
+/// Bare paths, warnings, notes and unrelated stack frames aren't actionable evidence.
+pub(crate) fn first_error_location(text: &str) -> Option<(&str, usize, &str)> {
+    let mut error_header = None;
+    for line in text.lines() {
+        let line = line.trim();
+        let (candidate, diagnostic, needs_suffix) = if let Some(path) = line.strip_prefix("--> ") {
+            let Some(header) = error_header.take() else {
+                continue;
+            };
+            (path.trim(), header, false)
+        } else if let Some((_, path)) = line
+            .strip_prefix("thread '")
+            .and_then(|line| line.split_once("' panicked at "))
+        {
+            error_header = None;
+            (path, line, false)
+        } else {
+            error_header = ["error:", "error[", "fatal error:"]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+                .then_some(line);
+            (line, line, true)
+        };
+        if let Some(caps) = SOURCE_LOCATION.captures(candidate)
+            && (!needs_suffix || caps.name("suffix")?.as_str().trim().len() > 1)
+            && let Ok(number) = caps.name("line")?.as_str().parse::<usize>()
+            && (1..=10_000_000).contains(&number)
+        {
+            return Some((caps.name("path")?.as_str(), number, diagnostic));
+        }
+    }
+    None
+}
+
+/// Store a diagnostic pointer, not source bytes. The controller must independently admit
+/// the auxiliary read before obtaining an excerpt.
+pub(crate) fn failure_source_pointer(
+    cwd: &std::path::Path,
+    text: &str,
+) -> Option<serde_json::Value> {
+    use std::path::{Component, Path};
+    let (reported, line, diagnostic) = first_error_location(text)?;
+    let path = Path::new(reported);
+    if path.components().any(|part| part == Component::ParentDir)
+        || !super::navigation::safe_source_path(&reported.replace('\\', "/"))
+    {
+        return None;
+    }
+    let candidate = cwd.join(path);
+    Some(
+        serde_json::json!({"path":candidate.to_str()?,"line":line,"diagnostic":shorten(diagnostic)}),
+    )
+}
+
+/// One current, guarded source observation. The native reader registers only rendered rows.
+pub fn failure_source(
+    ws: &crate::tools::Workspace,
+    output: &crate::tools::ToolOutput,
+    mut allowed: impl FnMut(&str) -> bool,
+) -> Option<String> {
+    const BUDGET: usize = 1500;
+    let pointer = output.data.as_ref()?.get("failure_source")?;
+    let candidate = pointer["path"].as_str()?;
+    if !allowed(candidate) {
+        return None;
+    }
+    let resolved = ws.resolve_read(candidate).ok()?;
+    let absolute = resolved.to_str()?;
+    let relative = ws.rel(&resolved);
+    if !super::navigation::safe_source_path(&relative.replace('\\', "/"))
+        || ws
+            .file_tracking_exclusions()
+            .any(|root| resolved.starts_with(root))
+        || ws.sandbox_hides(&resolved)
+        || ws.sandbox_hides(std::path::Path::new(candidate))
+        || (candidate != absolute && !allowed(absolute))
+    {
+        return None;
+    }
+    let line = usize::try_from(pointer["line"].as_u64()?).ok()?;
+    let excerpt =
+        crate::tools::edit::hashline::read_navigation(ws, absolute, line, 3, BUDGET).ok()?;
+    if !excerpt
+        .lines()
+        .any(|row| row.starts_with(&format!("{line}:")))
+    {
+        return None;
+    }
+    let diagnostic = pointer["diagnostic"].as_str()?;
+    Some(format!(
+        "[failure source: current workspace excerpt at line {line}]\n{diagnostic}\n{excerpt}"
+    ))
+}
+
+pub(crate) fn attach_failure_source(
+    output: &mut crate::tools::ToolOutput,
+    source: Option<serde_json::Value>,
+) {
+    if let Some(source) = source {
+        output.data.get_or_insert_with(|| serde_json::json!({}))["failure_source"] = source;
+    }
+}
+
 /// Whether one output line reports a failure worth keeping when its surroundings are clipped.
 pub fn is_diagnostic(line: &str) -> bool {
     DIAGNOSTIC.is_match(line)

@@ -191,7 +191,7 @@ fn fold_repeats(text: &str) -> String {
 
 /// Removes escape sequences, then collapses carriage-return redraws to their final frame. A
 /// redrawn frame that carries a diagnostic is kept as a line of its own.
-fn clean_terminal(text: &str) -> String {
+pub(super) fn clean_terminal(text: &str) -> String {
     let stripped = strip_escapes(text);
     let mut out = String::with_capacity(stripped.len());
     for line in stripped.split_inclusive('\n') {

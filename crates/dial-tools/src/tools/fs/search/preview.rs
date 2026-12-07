@@ -1,11 +1,77 @@
-//! Opt-in declaration reads for finalized grep pages; never alter match ordering or coverage.
-use super::{GrepFile, MAX_GREP_OUTPUT, Read, read_file};
+//! Bounded source reads for finalized grep pages; never alter match ordering or coverage.
+use super::{GrepFile, MAX_GREP_OUTPUT, Read, read_file, trim_eol};
 use crate::tools::{Workspace, code::navigation};
 use ast_grep_core::Language as _;
 
 pub(super) const UNAVAILABLE: &str = "[grep preview: unavailable (requires local lines output and a supported enclosing declaration)]\n";
 const NOTICE: &str = "[grep preview: bounded to 3 files among the first 16 matching files, 40 lines/file and 6 KiB; unavailable, screened, changed or budget-limited declarations may be omitted; search coverage above is unchanged]\n";
 pub(super) const RESERVE: usize = NOTICE.len();
+const SINGLE_LINES: usize = 16;
+const SINGLE_BYTES: usize = 2 * 1024;
+
+fn fresh_source<'a>(ws: &Workspace, file: &'a GrepFile, rel: &str) -> Option<&'a str> {
+    let source = file.source.as_deref()?;
+    let path = ws.resolve_read(rel).ok()?;
+    // Choose a range only from the matching revision. The navigation reader also screens
+    // the snapshot it displays and records only its complete numbered rows.
+    let mut current = Vec::new();
+    (path == file.path
+        && matches!(read_file(&path, &mut current), Read::Text(_))
+        && current == source.as_bytes())
+    .then_some(source)
+}
+
+fn declaration(file: &GrepFile, source: &str, number: usize) -> Option<(usize, usize)> {
+    navigation::declarations(&file.path, source)
+        .into_iter()
+        .filter(|(start, end, _)| *start <= number && number <= *end)
+        .min_by_key(|(start, end, _)| end - start)
+        .map(|(start, end, _)| (start, end))
+}
+
+/// Append only for one complete, positive matching row in a supported source file.
+pub(super) fn append_single(
+    ws: &Workspace,
+    files: &[GrepFile],
+    matcher: &regex::bytes::Regex,
+    page: &mut String,
+) {
+    let [file] = files else { return };
+    let [row] = file.rows.as_slice() else { return };
+    if page.len() + SINGLE_BYTES > MAX_GREP_OUTPUT
+        || ast_grep_language::SupportLang::from_path(&file.path).is_none()
+    {
+        return;
+    }
+    let rel = ws.rel(&file.path);
+    let Some(source) = fresh_source(ws, file, &rel) else {
+        return;
+    };
+    let number = row.number;
+    let Some(line) = source
+        .as_bytes()
+        .split_inclusive(|&b| b == b'\n')
+        .nth(number - 1)
+    else {
+        return;
+    };
+    if !matcher.find(trim_eol(line)).is_some_and(|m| !m.is_empty()) {
+        return;
+    }
+    let (start, end) = declaration(file, source, number)
+        .filter(|&(start, end)| end - start < SINGLE_LINES)
+        .unwrap_or_else(|| {
+            (
+                number.saturating_sub(3).max(1),
+                (number + 3).min(source.lines().count()),
+            )
+        });
+    let excerpt = navigation::source_section(ws, &[(&rel, start, end, "")], SINGLE_BYTES);
+    // The shared renderer can emit a section label even when screening withholds the read.
+    if excerpt.contains("\n[Source raw SHA256:") {
+        page.push_str(&excerpt);
+    }
+}
 
 pub(super) fn render(
     ws: &Workspace,
@@ -15,7 +81,9 @@ pub(super) fn render(
 ) -> String {
     let mut targets = Vec::new();
     for file in files.iter().take(16) {
-        let Some(source) = &file.source else { continue };
+        if file.source.is_none() {
+            continue;
+        }
         let rel = ws.rel(&file.path);
         // Only actual matching rows retained by final pagination qualify, not context or
         // candidates discarded by the output cap. Multiline summary rows use the same prefix.
@@ -28,22 +96,10 @@ pub(super) fn render(
         if ast_grep_language::SupportLang::from_path(&file.path).is_none() {
             continue;
         }
-        // A declaration location from an old search snapshot must not select a new revision.
-        // The ordinary navigation reader independently validates freshness again before
-        // publishing complete numbered rows and their edit witnesses.
-        let Ok(path) = ws.resolve_read(&rel) else {
+        let Some(source) = fresh_source(ws, file, &rel) else {
             continue;
         };
-        let mut current = Vec::new();
-        if !matches!(read_file(&path, &mut current), Read::Text(_)) || current != source.as_bytes()
-        {
-            continue;
-        }
-        let declaration = navigation::declarations(&file.path, source)
-            .into_iter()
-            .filter(|(start, end, _)| *start <= number && number <= *end)
-            .min_by_key(|(start, end, _)| end - start);
-        if let Some((start, end, _)) = declaration {
+        if let Some((start, end)) = declaration(file, source, number) {
             targets.push((rel, start, end));
         }
     }
@@ -67,10 +123,14 @@ pub(super) fn source_targets(
     glob: Option<&super::Glob>,
     text: &str,
 ) -> Vec<String> {
+    let paths = navigation::source_paths(ws, text);
+    if paths.is_empty() {
+        return paths;
+    }
     let Ok(scopes) = super::resolve_scopes(ws, args, glob) else {
         return Vec::new();
     };
-    navigation::source_paths(ws, text)
+    paths
         .into_iter()
         .filter(|path| {
             ws.resolve_read(path).is_ok_and(|resolved| {

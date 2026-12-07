@@ -62,3 +62,78 @@ fn warning_locations_do_not_crowd_out_the_error() {
     );
     assert_eq!((lines, overflow), (2, 0));
 }
+
+#[test]
+fn first_error_location_skips_unassociated_locations() {
+    let input = "--> stray.rs:9:2\nwarning: unused\n  --> warned.rs:7:2\nerror[E0004]: incomplete\n  --> src/lib.rs:21:11\nnext.c:3:2: error: other";
+    assert_eq!(
+        first_error_location(input),
+        Some(("src/lib.rs", 21, "error[E0004]: incomplete"))
+    );
+    for (line, path, number) in [
+        ("src/main.c:3:5: error: missing token", "src/main.c", 3),
+        ("thread 'test' panicked at src/lib.rs:9:5:", "src/lib.rs", 9),
+        (
+            "tests/test_app.py:12: AssertionError",
+            "tests/test_app.py",
+            12,
+        ),
+        (
+            r"C:\repo\src\main.c:3:5: fatal error: missing header",
+            r"C:\repo\src\main.c",
+            3,
+        ),
+    ] {
+        assert_eq!(first_error_location(line), Some((path, number, line)));
+    }
+    assert_eq!(
+        first_error_location("note.rs:2: note: unrelated\nbad.rs:0: error: invalid location"),
+        None
+    );
+}
+
+#[test]
+fn failure_source_obeys_read_admission_and_workspace_boundaries() {
+    use crate::tools::{ToolOutput, Workspace, exec::sandbox::Policy};
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let path = root.path().join("broken.rs");
+    let private = root.path().join(".env");
+    let external = outside.path().join("external.rs");
+    for file in [&path, &private, &external] {
+        std::fs::write(file, "fn example() {}\n").unwrap();
+    }
+    let workspace = Workspace::new(root.path()).unwrap();
+    let hidden = workspace.clone().with_policy(Policy::Strict {
+        deny_read: vec![path],
+        extra_write: vec![],
+        allow_network: false,
+        serial_ports: false,
+    });
+    let output = |diagnostic: &str| {
+        let mut output = ToolOutput::err(diagnostic);
+        attach_failure_source(
+            &mut output,
+            failure_source_pointer(workspace.root(), diagnostic),
+        );
+        output
+    };
+    let valid = output("broken.rs:1: error: fixture");
+    assert!(
+        failure_source(&workspace, &valid, |_| true)
+            .unwrap()
+            .contains("\n1:fn example() {}\n")
+    );
+    assert!(failure_source(&workspace, &valid, |_| false).is_none());
+    assert!(failure_source(&hidden, &valid, |_| true).is_none());
+    for diagnostic in [
+        ".env:1: error: fixture".to_owned(),
+        "broken.rs:99: error: fixture".to_owned(),
+        format!("{}:1: error: fixture", external.display()),
+    ] {
+        assert!(
+            failure_source(&workspace, &output(&diagnostic), |_| true).is_none(),
+            "{diagnostic}"
+        );
+    }
+}

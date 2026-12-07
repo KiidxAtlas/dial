@@ -1627,6 +1627,93 @@ fn glob_preview_recognizes_common_test_names_but_not_incidental_substrings() {
 }
 
 #[test]
+fn grep_automatically_witnesses_one_enclosing_declaration() {
+    let (dir, ws) = workspace();
+    let ws = ws.with_edit_mode(crate::tools::EditMode::Hashline);
+    let source = "unrelated = 0\n\ndef calc():\n    a = 1\n    b = 2\n    c = 3\n    return needle(a, b, c)\n";
+    let path = dir.path().join("calc.py");
+    fs::write(&path, source).unwrap();
+    let args = json!({"pattern":"needle", "literal":true});
+    let shown = grep(&ws, args.clone());
+    let old_page = grep(
+        &ws,
+        json!({"pattern":"needle", "literal":true, "preview":false}),
+    );
+    assert!(shown.starts_with(&old_page), "{shown}");
+    assert!(shown.contains("\n3:def calc():\n"), "{shown}");
+    assert!(!shown.contains("unrelated"), "{shown}");
+    assert_eq!(grep_source_targets(&ws, &args, &shown), vec!["calc.py"]);
+
+    let tag = crate::tools::edit::hashline::tag_of(source);
+    let edit = format!("[calc.py#{tag}]\nPUT 3.=3:\n+def updated():\n");
+    let resumed = Workspace::new(dir.path()).unwrap();
+    crate::tools::edit::hashline::rehydrate(&resumed, [("grep", &args, shown.as_str())]);
+    crate::tools::edit::hashline::edit(&resumed, &edit).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        source.replace("calc()", "updated()")
+    );
+
+    let stale = Workspace::new(dir.path()).unwrap();
+    crate::tools::edit::hashline::rehydrate(&stale, [("grep", &args, shown.as_str())]);
+    assert!(crate::tools::edit::hashline::edit(&stale, &edit).is_err());
+}
+
+#[test]
+fn grep_numbered_excerpt_is_small_and_requires_an_unambiguous_default_result() {
+    let (dir, ws) = workspace();
+    let path = dir.path().join("calc.py");
+    let source = format!(
+        "def calc():\n{}    return needle()\n",
+        "    n = 1\n".repeat(24)
+    );
+    fs::write(&path, &source).unwrap();
+    let args = json!({"pattern":"needle"});
+    let shown = grep(&ws, args.clone());
+    assert!(shown.contains("\n23:    n = 1\n"), "{shown}");
+    assert!(shown.contains("\n26:    return needle()\n"), "{shown}");
+    assert!(!shown.contains("\n22:    n = 1"), "{shown}");
+
+    fs::write(dir.path().join("single.py"), "x = 1\n").unwrap();
+    for options in [
+        json!({"preview":false}),
+        json!({"context":0}),
+        json!({"cursor":"0"}),
+        json!({"multiline":true}),
+        json!({"output":"files"}),
+        json!({"output":"count"}),
+        json!({"pattern":"$", "path":"single.py"}),
+    ] {
+        let mut call = args.clone();
+        call.as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        let out = grep(&ws, call);
+        assert!(!out.contains("Source excerpts"), "{out}");
+    }
+
+    fs::write(&path, format!("{source}\nneedle()\n")).unwrap();
+    let multi = grep(&ws, args.clone());
+    assert!(multi.contains("results=2"), "{multi}");
+    assert!(!multi.contains("Source excerpts"), "{multi}");
+    let capped = grep(&ws, json!({"pattern":"needle", "limit":1}));
+    assert!(page(&capped)["next_cursor"].is_string(), "{capped}");
+    assert!(!capped.contains("Source excerpts"), "{capped}");
+
+    fs::write(
+        &path,
+        format!("key = 'sk-abcdefghijklmnopqrstuvwxyz123456'\n{source}"),
+    )
+    .unwrap();
+    let screened = grep(&ws, args);
+    assert!(!screened.contains("Source excerpts"), "{screened}");
+    assert!(
+        !screened.contains("abcdefghijklmnopqrstuvwxyz"),
+        "{screened}"
+    );
+}
+
+#[test]
 fn grep_preview_encloses_retained_matches_and_restores_only_fresh_visible_rows() {
     let (dir, ws) = workspace();
     let ws = ws.with_edit_mode(crate::tools::EditMode::Hashline);

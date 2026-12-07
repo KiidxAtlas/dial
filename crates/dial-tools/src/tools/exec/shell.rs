@@ -841,6 +841,13 @@ fn captured_text(capture: Capture) -> String {
     text
 }
 
+fn failure_source_pointer(cwd: &Path, text: &str) -> Option<Value> {
+    crate::tools::code::diagnostics::failure_source_pointer(
+        cwd,
+        &super::minimizer::clean_terminal(text),
+    )
+}
+
 fn output_integrity(
     original: u64,
     inline: u64,
@@ -1835,6 +1842,11 @@ fn run_bash(
     } else {
         None
     };
+    let failure_source = if !success && !cancelled && !timed_out && status.code().is_some() {
+        failure_source_pointer(&cwd, full.as_deref().unwrap_or(&text[..body_len]))
+    } else {
+        None
+    };
     let minimized = minimize_body(
         ws,
         &command,
@@ -1895,7 +1907,7 @@ fn run_bash(
     if !cancelled && let Some(note) = created_entries_note(entries_before.as_ref(), &cwd) {
         text.push_str(&note);
     }
-    let output = ToolOutput {
+    let mut output = ToolOutput {
         execution: Default::default(),
         data: None,
         text,
@@ -1904,6 +1916,7 @@ fn run_bash(
             || artifact_error.is_some()
             || state_error.is_some(),
     };
+    crate::tools::code::diagnostics::attach_failure_source(&mut output, failure_source);
     let output = output.with_process(crate::runtime::execution::ProcessOutcome {
         started: true,
         exit_code: status.code(),

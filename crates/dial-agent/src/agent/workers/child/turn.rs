@@ -2386,16 +2386,19 @@ impl<'a> ChildTurn<'a> {
                 output.text.push_str(&hint);
             }
             if matches!(call.name.as_str(), "bash" | "bg") {
-                let capabilities = crate::agent::behavior::failure_guidance::LaunchCapabilities::child(
-                    &self.names,
-                    env.config,
-                    env.ext,
-                );
-                if let Some(advice) = crate::agent::behavior::failure_guidance::shell_launch_recovery(
-                    call,
-                    &mut output,
-                    &capabilities,
-                ) {
+                let capabilities =
+                    crate::agent::behavior::failure_guidance::LaunchCapabilities::child(
+                        &self.names,
+                        env.config,
+                        env.ext,
+                    );
+                if let Some(advice) =
+                    crate::agent::behavior::failure_guidance::shell_launch_recovery(
+                        call,
+                        &mut output,
+                        &capabilities,
+                    )
+                {
                     output.text.push_str(&advice);
                 }
             }
@@ -2523,6 +2526,35 @@ impl<'a> ChildTurn<'a> {
                 artifact.as_deref(),
             ) {
                 body = compact;
+            }
+            if !blocked
+                && original_observation
+                && call.name == "bash"
+                && self.names.iter().any(|name| name == "read")
+                && !["pre_tool_use", "post_tool_use"].into_iter().any(|event| {
+                    crate::agent::safety::hooks::wanted_for_tool(&env.config.hooks, event, "read")
+                })
+                && let Some(source) =
+                    tools::code::diagnostics::failure_source(env.workspace, &output, |path| {
+                        let read = llm::ToolCall {
+                            id: String::new(),
+                            name: "read".into(),
+                            arguments: json!({"path":path}),
+                            malformed_arguments: false,
+                        };
+                        approver
+                            .authorize_from(
+                                &read,
+                                "Show source for the command failure",
+                                false,
+                                crate::agent::safety::approval::CallProvenance::AuxiliaryRead,
+                                env.interrupt,
+                            )
+                            .is_ok()
+                    })
+            {
+                body.push_str("\n\n");
+                body.push_str(&source);
             }
             if body != output.text {
                 let integrity = output.execution.output.get_or_insert_with(Default::default);

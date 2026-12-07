@@ -34,6 +34,7 @@ pub(in crate::agent::run) struct Entry {
     pub description: String,
     pub indexed: String,
     pub parameters: String,
+    required_arguments: Vec<String>,
 }
 
 impl Entry {
@@ -43,6 +44,21 @@ impl Entry {
             owner: &self.owner,
             operation: self.operation,
         }
+    }
+
+    /// A compact call shape for an exact public label on the current request's callable offer.
+    pub fn call_hint(&self) -> Option<Value> {
+        if !public_tools::discovery_call_available(&self.owner, self.operation) {
+            return None;
+        }
+        let (tool, arguments) = self.operation.map_or_else(
+            || (self.owner.as_str(), serde_json::json!({})),
+            |(tool, action)| (tool, serde_json::json!({"action":action})),
+        );
+        let call = serde_json::json!({"tool":tool,"arguments":arguments,"required_arguments":self.required_arguments});
+        // An extension can declare arbitrary argument names. Omit an oversized hint rather
+        // than truncate the required list and suggest that an incomplete call would work.
+        (call.to_string().len() <= 1024).then_some(call)
     }
 
     /// A persisted native pin may represent one public action only when that owner has no
@@ -61,6 +77,17 @@ impl Entry {
         }
         Ok(self.owner.clone())
     }
+}
+
+fn required_arguments(schema: &Value, has_action: bool) -> Vec<String> {
+    schema["function"]["parameters"]["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|key| !has_action || *key != "action")
+        .map(str::to_owned)
+        .collect()
 }
 
 impl Agent<'_> {
@@ -84,6 +111,7 @@ impl Agent<'_> {
                         description,
                         indexed,
                         parameters: parameter_summary(&schema),
+                        required_arguments: required_arguments(&schema, false),
                     },
                 );
                 continue;
@@ -109,6 +137,7 @@ impl Agent<'_> {
                         description,
                         indexed,
                         parameters: parameter_summary(&public),
+                        required_arguments: required_arguments(&public, true),
                     },
                 );
             }

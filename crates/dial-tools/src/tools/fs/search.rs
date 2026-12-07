@@ -1132,13 +1132,25 @@ pub(in crate::tools) fn glob_source_targets(
     };
     preview::source_targets(ws, args, Some(&glob), text)
 }
+
+fn automatic_numbered_excerpt(args: &Value) -> bool {
+    args["preview"].is_null()
+        && args["context"].is_null()
+        && args["cursor"].is_null()
+        && args["invert"] != true
+        && args["multiline"] != true
+        && args["ast"] != true
+}
+
 /// Restore only fresh numbered grep previews, constrained to the original scope and glob.
 pub(in crate::tools) fn grep_source_targets(
     ws: &Workspace,
     args: &Value,
     text: &str,
 ) -> Vec<String> {
-    if args["preview"] != true || OutputMode::parse(args) != Ok(OutputMode::Lines) {
+    if OutputMode::parse(args) != Ok(OutputMode::Lines)
+        || (args["preview"] != true && !automatic_numbered_excerpt(args))
+    {
         return Vec::new();
     }
     let Ok(glob) = Glob::grep_filter(ws, args) else {
@@ -2562,7 +2574,17 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
     } else {
         None
     };
-    if let Some(page) = expanded_page {
+    if let Some(mut page) = expanded_page {
+        if automatic_numbered_excerpt(args)
+            && complete
+            && resolved.missing.is_empty()
+            && state.matches == 1
+            && state.capped_files.is_empty()
+            && state.unreadable == 0
+            && state.oversized == 0
+        {
+            preview::append_single(ws, &state.files, &state.matcher, &mut page);
+        }
         return Ok(page);
     }
     let mut page = if mode == OutputMode::Lines {

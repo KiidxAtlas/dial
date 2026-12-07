@@ -1143,6 +1143,90 @@ fn commit_message(args: &Value) -> Result<&str, String> {
     Ok(message)
 }
 
+/// Both porcelain views have an ordinary change. Unmerged pairs have no single staged version;
+/// untracked paths (including recreated staged deletions) are reported separately by Git.
+fn split_version_note(status: &str, staged_diff: Option<bool>) -> Option<String> {
+    const SAMPLE: usize = 5;
+    const PATH_CHARS: usize = 160;
+    let mut count = 0;
+    let mut paths = String::new();
+    for line in status.lines() {
+        let [index, worktree, b' ', ..] = line.as_bytes() else {
+            continue;
+        };
+        if !b"MTARC".contains(index) || !b"MTD".contains(worktree) {
+            continue;
+        }
+        count += 1;
+        if count <= SAMPLE {
+            paths.push_str("\n  ");
+            paths.extend(line.chars().take(PATH_CHARS));
+            if line.chars().nth(PATH_CHARS).is_some() {
+                paths.push('…');
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let view = match staged_diff {
+        None => {
+            "`diff` compares index → worktree; `diff` with `staged: true` compares HEAD → index."
+        }
+        Some(false) => {
+            "This diff compares index → worktree; the staged changes (HEAD → index) are separate."
+        }
+        Some(true) => {
+            "This diff compares HEAD → index; the unstaged changes (index → worktree) are separate."
+        }
+    };
+    let mut note =
+        format!("Staged and unstaged changes on {count} path(s) (XY = index/worktree):{paths}");
+    if count > SAMPLE {
+        note.push_str(&format!("\n  … {} more", count - SAMPLE));
+    }
+    note.push('\n');
+    note.push_str(view);
+    Some(note)
+}
+
+fn git_status_streams(
+    root: &Path,
+    paths: &[String],
+    primary: bool,
+    cancel: &AtomicBool,
+) -> Result<(bool, String, String), String> {
+    let mut args = strings(&["status", "--porcelain=v1"]);
+    if primary {
+        args.extend(strings(&["--branch", "--untracked-files=all"]));
+    } else {
+        // Auxiliary context does not need to enumerate untracked files or inspect dirty
+        // submodule worktrees. A changed gitlink still appears with this setting.
+        args.extend(strings(&[
+            "--untracked-files=no",
+            "--ignore-submodules=dirty",
+        ]));
+    }
+    if !paths.is_empty() {
+        args.push("--".into());
+        args.extend_from_slice(paths);
+    }
+    run_streams(Invocation {
+        program: "git",
+        args: &args,
+        root,
+        timeout: if primary {
+            LOCAL_TIMEOUT
+        } else {
+            Duration::from_secs(2)
+        },
+        hooks: Hooks::Off,
+        envs: &[],
+        cancel,
+        may_mutate: false,
+    })
+}
+
 /// Keep the exact porcelain output retrievable, but do not flood context with a file inventory.
 fn status_output(ws: &Workspace, text: &str) -> String {
     const SAMPLE_PATHS: usize = 20;
@@ -1277,25 +1361,19 @@ fn dispatch(
             may_mutate: !READS.contains(&action),
         })
     };
-    let mut note = None;
+    let mut note: Option<String> = None;
     let jj = use_jj(root, args, action)?;
     let (ok, text) = if jj {
         jj_dispatch(ws, root, args, action, cancel)?
     } else {
         match action {
             "status" => {
-                let mut a = strings(&[
-                    "status",
-                    "--porcelain=v1",
-                    "--branch",
-                    "--untracked-files=all",
-                ]);
                 let scopes = status_paths(ws, root, args)?;
-                if !scopes.is_empty() {
-                    a.push("--".into());
-                    a.extend(scopes);
+                let (ok, stdout, stderr) = git_status_streams(root, &scopes, true, cancel)?;
+                if ok {
+                    note = split_version_note(&stdout, None);
                 }
-                git(a, LOCAL_TIMEOUT)?
+                (ok, combine(stdout, stderr))
             }
             "diff" => {
                 let staged = opt_bool(args, "staged")?;
@@ -1326,9 +1404,21 @@ fn dispatch(
                 let filter_paths = optional_paths(ws, root, args)?;
                 if !filter_paths.is_empty() {
                     a.push("--".into());
-                    a.extend(filter_paths);
+                    a.extend_from_slice(&filter_paths);
                 }
-                git(a, LOCAL_TIMEOUT)?
+                let (ok, text) = git(a, LOCAL_TIMEOUT)?;
+                // `base`/`head` can compare other versions, not these two local deltas.
+                // Preserve the requested diff even when optional context cannot be captured.
+                // The probe uses literal paths; it cannot expand the caller's declared scope.
+                if ok
+                    && base.is_none()
+                    && !text.trim().is_empty()
+                    && let Ok((true, status, _)) =
+                        git_status_streams(root, &filter_paths, false, cancel)
+                {
+                    note = split_version_note(&status, Some(staged));
+                }
+                (ok, text)
             }
             "log" => {
                 let n = opt_u64(args, "limit")?.unwrap_or(20).clamp(1, 50);
@@ -1498,7 +1588,7 @@ fn dispatch(
                 let mut a = strings(&["commit"]);
                 if bypass_hooks {
                     a.extend(strings(&["--no-verify", "--no-gpg-sign"]));
-                    note = Some(HOOKS_SKIPPED);
+                    note = Some(HOOKS_SKIPPED.to_owned());
                 }
                 if opt_bool(args, "all")? {
                     a.push("--all".into());
@@ -1522,7 +1612,7 @@ fn dispatch(
                 let mut a = strings(&["push"]);
                 if bypass_hooks {
                     a.push("--no-verify".into());
-                    note = Some(HOOKS_SKIPPED);
+                    note = Some(HOOKS_SKIPPED.to_owned());
                 }
                 if let Some(remote) = opt_str(args, "remote")? {
                     a.push(valid_ref(remote)?.to_owned());
@@ -1570,7 +1660,7 @@ fn dispatch(
     }
     if let Some(note) = note {
         text.push('\n');
-        text.push_str(note);
+        text.push_str(&note);
     }
     Ok(if ok {
         ToolOutput::ok(text)

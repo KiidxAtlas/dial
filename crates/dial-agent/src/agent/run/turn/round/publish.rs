@@ -86,6 +86,15 @@ impl Agent<'_> {
             body = compact;
             presentation_changed = true;
         }
+        if call.name == "bash"
+            && !is_duplicate
+            && status != tools::ToolStatus::Blocked
+            && let Some(source) = self.command_failure_source(&output)
+        {
+            body.push_str("\n\n");
+            body.push_str(&source);
+            presentation_changed = true;
+        }
         if presentation_changed {
             let integrity = output.execution.output.get_or_insert_with(Default::default);
             integrity.mark_presentation_partial();

@@ -161,6 +161,22 @@ Test totals, zero-test messages, warnings and diagnostic continuations remain vi
 failures, cancellation, uncertain effects, partial output and unrecognized output do not
 qualify. The model receives an `artifact://` link to the original retained result, readable with `read`.
 
+Existing calls can also supply the next piece of context automatically:
+
+- A foreground `bash` failure can include a short numbered workspace excerpt for a
+  recognized diagnostic location. `verify` does this for code failures, not unverified or
+  environment failures. The excerpt shows the current file, not a snapshot from when the
+  command ran. Dial skips the excerpt if the source cannot be safely read without separate
+  approval. The exit status and retained command output are unchanged.
+- With default context settings, a single complete, uncapped local `search.text` match can
+  include an editable numbered excerpt. Multiple matches keep their normal search context.
+- Native Git `status` and local `diff` can identify paths changed in both the index and the
+  worktree. `diff` labels which two versions it compares without including the other patch.
+  Historical comparisons and jj results are unchanged.
+- An exact `tools.discover` query for a tool or action callable in the current request can
+  show the tool name, fixed action (if any), and required arguments. The hint does not load
+  a tool, grant permission, or change `load: true` behavior.
+
 Context filtering uses existing compaction controls and cache-pressure/prefix protections:
 large, exact repeated successful read-only results can become stable retrievable pointers.
 Failed/uncertain results, mutations (including LSP mutations), current instructions and
