@@ -17,6 +17,95 @@ fn settled(outcome: CellOutcome) -> Value {
 }
 
 #[test]
+fn eval_callback_files_are_bounded_deduplicated_and_host_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let read = |path: &str| json!({"path": path, "content": "private bytes", "sha256": "digest"});
+    let mut files = CallbackFiles::default();
+    files.observe(
+        root,
+        true,
+        &[],
+        &ToolOutput::structured(read("./input.csv")),
+    );
+    let batch = ToolOutput::structured(json!([
+        {"is_error":false, "data":read("input.csv")},
+        {"is_error":false, "data":read("more.csv")},
+        {"is_error":true, "data":read("denied.csv")},
+        {"is_error":false, "data":read("fake.csv")},
+        {"is_error":false, "data":read("../private.csv")}
+    ]))
+    .with_changes([root.join("out.csv"), root.join("out.csv")]);
+    files.observe(root, false, &[0, 1, 2, 4], &batch);
+    let mut out = code_output(Ok(json!({"value": 42, "dial_callback_files": "fake"})));
+    files.report(&mut out);
+    let data = out.data.unwrap();
+    let receipt = &data["dial_callback_files"];
+    assert_eq!(
+        receipt["read"]["examples"],
+        json!(["input.csv", "more.csv"])
+    );
+    assert_eq!(receipt["changed"]["examples"], json!(["out.csv"]));
+    assert_eq!(receipt["read"]["count"], 2);
+    assert!(!out.text.contains("private bytes"));
+    assert_eq!(serde_json::from_str::<Value>(&out.text).unwrap(), data);
+
+    let mut files = CallbackFiles::default();
+    for i in 0..70 {
+        files.observe(
+            root,
+            true,
+            &[],
+            &ToolOutput::structured(read(&format!("f{i:02}"))),
+        );
+    }
+    let mut out = code_output(Err("runtime failed".into()));
+    files.report(&mut out);
+    assert!(out.is_error && out.text.contains("runtime failed"));
+    assert_eq!(
+        out.data.unwrap()["dial_callback_files"]["read"],
+        json!({
+            "count":64, "capped":true, "examples":["f00", "f01", "f02"]
+        })
+    );
+
+    let mut out = code_output(Ok(json!({"value": 42, "dial_callback_files": "fake"})));
+    CallbackFiles::default().report(&mut out);
+    assert_eq!(out.data.unwrap(), json!({"value":42}));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn eval_callback_files_are_visible_after_a_running_cell() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = unsandboxed(&dir);
+    let config = threshold_config(0);
+    let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+    let ctx = context(&workspace, &config);
+    let out = tool.call_with_dispatch(
+        &ctx,
+        &json!({"code":"await tool.read({path:'input.csv',format:'text'}); throw new Error('after read')", "background":false}),
+        &|_| {},
+        &AtomicBool::new(false),
+        &no_background,
+        &mut |callback| {
+            assert!(matches!(callback, ToolCallback::Call { name, arguments }
+                if name == "read" && arguments["path"] == "input.csv"));
+            ToolOutput::structured(json!({"path":"input.csv","content":"fixture","sha256":"test"}))
+        },
+    );
+    assert!(
+        out.is_error && out.text.contains("after read"),
+        "{}",
+        out.text
+    );
+    assert_eq!(
+        out.data.unwrap()["dial_callback_files"]["read"]["examples"],
+        json!(["input.csv"])
+    );
+}
+
+#[test]
 fn check_source_digest_obeys_read_admission_and_whole_file_limit() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("data");

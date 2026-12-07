@@ -22,6 +22,55 @@ fn hashline_workspace() -> (tempfile::TempDir, Workspace) {
 }
 
 #[test]
+fn structured_shape_precedes_unchanged_rows_only_on_default_reads() {
+    let (dir, ws) = hashline_workspace();
+    fs::write(
+        dir.path().join("sample.json"),
+        "{\"severity\":\"WARN\",\"count\":2}\n",
+    )
+    .unwrap();
+    let out = run(&ws, "read", json!({"path":"sample.json"}));
+    assert!(!out.is_error, "{}", out.text);
+    assert!(
+        out.text.contains("[Shape: JSON object, 2 keys;"),
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("\"severity\":string"));
+    assert!(
+        out.text
+            .contains("\n1:{\"severity\":\"WARN\",\"count\":2}\n")
+    );
+    for args in [
+        json!({"path":"sample.json","limit":1}),
+        json!({"path":"sample.json","offset":1}),
+        json!({"path":"sample.json:1-1"}),
+    ] {
+        let selected = run(&ws, "read", args);
+        assert!(!selected.is_error, "{}", selected.text);
+        assert!(!selected.text.contains("[Shape:"));
+        assert_eq!(
+            selected.data.as_ref().unwrap()["read_coverage"]["shown_ranges"],
+            out.data.as_ref().unwrap()["read_coverage"]["shown_ranges"]
+        );
+    }
+    let path = std::path::Path::new("sample.csv");
+    assert!(
+        super::data_shape(path, "a,b\n\"x,y\",z\n")
+            .unwrap()
+            .contains("2 fields")
+    );
+    assert!(super::data_shape(path, "a,b\nx\n").is_none());
+    assert!(
+        super::data_shape(
+            path,
+            &format!("a,b\nx,\"{}\n{}", "x".repeat(4000), "y".repeat(4000))
+        )
+        .is_none()
+    );
+}
+
+#[test]
 fn oversized_source_is_summarized_with_real_line_numbers_and_markers() {
     let (dir, ws) = hashline_workspace();
     let text = source(40, 60);

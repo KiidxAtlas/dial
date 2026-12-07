@@ -789,6 +789,7 @@ fn read_target(
         hashline::ReadInspection {
             requested_limit,
             structural_context: args["structural_context"].as_bool() == Some(true),
+            whole,
         },
     )?;
     if let Some(lines) = lines {

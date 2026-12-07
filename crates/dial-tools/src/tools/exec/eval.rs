@@ -13,7 +13,8 @@ use crate::config::types::Config;
 use crate::tools::integrations::ext::{Tool, ToolCallback, ToolContext, ToolEvent};
 use crate::tools::{ToolOutput, Workspace, tool_schema};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Component, Path};
 use std::process::Command;
 use std::sync::{
     Arc,
@@ -366,38 +367,53 @@ impl Tool for EvalTool {
         // Collect native facts before callback presentation/prelude conversion discards metadata.
         // Neither a cell's return value nor printed JSON can create a capture receipt.
         let mut captures = Vec::new();
+        let mut files = CallbackFiles::default();
         let mut images = Vec::new();
-        let result = self.run(
-            ctx,
-            args,
-            cancel,
-            adopt,
-            &mut |callback| {
-                // Callback effect defaults do not certify read-only behavior. Keep only captures
-                // from the final tool callback, rather than relabeling older pixels with the
-                // compound eval's final revision. Schema inspection cannot mutate the target.
-                if matches!(&callback, ToolCallback::Call { .. }) {
-                    captures.clear();
-                    images.clear();
-                }
-                let output = dispatch(callback);
-                if !output.is_error && !output.execution.captures.is_empty() {
-                    for image in output
-                        .data
-                        .as_ref()
-                        .into_iter()
-                        .flat_map(|data| data["images"].as_array().into_iter().flatten())
-                    {
-                        if let Some(reference) = image.get("reference") {
-                            images.push(reference.clone());
+        let result =
+            self.run(
+                ctx,
+                args,
+                cancel,
+                adopt,
+                &mut |callback| {
+                    // Callback effect defaults do not certify read-only behavior. Keep only captures
+                    // from the final tool callback, rather than relabeling older pixels with the
+                    // compound eval's final revision. Schema inspection cannot mutate the target.
+                    if matches!(&callback, ToolCallback::Call { .. }) {
+                        captures.clear();
+                        images.clear();
+                    }
+                    let mut read = false;
+                    let mut batch_reads = Vec::new();
+                    if let ToolCallback::Call { name, arguments } = &callback {
+                        read = name == "read";
+                        if name == BATCH_CALLBACK
+                            && let Some(calls) = arguments["calls"].as_array()
+                        {
+                            batch_reads.extend(calls.iter().enumerate().filter_map(
+                                |(index, call)| (call["name"] == "read").then_some(index),
+                            ));
                         }
                     }
-                }
-                captures.extend(output.execution.captures.iter().cloned());
-                output
-            },
-            &started,
-        );
+                    let output = dispatch(callback);
+                    files.observe(ctx.workspace.root(), read, &batch_reads, &output);
+                    if !output.is_error && !output.execution.captures.is_empty() {
+                        for image in output
+                            .data
+                            .as_ref()
+                            .into_iter()
+                            .flat_map(|data| data["images"].as_array().into_iter().flatten())
+                        {
+                            if let Some(reference) = image.get("reference") {
+                                images.push(reference.clone());
+                            }
+                        }
+                    }
+                    captures.extend(output.execution.captures.iter().cloned());
+                    output
+                },
+                &started,
+            );
         let uncertain = result.is_err() && started.load(Ordering::Acquire);
         let mut output = match result {
             Ok(CellOutcome::Value(value)) => code_output(Ok(value)),
@@ -444,6 +460,7 @@ impl Tool for EvalTool {
                 data.insert("dial_images".into(), json!(images));
             }
         }
+        files.report(&mut output);
         if !output.is_error
             && args["action"] == "reset"
             && output
@@ -458,6 +475,112 @@ impl Tool for EvalTool {
             };
         }
         output
+    }
+}
+
+/// Presentation only: not an audit of interpreter I/O or verification evidence.
+#[derive(Default)]
+struct CallbackFiles {
+    read: BTreeSet<String>,
+    changed: BTreeSet<String>,
+}
+
+impl CallbackFiles {
+    const LIMIT: usize = 64;
+
+    fn observe(&mut self, root: &Path, read: bool, batch_reads: &[usize], output: &ToolOutput) {
+        for path in &output.execution.changed_paths {
+            Self::record(root, &mut self.changed, path);
+        }
+        if output.is_error {
+            return;
+        }
+        let Some(data) = &output.data else { return };
+        if read {
+            Self::record_read(root, &mut self.read, data);
+        }
+        for &index in batch_reads {
+            if let Some(entry) = data.get(index)
+                && entry["is_error"] == false
+            {
+                Self::record_read(root, &mut self.read, &entry["data"]);
+            }
+        }
+    }
+
+    fn record_read(root: &Path, paths: &mut BTreeSet<String>, data: &Value) {
+        // Exact and paged file reads both return content and a digest.
+        if data["content"].is_string()
+            && data["sha256"].is_string()
+            && let Some(path) = data["path"].as_str()
+        {
+            Self::record(root, paths, Path::new(path));
+        }
+    }
+
+    fn record(root: &Path, paths: &mut BTreeSet<String>, path: &Path) {
+        if paths.len() == Self::LIMIT {
+            return;
+        }
+        let path = if path.is_absolute() {
+            let Ok(path) = path.strip_prefix(root) else {
+                return;
+            };
+            path
+        } else {
+            path
+        };
+        let Some(label) = path.to_str() else { return };
+        if label.len() > 4096 || label.contains(':') || label.chars().any(char::is_control) {
+            return;
+        }
+        let mut parts = Vec::new();
+        for part in path.components() {
+            match part {
+                Component::Normal(name) => parts.push(name.to_str().unwrap_or_default()),
+                Component::CurDir => (),
+                _ => return,
+            }
+        }
+        if !parts.is_empty() {
+            paths.insert(parts.join("/"));
+        }
+    }
+
+    fn report(self, output: &mut ToolOutput) {
+        const KEY: &str = "dial_callback_files";
+        let Some(data) = output.data.as_mut().and_then(Value::as_object_mut) else {
+            return;
+        };
+        let mut changed = data.remove(KEY).is_some();
+        if !self.read.is_empty() || !self.changed.is_empty() {
+            let summary = |paths: BTreeSet<String>| {
+                json!({
+                    "count": paths.len(),
+                    "capped": paths.len() == Self::LIMIT,
+                    "examples": paths.into_iter().filter(|path| path.len() <= 96).take(3).collect::<Vec<_>>()
+                })
+            };
+            data.insert(
+                KEY.into(),
+                json!({
+                    "scope": "Workspace paths from Dial callbacks only; native I/O not tracked",
+                    "read": summary(self.read),
+                    "changed": summary(self.changed),
+                }),
+            );
+            changed = true;
+        }
+        if changed {
+            let previous_json = output.text.starts_with('{');
+            let receipt = data.get(KEY).map(Value::to_string);
+            if previous_json {
+                output.text = Value::Object(data.clone()).to_string();
+            } else if let Some(receipt) = receipt {
+                output.text.push_str("\nObserved file accesses: ");
+                output.text.push_str(&receipt);
+            }
+        }
     }
 }
 

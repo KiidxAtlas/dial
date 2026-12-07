@@ -48,6 +48,30 @@ fn successful_edit_model_projection_keeps_fresh_anchors_and_raw_diff() {
 }
 
 #[test]
+fn changed_header_is_visible_in_raw_and_model_edit_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap().with_syntax_guard(true);
+    let path = ws.root().join("sample.rs");
+    let before = "fn value(n: u32) -> u64 {\n    42\n}\n";
+    fs::write(&path, before).unwrap();
+    let tag = ws.store().record_all(&path, before);
+    let result = edit_output_with(
+        &ws,
+        &format!("[sample.rs#{tag}]\nPUT 1.=1:\n+fn value(n: u64) -> u64 {{\n"),
+        true,
+        &super::super::editing::Execution::default(),
+    )
+    .unwrap();
+    let projected = crate::tools::surface::outcome::message_for("edit", "call", &result);
+    for text in [&result.text, projected["content"].as_str().unwrap()] {
+        assert!(
+            text.contains("Declaration header changed: value (callers not checked)"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn incomplete_numbered_previews_keep_only_distinct_diff_evidence() {
     for (replacement, diff_for_model) in [
         ("x".repeat(PREVIEW_LINE_CAP + 1), true),

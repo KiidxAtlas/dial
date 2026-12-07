@@ -3089,6 +3089,7 @@ pub(crate) fn read(
 pub(in crate::tools) struct ReadInspection {
     pub requested_limit: Option<usize>,
     pub structural_context: bool,
+    pub whole: bool,
 }
 
 pub(in crate::tools) fn read_selection(
@@ -3295,6 +3296,14 @@ fn read_impl(
             ""
         }
     );
+    if ws.edit_mode == crate::tools::EditMode::Hashline
+        && matches!(&purpose, ReadPurpose::Inspect(inspect) if inspect.whole)
+        && !out.is_empty()
+        && let Some(shape) = crate::tools::fs::summary::data_shape(&abs, lf)
+        && text.len() + shape.len() + out.len() + footer.len() <= budget
+    {
+        text.push_str(&shape);
+    }
     if shown.is_empty() {
         text.push_str(&empty);
         text.push('\n');

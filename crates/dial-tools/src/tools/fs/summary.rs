@@ -164,5 +164,76 @@ fn render(
     Some((out, witnessed))
 }
 
+/// A small description observed in the read snapshot, never a guessed schema.
+pub(in crate::tools) fn data_shape(path: &std::path::Path, text: &str) -> Option<String> {
+    let shape = match path.extension()?.to_str()? {
+        "csv" | "tsv" => {
+            // Parse from the existing snapshot, not a truncated line that might end in a quote.
+            // Only a bounded prefix ending at a physical newline is offered to the parser.
+            let prefix = if text.len() <= 4096 {
+                text
+            } else {
+                let end = text.as_bytes()[..4096].iter().rposition(|&b| b == b'\n')?;
+                &text[..=end]
+            };
+            let delimiter = if path.extension()? == "tsv" {
+                b'\t'
+            } else {
+                b','
+            };
+            let mut reader = csv::ReaderBuilder::new()
+                .has_headers(false)
+                .delimiter(delimiter)
+                .from_reader(prefix.as_bytes());
+            let mut rows = reader.records();
+            let first = rows.next()?.ok()?;
+            let second = rows.next()?.ok()?;
+            // Don't count a record terminated by the prefix cutoff rather than a record boundary.
+            if first.len() < 2
+                || (prefix.len() < text.len() && reader.position().byte() as usize == prefix.len())
+            {
+                return None;
+            }
+            format!("{} fields in each of the first two records", second.len())
+        }
+        "json" if text.len() <= 8192 => {
+            match serde_json::from_str::<serde_json::Value>(text).ok()? {
+                serde_json::Value::Object(fields) => {
+                    let keys: Vec<_> = fields
+                        .iter()
+                        .filter(|(key, _)| key.len() <= 24)
+                        .take(3)
+                        .map(|(key, value)| {
+                            let kind = match value {
+                                serde_json::Value::Null => "null",
+                                serde_json::Value::Bool(_) => "bool",
+                                serde_json::Value::Number(_) => "number",
+                                serde_json::Value::String(_) => "string",
+                                serde_json::Value::Array(_) => "array",
+                                serde_json::Value::Object(_) => "object",
+                            };
+                            format!("{}:{kind}", serde_json::Value::String(key.clone()))
+                        })
+                        .collect();
+                    format!(
+                        "JSON object, {} keys{}",
+                        fields.len(),
+                        if keys.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; {}", keys.join(", "))
+                        }
+                    )
+                }
+                serde_json::Value::Array(rows) => format!("JSON array, {} items", rows.len()),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let line = format!("[Shape: {shape}]\n");
+    (line.len() <= 160).then_some(line)
+}
+
 #[cfg(test)]
 mod tests;

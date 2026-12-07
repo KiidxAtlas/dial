@@ -110,6 +110,29 @@ fn local_repair_respects_witness_and_leaves_advisory_proposals_intact_on_abstent
 }
 
 #[test]
+fn edit_notes_header_change_but_does_not_reparse_body_edits() {
+    let (_dir, ws) = crate::tools::testkit::workspace();
+    let ws = ws.with_syntax_guard(true);
+    let path = ws.root().join("sample.rs");
+    let before = "fn check(n: u32) -> u32 { n + 1 }\n";
+    for (after, parses, changed) in [
+        ("fn check(n: u32) -> u32 { n + 2 }\n", 1, false),
+        ("fn check(n: u64) -> u32 { n as u32 + 1 }\n", 2, true),
+    ] {
+        PARSES.set(0);
+        let prepared = prepare_edit(&ws, &path, before, after, None, None, true).unwrap();
+        assert_eq!(PARSES.get(), parses);
+        assert_eq!(
+            prepared
+                .warnings
+                .iter()
+                .any(|line| line.contains("Declaration header changed: check")),
+            changed
+        );
+    }
+}
+
+#[test]
 fn only_would_refuse_edits_pay_for_a_repair_candidate() {
     let (_dir, ws) = crate::tools::testkit::workspace();
     let path = ws.root().join("values.py");

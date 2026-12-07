@@ -200,6 +200,11 @@ and invoke the write callback in the producing cell, then validate the delivered
 instead of printing data for the model to transcribe into a later write. Source/config changes
 still use the dedicated write/edit tools; callback syntax grants no additional access.
 
+Eval automatically summarizes workspace paths from successful exact or paged `read` callbacks
+and controller-recorded file changes, including in `tool.batch`. It shows at most three short
+paths per kind and caps tracking at 64 distinct paths per kind. This is not a full file access
+log: native interpreter I/O (such as Python `open()`) is not tracked by this receipt.
+
 For many lookups whose results you only need to aggregate or filter, use one cell.
 `tool.batch([{name, args}, ...])` (JavaScript and Python) returns the results in entry order, each
 a `{is_error, text, data}` object (a failed entry does not throw). In Python the entries are
