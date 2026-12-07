@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // What a finished turn did, in one card under it: the files it changed, how its verification
 // calls ended, and the next steps (review, undo). The recorded receipts open beneath.
-import { computed, ref } from "vue";
+import { computed, ref, useId } from "vue";
 import { ask } from "../confirmation";
 import { showToast } from "../bridge";
 import { diffHunks } from "../diff";
@@ -28,10 +28,13 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ evidence: [index: number, key: string]; checkpoint: [path: string]; undo: [] }>();
 
-// Mount the receipts on first expansion, then keep nested disclosures in their current state.
+// Mount receipts on first expansion, then preserve nested disclosures when collapsed.
+const receiptsId = useId();
+const receiptsOpen = ref(false);
 const receiptsVisited = ref(false);
-function onReceiptsToggle(event: Event) {
-  if ((event.currentTarget as HTMLDetailsElement).open) receiptsVisited.value = true;
+function toggleReceipts() {
+  receiptsOpen.value = !receiptsOpen.value;
+  if (receiptsOpen.value) receiptsVisited.value = true;
 }
 
 const summary = computed(() => turnSummary(props.review));
@@ -155,29 +158,41 @@ function workingTree(path: string) {
 <template>
   <section class="turn-summary" :class="tone" aria-label="Turn summary">
     <div class="head">
-      <span class="status" aria-hidden="true">
-        <Icon v-if="tone === 'passed'" name="check" :size="12" />
-        <span v-else class="dot" />
-      </span>
-      <!-- Beside the mark, so a line that wraps starts under the title; the counts and the check
-           result wrap as one piece. -->
-      <div class="what">
-        <strong :title="review.tracking?.incomplete ?? (review.tracking ? 'Net changes to tracked workspace files' : 'Only tool receipts are available for this turn')">{{ filesLabel }}</strong>
-        <span class="meta">
-          <span v-if="summary.added" class="added">+{{ summary.added }}</span>
-          <span v-if="summary.removed" class="removed">−{{ summary.removed }}</span>
-          <span class="checks">{{ checks }}</span>
+      <button class="what" :aria-expanded="receiptsOpen" :aria-controls="receiptsId" @click="toggleReceipts">
+        <span class="status" aria-hidden="true">
+          <Icon v-if="tone === 'passed'" name="check" :size="12" />
+          <span v-else class="dot" />
         </span>
-        <span class="grow" />
+        <span class="headline">
+          <strong :title="review.tracking?.incomplete ?? (review.tracking ? 'Net changes to tracked workspace files' : 'Only tool receipts are available for this turn')">{{ filesLabel }}</strong>
+          <span class="meta">
+            <span v-if="summary.added" class="added">+{{ summary.added }}</span>
+            <span v-if="summary.removed" class="removed">−{{ summary.removed }}</span>
+            <span class="checks">{{ checks }}</span>
+          </span>
+        </span>
+        <Icon class="chevron" name="chevronRight" :size="12" />
+      </button>
+      <div v-if="summary.files.length || undoable" class="actions">
         <button v-if="summary.files.length" class="btn btn-secondary" title="Open the Changes panel" @click="reviewChanges">Review changes</button>
         <button v-if="undoable" class="btn btn-secondary" title="Undo this turn: restore its files and remove it" @click="emit('undo')">
           <Icon name="undo" :size="13" /> Undo turn
         </button>
       </div>
     </div>
-    <details class="receipts" @toggle="onReceiptsToggle">
-      <summary><Icon class="chevron" name="chevronRight" :size="12" /> Files &amp; verification</summary>
+    <div v-show="receiptsOpen" :id="receiptsId" class="receipts">
       <template v-if="receiptsVisited">
+      <section aria-label="Tool calls">
+        <h4>Tool calls</h4>
+        <p v-if="!review.calls.length">No tool calls recorded for this turn.</p>
+        <button v-for="call in review.calls" :key="call.index" class="check-row" title="Show recorded output" @click="emit('evidence', call.index, call.tool.key)">
+          <span>{{ call.tool.label }}</span>
+          <span class="check-target">{{ call.tool.target }}</span>
+          <span v-if="call.tool.check">Check</span>
+          <span class="check-state" :class="call.tool.state">{{ call.tool.state === 'running' ? 'unknown' : call.tool.state }}</span>
+          <Icon name="chevronRight" :size="12" />
+        </button>
+      </section>
     <div v-if="changeset && (changeset.groups.length || changeset.checks.length)" class="changeset">
       <div v-if="changeset.contract.triggered_rules?.length" class="contract-strip">
         <span class="contract-badge" v-for="rule in changeset.contract.triggered_rules" :key="rule">Contract: {{ rule }}</span>
@@ -238,15 +253,6 @@ function workingTree(path: string) {
       </div>
     </div>
     <FileChips v-else-if="summary.files.length" class="chips" :files="summary.files" :settled="settled" />
-      <section>
-        <h4>Verification calls</h4>
-        <p v-if="!review.checks.length">No explicit verification calls in this transcript.</p>
-        <button v-for="call in review.checks" :key="call.tool.key" class="check-row" title="Show recorded output" @click="emit('evidence', call.index, call.tool.key)">
-          <span class="check-target">{{ call.tool.target || call.tool.label }}</span>
-          <span class="check-state" :class="call.tool.state">{{ call.tool.state === 'running' ? 'unknown' : call.tool.state }}</span>
-          <Icon name="chevronRight" :size="12" />
-        </button>
-      </section>
       <section v-if="review.files.length">
         <h4>Files</h4>
         <details v-for="file in review.files" :key="file.path">
@@ -262,7 +268,7 @@ function workingTree(path: string) {
         </details>
       </section>
       </template>
-    </details>
+    </div>
   </section>
 </template>
 
@@ -278,33 +284,39 @@ function workingTree(path: string) {
 .turn-summary.failed { --tone: var(--danger); }
 .head {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px 8px 8px 12px;
-}
-.what {
-  display: flex;
-  flex: 1;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
-  min-width: 0;
+  padding: 6px 8px;
 }
+.what {
+  display: flex;
+  flex: 1 1 160px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px;
+  text-align: left;
+  border-radius: var(--radius-sm);
+}
+.what:hover { background: var(--hover); }
+.headline { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 6px; margin-inline-start: auto; }
+.what[aria-expanded="true"] > .chevron { transform: rotate(90deg); }
 .status {
   display: grid;
   flex: none;
   place-items: center;
   width: 16px;
   height: 16px;
-  /* Centred on the first line, which is as tall as the buttons whether or not they are on it. */
-  margin-top: 6px;
   border-radius: 50%;
   color: var(--tone);
   background: color-mix(in srgb, var(--tone) 14%, transparent);
 }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
-.head strong { display: inline-flex; align-items: center; min-height: 28px; font-size: var(--text-ui); font-weight: 560; color: var(--text); }
-.meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 28px; }
+.headline strong { font-size: var(--text-ui); font-weight: 560; color: var(--text); }
+.meta { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
 .added, .removed { font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .added { color: var(--success); }
 .removed { color: var(--danger); }
@@ -353,8 +365,6 @@ summary {
   overflow-wrap: anywhere;
 }
 summary::-webkit-details-marker { display: none; }
-.receipts > summary { border-radius: 0 0 var(--radius-md) var(--radius-md); }
-.receipts[open] > summary { border-radius: 0; }
 summary:hover { background: var(--hover); color: var(--text); }
 .chevron { flex: none; color: var(--text-faint); transition: transform 140ms var(--ease); }
 details[open] > summary > .chevron { transform: rotate(90deg); }

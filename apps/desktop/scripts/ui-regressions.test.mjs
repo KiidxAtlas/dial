@@ -312,6 +312,48 @@ test(`${browserName}: collapsed chat folders show working and attention counts`,
   } finally { await page.close(); }
 });
 
+test(`${browserName}: turn summary expands tool calls with actions on the same row`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(() => {
+      const p = window.__preview;
+      const call = (key, label, target, extra = {}) => ({ kind: 'tool', key, label, target, state: 'succeeded', check: false,
+        changedPaths: [], images: [], facts: [], output: { caption: 'result', text: `${target} output` }, ...extra });
+      const files = Array.from({ length: 15 }, (_, i) => `src/file-${i}.ts`);
+      p.snap = { ...p.snap, entries: [{ kind: 'user', text: 'Update the files', images: 0 },
+        call('summary-read', 'Read', 'src/inputs.ts'),
+        call('summary-edit', 'Edit', 'Update files', { changedPaths: files }),
+        call('summary-check', 'Run', 'pnpm test', { check: true }),
+        { kind: 'assistant', text: 'Finished.', reasoning: '', streaming: false }],
+        turnFiles: { 0: { paths: files, incomplete: null } }, turnRunning: false };
+    });
+    const card = page.getByRole('region', { name: 'Turn summary' });
+    const toggle = card.getByRole('button', { name: /15 files changed/ });
+    await toggle.waitFor();
+    const header = await card.locator('.head').evaluate(el => [...el.querySelectorAll('button')].map(button => {
+      const rect = button.getBoundingClientRect();
+      return rect.y + rect.height / 2;
+    }));
+    assert.equal(header.length, 3);
+    assert.ok(Math.max(...header) - Math.min(...header) < 2, 'summary and both actions share one row');
+    await toggle.press('Enter');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    const calls = card.getByRole('region', { name: 'Tool calls' });
+    assert.deepEqual(await calls.getByRole('button').evaluateAll(rows => rows.map(row => [...row.querySelectorAll('span')].map(span => span.textContent).join(' '))), [
+      'Read src/inputs.ts succeeded', 'Edit Update files succeeded', 'Run pnpm test Check succeeded',
+    ]);
+    await calls.getByRole('button', { name: /src\/inputs.ts/ }).click();
+    await page.getByText('src/inputs.ts output', { exact: true }).waitFor();
+    await toggle.click();
+    await calls.waitFor({ state: 'hidden' });
+    await card.getByRole('button', { name: 'Review changes' }).click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: sidebar Identity row toggles selection and pencil only edits`, async () => {
   const page = await browser.newPage();
   try {

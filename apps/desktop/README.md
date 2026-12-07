@@ -531,7 +531,7 @@ continues. Local builds without the release config do not contact Azure.
   dropped engine is shown as stopped, and tool calls it left running are marked as having
   unknown outcomes, never as succeeded.
 
-- **Turn summary**: a finished turn with reported file changes or explicit checks ends with a card: the files it changed with line counts, how its checks ended (or **No checks run**), **Review changes** and, for the last turn, **Undo turn**. **Receipts** opens the recorded edit hunks and check receipts; missing patches or checks aren't reconstructed. **Compare current working tree** opens today's Git diff separately.
+- **Turn summary**: a finished turn with reported file changes or explicit checks ends with a card showing file and line counts, check outcomes, **Review changes**, and (for the last turn) **Undo turn**. Click the summary to see the turn's tool calls and recorded file details. Select a call to jump to its output in the transcript. **Compare current working tree** opens today's Git diff separately.
 - **Quick-open** (⌘/Ctrl+P): search project paths without expanding folders; Enter opens the selected file in Files.
 - **Open project in new window…** in the palette starts an independent Desktop process without stopping the original project's engines or terminals.
 - **Fork before a prompt**: hover a user message in an idle live session and choose the fork action. Desktop verifies the selected occurrence against the saved history and branches only the copy, even when prompts repeat. Files are not rewound.
