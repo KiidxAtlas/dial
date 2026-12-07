@@ -287,13 +287,25 @@ impl Session {
     /// no journal file for it exists. A matching entry that cannot be listed, is not a regular file,
     /// cannot be read, or whose header records a different id is an error, never reported as absent.
     pub fn find_exact(layout: &Layout, id: &str) -> Result<Option<SessionInfo>> {
+        Self::load_exact(layout, id)?
+            .map(|(path, session)| Self::summarize_loaded(path, session))
+            .transpose()
+    }
+
+    /// Read a single saved conversation by exact id without taking its writer lock or building a
+    /// listing summary. The same project and identity checks apply as in `find_exact`.
+    pub fn read_exact(layout: &Layout, id: &str) -> Result<Option<Session>> {
+        Ok(Self::load_exact(layout, id)?.map(|(_, session)| session))
+    }
+
+    fn load_exact(layout: &Layout, id: &str) -> Result<Option<(PathBuf, Session)>> {
         let dir = layout.sessions_dir();
         let read = match fs::read_dir(&dir) {
             Ok(read) => read,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
         };
-        let mut found: Option<SessionInfo> = None;
+        let mut found = None;
         for entry in read {
             let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
             let name = entry.file_name();
@@ -309,19 +321,19 @@ impl Session {
                 "session journal {} is not a regular file",
                 path.display()
             );
-            let info = Self::summarize(path.clone())
+            let session = Self::read(&path)
                 .with_context(|| format!("reading session journal {}", path.display()))?;
             ensure!(
-                info.id == id,
+                session.id() == id,
                 "session journal {} records id {} but is named for {id}",
                 path.display(),
-                info.id
+                session.id()
             );
             ensure!(
                 found.is_none(),
                 "several session journals are named for {id}"
             );
-            found = Some(info);
+            found = Some((path, session));
         }
         Ok(found)
     }
@@ -406,6 +418,10 @@ impl Session {
     /// Parse one journal into its listing summary.
     fn summarize(path: PathBuf) -> Result<SessionInfo> {
         let s = Self::load(&path)?;
+        Self::summarize_loaded(path, s)
+    }
+
+    fn summarize_loaded(path: PathBuf, s: Session) -> Result<SessionInfo> {
         let first_message = s.first_message();
         let journal_updated_at = s.updated_at();
         let mut updated = s.started.clone();

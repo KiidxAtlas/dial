@@ -260,12 +260,10 @@ mod project_tests {
 
     #[test]
     fn an_opening_session_shows_its_saved_conversation_read_only() {
-        let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(Source::Preview(Preview::Empty));
         shared.open(Path::new("/projects/first")).unwrap();
         let mut inner = shared.lock();
         let root = inner.sessions.workspace().unwrap().root.clone();
-        inner.previews = crate::session_preview::Previews::new(Some(dir.path().to_owned()));
         let messages = [
             serde_json::json!({"role":"user","content":"hi"}),
             serde_json::json!({"role":"assistant","content":"hello"}),
@@ -4869,11 +4867,18 @@ fn run_app(
                 crate::agent_browser::remove_endpoint(file);
             }
             // Shut every engine down gracefully (bounded, in parallel) before the process ends.
-            let tabs = shared.lock().sessions.take_workers();
+            let (tabs, previews) = {
+                let mut inner = shared.lock();
+                (
+                    inner.sessions.take_workers(),
+                    std::mem::take(&mut inner.previews),
+                )
+            };
             let closing: Vec<_> = tabs
                 .into_iter()
                 .map(|tab| thread::spawn(move || drop(tab)))
                 .collect();
+            previews.finish();
             for handle in closing {
                 let _ = handle.join();
             }

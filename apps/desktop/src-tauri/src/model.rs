@@ -5,6 +5,7 @@
 //! [`dial_client::Conversation`], the shared view model every Dial frontend uses.
 
 use crate::engine::{Command, Purpose, QuestionRef, Update};
+use crate::session_preview::recent_messages;
 use crate::settings::{self, SettingsView};
 use crate::voice::{self, Voice};
 use dial_client::{Conversation, Entry, Message, Ready, RequestId};
@@ -608,7 +609,7 @@ pub struct Model {
     /// Whether the engine reads saved sessions without opening them (`session_messages`).
     pub session_messages_supported: bool,
     pub rename_session_supported: bool,
-    /// Saved conversations read for previews: `(session id, messages)`; the app takes them.
+    /// Budgeted recent records from saved conversations, drained by the preview cache.
     pub read_sessions: Vec<(String, Vec<Value>)>,
 }
 
@@ -1462,7 +1463,10 @@ impl Model {
                                     self.conversation.session_id().map(str::to_owned)
                                 {
                                     self.reset_history_pages();
-                                    self.read_sessions.push((id, messages.clone()));
+                                    self.read_sessions.push((
+                                        id,
+                                        recent_messages(messages).into_iter().cloned().collect(),
+                                    ));
                                 }
                             }
                         }
@@ -1506,7 +1510,7 @@ impl Model {
                                         after: Some(*id),
                                     });
                                 } else {
-                                    let messages = std::mem::take(&mut self.history_pages);
+                                    let mut messages = std::mem::take(&mut self.history_pages);
                                     let from_truncation = self.history_page_from_truncation;
                                     let target_session = self.history_page_session.take();
                                     let live = self.history_page_live.take();
@@ -1530,11 +1534,18 @@ impl Model {
                                         {
                                             live_map.insert(
                                                 "messages".into(),
-                                                Value::Array(messages.clone()),
+                                                Value::Array(std::mem::take(&mut messages)),
                                             );
-                                            loaded_snapshot = self
-                                                .conversation
-                                                .load_snapshot(&Value::Object(live_map));
+                                            let mut snapshot = Value::Object(live_map);
+                                            loaded_snapshot =
+                                                self.conversation.load_snapshot(&snapshot);
+                                            let Value::Array(rows) = snapshot["messages"].take()
+                                            else {
+                                                unreachable!(
+                                                    "paged messages were inserted as an array"
+                                                );
+                                            };
+                                            messages = rows;
                                         }
                                         if !loaded_snapshot {
                                             let sid = target_session.or_else(|| {
@@ -1548,7 +1559,13 @@ impl Model {
                                         if !has_compaction_truncation(&messages)
                                             && let Some(id) = self.conversation.session_id()
                                         {
-                                            self.read_sessions.push((id.to_owned(), messages));
+                                            self.read_sessions.push((
+                                                id.to_owned(),
+                                                recent_messages(&messages)
+                                                    .into_iter()
+                                                    .cloned()
+                                                    .collect(),
+                                            ));
                                         }
                                     }
                                 }
@@ -1589,7 +1606,10 @@ impl Model {
                             (read["session_id"].as_str(), read["messages"].as_array())
                             && !has_compaction_truncation(messages)
                         {
-                            self.read_sessions.push((id.to_owned(), messages.clone()));
+                            self.read_sessions.push((
+                                id.to_owned(),
+                                recent_messages(messages).into_iter().cloned().collect(),
+                            ));
                         }
                     }
                     (Purpose::SessionMessages, Err(_)) => {}
@@ -2104,7 +2124,8 @@ impl Model {
                     if !text.is_empty() && self.live_event_here(&event.body) {
                         self.conversation.apply_event(&dial_client::Event {
                             kind: "notice".into(),
-                            body: json!({"kind":"side_reply", "lane":"assistant", "message":text}),
+                            body: json!({"kind":"side_reply", "lane":"assistant", "message":text,
+                                "spoken":event.body["spoken"]}),
                         });
                     }
                 }

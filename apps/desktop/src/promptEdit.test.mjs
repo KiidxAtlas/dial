@@ -63,6 +63,35 @@ test('a preview appears on acknowledgement for its exact row; replay clears it',
   assert.deepEqual(previews.value, []);
 });
 
+test('a sent image stays on its own live message after later prompts', () => {
+  const last = new LastSubmission();
+  const image = { name: 'Local.png', url: 'data:image/png;base64,aW1n' };
+  const finish = last.start(snap, scope, 'attached', [image]);
+  const live = { ...snap, entries: [row] };
+  last.observe(live);
+  finish(row.text);
+  last.start(live, scope, 'follow-up', []);
+  const next = { ...live, entries: [row, { kind: 'user', text: 'follow-up', images: 0 }] };
+  last.observe(next);
+  assert.deepEqual(last.imagesFor(row), [image]);
+  assert.deepEqual(last.imagesFor(next.entries[1]), []);
+  last.observe({ ...next, sessionId: 'different-chat' });
+  assert.deepEqual(last.imagesFor(row), []);
+});
+
+test('the first sent image can be acknowledged before the worker assigns its chat ID', () => {
+  const last = new LastSubmission();
+  const blank = { ...snap, engineId: 7, sessionId: null };
+  const image = { name: 'first.png', url: 'data:image/png;base64,aW1n' };
+  const finish = last.start(blank, { ...scope, sessionId: null, engineId: 7 }, 'attached', [image]);
+  last.observe({ ...blank, entries: [row] });
+  finish?.(row.text);
+  last.observe({ ...blank, sessionId: 'assigned', entries: [row] });
+  assert.deepEqual(last.imagesFor(row), [image]);
+  last.observe({ ...blank, engineId: 8, sessionId: 'assigned', entries: [row] });
+  assert.deepEqual(last.imagesFor(row), []);
+});
+
 const draft = () => ({ text: 'next', attachments: [{ key: 'current' }], sending: false, loading: false, reading: 0 });
 
 test('parallel attachment operations block only their draft until both finish, including failures', async () => {

@@ -168,6 +168,26 @@ fn session_messages_reads_a_saved_conversation_without_resuming_it() {
 }
 
 #[test]
+fn session_messages_rejects_prefixes_and_conflicting_journals() {
+    let (_project, _home, layout) = layout();
+    let id = conversation(&layout, "original");
+    let preview = |id: &str| messages(&layout, &json!({"session_id":id,"recent":true}));
+    assert_eq!(code(preview("").unwrap_err()), "invalid_params");
+    assert_eq!(code(preview(&id[..4]).unwrap_err()), "not_found");
+
+    let path = find(&layout, &id).unwrap().path;
+    let duplicate = path.with_file_name(format!("copy_{id}.jsonl"));
+    std::fs::copy(&path, &duplicate).unwrap();
+    assert_eq!(code(preview(&id).unwrap_err()), "failed");
+    std::fs::remove_file(duplicate).unwrap();
+
+    // A matching filename must not authorize exposing a different journal's history.
+    let other_id = conversation(&layout, "different chat");
+    std::fs::copy(find(&layout, &other_id).unwrap().path, &path).unwrap();
+    assert_eq!(code(preview(&id).unwrap_err()), "failed");
+}
+
+#[test]
 fn diagnostic_dumps_only_the_named_journal_without_creating_a_session() {
     let (_project, _home, layout) = layout();
     let a = conversation(&layout, "unique message A");

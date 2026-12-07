@@ -1176,8 +1176,9 @@ pub struct SnapshotEvent {
     pub base: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full: Option<Snapshot>,
-    /// Changed top-level fields under their camelCase names. A changed transcript comes as
-    /// `entriesFrom` (the entries before it are unchanged) and `entriesTail` (the new rest).
+    /// Changed top-level fields under their camelCase names. For entries, `entriesFrom` and
+    /// `entriesTail` replace a suffix; `entriesUpdates` replaces individual `[index, entry]`
+    /// pairs in the retained prefix, so changing an old row needn't resend everything after it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub patch: Option<serde_json::Map<String, Value>>,
 }
@@ -1450,17 +1451,32 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     field!(session_review, "sessionReview");
     field!(context, "context");
     field!(voice, "voice");
-    let same = prev
-        .entries
+    let shared = prev.entries.len().min(entries.len());
+    let same = prev.entries[..shared]
         .iter()
-        .zip(entries)
+        .zip(&entries[..shared])
         .take_while(|(a, b)| a == b)
         .count();
-    if same < prev.entries.len() || same < entries.len() {
-        put("entriesFrom", same.into());
+    // Keep suffix patches for appends, truncations and dense changes. For sparse edits, send
+    // only the changed rows in the overlap, plus the usual suffix patch if the length changes.
+    let mut tail = same;
+    if same < shared && prev.session_id == next.session_id {
+        let limit = (shared - same) / 2;
+        let updates: Vec<_> = (same..shared)
+            .filter(|&i| prev.entries[i] != entries[i])
+            .take(limit + 1)
+            .map(|i| (i, &entries[i]))
+            .collect();
+        if updates.len() <= limit {
+            put("entriesUpdates", serde_json::to_value(updates).unwrap());
+            tail = shared;
+        }
+    }
+    if tail < prev.entries.len() || tail < entries.len() {
+        put("entriesFrom", tail.into());
         put(
             "entriesTail",
-            serde_json::to_value(&entries[same..]).unwrap_or(Value::Null),
+            serde_json::to_value(&entries[tail..]).unwrap_or(Value::Null),
         );
     }
     out

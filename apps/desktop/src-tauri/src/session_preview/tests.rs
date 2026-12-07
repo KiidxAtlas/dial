@@ -18,6 +18,7 @@ fn a_kept_copy_shows_at_once_and_the_engine_copy_replaces_it() {
     );
 
     previews.update("/p", "s1", &messages("old"));
+    previews.finish();
     let mut later = Previews::new(Some(dir.path().to_owned()));
     assert!(later.begin("/p", "s1"));
     assert_eq!(
@@ -45,6 +46,7 @@ fn a_kept_copy_shows_at_once_and_the_engine_copy_replaces_it() {
     // Another session being opened, or another project, clears the preview.
     assert!(later.shown("/p", Some("s2")).is_none());
     assert!(later.shown("/p", Some("s1")).is_none());
+    later.finish();
 }
 
 #[test]
@@ -55,6 +57,7 @@ fn a_large_conversation_reopens_with_only_its_recent_rows() {
     history.extend((0..200).map(|i| json!({"role": "user", "content": format!("older {i}")})));
     history.extend(messages("most recent"));
     previews.update("/p", "s1", &history);
+    previews.finish();
 
     let mut later = Previews::new(Some(dir.path().to_owned()));
     assert!(
@@ -85,6 +88,9 @@ fn copies_stay_within_their_project_and_go_with_permanent_deletion() {
     // Ids that could name another path are never used as file names.
     previews.update("/a", "../x", &messages("x"));
     assert!(previews.file("/a", "../x").is_none());
+    let deleted = previews.file("/a", "s1").unwrap();
+    previews.finish();
+    assert!(!deleted.exists());
 }
 
 #[test]
@@ -116,4 +122,98 @@ fn compacted_previews_are_neither_saved_nor_loaded() {
         previews.shown("/p", Some("s1")).is_none(),
         "stale compacted disk preview must be ignored"
     );
+}
+
+// Hold back the disk worker deterministically, like a drive that hasn't caught up.
+fn offline_previews(dir: &Path) -> Previews {
+    Previews {
+        disk: Some(DiskWriter {
+            dir: dir.join("session-previews"),
+            worker: Arc::new(Worker::default()),
+            handle: None,
+        }),
+        ..Previews::default()
+    }
+}
+
+fn run_pending(previews: &Previews) {
+    let disk = previews.disk.as_ref().unwrap();
+    disk.close();
+    disk.worker.run();
+}
+
+#[test]
+fn pending_writes_are_coalesced_and_cannot_resurrect_a_deleted_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Previews::new(Some(dir.path().to_owned()));
+    first.update("/p", "deleted", &messages("old on disk"));
+    first.finish();
+
+    let mut previews = offline_previews(dir.path());
+    let deleted = previews.file("/p", "deleted").unwrap();
+    previews.update("/p", "deleted", &messages("pending write"));
+    previews.forget("/p", &["deleted".into()]);
+    assert!(
+        deleted.exists(),
+        "forget must not do filesystem work itself"
+    );
+    assert!(
+        !previews.begin("/p", "deleted"),
+        "the old disk copy must be hidden"
+    );
+
+    // Repeated writes must not crowd unrelated writes out of the bounded queue.
+    previews.update("/p", "other", &messages("keep"));
+    for i in 0..MAX_PENDING + 1 {
+        previews.update("/p", "updated", &messages(&i.to_string()));
+    }
+    let updated = previews.file("/p", "updated").unwrap();
+    assert!(
+        !updated.exists(),
+        "update must not do filesystem work itself"
+    );
+    run_pending(&previews);
+    assert!(
+        !deleted.exists(),
+        "the worker must not restore the deleted copy"
+    );
+
+    let mut later = Previews::new(Some(dir.path().to_owned()));
+    assert!(later.begin("/p", "other"));
+    assert_eq!(
+        later.load("/p", "updated"),
+        Some(messages(&MAX_PENDING.to_string()))
+    );
+    later.finish();
+}
+
+#[test]
+fn delete_overflow_resets_only_the_project_unless_many_projects_are_queued() {
+    for same_project in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = Previews::new(Some(dir.path().to_owned()));
+        first.update("/p0", "s0", &messages("deleted"));
+        first.update("/unrelated", "kept", &messages("unrelated"));
+        first.finish();
+
+        let mut previews = offline_previews(dir.path());
+        let deleted = previews.file("/p0", "s0").unwrap();
+        let kept = previews.file("/unrelated", "kept").unwrap();
+        assert!(deleted.exists() && kept.exists());
+        for i in 0..=MAX_PENDING {
+            let root = if same_project {
+                "/p0".into()
+            } else {
+                format!("/p{i}")
+            };
+            previews.forget(&root, &[format!("s{i}")]);
+        }
+        assert!(!previews.begin("/p0", "s0"));
+        assert_eq!(previews.begin("/unrelated", "kept"), same_project);
+        previews.update("/p0", "new", &messages("written after delete"));
+        run_pending(&previews);
+        assert!(!deleted.exists());
+        assert_eq!(kept.exists(), same_project);
+        assert!(previews.file("/p0", "new").unwrap().exists());
+    }
 }

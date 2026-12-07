@@ -242,6 +242,26 @@ fn cloud_usage_and_cached_usage_populate_last_inference_for_cache_badge() {
 }
 
 #[test]
+fn saved_session_reads_queue_only_the_recent_preview_budget() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    let (id, _) = requested(&mut model, Command::SessionMessages("old".into()), 3);
+    let messages: Vec<_> = (0..100)
+        .map(|i| json!({"role": "user", "content": format!("message {i}")}))
+        .collect();
+    respond(
+        &mut model,
+        id,
+        "session_messages",
+        json!({"session_id": "old", "messages": messages}),
+    );
+    assert_eq!(
+        model.read_sessions,
+        vec![("old".to_owned(), messages[20..].to_vec())]
+    );
+}
+
+#[test]
 fn saved_session_reads_are_kept_for_previews_and_refreshed_after_turns() {
     let mut model = Model::starting();
     let mut supported = ready("s1");

@@ -424,12 +424,15 @@ fn sessions_show_what_runs_in_other_tabs() {
     assert!(!snap.sessions.iter().any(|s| s.id == "idle"));
 }
 
-/// The UI's side of [`patch`]: replace the changed fields and the transcript's tail.
+/// The UI's side of [`patch`]: apply changed fields, the new tail and individual row updates.
 fn apply(prev: &Snapshot, patch: &serde_json::Map<String, Value>) -> Value {
     let mut out = serde_json::to_value(prev).unwrap();
     let object = out.as_object_mut().unwrap();
     for (key, value) in patch {
-        if key == "entriesFrom" || key == "entriesTail" {
+        if matches!(
+            key.as_str(),
+            "entriesFrom" | "entriesTail" | "entriesUpdates"
+        ) {
             continue;
         }
         object.insert(key.clone(), value.clone());
@@ -439,7 +442,47 @@ fn apply(prev: &Snapshot, patch: &serde_json::Map<String, Value>) -> Value {
         entries.truncate(from as usize);
         entries.extend(patch["entriesTail"].as_array().unwrap().iter().cloned());
     }
+    if let Some(updates) = patch.get("entriesUpdates").and_then(Value::as_array) {
+        let entries = object["entries"].as_array_mut().unwrap();
+        for update in updates {
+            entries[update[0].as_u64().unwrap() as usize] = update[1].clone();
+        }
+    }
     out
+}
+
+#[test]
+fn old_row_updates_do_not_serialize_unchanged_history() {
+    let w = workspace();
+    let model = preview::model(Preview::Session, &w.root);
+    let mut prev = Snapshot::new(&model, Some(&w), 0);
+    prev.entries = vec![prev.entries[0].clone(); 100];
+    let mut next = prev.clone();
+    let changed = Arc::new(EntryView::User {
+        text: "An updated prompt".into(),
+        images: 0,
+    });
+    next.entries[0] = changed.clone();
+    next.entries[50] = changed.clone();
+    let expected_updates = json!([[0, changed], [50, changed]]);
+
+    let delta = patch(&prev, &next);
+    assert_eq!(json!(delta), json!({"entriesUpdates": expected_updates}));
+    assert_eq!(apply(&prev, &delta), serde_json::to_value(&next).unwrap());
+
+    next.entries.push(changed);
+    let delta = patch(&prev, &next);
+    assert_eq!(delta["entriesFrom"], prev.entries.len());
+    assert_eq!(delta["entriesTail"].as_array().unwrap().len(), 1);
+    assert_eq!(delta["entriesUpdates"], expected_updates);
+    assert_eq!(apply(&prev, &delta), serde_json::to_value(&next).unwrap());
+
+    next.entries.truncate(75);
+    let delta = patch(&prev, &next);
+    assert_eq!(delta["entriesFrom"], 75);
+    assert_eq!(delta["entriesTail"], json!([]));
+    assert_eq!(delta["entriesUpdates"], expected_updates);
+    assert_eq!(apply(&prev, &delta), serde_json::to_value(&next).unwrap());
 }
 
 #[test]

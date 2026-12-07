@@ -138,9 +138,13 @@ export async function startPreview() {
   const publish = () => emit('snapshot', { seq: ++seq, base: seq - 1, full: JSON.parse(JSON.stringify(snap)) });
   /** Send only what changed, as the app does while text streams. */
   const patch = (change) => {
-    const { entriesFrom, entriesTail, ...fields } = change;
+    const { entriesFrom, entriesTail, entriesUpdates, ...fields } = change;
     Object.assign(snap, fields);
     if (entriesFrom !== undefined) snap.entries = snap.entries.slice(0, entriesFrom).concat(entriesTail ?? []);
+    if (entriesUpdates?.length) {
+      snap.entries = snap.entries.slice();
+      for (const [index, entry] of entriesUpdates) snap.entries[index] = entry;
+    }
     if ('turnRunning' in change || 'connection' in change) change.canSend = snap.canSend = canSend();
     emit('snapshot', { seq: ++seq, base: seq - 1, patch: JSON.parse(JSON.stringify(change)) });
   };
@@ -738,7 +742,7 @@ export async function startPreview() {
         const images = (args.images?.length ?? 0) + (args.inlineImages?.length ?? 0);
         if (!text && !images && !args.documents?.length) throw new Error('The prompt is empty');
         patch({ turnRunning: true, entriesFrom: snap.entries.length, entriesTail: [{ kind: 'user', text, images }] });
-        return null;
+        return images ? text : null;
       }
       if (['abort', 'approve', 'set_approval', 'question_presented', 'answer_question'].includes(cmd)) {
         checkDestination(args);

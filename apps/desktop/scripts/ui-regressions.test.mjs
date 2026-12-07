@@ -57,6 +57,26 @@ test(`${browserName}: rename the running chat and a saved chat without switching
   } finally { await page.close(); }
 });
 
+test(`${browserName}: updating old transcript rows preserves the rest of the chat`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(() => {
+      const p = window.__preview;
+      const answer = text => ({ kind: 'assistant', text, reasoning: '', streaming: false, abandoned: false });
+      p.patch({ entriesFrom: 0, entriesTail: [answer('First reply'), answer('Middle reply'), answer('Latest reply')] });
+      p.patch({ entriesUpdates: [[0, answer('Updated first reply')], [2, answer('Updated latest reply')]] });
+    });
+    const middle = page.getByText('Middle reply', { exact: true });
+    await middle.waitFor();
+    await page.getByText('Updated first reply', { exact: true }).waitFor({ timeout: 5000 });
+    await page.getByText('Updated latest reply', { exact: true }).waitFor();
+    assert.equal(await middle.count(), 1);
+    assert.equal(await page.getByText('First reply', { exact: true }).count(), 0);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: pack and bookmark a chat without interrupting the turn`, async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -994,6 +1014,34 @@ test(`${browserName}: spoken replies are an independent chat toggle next to the 
     await speaker.click();
     await speaker.and(page.locator('[aria-pressed="false"]')).waitFor();
     assert.equal(await mic.getAttribute('aria-pressed'), 'true');
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: a sent prompt image stays visible and opens after a follow-up`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    await prompt.fill('Look at this image');
+    await prompt.evaluate(el => {
+      const clipboardData = new DataTransfer();
+      const png = atob('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nO3NMQ0AAAgDsB34N4BYUMFB0qR/Uz2nIhAIBAKBQCAQCL4EC+w7eFstPuLuAAAAAElFTkSuQmCC');
+      clipboardData.items.add(new File([Uint8Array.from(png, c => c.charCodeAt(0))], 'sample.png', { type: 'image/png' }));
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    });
+    await page.getByRole('button', { name: 'Preview sample.png' }).waitFor();
+    await prompt.press('Enter');
+    const thumbnail = page.getByRole('button', { name: 'Enlarge sample.png' });
+    await thumbnail.waitFor();
+    await page.evaluate(() => window.__preview.patch({ turnRunning: false }));
+    await prompt.fill('A follow-up without an image');
+    await prompt.press('Enter');
+    await page.getByText('A follow-up without an image', { exact: true }).waitFor();
+    await thumbnail.click();
+    const image = page.getByRole('dialog', { name: 'sample.png' }).getByRole('img');
+    await image.waitFor();
+    await page.waitForFunction(() => document.querySelector('[role="dialog"] img')?.naturalWidth === 32);
   } finally { await page.close(); }
 });
 

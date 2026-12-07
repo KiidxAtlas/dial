@@ -196,7 +196,11 @@ pub(super) fn find(layout: &Layout, wanted: &str) -> Result<crate::storage::sess
     if wanted.is_empty() {
         return Err(invalid("session_id must not be empty"));
     }
-    Session::find_exact(layout, wanted)
+    exact_match(Session::find_exact(layout, wanted))
+}
+
+fn exact_match<T>(found: Result<Option<T>>) -> Result<T> {
+    found
         .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?
         .ok_or_else(|| {
             coded(
@@ -243,9 +247,10 @@ pub(super) fn messages(layout: &Layout, params: &Value) -> Result<Value> {
     let wanted = params["session_id"]
         .as_str()
         .ok_or_else(|| invalid("session_messages requires params.session_id"))?;
-    let info = find(layout, wanted)?;
-    let session = Session::read(&info.path)
-        .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
+    if wanted.is_empty() {
+        return Err(invalid("session_id must not be empty"));
+    }
+    let session = exact_match(Session::read_exact(layout, wanted))?;
     if params["recent"] == true {
         return Ok(recent_preview(wanted, session.recent_client_messages(80)));
     }

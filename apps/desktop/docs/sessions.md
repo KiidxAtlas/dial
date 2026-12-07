@@ -140,10 +140,12 @@ saved conversation instead of a blank **Loading conversation…**:
    session, so long chats can show a preview too. The newest prepared previews are reused from
    memory. Copies live under `session-previews/` in the private app folder (owner-only on macOS
    and Linux); each project keeps up to 200, and permanent deletion removes the copy.
+   Desktop keeps only those recent records for the preview. Saving the copy runs in the background.
 2. **If there is no local copy**, a compatible running engine can read recent saved messages
    without resuming the session. A cache hit skips this request. Once the live transcript is ready,
    Desktop restores the saved reading position or follows the newest message. Older rows are
    drawn as you scroll up.
+   The engine reads the journal once for this preview without taking its writer lock.
 
 The preview is read-only: the composer waits, and approvals, questions and the plan appear once
 the session has opened. A session Desktop has never shown, opened with an older engine, still

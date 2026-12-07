@@ -251,7 +251,11 @@ interface SnapshotEvent {
   seq: number;
   base: number;
   full?: Snapshot;
-  patch?: Partial<Snapshot> & { entriesFrom?: number; entriesTail?: Snapshot["entries"] };
+  patch?: Partial<Snapshot> & {
+    entriesFrom?: number;
+    entriesTail?: Snapshot["entries"];
+    entriesUpdates?: [number, Snapshot["entries"][number]][];
+  };
 }
 
 /** Number of the snapshot on screen; `0` before the first. */
@@ -269,9 +273,13 @@ function accept(seq: number, next: Snapshot) {
 
 /** `prev` with `patch` applied; unchanged entries keep their identity. */
 export function applyPatch(prev: Snapshot, patch: NonNullable<SnapshotEvent["patch"]>): Snapshot {
-  const { entriesFrom, entriesTail, ...fields } = patch;
+  const { entriesFrom, entriesTail, entriesUpdates, ...fields } = patch;
   const next = { ...prev, ...fields };
   if (entriesFrom !== undefined) next.entries = prev.entries.slice(0, entriesFrom).concat(entriesTail ?? []);
+  if (entriesUpdates?.length) {
+    if (entriesFrom === undefined) next.entries = next.entries.slice();
+    for (const [index, entry] of entriesUpdates) next.entries[index] = entry;
+  }
   return next;
 }
 
