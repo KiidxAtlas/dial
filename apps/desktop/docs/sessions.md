@@ -7,6 +7,8 @@ How the sidebar lists sessions and what happens when you open one.
 The sidebar follows **Settings → Appearance → Theme** (Light, Dark, or Match system) and the
 selected color theme.
 
+The sidebar has three blocks: **Companion chat** at the top, **Chats** in the middle, and a panel at the bottom with **Identities** and then **Types**. Types starts collapsed by default, and Desktop remembers whether you leave it open or closed. While Companion or its research and delegated sessions are running, the Companion chat row shows **Working · N**, where N is the number of those sessions currently running.
+
 Sessions are grouped, top to bottom. Filed chats appear in their folders instead of the status, pin or age groups.
 
 | Group | What is in it |
@@ -18,8 +20,9 @@ Sessions are grouped, top to bottom. Filed chats appear in their folders instead
 | **Recents** | Every other session with messages or a saved draft, newest activity first. When they span more than one age, Recents splits into **Today**, **Yesterday**, **This week** and **Older**. |
 | **New session** | The blank session on screen, until it has a message or a draft. |
 
-A working or waiting row says so under its title, even inside a folder; the session on screen names
-its question, the approval it asks for, or its current plan step. Within Recents, the order follows
+A folder header shows how many of its chats are **Working** or **Needs you**, even when collapsed.
+A working or waiting row says so under its title; the session on screen names its question, the
+approval it asks for, or its current plan step. Within Recents, the order follows
 activity, not attention:
 
 - **Only conversation activity moves a session.** Recents uses the engine's last conversation timestamp, as does `dial -c`. With older engines Desktop preserves the previous position and age group until the message count changes.
@@ -34,11 +37,27 @@ filter titles, or switch to **Messages** to search saved conversations.
 Use **New chat** in the sidebar (or `/new`) to start fresh and keep the current chat. Use `/clear`
 to start fresh and move the current chat to **Recently Deleted**, where you can restore it.
 Stop a running chat before clearing it. Companion has its own reset action.
+New chat does not wait for the current turn to finish; that turn stays in its own chat.
+Deleting the chat on screen opens another chat from the sidebar, including chats in collapsed folders.
+If none remain, Desktop starts a fresh chat. Deleting a background chat leaves the current chat open.
+Rename a chat from its title menu or the sidebar (select a row and press **F2**). Renaming does
+not switch chats or interrupt a turn. A chat open in another Dial process must be renamed there.
+
+From the title menu, **Export as Markdown…** and **Export as HTML…** save a transcript inside the
+project folder without overwriting a file. You can export during a turn: the file contains the
+recorded conversation at the time of export, not text that is still streaming.
+**Pack to a file** captures the saved conversation and its recorded companions in a `.dialpack`.
+**Label the latest message…** bookmarks the saved entry selected when you open the label editor;
+new replies do not move the bookmark. Neither action stops the turn.
 
 **Speak replies in this chat**, the speaker button directly to the right of the microphone,
 is off by default. Turn it on to hear replies to typed or spoken prompts in this open chat.
 The microphone works with spoken replies off, and **Read aloud** still plays a single reply on
 request. Other chats and Companion keep their own settings.
+
+Use **Duplicate** in an idle saved chat’s menu to open a copy of the whole conversation. You can
+duplicate a saved chat while a different chat is working or waiting for an approval; that chat
+keeps its turn and approval in its original session.
 
 **Fork from this message** and **Edit from this message** ask the active idle engine to copy the
 saved conversation up to, but not including, the selected prompt. The source session and working
@@ -47,10 +66,17 @@ the same source tab when the engine replies. If a fork is not confirmed, check t
 before trying again. Only a known older private engine that advertises the previous fork and
 rewind methods uses Desktop’s compatibility path.
 
-Use the folder icon or right-click in the Sessions list to create a chat folder. Drop a chat anywhere on a folder,
-including over chats already in it, or use **Move to chat folder…** in the chat's menu. Filing a
-working chat does not interrupt its turn. Drag a folder by its header and drop it before or after
-another folder to change the saved order for this project.
+Right-click the sidebar background for **New chat** and **New chat folder…**. The folder icon also
+creates a folder. Drop a chat anywhere on a folder, including over chats already in it, or use
+**Move to chat folder…** in the chat’s menu. To remove a chat from its folder, drag it onto the
+**Drop to remove from folder** target on the Chats heading, onto an unfiled chat, or into the
+blank space below the list. Filing or unfiling a working chat does not interrupt its turn.
+Drag a folder by its header and drop it before or after another folder to change the saved order.
+
+Right-click a folder (or use its **…** button) to set its **Default Identity**. **New chat in folder**
+files the chat there and starts it with that Identity. Choose **Default Dial** to clear the folder
+default. Changing a default or moving a chat between folders does not change any existing chat’s
+Identity. You can still switch Identities in each chat.
 
 ## Rich answers in the transcript
 

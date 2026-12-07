@@ -46,6 +46,7 @@ function choose(item: Action) {
     return;
   }
   if (item.prompt) {
+    item.prompt.prepare?.();
     prompt.value = item.prompt;
     void place();
     return;

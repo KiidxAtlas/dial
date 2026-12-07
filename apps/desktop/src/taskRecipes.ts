@@ -88,15 +88,15 @@ export function projectStarters(facts: ProjectFacts, recipes: TaskRecipe[] = tas
   return [...lead, ...recipes.filter((r) => !lead.some((l) => l.id === r.id))];
 }
 
-export function canUseTaskRecipes(snap: Snapshot) {
-  return !snap.turnRunning && (snap.canSend || snap.connection.state === "preview");
+/** Recipes edit the local draft; engine state only controls what can be sent. */
+export function canUseTaskRecipes({ workspace, sessionId, startupDraftKey }: Snapshot) {
+  return !!workspace && !draftFor({ workspace, sessionId, startupDraftKey }).sending;
 }
 
 /** Prepare a prompt, never send it or change the engine's permissions. */
 export function insertTaskRecipe(prompt: string) {
   const snap = snapshot.value;
-  if (!snap?.workspace || !canUseTaskRecipes(snap)) return;
-  if (draftFor({ workspace: snap.workspace, sessionId: snap.sessionId }).sending) return;
+  if (!snap || !canUseTaskRecipes(snap)) return;
   ui.settingsOpen = false;
   addToPrompt(prompt);
 }

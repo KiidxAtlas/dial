@@ -463,6 +463,14 @@ export const engine = {
     const snap = snapshot.value;
     return snap?.workspace ? call("new_session", { workspaceRoot: snap.workspace.root, sessionId: snap.sessionId, onlyIfIdle }) : Promise.resolve(false);
   },
+  /** Wait for the engine's exact new ID so caller metadata cannot attach to a resumed chat. */
+  async createSession(workspaceRoot: string): Promise<string> {
+    const snap = snapshot.value;
+    if (snap?.workspace?.root !== workspaceRoot) throw new Error('The project changed. No chat was created.');
+    const id = await invoke<string | null>('new_session', { workspaceRoot, sessionId: snap.sessionId, confirmCreated: true });
+    if (!id) throw new Error('Dial did not confirm the new chat.');
+    return id;
+  },
   async resume(sessionId: string, workspaceRoot?: string, waitForClose = false) {
     try {
       return await invoke<"local" | "external">("resume", { sessionId, workspaceRoot, waitForClose });
@@ -485,26 +493,38 @@ export const engine = {
     await engine.refreshModels();
     return true;
   },
-  async deleteSessions(sessions: Deletable[]): Promise<boolean> {
+  async deleteSessions(sessions: Deletable[], startFresh = false): Promise<boolean> {
     const snap = snapshot.value, root = snap?.workspace?.root;
     if (!root || !sessions.length) return false;
     const ids = sessions.map(s => s.id);
     const busy = () => snapshot.value?.sessions.some(s => ids.includes(s.id) && (s.running || s.waiting));
     if (busy()) { showToast('Stop the running session before moving it to Recently Deleted'); return false; }
     if (ids.length > 1 && !await ask('You can restore these sessions from Recently Deleted in the sidebar.', { title: `Move ${ids.length} sessions?`, okLabel: 'Move sessions' })) return false;
-    if (snapshot.value?.workspace?.root !== root || busy()) return false;
+    const { sessionGroups } = await import('./sessionActions');
+    const current = snapshot.value;
+    if (current?.workspace?.root !== root || busy()) return false;
     if (!changeTrash(root, ids, false)) return false;
-    if (snapshot.value.sessionId && ids.includes(snapshot.value.sessionId) && !await engine.newSession(true)) {
-      restoreSessions(root, ids);
-      return false;
+    if (current.sessionId && ids.includes(current.sessionId)) {
+      // Use the Chats list, including collapsed folders, regardless of the current search.
+      const remaining = startFresh ? [] : sessionGroups({ ...current, workspace: current.workspace }, '', true).flatMap(group => group.sessions);
+      const next = remaining.find(s => !s.openElsewhere) ?? remaining[0];
+      const switched = next ? await engine.resume(next.id, root) === 'local' : await engine.newSession(true);
+      if (!switched) {
+        restoreSessions(root, ids);
+        return false;
+      }
     }
     showToast(`Moved ${ids.length === 1 ? 'session' : `${ids.length} sessions`} to Recently Deleted`, { action: { label: 'Undo', run: () => restoreSessions(root, ids) } });
     return true;
   },
-  renameSession: (sessionId: string, title: string) => call("rename_session", { sessionId, title }),
+  renameSession: (sessionId: string, title: string) => {
+    const root = snapshot.value?.workspace?.root;
+    return root ? call("rename_session", { workspaceRoot: root, sessionId, title }) : Promise.resolve(false);
+  },
   pinSession: (sessionId: string, pinned: boolean) => call("pin_session", { sessionId, pinned }),
   /** Copy a session into a new one and open the copy. */
-  forkSession: (sessionId: string) => call("fork_session", { sessionId }),
+  forkSession: (sessionId: string, workspaceRoot = snapshot.value?.workspace?.root) =>
+    workspaceRoot ? call("fork_session", { workspaceRoot, sessionId }) : Promise.resolve(false),
   /**
    * Copy the conversation up to (not including) a prompt and open the copy; resolves to the copy's
    * id, or `null` when cancelled or it failed. `edit` words the confirmation for "Edit from here".

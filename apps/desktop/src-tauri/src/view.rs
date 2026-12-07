@@ -882,6 +882,7 @@ pub struct Snapshot {
     pub plan: Vec<TaskView>,
     pub changes: Vec<ChangeView>,
     pub stats: StatsView,
+    pub session_review: Option<Value>,
     /// How full the model's context is, once the engine reported it.
     pub context: Option<ContextView>,
     pub voice: VoiceView,
@@ -1093,6 +1094,7 @@ impl Snapshot {
                 succeeded: stats.succeeded,
                 failed: stats.failed,
             },
+            session_review: model.session_review.clone(),
             context: model.context.map(|usage| ContextView {
                 tokens: usage.tokens,
                 window: model.context_window(),
@@ -1394,6 +1396,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
         plan,
         changes,
         stats,
+        session_review,
         context,
         voice,
     } = next;
@@ -1441,6 +1444,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     field!(plan, "plan");
     field!(changes, "changes");
     field!(stats, "stats");
+    field!(session_review, "sessionReview");
     field!(context, "context");
     field!(voice, "voice");
     let same = prev

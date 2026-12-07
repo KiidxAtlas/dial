@@ -260,9 +260,12 @@ pub enum Command {
     },
     /// Copy a session of this project into a new one and switch to the copy.
     ForkSession(String),
-    /// Write the active session to `path`, relative to the project root: a standalone page when
-    /// the name ends in `.html` or `.htm`, else Markdown.
-    Export(String),
+    /// Write the named active session to a project-relative file: HTML for `.html` or `.htm`,
+    /// otherwise Markdown.
+    Export {
+        session_id: String,
+        path: String,
+    },
     /// Undo the last turn: restore the files it changed and rewind the conversation.
     Undo,
     /// Add guidance to the running turn; the engine takes it at its next step.
@@ -571,8 +574,8 @@ impl Command {
                 json!({ "session_id": session_id, "pinned": pinned }),
             ),
             Self::ForkSession(id) => (Purpose::Fork, "fork_session", json!({ "session_id": id })),
-            Self::Export(path) => {
-                let html = std::path::Path::new(&path)
+            Self::Export { session_id, path } => {
+                let html = std::path::Path::new(path)
                     .extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| {
@@ -582,7 +585,7 @@ impl Command {
                 (
                     Purpose::Export,
                     "export",
-                    json!({ "format": format, "path": path }),
+                    json!({ "format": format, "path": path, "session_id": session_id }),
                 )
             }
             Self::Undo => (Purpose::Undo, "undo", json!({ "turns": 1 })),
@@ -960,6 +963,7 @@ pub struct Engine {
     updates: Receiver<Update>,
     stop: Arc<AtomicBool>,
     runtime_install: Arc<()>,
+    session_mutation: Arc<()>,
     poll_waker: Arc<OnceLock<PollWaker>>,
     done: Receiver<()>,
     worker: Option<JoinHandle<()>>,
@@ -1035,6 +1039,7 @@ impl Engine {
             updates,
             stop,
             runtime_install: Arc::new(()),
+            session_mutation: Arc::new(()),
             poll_waker,
             done,
             worker: Some(worker),
@@ -1083,6 +1088,10 @@ impl Engine {
         Arc::strong_count(&self.runtime_install) > 1
     }
 
+    pub fn mutating_session(&self) -> bool {
+        Arc::strong_count(&self.session_mutation) > 1
+    }
+
     pub(crate) fn watch(
         &self,
         session: String,
@@ -1113,6 +1122,9 @@ impl Engine {
         let guard = match &call {
             Call::Rpc("runtime_update", params) if params["action"] == "apply" => {
                 Some(self.runtime_install.clone())
+            }
+            Call::Rpc("rename_session" | "move_saved_session" | "export" | "pack_session" | "label_session", _) => {
+                Some(self.session_mutation.clone())
             }
             _ => None,
         };

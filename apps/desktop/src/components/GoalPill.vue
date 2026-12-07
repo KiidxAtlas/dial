@@ -5,18 +5,24 @@ import { computed, watch } from "vue";
 import { ask } from "../confirmation";
 import type { OpenSnapshot } from "../types";
 import { openMenu, type MenuItem } from "../ui";
-import { goal, goalAction, loadGoal } from "../engineTools";
+import { engineCall, goal, goalAction, noteGoal } from "../engineTools";
 
 const props = defineProps<{ snap: OpenSnapshot }>();
 const live = computed(() => props.snap.connection.state === "live");
 
-// Fresh for each session, after reconnecting, and when a turn ends (the goal loop counts tokens
-// and can finish, pause or run out of budget during one).
+// Read from the engine's live goal state, including when opening a chat already running.
+// Keep the current state while a read is pending, but never show another chat's goal.
 watch(
-  () => [props.snap.sessionId, live.value, props.snap.turnRunning] as const,
-  ([, now, running]) => {
-    if (!now) goal.value = null;
-    else if (!running) void loadGoal();
+  [() => props.snap.workspace.root, () => props.snap.sessionId, () => props.snap.engineId, live, () => props.snap.turnRunning],
+  async ([root, sessionId, engineId, now], old, cleanup) => {
+    if (!now || root !== old?.[0] || sessionId !== old?.[1] || engineId !== old?.[2]) goal.value = null;
+    if (!now) return;
+    let active = true;
+    cleanup(() => { active = false; });
+    try {
+      const reply = await engineCall("goal", { action: "get" }, root, { sessionId, engineId });
+      if (active) noteGoal(reply);
+    } catch { /* Leave the last confirmed goal for this session intact. */ }
   },
   { immediate: true },
 );

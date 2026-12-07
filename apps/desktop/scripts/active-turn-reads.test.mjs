@@ -1,0 +1,84 @@
+// Uses the browser preview fixtures: node scripts/ui-preview.mjs --fixtures
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chromium, webkit } from 'playwright';
+import { createServer } from 'vite';
+
+const browserName = process.env.DIAL_UI_BROWSER ?? 'chromium';
+const browserType = { chromium, webkit }[browserName];
+assert.ok(browserType, `Unknown UI test browser: ${browserName}`);
+
+test(`${browserName}: active chats expose scoped receipts without enabling checkpoint actions`, async () => {
+  const server = await createServer({ server: { host: '127.0.0.1', port: 0, hmr: false, watch: null } });
+  let browser;
+  try {
+    await server.listen();
+    browser = await browserType.launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    page.setDefaultTimeout(5000);
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/dev/ui-preview.html?state=idle`);
+    const picker = page.locator('.picker .trigger');
+    await picker.waitFor();
+    const scope = await page.evaluate(() => {
+      const preview = window.__preview;
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      const turn = (id, label, files, outcome = 'completed') => ({ id, label, outcome, turn: files.length ? 2 : null, files, details: [`Recorded ${label} details`], step_limit: false });
+      const turns = [turn('recent', 'Recent turn', []), turn('earlier', 'Earlier turn', ['review.txt'])];
+      window.receiptReads = [];
+      ipc.invoke = async (command, args) => {
+        if (command !== 'engine_call') return invoke(command, args);
+        const { method, params, workspaceRoot, expectSession } = args;
+        const { sessionId, model, turnRunning } = preview.snap;
+        const kind = method === 'evidence' ? params.action : method;
+        if (['goal', 'turns', 'model_request', 'checkpoint_diff', 'restore_checkpoint_files'].includes(kind)) {
+          window.receiptReads.push({ kind, workspaceRoot, expectSession, running: turnRunning });
+          if (kind === 'goal') return { goal: { goal: { id: 'goal', objective: 'Preserve the receipts', status: 'paused', token_budget: null, tokens_used: 100 } } };
+          if (kind === 'turns') return { session_id: sessionId, turns: turnRunning ? turns : [turn('next', 'Just finished', [], 'interrupted'), ...turns] };
+          if (kind === 'model_request') return { session_id: sessionId, last_request: { provider: model.provider, model: model.modelId, succeeded: true } };
+          if (kind === 'checkpoint_diff') return { path: 'review.txt', turn: 2, diff: '@@ -1 +1 @@\n-before\n+after\n', token: 'file-token', safe_restore: true };
+          return {};
+        }
+        return invoke(command, args);
+      };
+      const { workspace, sessionId, engineId } = preview.snap;
+      preview.patch({ engineId: engineId + 1, turnRunning: true });
+      return { workspaceRoot: workspace.root, expectSession: { sessionId, engineId: engineId + 1 } };
+    });
+
+    await page.getByRole('button', { name: /Goal paused/ }).waitFor();
+    await picker.click();
+    await page.waitForFunction(() => document.querySelector('.picker .trigger')?.title.includes('Last observed request succeeded'));
+    await page.keyboard.press('Escape');
+    assert.match(await picker.getAttribute('title'), /Last observed request succeeded/);
+
+    const results = page.locator('details.recorded');
+    await results.locator('summary').click();
+    const selection = results.getByRole('combobox', { name: 'Recorded turns (newest first)' });
+    await selection.selectOption('earlier');
+    await results.getByText('Recorded Earlier turn details').waitFor();
+    const file = results.getByRole('button', { name: 'review.txt', exact: true });
+    assert.equal(await file.isDisabled(), true);
+    assert.deepEqual(await page.evaluate(() => window.receiptReads.toSorted((a, b) => a.kind.localeCompare(b.kind))),
+      ['goal', 'model_request', 'turns'].map(kind => ({ kind, ...scope, running: true })));
+
+    await page.evaluate(() => window.__preview.patch({ turnRunning: false }));
+    await results.locator('summary').getByText(/interrupted/).waitFor();
+    assert.equal(await selection.inputValue(), 'earlier');
+    assert.equal(await file.isEnabled(), true);
+    await file.click();
+    await results.getByRole('button', { name: 'Restore this file to before the turn…' }).click();
+    const confirmation = page.getByRole('dialog', { name: 'Restore checkpointed file' });
+    await confirmation.waitFor();
+    await page.evaluate(() => window.__preview.patch({ turnRunning: true }));
+    await confirmation.getByRole('button', { name: 'Restore file' }).click();
+    await confirmation.waitFor({ state: 'hidden' });
+    assert.equal(await selection.inputValue(), 'earlier');
+    assert.equal(await file.isDisabled(), true);
+    assert.equal(await results.getByRole('button', { name: 'Undo hunk' }).count(), 0);
+    assert.equal(await page.evaluate(() => window.receiptReads.some(call => call.kind === 'restore_checkpoint_files')), false);
+  } finally {
+    try { await browser?.close(); }
+    finally { await server.close(); }
+  }
+});

@@ -63,10 +63,11 @@ test('preview session actions reject replaced workers and only act on the origin
   assert.deepEqual(await invoke('compact_session', { ...scope, ...commands.compact_session }), { compacted: false, context_reset: true });
   assert.equal(await invoke('retry_turn', scope), null);
   assert.equal(state.snap.turnRunning, true);
-  state.patch({ turnRunning: false });
   await invoke('export_session', { ...scope, path });
   assert.equal(state.lastExport.path, path);
   assert.equal(state.lastExport.sessionId, 'a');
+  assert.equal(state.snap.turnRunning, true);
+  state.patch({ turnRunning: false });
   assert.deepEqual(await invoke('undo_turn', scope), { outcome: 'complete', dropped: 2 });
   assert.deepEqual(state.snap.entries, []);
   state.patch({ engineId: scope.expectSession.engineId + 1 });

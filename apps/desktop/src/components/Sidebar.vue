@@ -13,14 +13,15 @@ import { SIDEBAR_MIN } from "../layoutRoom";
 import { sidebarWidth, sidebarWidthLimit, setSidebarWidth } from "../workspace";
 import { sidebarSections } from "../sidebarSections";
 import { clickKind, pickAfter } from "../picking";
-import { changeChatFolders, copyText, fileChatsItem, finishRename, goToSession, nameChatFolderItem, sessionGroups, sessionItems, sessionStatus, startRename } from "../sessionActions";
+import { changeChatFolders, copyText, fileChatsItem, finishRename, goToSession, nameChatFolderItem, newChatInFolder, sessionGroups, sessionItems, sessionStatus, startRename } from "../sessionActions";
 import { isTypeSession } from "../savedTypes";
 import { clearRecentProjects, forgetProject, loadRecentProjects, projectItems, recentProjects as recent } from "../projects";
 import Icon from "./Icon.vue";
 import SidebarTypes from "./types/SidebarTypes.vue";
 import SidebarIdentities from "./identities/SidebarIdentities.vue";
 import type { SidebarView } from "../sidebarView";
-import { deleteChatFolder, fileChats, reorderChatFolder, toggleChatFolder, type ChatFolder } from "../chatFolders";
+import { chatFolders, deleteChatFolder, fileChats, reorderChatFolder, setChatFolderIdentity, toggleChatFolder, type ChatFolder } from "../chatFolders";
+import { identities } from "../identities";
 
 const props = defineProps<{ snap: SidebarView }>();
 
@@ -37,6 +38,15 @@ watch(() => props.snap.workspace.root, async (root, _, onCleanup) => {
 const collabSelected = computed(() => !!props.snap.collabSessionId && props.snap.sessionId === props.snap.collabSessionId && !ui.settingsOpen && !ui.typeOpen);
 function openCollabRow() { void openCollabChat(props.snap.workspace.root); }
 function collabMenu() { if (props.snap.collabSessionId && live.value) void startFreshCollab(props.snap.workspace.root); }
+/** Companion's own chat plus the research and delegated sessions it runs, while they work. */
+const collabWorking = computed(() => {
+  const id = props.snap.collabSessionId;
+  const owned = new Set(props.snap.collabSessions ?? []);
+  return props.snap.sessions.filter(s => s.running && (s.id === id || owned.has(s.id))).length;
+});
+const collabLabel = computed(() => collabWorking.value
+  ? `Companion chat, ${collabWorking.value} ${collabWorking.value === 1 ? "session" : "sessions"} working`
+  : "Companion chat");
 const searchMessages = ref(false);
 const { results, searching, searchError, canExpand, loadMore, searchTranscripts } = useTranscriptSearch(
   () => props.snap.workspace.root, () => ui.sessionFilter, computed(() => searchMessages.value && live.value), engine.searchTranscripts,
@@ -187,12 +197,33 @@ function newChatFolder(event: MouseEvent) {
   openMenu(event, [nameChatFolderItem(project.value.root)], event.type === 'click' ? event.currentTarget as HTMLElement : null, 'Chat folders');
 }
 
+function sidebarActions(event: MouseEvent) {
+  if (event.defaultPrevented || (event.target as Element | null)?.closest('input, textarea, [contenteditable]')) return;
+  openMenu(event, [
+    { label: 'New chat', icon: 'plus', disabled: !live.value, run: newSession },
+    nameChatFolderItem(project.value.root),
+  ], null, 'Chats');
+}
+
 function folderActions(event: MouseEvent, folder: ChatFolder) {
   const root = project.value.root;
-  openMenu(event, [nameChatFolderItem(root), nameChatFolderItem(root, folder), {
-    label: 'Remove folder (keep chats)', icon: 'trash', danger: true,
-    run: () => changeChatFolders(() => deleteChatFolder(root, folder.id)),
-  }], event.type === 'click' ? event.currentTarget as HTMLElement : null, folder.name);
+  const choose = (id?: string) => changeChatFolders(() => setChatFolderIdentity(root, folder.id, id));
+  const defaultId = identities.list.find(item => item.id === folder.defaultIdentityId)?.id;
+  openMenu(event, [
+    { label: 'New chat in folder', icon: 'plus', disabled: !live.value, run: () => {
+      ui.settingsOpen = false;
+      void newChatInFolder(root, folder.id);
+    } },
+    { label: 'Default Identity', icon: 'identity', submenu: [
+      { label: 'Default Dial', hint: defaultId ? undefined : '✓', run: () => choose() },
+      ...identities.list.map(item => ({ label: item.name, hint: item.id === defaultId ? '✓' : undefined, run: () => choose(item.id) })),
+    ] },
+    nameChatFolderItem(root, folder),
+    nameChatFolderItem(root),
+    { label: 'Remove folder (keep chats)', icon: 'trash', danger: true,
+      run: () => changeChatFolders(() => deleteChatFolder(root, folder.id)),
+    },
+  ], event.type === 'click' ? event.currentTarget as HTMLElement : null, folder.name);
 }
 
 function toggleFolder(folder: ChatFolder) {
@@ -215,8 +246,8 @@ function pick(session: Session, kind: ReturnType<typeof clickKind>) {
 const pickedSessions = computed(() => sessions.value.filter((s) => ui.picked.has(s.id)));
 
 // Use pointer capture for in-app moves, leaving the native file-drop bridge alone.
-type DragItem = { kind: 'chat'; title: string; ids: string[] } | { kind: 'folder'; title: string; id: string };
-type DropTarget = { id: string; side: 'inside' | 'before' | 'after' };
+type DragItem = { kind: 'chat'; title: string; ids: string[]; canUnfile: boolean } | { kind: 'folder'; title: string; id: string };
+type DropTarget = { id: string; side: 'inside' | 'before' | 'after' } | { id?: never; side: 'unfile' };
 const dragGhost = ref<{ x: number; y: number; item: DragItem } | null>(null);
 const dropTarget = ref<DropTarget | null>(null);
 let sidebarDrag: { pointer: number; x: number; y: number; root: string; item: DragItem } | null = null;
@@ -230,16 +261,22 @@ function startDrag(event: PointerEvent, item: DragItem) {
 
 function startChatDrag(event: PointerEvent, session: Session) {
   if (renamingHere(session.id)) return;
-  startDrag(event, { kind: 'chat', title: session.title || 'Untitled session',
-    ids: ui.picked.has(session.id) ? pickedSessions.value.map(s => s.id) : [session.id] });
+  const ids = ui.picked.has(session.id) ? pickedSessions.value.map(s => s.id) : [session.id];
+  const canUnfile = chatFolders(project.value.root).some(folder => folder.sessions.some(id => ids.includes(id)));
+  startDrag(event, { kind: 'chat', title: session.title || 'Untitled session', ids, canUnfile });
 }
 
 function targetAtPointer(event: PointerEvent, item: DragItem): DropTarget | null {
-  const group = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-chat-folder]');
+  const hit = document.elementFromPoint(event.clientX, event.clientY);
+  if (!hit || !(event.currentTarget as HTMLElement).contains(hit)) return null;
+  const group = hit.closest<HTMLElement>('[data-chat-folder]');
   const id = group?.dataset.chatFolder;
-  if (!group || !id || !(event.currentTarget as HTMLElement).contains(group)) return null;
-  if (item.kind === 'chat') return { id, side: 'inside' };
-  if (item.id === id) return null;
+  if (item.kind === 'chat') {
+    if (id) return { id, side: 'inside' };
+    if (item.canUnfile && hit.closest('[data-unfile-drop]') && !hit.closest('.search-all')) return { side: 'unfile' };
+    return null;
+  }
+  if (!group || !id || item.id === id) return null;
   const box = group.getBoundingClientRect();
   return { id, side: event.clientY < box.top + box.height / 2 ? 'before' : 'after' };
 }
@@ -274,7 +311,7 @@ function finishDrag(event: PointerEvent) {
   const { item, root } = drag;
   if (item.kind === 'folder') {
     const { id, side } = target;
-    if (side !== 'inside') changeChatFolders(() => reorderChatFolder(root, item.id, id, side));
+    if (side === 'before' || side === 'after') changeChatFolders(() => reorderChatFolder(root, item.id, id, side));
   } else {
     const ids = item.ids.filter(id => sessions.value.some(s => s.id === id));
     if (ids.length) changeChatFolders(() => fileChats(root, ids, target.id));
@@ -398,7 +435,7 @@ function resizeByKey(event: KeyboardEvent) {
     :style="{ '--sidebar-width': `${width}px` }"
     @pointerdown.capture="suppressDragClick = false" @pointermove="trackDrag" @pointerup="finishDrag"
     @pointercancel="clearDrag" @lostpointercapture="clearDrag" @pointerleave="dragGhost || clearDrag($event)"
-    @click.capture="stopDragClick"
+    @click.capture="stopDragClick" @contextmenu="sidebarActions"
   >
     <!-- The window bar: traffic lights on the left, hide on the right. -->
     <div class="brand" data-tauri-drag-region>
@@ -408,31 +445,37 @@ function resizeByKey(event: KeyboardEvent) {
     </div>
 
     <div class="sidebar-content">
-    <!-- Companion and chats lead; Types and Identities sit above Recently Deleted. -->
+    <!-- Companion and chats lead, followed by Identities and Types. -->
     <template v-if="sidebarSections.companion && collabAvailable">
-      <button type="button" class="session collab-session" :class="{ selected: collabSelected }"
-        :aria-current="collabSelected ? 'true' : undefined" :disabled="!live" title="This project's Companion chat · right-click to start fresh"
+      <button type="button" class="session collab-session" :class="{ selected: collabSelected, busy: collabWorking > 0 }"
+        :aria-current="collabSelected ? 'true' : undefined" :aria-label="collabLabel" :disabled="!live" title="This project's Companion chat · right-click to start fresh"
         @click="openCollabRow" @contextmenu.prevent.stop="collabMenu">
-        <Icon name="chat" :size="17" class="chat-ico" /> Companion chat
+        <Icon name="chat" :size="17" class="chat-ico" />
+        <span class="name">
+          <span class="truncate">Companion chat</span>
+          <span v-if="collabWorking" class="doing truncate" aria-hidden="true">Working · {{ collabWorking }}</span>
+        </span>
+        <i v-if="collabWorking" class="activity running" aria-hidden="true" />
       </button>
-      <hr class="rail-rule" />
     </template>
 
     <!-- Chats heads its list like Identities and Types: its actions sit on the heading. -->
-    <div class="chats-head">
+    <div class="chats-head" data-unfile-drop>
       <span class="rail-head">{{ searchMessages ? "Messages" : "Chats" }}</span>
       <div class="chats-head-actions">
         <button class="head-act" :class="{ on: showSearch }" :title="`Search chats (⇧${mod}F)`" aria-label="Search chats" :aria-expanded="showSearch"
           @mousedown.prevent @click="toggleSearch">
           <Icon name="search" :size="14" />
         </button>
-        <button class="head-act" title="New chat folder" aria-label="New chat folder" @click="newChatFolder" @contextmenu="newChatFolder">
+        <button class="head-act" title="New chat folder" aria-label="New chat folder" @click="newChatFolder">
           <Icon name="folder" :size="14" />
         </button>
         <button type="button" class="head-act new-chat" :disabled="!live" :title="`New chat (${mod}N)`" @click="newSession">
           <Icon name="plus" :size="14" /> New chat
         </button>
       </div>
+      <span v-if="dragGhost?.item.kind === 'chat' && dragGhost.item.canUnfile" class="unfile-drop"
+        :class="{ 'over': dropTarget?.side === 'unfile' }">Drop to remove from folder</span>
     </div>
     <form v-if="showSearch" class="item search" @submit.prevent="searchAllMessages">
         <Icon name="search" :size="16" />
@@ -461,7 +504,7 @@ function resizeByKey(event: KeyboardEvent) {
         <p v-else-if="results.has_more" class="empty">Search is limited to the first 1,000 matches. Refine your search for more specific results.</p>
       </template>
     </nav>
-    <nav v-else class="list" aria-label="Sessions" @keydown="onKey" @contextmenu="newChatFolder">
+    <nav v-else class="list" aria-label="Sessions" data-unfile-drop @keydown="onKey">
       <p v-if="!groups.length" class="empty">
         {{ snap.sessions.length ? "No sessions match." : "Your sessions appear here." }}
       </p>
@@ -477,7 +520,14 @@ function resizeByKey(event: KeyboardEvent) {
           @contextmenu="folderActions($event, group.folder)">
           <button class="folder-toggle" :aria-expanded="!!ui.sessionFilter.trim() || !group.folder.collapsed" :disabled="!!ui.sessionFilter.trim()" @click="toggleFolder(group.folder)">
             <Icon :name="!ui.sessionFilter.trim() && group.folder.collapsed ? 'chevronRight' : 'chevronDown'" :size="12" />
-            <Icon name="folder" :size="14" /> <span class="truncate">{{ group.name }}</span>
+            <Icon name="folder" :size="17" />
+            <span class="folder-text">
+              <span class="truncate">{{ group.name }}</span>
+              <span v-if="group.activity?.waiting || group.activity?.working" class="folder-activity">
+                <span v-if="group.activity.waiting"><i class="activity waiting" aria-hidden="true" />Needs you · {{ group.activity.waiting }}</span>
+                <span v-if="group.activity.working"><i class="activity running" aria-hidden="true" />Working · {{ group.activity.working }}</span>
+              </span>
+            </span>
           </button>
           <button class="row-btn" :aria-label="`Actions for ${group.name}`" @click="folderActions($event, group.folder)"><Icon name="more" :size="14" /></button>
         </div>
@@ -545,11 +595,12 @@ function resizeByKey(event: KeyboardEvent) {
         <span class="truncate">Search all messages for “{{ ui.sessionFilter.trim() }}”</span>
       </button>
     </nav>
-    <div class="rail-spacer" />
-    <hr v-if="sidebarSections.types || sidebarSections.identities" class="rail-rule" />
-    <SidebarTypes v-if="sidebarSections.types" />
-    <hr v-if="sidebarSections.types && sidebarSections.identities" class="rail-rule" />
-    <SidebarIdentities v-if="sidebarSections.identities" />
+    <div class="rail-spacer" data-unfile-drop />
+    <div v-if="sidebarSections.types || sidebarSections.identities" class="rail-tray">
+      <SidebarIdentities v-if="sidebarSections.identities" />
+      <hr v-if="sidebarSections.types && sidebarSections.identities" class="tray-rule" />
+      <SidebarTypes v-if="sidebarSections.types" />
+    </div>
     </div>
 
     <Transition name="pop">
@@ -834,6 +885,7 @@ function resizeByKey(event: KeyboardEvent) {
   color: var(--text-faint);
 }
 .chats-head {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -841,8 +893,23 @@ function resizeByKey(event: KeyboardEvent) {
   min-height: 24px;
   row-gap: 4px;
   padding: 0 4px 0 10px;
-  margin: 6px 0 6px;
+  margin: 4px 0 6px;
 }
+.chats-head:has(.unfile-drop) > :is(.rail-head, .chats-head-actions) { visibility: hidden; }
+.unfile-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  pointer-events: none;
+}
+.unfile-drop.over { border-color: var(--accent); background: var(--hover); color: var(--text); }
 .chats-head-actions {
   display: flex;
   align-items: center;
@@ -933,7 +1000,22 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .drag-ghost svg, .drag-ghost small { flex: none; }
 .drag-ghost small { color: var(--text-muted); }
-.folder-toggle { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; text-align: left; padding: 4px 2px; border-radius: var(--radius-sm); }
+.folder-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  text-align: left;
+  padding: 6px 4px;
+  border-radius: var(--radius-sm);
+  font: 500 var(--text-ui) / 1.3 var(--font-ui);
+  color: var(--text);
+}
+.folder-text { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.folder-activity { display: flex; flex-wrap: wrap; gap: 3px 8px; font-size: var(--text-xs); color: var(--text-muted); }
+.folder-activity > span { display: inline-flex; align-items: center; gap: 4px; }
 .folder-toggle:not(:disabled):hover, .folder-toggle:focus-visible { background: var(--hover); color: var(--text); }
 .folder-toggle svg { flex: none; }
 .folder-header .row-btn { opacity: 1; position: static; pointer-events: auto; transform: none; flex: none; }
@@ -962,7 +1044,7 @@ function resizeByKey(event: KeyboardEvent) {
     overflow-y: auto;
   }
   .sidebar-content .list { flex: none; overflow: visible; }
-  .sidebar-content > :deep(section > .rows) { max-height: none; overflow: visible; }
+  .rail-tray :deep(section > .rows) { max-height: none; overflow: visible; }
 }
 .list {
   flex: 0 1 auto;
@@ -1088,14 +1170,35 @@ function resizeByKey(event: KeyboardEvent) {
 }
 /* Push the bottom sections to the foot when the chat list leaves room. */
 .rail-spacer { flex: 1 1 0; min-height: 8px; }
-.rail-rule {
+/* Companion, Chats and the Identities/Types tray read as three separate blocks: Companion and
+   the tray sit on raised panels, and Chats owns the open space between them. */
+.collab-session {
+  width: 100%;
+  margin-bottom: 14px;
+  text-align: left;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  color: var(--text);
+}
+.collab-session.busy .doing { color: var(--accent); font-weight: 500; }
+.rail-tray {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  padding: 8px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+.tray-rule {
   flex: none;
   height: 0;
-  margin: 10px 10px;
+  margin: 4px 10px;
   border: 0;
   border-top: 1px solid var(--border);
 }
-.collab-session { width: 100%; text-align: left; }
 .jump-hint {
   flex: none;
   margin-left: auto;

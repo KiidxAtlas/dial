@@ -491,8 +491,43 @@ export async function startPreview() {
         publish();
         return 'local';
       }
+      if (cmd === 'rename_session') {
+        if (args.workspaceRoot !== snap.workspace?.root) throw new Error('The project changed');
+        const title = args.title.trim().replace(/\s+/g, ' ');
+        if (!title || !snap.sessions.some(s => s.id === args.sessionId)) throw new Error('Invalid session or title');
+        patch({
+          sessions: snap.sessions.map(s => s.id === args.sessionId ? { ...s, title } : s),
+          title: args.sessionId === snap.sessionId ? title : snap.title,
+        });
+        return;
+      }
+      if (cmd === 'new_session') {
+        if (args.workspaceRoot !== snap.workspace?.root || args.sessionId !== snap.sessionId) {
+          throw new Error('The active session changed');
+        }
+        if (args.onlyIfIdle && snap.turnRunning) throw new Error('Finish the chat’s current work before moving it');
+        saveCollab();
+        const sessionId = crypto.randomUUID();
+        const title = 'Untitled session';
+        const sessions = [{ id: sessionId, title, empty: true, selected: true },
+          ...snap.sessions.map(s => ({ ...s, selected: false }))];
+        patch({ sessionId, title, sessions, entriesFrom: 0, turnRunning: false, historyLoading: false,
+          startupDraftKey: null, approvals: [], question: null, plan: [] });
+        return args.confirmCreated ? sessionId : null;
+      }
       if (cmd === 'engine_call') {
         if (args.expectSession) checkDestination(args);
+        if (args.method === 'set_session_review_threshold') {
+          checkDestination(args);
+          if (snap.turnRunning) throw { code: 'busy', message: 'Agent busy' };
+          const { session_id, signal, value } = args.params;
+          if (session_id !== snap.sessionId) throw { code: 'scope_changed', message: 'The active session changed' };
+          const report = snap.sessionReview ?? { critical: false, metrics: [] };
+          const thresholds = report.thresholds ?? { reasoning: 30, reads: 5, repeats: 3, wandering: 0 };
+          const sessionReview = { ...report, thresholds: { ...thresholds, [signal]: value } };
+          patch({ sessionReview });
+          return sessionReview;
+        }
         if (args.method === 'set_setting' || args.method === 'reset_setting') {
           const { key, scope, value } = args.params;
           const layer = scope === 'project' ? projectLayer() : globalSettings;

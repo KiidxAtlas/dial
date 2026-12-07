@@ -37,6 +37,13 @@ type ReconnectOutcome = (
 
 type EditReply = tauri::async_runtime::Sender<Result<bool, String>>;
 pub type EditReceipt = tauri::async_runtime::Receiver<Result<bool, String>>;
+pub type NewSessionReply = Sender<Result<String, String>>;
+
+enum NewSessionAttempt {
+    RetryOnBusy,
+    NeedsWorker(String),
+    StartingWorker,
+}
 
 struct ModelEdit {
     command: Command,
@@ -83,6 +90,8 @@ pub struct Tab {
     pub(crate) opening: Option<(String, Option<RequestId>)>,
     /// A fresh session has no destination id until the engine opens it.
     creating: bool,
+    new_session_reply: Option<NewSessionReply>,
+    new_session_attempt: Option<NewSessionAttempt>,
     // A fresh engine has no journal id until Ready. Never bind its input to a later switch.
     startup_key: String,
     startup_session: Option<String>,
@@ -121,6 +130,8 @@ impl Tab {
             turn_ended: false,
             opening: None,
             creating: false,
+            new_session_reply: None,
+            new_session_attempt: None,
             startup_key: format!("startup:{id}"),
             startup_session: None,
             restore_target: None,
@@ -190,7 +201,13 @@ impl Tab {
         if let Some((target, _)) = self.opening.take() {
             self.restore_target = Some(target);
         }
+        if let Some(reply) = self.new_session_reply.take() {
+            let _ = reply.send(Err(
+                "Dial disconnected before confirming the new chat".into()
+            ));
+        }
         self.creating = false;
+        self.new_session_attempt = None;
         self.turn_queued = false;
         self.compacting = false;
     }
@@ -200,6 +217,9 @@ impl Tab {
             || self.waiting()
             || self.transitioning()
             || self.installing_runtime()
+            // A spawned New Chat still owes its caller Ready or failure, even off screen.
+            || self.new_session_attempt.is_some()
+            || self.engine.as_ref().is_some_and(Engine::mutating_session)
             || self.settings_writes != 0
             || self.model.applying_saved_settings()
     }
@@ -217,7 +237,7 @@ impl Tab {
             command,
             Command::Send { .. } | Command::Retry { .. } | Command::CompanionNotice(_)
         );
-        let creates = command == Command::NewSession;
+        let creates = matches!(command, Command::NewSession | Command::ForkSession(_));
         self.engine
             .as_ref()
             .ok_or("Dial is not connected")?
@@ -623,6 +643,8 @@ impl Tab {
             _ => {}
         }
         let mut reconnected = None;
+        let mut created = None;
+        let mut retry_new_session = false;
         match &update {
             Update::Requested {
                 command: Command::NewSession,
@@ -630,10 +652,50 @@ impl Tab {
             } => self.creating = true,
             Update::RequestFailed {
                 command: Command::NewSession,
+                error,
+            } => {
+                self.creating = false;
+                self.new_session_attempt = None;
+                created = Some(Err(error.clone()));
+            }
+            Update::Message(Message::Response { method, result, .. })
+                if method == "new_session" =>
+            {
+                self.creating = false;
+                let attempt = self.new_session_attempt.take();
+                if let Err(error) = result
+                    && error.code.as_deref() == Some("busy")
+                    && matches!(attempt, Some(NewSessionAttempt::RetryOnBusy))
+                {
+                    self.new_session_attempt =
+                        Some(NewSessionAttempt::NeedsWorker(error.message.clone()));
+                    retry_new_session = true;
+                } else {
+                    created = Some(match result {
+                        Ok(value) => value["session_id"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| "Dial did not return a new chat ID".into()),
+                        Err(error) => Err(error.message.clone()),
+                    });
+                }
+            }
+            Update::Message(Message::Response { method, .. }) if method == "fork_session" => {
+                self.creating = false;
+            }
+            Update::RequestFailed {
+                command: Command::ForkSession(_),
                 ..
             } => self.creating = false,
-            Update::Message(Message::Response { method, .. }) if method == "new_session" => {
-                self.creating = false;
+            Update::Connected(ready) if !self.opening_session() => {
+                if matches!(
+                    self.new_session_attempt,
+                    Some(NewSessionAttempt::StartingWorker)
+                ) {
+                    self.new_session_attempt = None;
+                }
+                created = Some(Ok(ready.session_id.clone()));
+                reconnected = Some(Ok(None));
             }
             Update::Requested {
                 command: Command::Resume(target),
@@ -716,11 +778,22 @@ impl Tab {
                     "The replacement engine disconnected before reopening the session".into(),
                 ));
             }
-            Update::Connected(_) if !self.opening_session() => reconnected = Some(Ok(None)),
             _ => {}
         }
         let was_running = self.model.conversation.turn_running();
         let mut follow = self.model.apply(update);
+        if let Some(result) = created
+            && let Some(reply) = self.new_session_reply.take()
+        {
+            let result = result.and_then(|id| {
+                if self.session() == Some(id.as_str()) {
+                    Ok(id)
+                } else {
+                    Err("Dial did not activate the new chat".into())
+                }
+            });
+            let _ = reply.send(result);
+        }
         if self
             .presentation
             .as_ref()
@@ -748,7 +821,7 @@ impl Tab {
             });
             let _ = reply.send(result);
         }
-        if self.busy_refusal.is_some() {
+        if self.busy_refusal.is_some() || retry_new_session {
             // The app retries in another engine; the refusal is not the user's error.
             self.model.toast = None;
         }
@@ -1103,8 +1176,8 @@ impl Tabs {
         Ok((old, target, reply))
     }
 
-    /// Retry a busy-engine resume refusal on the project's active tab by switching or spawning a
-    /// fallback worker. Returns an error message only if fallback failed.
+    /// Retry a busy-engine refusal without replacing a worker that still owns a session.
+    /// Returns an error message only if fallback failed.
     pub fn retry_busy_refusal(
         &mut self,
         spawn: &dyn Fn() -> Option<Engine>,
@@ -1115,7 +1188,10 @@ impl Tabs {
         for tab in self.iter_mut() {
             tab.take_busy_refusal();
         }
-        let id = refused?;
+        let new_session_error = self.retry_new_session_refusals(spawn, allow_work, preview_notice);
+        let Some(id) = refused else {
+            return new_session_error;
+        };
         let result = match self.route_resume(&id) {
             Route::Switch(index) => {
                 self.switch(index);
@@ -1134,6 +1210,53 @@ impl Tabs {
         result
             .err()
             .map(|error| format!("Could not open the session: {error}"))
+            .or(new_session_error)
+    }
+
+    fn retry_new_session_refusals(
+        &mut self,
+        spawn: &dyn Fn() -> Option<Engine>,
+        allow_work: bool,
+        preview_notice: &str,
+    ) -> Option<String> {
+        let mut failure = None;
+        for index in 0..self.tabs.len() {
+            let tab = &mut self.tabs[index];
+            let Some(NewSessionAttempt::NeedsWorker(refusal)) = tab
+                .new_session_attempt
+                .take_if(|attempt| matches!(attempt, NewSessionAttempt::NeedsWorker(_)))
+            else {
+                continue;
+            };
+            let reply = tab.new_session_reply.take();
+            let shown = index == self.active;
+            if !shown && reply.is_none() {
+                continue;
+            }
+            if let Some(engine) = allow_work.then(spawn).flatten() {
+                let mut fresh = Tab::new(Model::starting(), Some(engine));
+                fresh.new_session_attempt = Some(NewSessionAttempt::StartingWorker);
+                fresh.new_session_reply = reply;
+                if shown {
+                    self.open(fresh);
+                } else {
+                    self.add_background(fresh);
+                }
+            } else {
+                let detail = if allow_work {
+                    preview_notice
+                } else {
+                    "Dial Desktop is restarting; try again after restart"
+                };
+                let error = format!("Could not start a new chat: {refusal} ({detail})");
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err(error));
+                } else {
+                    failure = Some(error);
+                }
+            }
+        }
+        failure
     }
 
     /// Start a new session in this project: spawn a fresh worker if the active tab is busy, or
@@ -1143,6 +1266,7 @@ impl Tabs {
         only_if_idle: bool,
         spawn: &dyn Fn() -> Option<Engine>,
         preview_notice: &str,
+        reply: Option<NewSessionReply>,
     ) -> Result<(), String> {
         if only_if_idle && self.active().protects_work() {
             return Err("Finish the chat’s current work before moving it".into());
@@ -1150,12 +1274,52 @@ impl Tabs {
         if self.active().opening_session() {
             return Err("Wait for the conversation to open".into());
         }
-        match self.route_new() {
-            Route::Spawn => self.open_worker(spawn, None, preview_notice),
-            Route::Here | Route::Switch(_) | Route::Closing | Route::Elsewhere => {
-                self.active_mut().enqueue(Command::NewSession)
+        let attempt = match self.route_new() {
+            Route::Spawn => {
+                self.open_worker(spawn, None, preview_notice)?;
+                Some(NewSessionAttempt::StartingWorker)
             }
+            Route::Here | Route::Switch(_) | Route::Closing | Route::Elsewhere => {
+                self.active_mut().enqueue(Command::NewSession)?;
+                (!only_if_idle).then_some(NewSessionAttempt::RetryOnBusy)
+            }
+        };
+        let tab = self.active_mut();
+        tab.new_session_attempt = attempt;
+        tab.new_session_reply = reply;
+        Ok(())
+    }
+
+    /// Forking switches the receiving worker to the new chat. Never send it to a worker that
+    /// still has foreground work to protect, and never duplicate a source still doing work.
+    pub fn duplicate_session(
+        &mut self,
+        session_id: String,
+        spawn: impl FnOnce() -> Option<Engine>,
+        preview_notice: &str,
+    ) -> Result<(), String> {
+        match self.route_resume(&session_id) {
+            Route::Switch(index) if self.tabs[index].protects_work() => {
+                return Err("Wait for that chat to finish before duplicating".into());
+            }
+            Route::Closing => {
+                return Err("That chat is still closing. Try again in a moment.".into());
+            }
+            Route::Elsewhere => {
+                return Err("That chat is open in another Dial process".into());
+            }
+            _ => {}
         }
+        let command = Command::ForkSession(session_id);
+        if self.route_new() == Route::Spawn {
+            let engine = spawn().ok_or_else(|| preview_notice.to_owned())?;
+            let mut tab = Tab::new(Model::starting(), Some(engine));
+            tab.enqueue(command)?;
+            self.open(tab);
+        } else {
+            self.active_mut().enqueue(command)?;
+        }
+        Ok(())
     }
 
     /// Route a background prompt to `session_id`: enqueue on an existing local tab or spawn a

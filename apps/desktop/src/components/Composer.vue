@@ -756,10 +756,9 @@ onMounted(focus);
             v-if="voiceActive || snap.connection.state === 'live'"
             type="button"
             class="attach mic"
-            :disabled="!voiceActive && snap.turnRunning"
             aria-label="Voice mode"
             :aria-pressed="voiceActive"
-            :title="voiceActive ? 'End voice mode' : snap.turnRunning ? 'Wait for Dial to finish, then talk' : 'Talk to Dial using the microphone'"
+            :title="voiceActive ? 'End voice mode' : 'Talk to Dial using the microphone'"
             @click="voiceActive ? engine.voiceStop() : engine.voiceStart()"
           >
             <Icon name="mic" :size="16" />

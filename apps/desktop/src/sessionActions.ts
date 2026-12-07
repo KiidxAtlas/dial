@@ -12,6 +12,7 @@ import { undoFollowUp } from "./undoReport";
 import { ask } from "./confirmation";
 import { chatFolders, fileChats, nameChatFolder, type ChatFolder } from './chatFolders';
 import { hasQueuedFollowUp } from './queue';
+import { selectIdentityForNewSession } from './identities';
 
 /** Start editing the name of session `id` in `place`. */
 export function startRename(id: string, place: "sidebar" | "title") {
@@ -80,7 +81,9 @@ export function sessionStatus(s: Session, snap: Pick<OpenSnapshot, 'approvals' |
  * Filed sessions stay in their folders, even while working or waiting. Unfiled sessions are grouped
  * by status, pin and age. A type's own conversations are not listed: they open with their type.
  */
-export function sessionGroups(snap: SidebarSnapshot, filter = ""): { name: string; sessions: Session[]; folder?: ChatFolder }[] {
+type SessionGroup = { name: string; sessions: Session[]; folder?: ChatFolder; activity?: { working: number; waiting: number } };
+
+export function sessionGroups(snap: SidebarSnapshot, filter = "", includeCollapsed = false): SessionGroup[] {
   const f = filter.trim().toLowerCase();
   const matching = snap.sessions.filter((s) => listedSession(s, snap) && (!f || s.title.toLowerCase().includes(f)));
   const busy = stableBusyOrder(snap.sessions.filter((s) => listedSession(s, snap) && (s.running || s.waiting)));
@@ -92,7 +95,13 @@ export function sessionGroups(snap: SidebarSnapshot, filter = ""): { name: strin
   const folderGroups = folders.flatMap(folder => {
     const ids = new Set(folder.sessions);
     const sessions = ordered.filter(s => ids.has(s.id) && visible.has(s)).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
-    return !f || sessions.length ? [{ name: folder.name, folder, sessions: !f && folder.collapsed ? [] : sessions }] : [];
+    const active = busy.filter(s => ids.has(s.id));
+    const waiting = active.filter(s => s.waiting).length;
+    return !f || sessions.length ? [{
+      name: folder.name, folder,
+      sessions: !f && folder.collapsed && !includeCollapsed ? [] : sessions,
+      activity: { working: active.length - waiting, waiting },
+    }] : [];
   });
   // Keep a fresh conversation reachable immediately without counting selection as history.
   const blank = idle.find((s) => s.selected && s.empty && !hasDraft(snap.workspace.root, s.id));
@@ -349,6 +358,18 @@ export function nameChatFolderItem(root: string, folder?: ChatFolder, ids: strin
   };
 }
 
+export async function newChatInFolder(root: string, folderId: string) {
+  const folder = chatFolders(root).find(f => f.id === folderId);
+  if (!folder) { showToast('That folder no longer exists.'); return; }
+  try {
+    const created = engine.createSession(root);
+    const id = folder.defaultIdentityId;
+    const session = await (id ? selectIdentityForNewSession(root, created, id) : created);
+    changeChatFolders(() => fileChats(root, [session], folderId));
+    if (await snapshotSettles(s => s?.workspace?.root === root && s.sessionId === session)) focusComposer();
+  } catch (error) { showToast(readable(error)); }
+}
+
 export function fileChatsItem(root: string, sessions: Session[]): MenuItem {
   const ids = sessions.map(s => s.id);
   const list = chatFolders(root);
@@ -415,6 +436,8 @@ export async function moveChatToProject(root: string, session: Session, destinat
 /** Menu items for `session`; the open session also gets the conversation actions. */
 export function sessionItems(snap: OpenSnapshot, session: Session, place: "sidebar" | "title"): MenuItem[] {
   const live = snap.connection.state === "live";
+  const scope = { sessionId: snap.sessionId, engineId: snap.engineId };
+  let bookmarkTarget: Promise<string | null> | undefined;
   const items: MenuItem[] = [
     { label: "Rename", icon: "pencil", run: () => startRename(session.id, place) },
     {
@@ -425,8 +448,8 @@ export function sessionItems(snap: OpenSnapshot, session: Session, place: "sideb
     {
       label: "Duplicate",
       icon: "duplicate",
-      disabled: !live || snap.turnRunning,
-      run: () => engine.forkSession(session.id),
+      disabled: !live || !!session.empty || session.running || session.waiting || session.openElsewhere || (session.selected && snap.turnRunning),
+      run: () => engine.forkSession(session.id, snap.workspace.root),
     },
     fileChatsItem(snap.workspace.root, [session]),
     {
@@ -461,20 +484,35 @@ export function sessionItems(snap: OpenSnapshot, session: Session, place: "sideb
       {
         label: "Pack to a file",
         icon: "download",
-        disabled: !live || snap.turnRunning || !snap.entries.length,
-        run: () => engineCall<{ path?: string }>("pack_session", {}).then((r) => showToast(r.path ? `Packed to ${r.path}` : "Session packed"), (e) => showToast(`Could not pack the session: ${readable(e)}`)),
+        disabled: !live || !snap.entries.length,
+        run: () => engineCall<{ path?: string }>("pack_session", { session_id: session.id }, snap.workspace.root, scope).then((r) => showToast(r.path ? `Packed to ${r.path}` : "Session packed"), (e) => showToast(`Could not pack the session: ${readable(e)}`)),
       },
       {
         label: "Label the latest message…",
         icon: "pin",
-        disabled: !live || !snap.entries.length,
+        disabled: !live || !snap.entries.length || !snap.sessionId || snap.engineId == null,
         prompt: {
           label: "Label, so the message is easy to find later",
           placeholder: "For example: before the refactor",
-          maxLength: 80,
+          maxLength: 60,
           confirm: "Label",
-          submit: (value) =>
-            void engineCall("label_session", { label: value.trim() }).then(() => showToast(`Labeled “${value.trim()}”`), (e) => showToast(`Could not label the message: ${readable(e)}`)),
+          prepare: () => {
+            bookmarkTarget = engineCall<{ entry_id: string | null }>("label_session", { action: "target", session_id: session.id }, snap.workspace.root, scope)
+              .then(result => result.entry_id ?? null, error => {
+                showToast(`Could not find the message to label: ${readable(error)}`);
+                return null;
+              });
+          },
+          submit: async (value) => {
+            const id = await bookmarkTarget;
+            if (!id) return showToast("No saved message to label.");
+            try {
+              const result = await engineCall<{ label: string }>("label_session", { session_id: session.id, entry_id: id, label: value }, snap.workspace.root, scope);
+              showToast(`Labeled “${result.label}”`);
+            } catch (error) {
+              showToast(`Could not label the message: ${readable(error)}`);
+            }
+          },
         },
       },
       {

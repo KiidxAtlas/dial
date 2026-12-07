@@ -124,7 +124,7 @@ export type MenuItem =
       danger?: boolean;
       disabled?: boolean;
     } & ({ run: () => void; prompt?: never; submenu?: never } | {
-      prompt: { label: string; placeholder: string; maxLength: number; confirm: string; submit: (value: string) => void };
+      prompt: { label: string; placeholder: string; maxLength: number; confirm: string; prepare?: () => void; submit: (value: string) => void };
       submenu?: never;
     } | { submenu: MenuItem[]; prompt?: never; run?: never }))
   | { divider: true };

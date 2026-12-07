@@ -56,6 +56,8 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
          [model_profiles.scripted.capabilities]\nreasoning = 'openai-effort'\nreasoning_efforts = ['low','high']\n",
         listener.local_addr().unwrap(),
     )).unwrap();
+    let (stalled, reached_provider) = mpsc::channel();
+    let (release_provider, released) = mpsc::channel();
     let provider = thread::spawn(move || {
         provider::scripted_provider(
             listener,
@@ -63,7 +65,7 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
                 json!({"role":"assistant","content":"Answer belonging to first chat"}),
                 json!({"role":"assistant","content":"Answer belonging to second chat"}),
             ],
-            None,
+            Some((stalled, released)),
             Some("First chat prompt"),
             |_| {},
         )
@@ -151,16 +153,127 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
         let tab = inner.sessions.tabs().active();
         tab.model.can_send() && answer(tab, "Answer belonging to first chat")
     });
-    start_session(&shared, root, Some(&first), false).unwrap();
+    let (created, receipt) = mpsc::channel();
+    start_session(&shared, root, Some(&first), false, Some(created)).unwrap();
     until(&mut |inner| {
         let tab = inner.sessions.tabs().active();
         ready(inner) && tab.session().is_some_and(|id| id != first)
     });
+    let second = receipt.try_recv().unwrap().unwrap();
+    assert_ne!(second, first);
+    assert_eq!(
+        shared.lock().sessions.tabs().active().session(),
+        Some(second.as_str())
+    );
     send("Second chat prompt");
     until(&mut |inner| {
         let tab = inner.sessions.tabs().active();
         tab.model.can_send() && answer(tab, "Answer belonging to second chat")
     });
+
+    // A live provider stream keeps the selected worker occupied until the cold worker is Ready.
+    let original_worker = shared.lock().sessions.tabs().active().id;
+    send("Hold the second chat open");
+    // Even before the model sees a turn-running event, a queued send makes the source unsafe.
+    assert_eq!(
+        start_duplicate(&shared, root, second.clone()).unwrap_err(),
+        "Wait for that chat to finish before duplicating"
+    );
+    reached_provider
+        .recv_timeout(WAIT)
+        .expect("second worker never reached the held provider stream");
+    until(&mut |inner| {
+        let tab = inner.sessions.tabs().active();
+        tab.model.conversation.turn_running()
+    });
+
+    start_duplicate(&shared, root, first.clone()).unwrap();
+    until(&mut |inner| {
+        let tab = inner.sessions.tabs().active();
+        ready(inner) && answer(tab, "Answer belonging to first chat")
+    });
+    {
+        let inner = shared.lock();
+        let tabs = inner.sessions.tabs();
+        let copy = tabs.active();
+        assert_ne!(copy.id, original_worker);
+        assert!(copy.session().is_some_and(|id| id != first && id != second));
+        assert!(!answer(copy, "Answer belonging to second chat"));
+        let original = tabs.iter().find(|tab| tab.id == original_worker).unwrap();
+        assert_eq!(original.session(), Some(second.as_str()));
+        assert!(original.model.conversation.turn_running());
+    }
+    assert!(matches!(
+        resume_once(app.handle(), &shared, &second, Some(root)).unwrap(),
+        Some(ResumePlacement::Local)
+    ));
+    assert_eq!(shared.lock().sessions.tabs().active().id, original_worker);
+
+    let (created, receipt) = mpsc::channel();
+    start_session(&shared, root, Some(&second), false, Some(created)).unwrap();
+    until(&mut ready.clone());
+    let third = receipt.try_recv().unwrap().unwrap();
+    let titles = [
+        (&first, "Renamed closed chat"),
+        (&second, "Renamed running chat"),
+    ];
+    {
+        let inner = shared.lock();
+        let tabs = inner.sessions.tabs();
+        assert_ne!(tabs.active().id, original_worker);
+        assert_eq!(tabs.active().session(), Some(third.as_str()));
+        assert_ne!(third, first);
+        assert_ne!(third, second);
+        let original = tabs.iter().find(|tab| tab.id == original_worker).unwrap();
+        assert_eq!(original.session(), Some(second.as_str()));
+        assert!(original.model.conversation.turn_running());
+        assert!(original.model.rename_session_supported);
+    }
+    for (id, title) in titles {
+        let reply = {
+            let inner = shared.lock();
+            let original = inner
+                .sessions
+                .tabs()
+                .iter()
+                .find(|tab| tab.id == original_worker)
+                .unwrap();
+            original
+                .engine
+                .as_ref()
+                .unwrap()
+                .rpc("rename_session", json!({"session_id": id, "title": title}))
+                .unwrap()
+        };
+        let renamed = reply
+            .recv_timeout(WAIT)
+            .expect("rename did not reply with the original turn held")
+            .unwrap();
+        assert_eq!(renamed["session_id"], json!(id));
+        assert_eq!(renamed["title"], title);
+    }
+    let state = {
+        let inner = shared.lock();
+        let original = inner
+            .sessions
+            .tabs()
+            .iter()
+            .find(|tab| tab.id == original_worker)
+            .unwrap();
+        original
+            .engine
+            .as_ref()
+            .unwrap()
+            .rpc("state", json!({}))
+            .unwrap()
+    }
+    .recv_timeout(WAIT)
+    .unwrap()
+    .unwrap();
+    assert_eq!(state["session_id"], second);
+    assert_eq!(state["title"], "Renamed running chat");
+    assert_eq!(state["busy"], true);
+    release_provider.send(()).unwrap();
     provider.join().unwrap();
 
     for tab in shared.lock().sessions.tabs_mut().iter_mut() {
@@ -217,6 +330,26 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("exact private reopen did not settle");
         assert!(Instant::now() < deadline);
+    }
+    let list_reply = shared
+        .lock()
+        .sessions
+        .tabs()
+        .active()
+        .engine
+        .as_ref()
+        .unwrap()
+        .rpc("list_sessions", json!({}))
+        .unwrap();
+    let listed = list_reply.recv_timeout(WAIT).unwrap().unwrap();
+    for (id, title) in titles {
+        let row = listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"].as_str() == Some(id))
+            .expect("renamed chat missing after reconnect");
+        assert_eq!(row["title"], title);
     }
     assert!(
         !descriptor.exists(),

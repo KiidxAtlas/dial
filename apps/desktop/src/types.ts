@@ -375,9 +375,17 @@ export interface Snapshot {
   plan: Task[];
   changes: Change[];
   stats: Stats;
+  sessionReview?: SessionReview | null;
   /** How full the conversation is; `null` until the engine reports it. */
   context: ContextView | null;
   voice: VoiceView;
+}
+
+export interface SessionReview {
+  critical: boolean;
+  live_reasoning_ms?: number | null;
+  thresholds?: Record<'reasoning' | 'reads' | 'repeats' | 'wandering', number>;
+  metrics: { label: string; score: number | null; prior: number | null; detail: string }[];
 }
 
 export type ProofState = "passed" | "regression" | "pre_existing_failure" | "new_failure" | "stale" | "not_run";

@@ -955,7 +955,7 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
           :root="snap.workspace.root"
           :git="gitView"
           :undoable="review.start === lastUser && undoable"
-          :checkpoints="!!recorded"
+          :checkpoints="!!recorded && !snap.turnRunning"
           @evidence="evidence"
           @checkpoint="chooseCheckpoint"
           @undo="engine.undoTurn(snap)"
@@ -964,7 +964,7 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
 
       <!-- Reserve one footer slot through session hydration and the working/results handoff. -->
       <div v-if="reserveResultsSlot || (progress && !progress.waiting && !stalled)" class="transcript-footer">
-        <RecordedTurns ref="recorded" v-if="resultsSlot && !snap.turnRunning && !snap.historyLoading" :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :root="snap.workspace.root" :session="resultsSlot" :engine-id="snap.engineId" />
+        <RecordedTurns ref="recorded" v-if="resultsSlot && !snap.historyLoading" :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :root="snap.workspace.root" :session="resultsSlot" :engine-id="snap.engineId" :running="snap.turnRunning" />
         <!-- While Dial waits on you, the request card under the conversation says so. -->
         <WorkingIndicator v-if="progress && !progress.waiting && !stalled" :key="positionKey ?? undefined" :label="progressLabel" :detail="progress.detail" :meta="progress.meta" :elapsed="progress.showElapsed ? undefined : elapsedSecs" :fraction="progress.fraction" :waiting="progress.waiting" :can-wrap-up="progress.thinking && snap.connection.state === 'live'" :wrapping-up="wrappingUp" :cache-state="progress.cacheState" @wrap-up="wrapUpThinking" />
       </div>
