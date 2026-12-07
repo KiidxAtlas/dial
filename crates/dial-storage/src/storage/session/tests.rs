@@ -84,7 +84,7 @@ fn writer_claim_rejects_a_replaced_inode() {
     session
         .set_additional_dirs(&[e._home.path().join("extra")])
         .unwrap();
-    assert!(!claim_writer(&old, &path).unwrap());
+    assert!(!claim_writer(&old, &path, Instant::now()).unwrap());
     assert!(matches!(
         Session::claim_open(&path).unwrap(),
         Claimed::Contended(_)

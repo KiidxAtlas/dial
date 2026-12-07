@@ -105,6 +105,7 @@ pub const METHODS: &[Method] = &[
     write("fork_before", "session_admin"),
     write("delete_session", "session_admin"),
     write("pin_session", "session_admin"),
+    write("rename_session", "session_admin"),
     read("list_models", "model"),
     write("verify_model_role", "model"),
     write("set_role_model", "model"),

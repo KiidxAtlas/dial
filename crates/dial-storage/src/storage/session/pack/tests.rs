@@ -209,6 +209,120 @@ fn round_trip_is_byte_identical_for_journal_blobs_and_transcripts() {
 }
 
 #[test]
+fn active_pack_keeps_captured_members_and_their_dependencies_when_writes_continue() {
+    let src = env();
+    let (mut session, _) = session_with_artifact(&src);
+    let id = session.id().to_owned();
+    let path = session.path().unwrap().to_owned();
+    let store = ArtifactStore::new(&artifact_root(&path).unwrap()).unwrap();
+    let stream_ref = store.retain("captured stream artifact").unwrap();
+    let worker_ref = store.retain("captured worker artifact").unwrap();
+    let late_ref = store.retain("post-capture artifact").unwrap();
+
+    let tree = crate::runtime::Tree::default();
+    let stream = crate::runtime::stream_journal::Journal::open(&path).unwrap();
+    tree.journal(stream.clone());
+    let worker = tree.start("worker", "pack snapshot", None);
+    worker.append(&stream_ref);
+
+    let transcript_dir = subagent::transcript_dir(&src.layout, &id);
+    fs::create_dir_all(&transcript_dir).unwrap();
+    let transcript = transcript_dir.join("job-1-1.jsonl");
+    let complete = format!("{}\n", json!({"content": worker_ref}));
+    // This row becomes complete after capture; its URI must not enter the archive.
+    fs::write(&transcript, format!("{complete}{{\"content\":\"{late_ref}")).unwrap();
+
+    let side_path = side_thread::path_for(&path);
+    let mut side = side_thread::SideThreads::default();
+    side_thread::save(&side_path, &side).unwrap();
+    let expected_side = fs::read(&side_path).unwrap();
+    let expected_journal = fs::read(&path).unwrap();
+    let expected_stream = fs::read(crate::runtime::stream_journal::path(&path)).unwrap();
+    let snapshot = PackSnapshot::capture(
+        &src.layout,
+        &path,
+        Some(&session.live_title().unwrap()),
+        Limits::default(),
+    )
+    .unwrap();
+
+    // The snapshot holds file descriptors, not the writer lock or a writer lease.
+    session
+        .append(json!({"role": "user", "content": late_ref}))
+        .unwrap();
+    worker.append(&format!(" {late_ref}"));
+    stream.checkpoint(&Default::default()).unwrap();
+    OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .unwrap()
+        .write_all(b"\"}\n")
+        .unwrap();
+    side.create(None);
+    side_thread::save(&side_path, &side).unwrap();
+
+    let archive = src.layout.project_root.join("snapshot.dialpack");
+    let dir = open_absolute(&src.layout.project_root, true).unwrap();
+    let report = snapshot
+        .write(Output::Project(&dir, Path::new("snapshot.dialpack")))
+        .unwrap();
+    assert_eq!(report.artifacts, 3);
+
+    let dst = env();
+    let unpacked = unpack_session(&dst.layout, &archive).unwrap();
+    assert_eq!(fs::read(&unpacked.session_path).unwrap(), expected_journal);
+    assert_eq!(
+        fs::read(side_thread::path_for(&unpacked.session_path)).unwrap(),
+        expected_side
+    );
+    assert_eq!(
+        fs::read(crate::runtime::stream_journal::path(&unpacked.session_path)).unwrap(),
+        expected_stream
+    );
+    assert_eq!(
+        fs::read(subagent::transcript_dir(&dst.layout, &id).join("job-1-1.jsonl")).unwrap(),
+        complete.as_bytes()
+    );
+    let imported = ArtifactStore::new(&artifact_root(&unpacked.session_path).unwrap()).unwrap();
+    assert!(!imported.blob_path(&late_ref).unwrap().exists());
+}
+
+#[test]
+fn active_pack_scopes_project_relative_output_and_never_replaces_it() {
+    let src = env();
+    let (session, _) = session_with_artifact(&src);
+    let lease = session.live_title().unwrap();
+    let dir = src.project.path().join("exports");
+    fs::create_dir(&dir).unwrap();
+    let relative = Path::new("exports/pack.dialpack");
+    let absolute = src.project.path().join(relative);
+    for (id, path) in [
+        ("other-session", relative),
+        (session.id(), absolute.as_path()),
+        (session.id(), Path::new("exports/../pack.dialpack")),
+    ] {
+        let error =
+            pack_live_project_session(&src.layout, &lease, Some(id), Some(path)).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    let (_, output) =
+        pack_live_project_session(&src.layout, &lease, Some(session.id()), Some(relative)).unwrap();
+    assert_eq!(output, src.layout.project_root.join(relative));
+    let bytes = fs::read(&output).unwrap();
+    let error = pack_live_project_session(&src.layout, &lease, None, Some(relative)).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(output).unwrap(), bytes);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+}
+
+#[test]
 fn unpack_refuses_to_overwrite_and_pack_never_replaces_an_archive() {
     let src = env();
     let (session, _uri) = session_with_artifact(&src);

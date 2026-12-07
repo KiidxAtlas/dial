@@ -278,6 +278,14 @@ fn uncertain_publication_retains_the_copy_and_the_recorded_move() {
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].session_id, session.id());
     assert_eq!(contents(&session.messages()), ["move me"]);
+    let id = session.id().to_owned();
+    drop(session);
+    let before = fs::read(&src).unwrap();
+    let rename_error = Session::open_exact_for_rename(&e.layout, &src, &id)
+        .err()
+        .unwrap();
+    assert!(format!("{rename_error:#}").contains("session moved away"));
+    assert_eq!(fs::read(&src).unwrap(), before);
 }
 
 #[test]
@@ -286,11 +294,22 @@ fn rolled_back_relocation_leaves_the_source_as_an_owned_journal() {
     let mut session = new_session(&e);
     session.append(user("move me")).unwrap();
     let src = session.path().unwrap().to_owned();
+    let title = session.live_title().unwrap();
+    title.rename("Heading copied on move").unwrap();
     let (_project, target) = target_layout(&e);
     let moved = session.relocate_to(&target).unwrap();
     let dst = moved.path().unwrap().to_owned();
+    assert_eq!(moved.title(), "Heading copied on move");
+    let before = fs::read(&src).unwrap();
+    assert!(title.rename("Not written through a moved lease").is_err());
+    assert_eq!(fs::read(&src).unwrap(), before);
 
     moved.rollback_relocation(&target, &session).unwrap();
+    title.rename("Heading updated after rollback").unwrap();
+    assert_eq!(
+        Session::read(&src).unwrap().title(),
+        "Heading updated after rollback"
+    );
 
     assert!(!dst.exists(), "the rolled-back copy must be removed");
     drop(session);

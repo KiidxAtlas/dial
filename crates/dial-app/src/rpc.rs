@@ -55,6 +55,7 @@ mod side_control;
 mod skills;
 mod training;
 mod tree;
+mod transcript_export;
 mod ui;
 use actor::voice_stream;
 mod workflows;
@@ -372,6 +373,7 @@ struct QueryProjection {
     todo: Value,
     tasks: Option<crate::agent::LiveTaskControl>,
     approval: Option<crate::config::types::LiveApproval>,
+    title: Option<crate::storage::session::LiveTitle>,
     turn_running: bool,
 }
 
@@ -385,6 +387,7 @@ impl Default for QueryProjection {
             todo: json!([]),
             tasks: None,
             approval: None,
+            title: None,
             turn_running: false,
         }
     }
@@ -786,6 +789,7 @@ fn query_snapshot(agent: &Agent<'_>, projection: &mut QueryProjection) {
     projection.state = state_projection(agent);
     projection.tasks = Some(agent.live_task_control());
     projection.approval = Some(agent.live_approval());
+    projection.title = agent.session().live_title();
     projection.evidence = diagnostics::snapshot(agent);
     projection.todo = agent.todo().snapshot();
     refresh_messages(agent.session(), projection);
@@ -1150,7 +1154,8 @@ fn run_control(
     initial_session: Option<Session>,
     print: Option<PrintEngine>,
 ) -> Result<()> {
-    let max_request = if print.is_some() {
+    let private_print = print.is_some();
+    let max_request = if private_print {
         PRINT_REQUEST_BYTES
     } else {
         request_limit(acp)
@@ -1271,6 +1276,10 @@ fn run_control(
         }
     };
     let input_rx = read_stdio(max_request)?;
+    let mut saved_move: Option<(Value, thread::JoinHandle<Result<Value>>)> = None;
+    let mut session_rename: Option<(Value, thread::JoinHandle<Result<Value>>)> = None;
+    let mut session_bookmark: Option<(Value, thread::JoinHandle<Result<Value>>)> = None;
+    let mut session_snapshot: Option<(Value, thread::JoinHandle<Result<Value>>)> = None;
     let input_result = (|| -> Result<()> {
         let mut cancelling = None::<Instant>;
         // A connection begins outside a room; publish transitions, not a spurious idle event.
@@ -1278,6 +1287,28 @@ fn run_control(
         loop {
             if out.unavailable() || worker.is_finished() {
                 break;
+            }
+            for job in [&mut saved_move, &mut session_rename, &mut session_bookmark, &mut session_snapshot] {
+                if job.as_ref().is_some_and(|(_, job)| job.is_finished())
+                    && let Some((id, job)) = job.take()
+                {
+                    let result = job.join().unwrap_or_else(|_| {
+                        Err(coded(
+                            ErrorCode::InternalError,
+                            "session operation panicked",
+                        ))
+                    });
+                    if let Ok(value) = &result
+                        && let (Some(id), Some(title)) =
+                            (value["session_id"].as_str(), value["title"].as_str())
+                    {
+                        let mut projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
+                        if projection.state["session_id"].as_str() == Some(id) {
+                            projection.state["title"] = json!(title);
+                        }
+                    }
+                    out.result(&id, result);
+                }
             }
             // `apply_settings` rebuilds the agent and publishes its controls before it replies.
             while let Ok((tasks, maintenance, jobs)) = control_rx.try_recv() {
@@ -1436,6 +1467,50 @@ fn run_control(
                 }
                 "side_thread" if !acp => {
                     out.result(&id, sides.handle(&request["params"]));
+                }
+                "move_saved_session" if !acp => {
+                    if private_print {
+                        out.result(
+                            &id,
+                            Err(coded(
+                                ErrorCode::Refused,
+                                "moving a session is unavailable in print mode",
+                            )),
+                        );
+                        continue;
+                    }
+                    if saved_move.is_some() {
+                        out.result(
+                            &id,
+                            Err(coded(
+                                ErrorCode::Busy,
+                                "a saved chat move is already running",
+                            )),
+                        );
+                        continue;
+                    }
+                    let stable_project = {
+                        let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
+                        projection.turn_running
+                            || prompt_queued.load(Ordering::SeqCst)
+                            || !busy.load(Ordering::SeqCst)
+                    };
+                    if !stable_project {
+                        out.result(&id, Err(coded(ErrorCode::Busy, "session is changing")));
+                        continue;
+                    }
+                    // Pin the source at dispatch. The relocation owner claims the exact saved
+                    // journal, so a live writer (including this actor) still blocks that move.
+                    // Copying the journal off the controller keeps abort and input usable.
+                    let layout = admin.layout();
+                    let params = request["params"].clone();
+                    match thread::Builder::new()
+                        .name("rpc-saved-move".into())
+                        .spawn(move || maintenance::move_saved_session(&layout, &params))
+                    {
+                        Ok(job) => saved_move = Some((id, job)),
+                        Err(error) => out.result(&id, Err(coded(ErrorCode::Failed, error))),
+                    }
                 }
                 method @ ("list_schedules" | "schedule_status" | "schedule_log") if !acp => {
                     let layout = admin.layout();
@@ -2125,6 +2200,105 @@ fn run_control(
                     out.result(&id, result);
                 }
                 "changelog" if !acp => out.result(&id, changelog_result(&request["params"])),
+                "rename_session" if !acp => {
+                    if private_print {
+                        out.result(
+                            &id,
+                            Err(coded(
+                                ErrorCode::Refused,
+                                "session rename is unavailable in print mode",
+                            )),
+                        );
+                        continue;
+                    }
+                    if session_rename.is_some() {
+                        out.result(
+                            &id,
+                            Err(coded(ErrorCode::Busy, "a chat rename is already running")),
+                        );
+                        continue;
+                    }
+                    let params = match sessions::RenameParams::parse(&request["params"]) {
+                        Ok(params) => params,
+                        Err(error) => {
+                            out.result(&id, Err(error));
+                            continue;
+                        }
+                    };
+                    let live = {
+                        let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
+                        if !projection.turn_running
+                            && !prompt_queued.load(Ordering::SeqCst)
+                            && busy.load(Ordering::SeqCst)
+                        {
+                            out.result(&id, Err(coded(ErrorCode::Busy, "session is changing")));
+                            continue;
+                        }
+                        (projection.state["session_id"].as_str() == Some(&params.session_id))
+                            .then(|| projection.title.clone())
+                    };
+                    let layout = admin.layout();
+                    match thread::Builder::new()
+                        .name("rpc-session-rename".into())
+                        .spawn(move || match live {
+                            Some(Some(writer)) => params.rename_live(&writer),
+                            Some(None) => {
+                                Err(coded(ErrorCode::Busy, "session writer is unavailable"))
+                            }
+                            None => params.rename_saved(&layout),
+                        }) {
+                        Ok(job) => session_rename = Some((id, job)),
+                        Err(error) => out.result(&id, Err(coded(ErrorCode::Failed, error))),
+                    }
+                }
+                "export" | "pack_session" | "label_session" if !acp && !private_print => {
+                    let method = request["method"].as_str().unwrap_or_default();
+                    let job_slot = if method == "label_session" { &mut session_bookmark } else { &mut session_snapshot };
+                    if job_slot.is_some() {
+                        out.result(&id, Err(coded(ErrorCode::Busy, "another operation of this kind is already running")));
+                        continue;
+                    }
+                    let params = &request["params"];
+                    let target = match params.get("session_id") {
+                        Some(Value::String(target)) if !target.is_empty() => Some(target.as_str()),
+                        None => None,
+                        Some(Value::Null) if method == "pack_session" => None,
+                        _ => {
+                            out.result(&id, Err(coded(ErrorCode::InvalidParams, "session_id must be a nonempty string")));
+                            continue;
+                        }
+                    };
+                    let live = (|| {
+                        let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
+                        if !projection.turn_running && !prompt_queued.load(Ordering::SeqCst) && busy.load(Ordering::SeqCst) {
+                            return Err(coded(ErrorCode::Busy, "session is changing"));
+                        }
+                        let session_id = projection.state["session_id"].as_str().ok_or_else(|| coded(ErrorCode::Busy, "session is not ready"))?;
+                        if target.is_some_and(|target| target != session_id) {
+                            return Err(coded(ErrorCode::Conflict, "the requested session is no longer active"));
+                        }
+                        let lease = projection.title.clone().ok_or_else(|| coded(ErrorCode::Refused, "this operation requires a locally owned journal"))?;
+                        Ok((lease, session_id.to_owned()))
+                    })();
+                    let (lease, session_id) = match live {
+                        Ok(live) => live,
+                        Err(error) => {
+                            out.result(&id, Err(error));
+                            continue;
+                        }
+                    };
+                    let layout = admin.layout();
+                    let method = method.to_owned();
+                    let params = params.clone();
+                    match thread::Builder::new().name(format!("rpc-{method}")).spawn(move || match method.as_str() {
+                        "pack_session" => maintenance::pack_live(&layout, &lease, &params),
+                        "label_session" => maintenance::label_live(&lease, &session_id, &params),
+                        _ => transcript_export::Request::parse(&session_id, &params)?.snapshot(&layout, lease.snapshot()?),
+                    }) {
+                        Ok(job) => *job_slot = Some((id, job)),
+                        Err(error) => out.result(&id, Err(coded(ErrorCode::Failed, error))),
+                    }
+                }
                 // A check reads installed runtimes and may probe the network for minutes. It runs
                 // beside the agent in its own bounded lane, so it takes neither the busy slot nor a
                 // read slot. Review and apply still run on the actor, which owns the reviewed
@@ -2445,15 +2619,25 @@ fn run_control(
     drop(approval_tx);
     drop(question_tx);
     let cleanup = Instant::now();
-    while !worker.is_finished() {
+    // Admitted journal mutations settle before disconnect, just like an actor mutation.
+    let session_jobs = [saved_move, session_rename, session_bookmark, session_snapshot];
+    while !worker.is_finished()
+        || session_jobs
+            .iter()
+            .flatten()
+            .any(|(_, job)| !job.is_finished())
+    {
         if cleanup.elapsed() >= CLEANUP_TIMEOUT {
             eprintln!(
-                "control disconnect cleanup did not settle within 10 seconds; terminating owned actor"
+                "control disconnect cleanup did not settle within 10 seconds; terminating owned work"
             );
             let _ = crate::flush_stdout_on_exit();
             std::process::exit(1);
         }
         thread::sleep(Duration::from_millis(20));
+    }
+    for (_, job) in session_jobs.into_iter().flatten() {
+        let _ = job.join();
     }
     let result = worker
         .join()

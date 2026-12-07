@@ -708,9 +708,6 @@ impl ActorRuntime<'_> {
                     Ok(SettingsChange::Live(result)) => Ok(result),
                     Err(error) => Err(error),
                 },
-                "move_saved_session" if !self.acp => {
-                    maintenance::move_saved_session(self.layout, &request["params"])
-                }
                 "move_session" => match self.move_session(&request["params"]) {
                     Ok(next) => {
                         return Ok(Exit::Moved {
@@ -2524,39 +2521,8 @@ impl ActorRuntime<'_> {
     }
 
     fn export(&self, params: &Value) -> Result<Value> {
-        let format = params["format"].as_str().unwrap_or("html");
-        let html = if format == "html" {
-            true
-        } else if format == "markdown" {
-            false
-        } else {
-            return Err(coded(
-                ErrorCode::InvalidParams,
-                format!("unsupported export format: {format}"),
-            ));
-        };
-        let name = match params["path"].as_str() {
-            Some(path) => path.to_owned(),
-            None => format!(
-                "dial-session-{}.{}",
-                self.agent.session().id(),
-                if html { "html" } else { "md" }
-            ),
-        };
-        let relative = std::path::Path::new(&name);
-        if !relative
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)))
-        {
-            return Err(coded(
-                ErrorCode::InvalidParams,
-                "export path must be relative to the project root without '..'",
-            ));
-        }
-        self.agent
-            .session()
-            .export(self.layout, &self.layout.project_root.join(relative), html)?;
-        Ok(json!({"path":name,"format":format}))
+        super::transcript_export::Request::parse(self.agent.session().id(), params)?
+            .write(self.layout, self.agent.session())
     }
 
     fn set_host_tools(&mut self, params: &Value) -> Result<Value> {

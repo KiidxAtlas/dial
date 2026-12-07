@@ -13,6 +13,12 @@ pub const MAX_LABEL_CHARS: usize = 60;
 /// Characters of an entry's text kept for its tree row.
 const NODE_PREVIEW_CHARS: usize = 120;
 
+pub(super) fn normalize_label(label: &str) -> Result<String> {
+    let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    ensure!(label.chars().count() <= MAX_LABEL_CHARS, "a label is at most {MAX_LABEL_CHARS} characters");
+    Ok(label)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeNodeKind {
     User,
@@ -53,48 +59,48 @@ pub struct Navigation {
 
 impl Session {
     /// The latest label of each entry, in file order across every branch; an empty label clears.
-    fn labels(&self) -> HashMap<&str, &str> {
+    fn labels(&self) -> HashMap<String, String> {
         let mut labels = HashMap::new();
         for entry in &self.entries {
             if let Kind::Label { target, label } = &entry.kind {
-                if label.is_empty() {
-                    labels.remove(target.as_str());
-                } else {
-                    labels.insert(target.as_str(), label.as_str());
-                }
+                labels.insert(target.clone(), label.clone());
             }
         }
+        labels.extend(self.detached_labels());
+        labels.retain(|_, label| !label.is_empty());
         labels
     }
 
     /// The label on entry `id`, if any.
-    pub fn label_of(&self, id: &str) -> Option<&str> {
-        self.labels().get(id).copied()
+    pub fn label_of(&self, id: &str) -> Option<String> {
+        self.labels().remove(id)
     }
 
-    /// Labels the entry the conversation currently ends at: the newest message or compaction on
-    /// the active branch. An empty `label` clears it. Returns that entry's id.
+    pub fn label_target(&self) -> Option<&str> {
+        self.active.branch.iter().rev().map(|&i| &self.entries[i])
+            .find(|entry| Self::bookmarkable(&entry.kind)).map(|entry| entry.id.as_str())
+    }
+
+    fn bookmarkable(kind: &Kind) -> bool {
+        match kind {
+            Kind::Message(message) => Self::is_safe_cut(message),
+            Kind::Compaction { .. } => true,
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_label_target(&self, target: &str) -> bool {
+        self.by_id.get(target).is_some_and(|&i| Self::bookmarkable(&self.entries[i].kind))
+    }
+
+    /// Label the newest bookmarkable entry on the active branch; an empty label clears it.
     pub fn label_leaf(&mut self, label: &str) -> Result<String> {
-        let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
-        ensure!(
-            label.chars().count() <= MAX_LABEL_CHARS,
-            "a label is at most {MAX_LABEL_CHARS} characters"
-        );
-        let target = self
-            .active
-            .branch
-            .iter()
-            .rev()
-            .map(|&i| &self.entries[i])
-            .find(|entry| match &entry.kind {
-                Kind::Message(m) => Self::is_safe_cut(m),
-                Kind::Compaction { .. } => true,
-                _ => false,
-            })
-            .map(|entry| entry.id.clone())
-            .context("nothing to label yet: the conversation has no messages")?;
-        let current = self.label_of(&target).unwrap_or("");
-        if current != label {
+        let label = normalize_label(label)?;
+        let target = self.label_target().context("nothing to label yet: the conversation has no messages")?.to_owned();
+        let current = self.label_of(&target);
+        if let Some(lease) = self.live_title() {
+            lease.label_known(&target, &label, current.as_deref())?;
+        } else if current.as_deref().unwrap_or("") != label {
             self.push(Kind::Label {
                 target: target.clone(),
                 label,
@@ -176,7 +182,7 @@ impl Session {
                 depth,
                 kind,
                 text: truncate_chars(&text, NODE_PREVIEW_CHARS),
-                label: labels.get(entry.id.as_str()).map(|l| (*l).to_owned()),
+                label: labels.get(entry.id.as_str()).cloned(),
                 ts: entry.ts.clone(),
                 on_active_branch: on_branch.contains(&i),
                 current: current == Some(i),

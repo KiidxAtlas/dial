@@ -476,6 +476,9 @@ impl Session {
     }
 
     pub fn title(&self) -> String {
+        if let Some(title) = self.detached_title() {
+            return title;
+        }
         self.entries
             .iter()
             .rev()

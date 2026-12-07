@@ -78,7 +78,7 @@ impl ForkJournal {
                 current.path.as_deref() == Some(path.as_path())
                     && current
                         .file
-                        .as_ref()
+                        .as_deref()
                         .map(platform_fs::identity)
                         .transpose()?
                         == Some(identity),

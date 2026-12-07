@@ -8,8 +8,7 @@ const WRITER_CLAIM_WAIT: Duration = Duration::from_secs(2);
 /// Claims the exclusive writer lock. A child forked by any thread (tool processes start with
 /// fork+exec) shares the descriptor, and so the `flock`, until it execs; a writer that has just
 /// closed can therefore look busy for a moment. Retry briefly before treating it as a live writer.
-pub(super) fn claim_writer(file: &File, path: &Path) -> io::Result<bool> {
-    let deadline = std::time::Instant::now() + WRITER_CLAIM_WAIT;
+pub(super) fn claim_writer(file: &File, path: &Path, deadline: Instant) -> io::Result<bool> {
     loop {
         match platform_fs::try_lock_journal(file, true) {
             Err(error)
@@ -36,6 +35,13 @@ pub(super) enum Claimed {
     Contended(io::Error),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ClaimMode {
+    Run,
+    Relocate,
+    Rename,
+}
+
 pub(super) fn busy_session_error(path: &Path, error: io::Error) -> anyhow::Error {
     anyhow::Error::new(error).context(format!(
         "session {} is already open for writing; close its owner to resume or rename it, use `dial attach ID` to join it, or `dial --fork ID` for a copy",
@@ -46,6 +52,201 @@ pub(super) fn busy_session_error(path: &Path, error: io::Error) -> anyhow::Error
 /// Longest line we write or read. Longer lines on disk are skipped; an oversized message append is
 /// stored truncated with an artifact pointer to the full original (see `fit_oversized_message`).
 pub(super) const MAX_LINE: usize = 8 * 1024 * 1024;
+const DETACHED_TITLE: &str = "session_title";
+const DETACHED_LABEL: &str = "session_label";
+
+/// Serializes the owning session's writes with metadata-only operations. A failed append can
+/// leave an incomplete line; nothing may write behind that line until the journal is reclaimed.
+#[derive(Default)]
+pub(super) struct JournalWriter {
+    /// A parsed final record lacked a line ending, so separate it from the next append.
+    pub(super) pending_newline: bool,
+    detached_title: Option<String>,
+    pub(super) detached_labels: HashMap<String, String>,
+    fenced: bool,
+    /// Relocation copied the journal and published (or may have published) the transfer.
+    pub(super) title_source_moved: bool,
+}
+
+pub(super) enum AppendTitle {
+    Unchanged,
+    Initial,
+    LegacyRename,
+}
+
+pub(super) fn lock_writer(writer: &Mutex<JournalWriter>) -> Result<MutexGuard<'_, JournalWriter>> {
+    writer.lock().map_err(|_| {
+        anyhow::anyhow!("session journal writer state is poisoned; reopen the session")
+    })
+}
+
+impl JournalWriter {
+    pub(super) fn check(&self, file: &File, path: &Path) -> Result<()> {
+        ensure!(
+            !self.fenced,
+            "session journal writer is fenced; reopen the session"
+        );
+        ensure!(
+            platform_fs::identity(file)? == platform_fs::path_identity(path)?
+                && platform_fs::link_count(file)? == 1,
+            "session writer is no longer on the canonical journal; reopen before continuing"
+        );
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        file: &File,
+        path: &Path,
+        write: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<()> {
+        let result = (|| {
+            self.check(file, path)?;
+            if self.pending_newline {
+                let mut file = file;
+                file.write_all(b"\n")?;
+            }
+            write(file)?;
+            self.check(file, path)
+        })();
+        if let Err(error) = result {
+            self.fenced = true;
+            return Err(error).context("appending to session; reopen and reclaim the canonical journal before continuing, no rollback or retry is implied");
+        }
+        self.pending_newline = false;
+        Ok(())
+    }
+
+    fn sync(
+        &self,
+        file: &File,
+        path: &Path,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<()> {
+        (|| {
+            self.check(file, path)?;
+            sync(file)?;
+            self.check(file, path)
+        })().context("session journal append applied but durable acknowledgement failed; no retry or rollback is implied")
+    }
+}
+
+pub(super) fn normalize_title(title: &str) -> Result<String> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    ensure!(!title.is_empty(), "a session title is required");
+    Ok(title)
+}
+
+/// Narrow, non-owning access to the exact live journal for detached metadata and snapshots.
+/// It cannot keep a session open, become the writer after a reopen, or change branch lineage.
+#[derive(Clone)]
+pub struct LiveTitle {
+    session_id: String,
+    file: std::sync::Weak<File>,
+    path: PathBuf,
+    writer: Arc<Mutex<JournalWriter>>,
+}
+
+/// A stable byte boundary on the open journal inode. The actor can append while it is read.
+pub struct JournalSnapshot {
+    pub(super) file: File,
+    pub(super) len: u64,
+    pub(super) path: PathBuf,
+    session_id: String,
+}
+
+impl JournalSnapshot {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn read(self) -> Result<Session> {
+        let session = Session::load_bounded_snapshot(&self.path, self.file, false, self.len)?;
+        ensure!(session.id() == self.session_id, "journal snapshot identity changed");
+        Ok(session)
+    }
+}
+
+impl LiveTitle {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn snapshot(&self) -> Result<JournalSnapshot> {
+        let writer = lock_writer(&self.writer)?;
+        let owned = self.current_file(&writer)?;
+        // Open independently so reading cannot move the append handle's cursor.
+        let file = platform_fs::open_nofollow_nonblocking(OpenOptions::new().read(true), &self.path)?;
+        ensure!(platform_fs::identity(&file)? == platform_fs::identity(&owned)?, "journal changed before snapshot");
+        let len = file.metadata()?.len();
+        Ok(JournalSnapshot { file, len, path: self.path.clone(), session_id: self.session_id.clone() })
+    }
+
+    fn current_file(&self, writer: &JournalWriter) -> Result<Arc<File>> {
+        ensure!(!writer.title_source_moved, "session writer lease is stale after relocation");
+        let file = self.file.upgrade().context("session writer lease is stale")?;
+        writer.check(&file, &self.path)?;
+        Ok(file)
+    }
+
+    /// Label an exact existing bookmark target, including one no longer at the active leaf.
+    pub fn label(&self, target: Option<&str>, label: &str) -> Result<(String, String)> {
+        let label = super::tree::normalize_label(label)?;
+        let snapshot = self.snapshot()?.read()?;
+        let target = target.or_else(|| snapshot.label_target()).context("nothing to label yet: the conversation has no messages")?;
+        ensure!(snapshot.is_label_target(target), "message is not a bookmark target in this journal");
+        self.label_known(target, &label, snapshot.label_of(target).as_deref())?;
+        Ok((target.to_owned(), label))
+    }
+
+    pub(super) fn label_known(&self, target: &str, label: &str, previous: Option<&str>) -> Result<()> {
+        let mut writer = lock_writer(&self.writer)?;
+        let file = self.current_file(&writer)?;
+        let current = writer.detached_labels.get(target).map(String::as_str).or(previous).unwrap_or("");
+        if current == label {
+            return Ok(());
+        }
+        let mut line = json!({"type":DETACHED_LABEL,"target":target,"label":label}).to_string();
+        line.push('\n');
+        writer.append(&file, &self.path, |mut file| file.write_all(line.as_bytes()))?;
+        writer.detached_labels.insert(target.to_owned(), label.to_owned());
+        if let Err(error) = writer.sync(&file, &self.path, platform_fs::sync_file_data) {
+            writer.fenced = true;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Appends and durably acknowledges a detached title; returns its normalized spelling.
+    pub fn rename(&self, title: &str) -> Result<String> {
+        self.rename_using(title, platform_fs::sync_file_data)
+    }
+
+    pub(super) fn rename_using(
+        &self,
+        title: &str,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<String> {
+        let title = normalize_title(title)?;
+        let mut line = json!({"type": DETACHED_TITLE, "title": title}).to_string();
+        ensure!(
+            line.len() < MAX_LINE,
+            "session title exceeds the journal line limit"
+        );
+        line.push('\n');
+        let mut writer = lock_writer(&self.writer)?;
+        let file = self.current_file(&writer)?;
+        writer.append(&file, &self.path, |mut file| {
+            file.write_all(line.as_bytes())
+        })?;
+        writer.detached_title = Some(title.clone());
+        if let Err(error) = writer.sync(&file, &self.path, sync) {
+            writer.fenced = true;
+            return Err(error);
+        }
+        Ok(title)
+    }
+}
 /// Record types this build understands. Other types are skipped silently for forward compatibility.
 const KNOWN_ENTRY_TYPES: &[&str] = &[
     "runtime",
@@ -274,46 +475,90 @@ pub(super) fn first_schema_header(mut reader: impl BufRead) -> io::Result<Option
 // ---------------------------------------------------------------- Session
 
 impl Session {
+    /// Obtain a metadata lease over this exact owning journal, not a new writer claim.
+    pub fn live_title(&self) -> Option<LiveTitle> {
+        Some(LiveTitle {
+            session_id: self.id.clone(),
+            file: Arc::downgrade(self.file.as_ref()?),
+            path: self.path.clone()?,
+            writer: Arc::clone(&self.journal_writer),
+        })
+    }
+
+    pub(super) fn detached_title(&self) -> Option<String> {
+        lock_writer(&self.journal_writer)
+            .ok()?
+            .detached_title
+            .clone()
+    }
+
+    pub(super) fn detached_labels(&self) -> HashMap<String, String> {
+        lock_writer(&self.journal_writer)
+            .map(|writer| writer.detached_labels.clone())
+            .unwrap_or_default()
+    }
+
     pub(super) fn check_journal_writer(&self) -> Result<()> {
         let file = self
             .file
-            .as_ref()
+            .as_deref()
             .context("operation requires the owning session writer")?;
         let path = self
             .path
-            .as_ref()
+            .as_deref()
             .context("operation requires a stored session")?;
-        ensure!(
-            platform_fs::identity(file)? == platform_fs::path_identity(path)?
-                && platform_fs::link_count(file)? == 1,
-            "session writer is no longer on the canonical journal; reopen before continuing"
-        );
-        Ok(())
+        lock_writer(&self.journal_writer)?.check(file, path)
     }
 
     pub(super) fn write_journal_records(&mut self, bytes: &[u8]) -> Result<()> {
-        self.write_journal_records_using(|mut file| file.write_all(bytes))
+        self.append_journal_records(bytes, AppendTitle::Unchanged)
+            .map(|_| ())
     }
 
+    pub(super) fn append_journal_records(
+        &mut self,
+        bytes: &[u8],
+        title: AppendTitle,
+    ) -> Result<bool> {
+        self.append_journal_using(title, |mut file| file.write_all(bytes))
+    }
+
+    #[cfg(test)]
     pub(super) fn write_journal_records_using(
         &mut self,
         write: impl FnOnce(&File) -> io::Result<()>,
     ) -> Result<()> {
-        let result = (|| {
-            self.check_journal_writer()?;
-            write(self.file.as_ref().context("session writer is missing")?)?;
-            self.check_journal_writer()
-        })();
-        if let Err(error) = result {
-            // The lock alone guards the old file object, not a replacement path. A failed write
-            // may also have left bytes on disk that were never applied to this in-memory view.
-            // Neither condition permits reporting a keyed claim as absent from this snapshot.
+        self.append_journal_using(AppendTitle::Unchanged, write)
+            .map(|_| ())
+    }
+
+    fn append_journal_using(
+        &mut self,
+        title: AppendTitle,
+        write: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<bool> {
+        let mut writer = lock_writer(&self.journal_writer)?;
+        let file = self
+            .file
+            .as_deref()
+            .context("operation requires the owning session writer")?;
+        let path = self
+            .path
+            .as_deref()
+            .context("operation requires a stored session")?;
+        if matches!(title, AppendTitle::Initial) && writer.detached_title.is_some() {
+            return Ok(false);
+        }
+        if let Err(error) = writer.append(file, path, write) {
+            // Preserve the existing run-recovery refusal and relinquish this unusable writer.
             self.file = None;
             self.run_history_untrusted = true;
-            return Err(error).context("appending to session; reopen and reclaim the canonical journal before continuing, no rollback or retry is implied");
+            return Err(error);
         }
-        self.pending_newline = false;
-        Ok(())
+        if matches!(title, AppendTitle::LegacyRename) {
+            writer.detached_title = None;
+        }
+        Ok(true)
     }
 
     pub(super) fn sync_journal_boundary(
@@ -321,15 +566,20 @@ impl Session {
         sync: impl FnOnce(&File) -> io::Result<()>,
     ) -> Result<()> {
         let result = (|| {
-            self.check_journal_writer()?;
-            sync(self.file.as_ref().context("session writer is missing")?)?;
-            self.check_journal_writer()
+            let file = self
+                .file
+                .as_deref()
+                .context("operation requires the owning session writer")?;
+            let path = self
+                .path
+                .as_deref()
+                .context("operation requires a stored session")?;
+            lock_writer(&self.journal_writer)?.sync(file, path, sync)
         })();
-        if let Err(error) = result {
+        if result.is_err() {
             self.uncertain_run_sync = true;
-            return Err(error).context("session journal append applied but durable acknowledgement failed; no retry or rollback is implied");
         }
-        Ok(())
+        result
     }
 
     /// Fence a tool intent or settlement already appended to the owning journal. This is not a
@@ -386,18 +636,23 @@ impl Session {
     /// Claims the writer for `path`. Only a busy lock is `Contended`; ownership, link, and load
     /// failures are errors, so `open_or_fork` never forks over them.
     pub(super) fn claim_open(path: &Path) -> Result<Claimed> {
-        Self::claim_open_with(path, true, |_, _| Ok(()))
+        Self::claim_open_with(path, ClaimMode::Run, |_, _| Ok(()))
     }
 
     pub(super) fn claim_open_with(
         path: &Path,
-        repair: bool,
+        mode: ClaimMode,
         validate: impl FnOnce(&Session, &File) -> Result<()>,
     ) -> Result<Claimed> {
         crate::config::settings_store::validate_private_path(
             path.parent().context("session path has no parent")?,
         )?;
-        let deadline = Instant::now() + WRITER_CLAIM_WAIT;
+        let deadline = Instant::now()
+            + if matches!(mode, ClaimMode::Rename) {
+                Duration::ZERO
+            } else {
+                WRITER_CLAIM_WAIT
+            };
         let file = loop {
             let file = platform_fs::open_nofollow_nonblocking(
                 OpenOptions::new().read(true).append(true),
@@ -411,7 +666,7 @@ impl Session {
                     && platform_fs::owned_by_current_user(&file)?,
                 "session writer requires an owner-owned regular file without hard links"
             );
-            match claim_writer(&file, path) {
+            match claim_writer(&file, path, deadline) {
                 Ok(true) => break file,
                 Ok(false) if Instant::now() < deadline => continue,
                 Ok(false) => {
@@ -426,7 +681,7 @@ impl Session {
                 Err(error) => return Err(busy_session_error(path, error)),
             }
         };
-        Self::adopt_claimed_with(path, file, repair, validate)
+        Self::adopt_claimed_with(path, file, mode, validate)
             .map(|session| Claimed::Owned(Box::new(session)))
     }
 
@@ -434,39 +689,46 @@ impl Session {
     /// makes the session its owner. The lock is never released on the way, so no other writer can
     /// claim the journal between the claim and the load.
     pub(super) fn adopt_claimed(path: &Path, file: File) -> Result<Session> {
-        Self::adopt_claimed_with(path, file, true, |_, _| Ok(()))
+        Self::adopt_claimed_with(path, file, ClaimMode::Run, |_, _| Ok(()))
     }
 
     fn adopt_claimed_with(
         path: &Path,
         file: File,
-        repair: bool,
+        mode: ClaimMode,
         validate: impl FnOnce(&Session, &File) -> Result<()>,
     ) -> Result<Session> {
         // A handle that just wrote the journal sits at its end; the clone shares that position.
         (&file).seek(SeekFrom::Start(0))?;
         // Parse the claimed inode, not a second path lookup that could have been replaced.
-        let mut s = Self::load_file(path, file.try_clone()?)?;
+        let mut s =
+            Self::load_snapshot(path, file.try_clone()?, !matches!(mode, ClaimMode::Rename))?;
         validate(&s, &file)?;
-        if !repair {
+        if matches!(mode, ClaimMode::Relocate) {
             // A relocation owner needs the lease, not a writable runtime. Leave the source
             // byte-for-byte intact when another precondition later refuses the move.
-            s.file = Some(file);
+            s.file = Some(Arc::new(file));
             return Ok(s);
         }
         // A torn final line that was not loaded is an append that never completed. Sealing it with
         // the next append's newline would turn it into a malformed interior line, reported as
         // corruption on every later load; the owner removes those bytes instead.
-        if s.pending_newline
+        let mut writer = lock_writer(&s.journal_writer)?;
+        if writer.pending_newline
             && s.recovery
                 .iter()
                 .any(|issue| issue.kind == JournalIssueKind::TornTail)
         {
+            writer.check(&file, path)?;
             truncate_torn_tail(&file)
                 .with_context(|| format!("removing the torn tail of {}", path.display()))?;
-            s.pending_newline = false;
+            writer.pending_newline = false;
         }
-        s.file = Some(file);
+        drop(writer);
+        s.file = Some(Arc::new(file));
+        if matches!(mode, ClaimMode::Rename) {
+            return Ok(s);
+        }
         s.runtime
             .journal(crate::runtime::stream_journal::Journal::open(path)?);
         s.repair_incomplete_tools()?;
@@ -488,16 +750,25 @@ impl Session {
     }
 
     pub(super) fn load_file(path: &Path, file: File) -> Result<Session> {
+        Self::load_snapshot(path, file, true)
+    }
+
+    fn load_snapshot(path: &Path, file: File, restore_runtime: bool) -> Result<Session> {
+        Self::load_bounded_snapshot(path, file, restore_runtime, u64::MAX)
+    }
+
+    fn load_bounded_snapshot(path: &Path, file: File, restore_runtime: bool, len: u64) -> Result<Session> {
         let meta = file
             .metadata()
             .with_context(|| format!("session {}", path.display()))?;
         ensure!(meta.is_file(), "{} is not a session file", path.display());
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::new(file.take(len));
         let name_id = path
             .file_name()
             .and_then(|n| n.to_str())
             .and_then(file_id)
             .map(str::to_string);
+        let mut writer = JournalWriter::default();
         let mut s = Session {
             runtime: crate::runtime::Tree::default(),
             id: String::new(),
@@ -506,7 +777,7 @@ impl Session {
             parent_id: None,
             path: Some(path.to_path_buf()),
             file: None,
-            pending_newline: false,
+            journal_writer: Arc::default(),
             entries: Vec::new(),
             by_id: HashMap::new(),
             leaf: None,
@@ -601,6 +872,23 @@ impl Session {
                 }
                 continue;
             }
+            if v["type"] == DETACHED_TITLE {
+                if let Some(title) = v["title"].as_str().filter(|title| !title.trim().is_empty()) {
+                    writer.detached_title = Some(title.to_owned());
+                } else {
+                    s.recovery.push(issue(
+                        JournalIssueKind::MalformedInterior,
+                        "session_title record has an invalid shape and was not loaded".to_owned(),
+                    ));
+                }
+                continue;
+            }
+            if v["type"] == DETACHED_LABEL {
+                if let (Some(target), Some(label)) = (v["target"].as_str(), v["label"].as_str()) {
+                    writer.detached_labels.insert(target.to_owned(), label.to_owned());
+                }
+                continue;
+            }
             migrate::upgrade_record(schema, &mut v);
             let Some(entry) = parse_entry(&v) else {
                 if let Some(kind) = v.get("type").and_then(Value::as_str)
@@ -619,6 +907,12 @@ impl Session {
                     format!("duplicate entry id {} was not loaded", entry.id),
                 ));
                 continue;
+            }
+            if matches!(&entry.kind, Kind::Title(_)) {
+                writer.detached_title = None;
+            }
+            if let Kind::Label { target, .. } = &entry.kind {
+                writer.detached_labels.remove(target);
             }
             s.leaf = Some(entry.id.clone());
             s.by_id.insert(entry.id.clone(), s.entries.len());
@@ -646,7 +940,8 @@ impl Session {
             })
             .collect();
         s.recovery.extend(missing);
-        s.pending_newline = !ends_with_newline;
+        writer.pending_newline = !ends_with_newline;
+        s.journal_writer = Arc::new(Mutex::new(writer));
         s.id = header_id
             .or(name_id)
             .unwrap_or_else(|| "unknown".to_string());
@@ -656,7 +951,9 @@ impl Session {
             .any(|issue| issue.kind != JournalIssueKind::TornTail)
             || !s.run_record_shapes_supported();
         s.rebuild_active();
-        s.restore_runtime()?;
+        if restore_runtime {
+            s.restore_runtime()?;
+        }
         Ok(s)
     }
 }

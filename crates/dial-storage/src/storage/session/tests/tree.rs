@@ -23,9 +23,9 @@ fn labels_latest_wins_empty_clears_and_never_reach_the_model() {
     s.append(user("one")).unwrap();
     let a = s.append(assistant("answer")).unwrap();
     assert_eq!(s.label_leaf("  good   point ").unwrap(), a);
-    assert_eq!(s.label_of(&a), Some("good point"));
+    assert_eq!(s.label_of(&a).as_deref(), Some("good point"));
     s.label_leaf("better").unwrap();
-    assert_eq!(s.label_of(&a), Some("better"));
+    assert_eq!(s.label_of(&a).as_deref(), Some("better"));
     let before = s.entries.len();
     s.label_leaf("better").unwrap();
     assert_eq!(
@@ -43,6 +43,30 @@ fn labels_latest_wins_empty_clears_and_never_reach_the_model() {
     assert_eq!(s.label_of(&a), None);
     assert!(s.label_leaf(&"x".repeat(MAX_LABEL_CHARS + 1)).is_err());
     assert!(Session::ephemeral().label_leaf("x").is_err());
+}
+
+#[test]
+fn live_bookmark_and_snapshot_keep_the_exact_entry_and_boundary() {
+    let env = env();
+    let mut s = new_session(&env);
+    let user = s.append(user("first")).unwrap();
+    let lease = s.live_title().unwrap();
+    let snapshot = lease.snapshot().unwrap();
+    let later = s.append(assistant("later")).unwrap();
+    let leaf = s.leaf.clone();
+    assert_eq!(lease.label(Some(&user), "  before   later ").unwrap(), (user.clone(), "before later".into()));
+    assert!(lease.label(Some("missing"), "wrong entry").is_err());
+    assert_eq!(s.leaf, leaf);
+    let before = snapshot.read().unwrap();
+    assert_eq!(before.label_target(), Some(user.as_str()));
+    assert_eq!(before.label_of(&user), None);
+    assert_eq!(s.label_target(), Some(later.as_str()));
+    assert_eq!(s.label_of(&user).as_deref(), Some("before later"));
+    assert_eq!(Session::read(s.path().unwrap()).unwrap().label_of(&user).as_deref(), Some("before later"));
+    let copy = s.fork(&env.layout).unwrap();
+    assert_eq!(copy.label_of(&user).as_deref(), Some("before later"));
+    drop(s);
+    assert!(lease.label(Some(&user), "stale").is_err());
 }
 
 #[test]
@@ -114,7 +138,7 @@ fn persisted_navigation_and_labels_survive_reopen() {
     let tree = s.tree();
     assert_eq!(tree.len(), 3);
     assert_eq!(tree.iter().find(|n| n.id == u1).unwrap().children, 2);
-    assert_eq!(s.label_of(&u2), Some("fork here"));
+    assert_eq!(s.label_of(&u2).as_deref(), Some("fork here"));
     assert!(tree.iter().any(|n| n.label.as_deref() == Some("fork here")));
     let mut s = s;
     assert!(s.take_recovery_diagnostics().is_empty());

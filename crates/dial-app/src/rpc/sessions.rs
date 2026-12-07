@@ -375,6 +375,63 @@ fn is_not_found(error: &anyhow::Error) -> bool {
         .is_some_and(|error| error.code == ErrorCode::NotFound)
 }
 
+/// Rename the exact project session without selecting it or running switch hooks.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RenameParams {
+    pub(super) session_id: String,
+    title: String,
+}
+
+impl RenameParams {
+    pub(super) fn parse(params: &Value) -> Result<Self> {
+        let mut request: Self = serde_json::from_value(params.clone()).map_err(invalid)?;
+        request.title = request
+            .title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if request.session_id.is_empty() || request.title.is_empty() {
+            return Err(invalid(
+                "rename_session requires an exact session id and a nonempty title",
+            ));
+        }
+        Ok(request)
+    }
+
+    pub(super) fn rename_live(self, title: &crate::storage::session::LiveTitle) -> Result<Value> {
+        let title = title
+            .rename(&self.title)
+            .map_err(|error| coded(ErrorCode::Failed, error))?;
+        Ok(json!({"session_id": self.session_id, "title": title}))
+    }
+
+    pub(super) fn rename_saved(self, layout: &Layout) -> Result<Value> {
+        let info = find(layout, &self.session_id)?;
+        let busy = || {
+            coded(
+                ErrorCode::Busy,
+                "session is open in another process; rename it there",
+            )
+        };
+        let session = Session::open_exact_for_rename(layout, &info.path, &self.session_id)
+            .map_err(|error| {
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+                {
+                    busy()
+                } else {
+                    coded(ErrorCode::Failed, error)
+                }
+            })?;
+        let writer = session
+            .live_title()
+            .ok_or_else(|| coded(ErrorCode::Failed, "session writer is unavailable"))?;
+        self.rename_live(&writer)
+    }
+}
+
 /// Pins or unpins a session of this project. Idempotent.
 pub(super) fn pin(layout: &Layout, params: &Value) -> Result<Value> {
     let wanted = params["session_id"]

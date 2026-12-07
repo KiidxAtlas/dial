@@ -138,7 +138,7 @@ fn unknown_record_types_and_labels_from_a_labeled_journal_load() {
     text.push('\n');
     fs::write(&path, text).unwrap();
     let mut s = Session::read(&path).unwrap();
-    assert_eq!(s.label_of("m1"), Some("start"));
+    assert_eq!(s.label_of("m1").as_deref(), Some("start"));
     assert!(s.take_recovery_diagnostics().is_empty());
     assert_eq!(contents(&s.messages()), ["hello", "again"]);
 }

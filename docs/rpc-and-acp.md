@@ -193,6 +193,11 @@ responses correlate by `id`, while unsolicited events have `event`. Methods incl
 `task_start`, `task_status`, `task_message`, `task_cancel`, `approve` and `shutdown`. Also: `set_model` (`provider`, `model_id`; the model must be in the bundled catalog, one of the configured current/role/favorite/profile models, a downloaded local model, or a chat model in a provider listing saved by an earlier `/models` refresh; models whose metadata declares embedding, rerank, image or audio use are refused, and any other selection is an error that leaves the model unchanged. Remote provider listings are not queried), `set_thinking` (`level`, one of the reasoning-effort names, or `default` to drop the session's level so the model's configured or catalog default applies again; unknown names are errors. A model without a `[model_profiles]` entry can still take a level when the bundled catalog or its saved provider listing declares reasoning levels; the profile Dial builds is session-only), `get_session_stats` (session ID, message count, cost, usage and metrics), `get_available_commands` (the built-in slash commands with `kind` `builtin`, then this project's custom commands (`custom`) and enabled skills (`skill`, named `skill:<name>`)), `export` (`format` `html` or `markdown`; optional relative `path` without `..`; default `dial-session-<id>.html` or `.md` in the project root; returns the written `path`), `set_host_tools` and `host_tool_result` (see below).
 After a `list_models` refresh, `set_model` resolves the exact `(provider, model_id)` against the same chat choices, including scan-only rows. The client sends the wire ID, not the label or an endpoint. Unknown IDs and known non-chat models leave the current model unchanged.
 
+`export` can run during a turn. It captures the active branch's journaled messages, including the
+current prompt if recorded, but not incomplete streaming text. An optional `session_id` binds the
+request to that exact active chat. The target must stay inside the project and cannot overwrite an
+existing file. Subagent transcripts include the complete records available when read.
+
 For a single live worker, `task_start` accepts the optional `inputs` array described in
 [worker draft collaboration](subagents.md#worker-draft-collaboration). `task_status` includes
 `collaboration` on collaborating rows, both in the list and for a specific `id`. Its `queued` flag
@@ -397,6 +402,9 @@ turn rather than silently queueing a session change behind it.
   `move_saved_session` takes the same destination and confirmation, plus an exact `session_id`.
   It only moves a saved journal with no live writer and leaves the connection in its source project.
   The reply includes `moved`, the canonical destination `path`, and the unchanged `session_id`.
+  `rename_session {session_id, title}` renames the exact journal in the current project without
+  switching chats. The active chat can be renamed during a turn; another chat must have no live
+  writer. The reply confirms `{session_id, title}` after saving the normalized title.
 - **Schedules (native RPC only):** `list_schedules`, `add_schedule`, `remove_schedule`,
   `schedule_status` and `schedule_log` reuse the project scheduler store. `schedule_log {id}`
   returns `{id, found, text, truncated}` for the exact attached-project schedule ID, including

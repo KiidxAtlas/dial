@@ -248,9 +248,27 @@ impl Session {
             body.push_str(&line);
             body.push('\n');
         }
-        if let Some(file) = s.file.as_mut() {
-            file.write_all(body.as_bytes())
+        if !body.is_empty() {
+            s.write_journal_records(body.as_bytes())
                 .context("writing forked session")?;
+        }
+        if live_root && let Some(title) = self.detached_title() {
+            s.live_title()
+                .context("fork has no journal writer")?
+                .rename(&title)?;
+        }
+        let overrides = self.detached_labels();
+        if !overrides.is_empty() {
+            let legacy: HashMap<_, _> = kept.iter().filter_map(|entry| match &entry.kind {
+                Kind::Label { target, label } => Some((target.as_str(), label.as_str())),
+                _ => None,
+            }).collect();
+            let writer = s.live_title().context("fork has no journal writer")?;
+            for entry in &kept {
+                if let Some(label) = overrides.get(&entry.id) {
+                    writer.label_known(&entry.id, label, legacy.get(entry.id.as_str()).copied())?;
+                }
+            }
         }
         for e in kept {
             s.by_id.insert(e.id.clone(), s.entries.len());

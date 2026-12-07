@@ -516,9 +516,6 @@ impl Session {
         );
         let mut entries = Vec::with_capacity(kinds.len());
         let mut body = String::new();
-        if self.pending_newline {
-            body.push('\n');
-        }
         for kind in kinds {
             let id = loop {
                 let id = self.fresh_id();

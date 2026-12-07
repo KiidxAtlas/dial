@@ -9,8 +9,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::migrate::{CURRENT_SCHEMA_VERSION, header_version};
-use super::{Session, artifact_root, read_bounded_line, transfers, valid_id};
+use super::{LiveTitle, Session, artifact_root, read_bounded_line, transfers, valid_id};
 use crate::config::paths::Layout;
 use crate::platform::fs as platform_fs;
 use crate::storage::artifact::ArtifactStore;
@@ -102,7 +102,49 @@ pub struct UnpackReport {
 
 struct Source {
     name: String,
-    path: PathBuf,
+    file: File,
+    len: u64,
+}
+
+impl Source {
+    fn open(name: String, path: &Path, strict: bool) -> Result<Option<Self>> {
+        let Some(file) = open_member(path, strict)? else {
+            return Ok(None);
+        };
+        let len = file.metadata()?.len();
+        Ok(Some(Self { name, file, len }))
+    }
+
+    /// A length observed during an append can land in the middle of a row. Never scan or
+    /// archive beyond that observed length, even if the writer has since finished the row.
+    fn discard_torn_tail(&mut self) -> Result<()> {
+        let mut tail = [0; 8192];
+        while self.len > 0 {
+            let n = self.len.min(tail.len() as u64) as usize;
+            let start = self.len - n as u64;
+            self.file.seek(SeekFrom::Start(start))?;
+            self.file.read_exact(&mut tail[..n])?;
+            if let Some(last) = tail[..n].iter().rposition(|byte| *byte == b'\n') {
+                self.len = start + last as u64 + 1;
+                return Ok(());
+            }
+            self.len = start;
+        }
+        Ok(())
+    }
+
+    fn reader(&mut self) -> io::Result<io::Take<&mut File>> {
+        self.file.rewind()?;
+        Ok((&mut self.file).take(self.len))
+    }
+}
+
+struct PackSnapshot {
+    session_path: PathBuf,
+    session_id: String,
+    members: Vec<Source>,
+    budget: Budget,
+    strict: bool,
 }
 
 struct Staged {
@@ -119,24 +161,78 @@ pub fn project_pack_name(session_id: &str) -> Result<String> {
 
 /// Pack only the attached project's active journal and publish a fresh, private file at its root.
 pub fn pack_project_session(layout: &Layout, session: &Session) -> Result<PackReport> {
-    let path = session.path().context("session has no journal")?;
-    ensure!(
-        path.starts_with(layout.sessions_dir()),
-        "session is outside attached project storage"
-    );
-    let name = project_pack_name(session.id())?;
-    let root = open_absolute(&layout.project_root, true)?;
-    pack_with_access(
+    let lease = session
+        .live_title()
+        .context("session has no journal writer")?;
+    pack_project(
         layout,
-        path,
-        Output::Project(&root, Path::new(&name)),
+        &lease,
+        None,
+        None,
         Limits {
             member_bytes: 64 << 20,
             total_bytes: 256 << 20,
             members: 512,
         },
-        Some(session),
     )
+    .map(|(report, _)| report)
+}
+
+/// Pack the exact leased journal without waiting for the turn. `destination` is project-relative.
+pub fn pack_live_project_session(
+    layout: &Layout,
+    lease: &LiveTitle,
+    session_id: Option<&str>,
+    destination: Option<&Path>,
+) -> Result<(PackReport, PathBuf)> {
+    pack_project(layout, lease, session_id, destination, Limits::default())
+}
+
+fn pack_project(
+    layout: &Layout,
+    lease: &LiveTitle,
+    session_id: Option<&str>,
+    destination: Option<&Path>,
+    limits: Limits,
+) -> Result<(PackReport, PathBuf)> {
+    let path = lease.path();
+    ensure!(
+        path.starts_with(layout.sessions_dir()),
+        "session is outside attached project storage"
+    );
+    let snapshot = PackSnapshot::capture(layout, path, Some(lease), limits)?;
+    if session_id.is_some_and(|id| id != snapshot.session_id) {
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidInput, "session is no longer attached").into(),
+        );
+    }
+    let default;
+    let relative = if let Some(path) = destination {
+        path
+    } else {
+        default = PathBuf::from(project_pack_name(&snapshot.session_id)?);
+        &default
+    };
+    if relative.file_name().is_none()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "pack path must be relative to the project, without traversal",
+        )
+        .into());
+    }
+    let name = relative
+        .file_name()
+        .context("pack path needs a file name")?;
+    let parent = layout
+        .project_root
+        .join(relative.parent().unwrap_or_else(|| Path::new("")));
+    let dir = open_absolute(&parent, true)?;
+    let report = snapshot.write(Output::Project(&dir, Path::new(name)))?;
+    Ok((report, layout.project_root.join(relative)))
 }
 
 fn open_absolute(path: &Path, directory: bool) -> io::Result<File> {
@@ -180,7 +276,8 @@ fn open_member(path: &Path, strict: bool) -> Result<Option<File>> {
         path.display()
     );
     ensure!(
-        !strict || platform_fs::link_count(&file)? == 1,
+        // Atomic companion updates may unlink the captured inode after opening it.
+        !strict || platform_fs::link_count(&file)? <= 1,
         "{} is hard linked",
         path.display()
     );
@@ -214,8 +311,7 @@ struct Budget {
 }
 
 impl Budget {
-    fn charge(&mut self, file: &File) -> Result<()> {
-        let len = file.metadata()?.len();
+    fn charge(&mut self, len: u64) -> Result<()> {
         ensure!(
             len <= self.limits.member_bytes,
             "member exceeds the {} byte member limit",
@@ -252,157 +348,164 @@ fn pack_session_with(
     out: &Path,
     limits: Limits,
 ) -> Result<PackReport> {
-    pack_with_access(layout, session_path, Output::Legacy(out), limits, None)
+    PackSnapshot::capture(layout, session_path, None, limits)?.write(Output::Legacy(out))
 }
 
-fn pack_with_access(
-    layout: &Layout,
-    session_path: &Path,
-    out: Output<'_>,
-    limits: Limits,
-    active: Option<&Session>,
-) -> Result<PackReport> {
-    let strict = active.is_some();
-    let mut budget = Budget {
-        limits,
-        bytes: 0,
-        members: 0,
-    };
-    let journal = open_member(session_path, strict)?.context("session journal is missing")?;
-    budget.charge(&journal)?;
-    let session_id = if let Some(session) = active {
-        let owned = session
-            .file
-            .as_ref()
-            .context("active session has no journal writer")?;
-        ensure!(
-            platform_fs::identity(&journal)? == platform_fs::identity(owned)?,
-            "active journal changed before packing"
-        );
-        session.id().to_owned()
-    } else {
-        Session::read(session_path)?.id
-    };
-    ensure!(
-        valid_id(&session_id),
-        "session id is not a valid archive id"
-    );
-    let source_root = artifact_root(session_path)?;
+impl PackSnapshot {
+    fn capture(
+        layout: &Layout,
+        session_path: &Path,
+        live: Option<&LiveTitle>,
+        limits: Limits,
+    ) -> Result<Self> {
+        let strict = live.is_some();
+        let mut budget = Budget {
+            limits,
+            bytes: 0,
+            members: 0,
+        };
 
-    let mut sources = vec![Source {
-        name: SESSION_MEMBER.to_owned(),
-        path: session_path.to_path_buf(),
-    }];
-    let side = side_thread::path_for(session_path);
-    if let Some(file) = open_member(&side, strict)? {
-        budget.charge(&file)?;
-        sources.push(Source {
-            name: SIDE_MEMBER.to_owned(),
-            path: side,
-        });
-    }
-
-    // Artifacts referenced by the journal, or by live stream nodes, travel with the session.
-    let mut refs = HashSet::new();
-    collect_journal_references(journal.try_clone()?, &source_root, &mut refs, limits)?;
-    let stream = crate::runtime::stream_journal::path(session_path);
-    if let Some(file) = open_member(&stream, strict)? {
-        budget.charge(&file)?;
-        for node in crate::runtime::stream_journal::recover_file(file)? {
-            collect_references(&serde_json::to_value(node)?, &source_root, &mut refs);
-            ensure!(refs.len() < limits.members, "too many referenced artifacts");
-        }
-        sources.push(Source {
-            name: STREAM_MEMBER.to_owned(),
-            path: stream,
-        });
-    }
-
-    let transcripts = pack_transcripts(layout, &session_id, strict)?;
-    for path in &transcripts {
-        let file = open_member(path, strict)?.context("worker transcript disappeared")?;
-        budget.charge(&file)?;
-        collect_journal_references(file, &source_root, &mut refs, limits)?;
-        let file = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("child transcript has no UTF-8 file name")?;
-        ensure!(
-            safe_jsonl_name(file),
-            "child transcript {file:?} has an unsupported name"
-        );
-        sources.push(Source {
-            name: format!("{SUBAGENT_PREFIX}{file}"),
-            path: path.clone(),
-        });
-    }
-
-    let blob_path = |uri: &str| -> Result<PathBuf> {
-        let id = crate::storage::artifact::artifact_id(uri).map_err(anyhow::Error::msg)?;
-        Ok(source_root.join(id))
-    };
-    if !refs.is_empty() {
-        if strict {
-            ArtifactStore::expand_evidence_references_with(&mut refs, |uri| {
-                open_member(&blob_path(uri)?, true)
-            })?;
+        // Pin the stream first: its writer may atomically replace it and discard nodes already
+        // persisted to the main journal. A later main prefix includes anything reclaimed before
+        // this stream prefix. Side files are also atomically replaced rather than edited in place.
+        let stream_path = crate::runtime::stream_journal::path(session_path);
+        let stream = Source::open(STREAM_MEMBER.to_owned(), &stream_path, strict)?;
+        let side = Source::open(
+            SIDE_MEMBER.to_owned(),
+            &side_thread::path_for(session_path),
+            strict,
+        )?;
+        let mut journal = Source::open(SESSION_MEMBER.to_owned(), session_path, strict)?
+            .context("session journal is missing")?;
+        let session_id = if let Some(lease) = live {
+            let snapshot = lease.snapshot()?;
+            ensure!(
+                snapshot.path == session_path
+                    && platform_fs::identity(&journal.file)?
+                        == platform_fs::identity(&snapshot.file)?,
+                "active journal changed before packing"
+            );
+            journal.len = snapshot.len;
+            snapshot.session_id().to_owned()
         } else {
-            ArtifactStore::new(&source_root)?.expand_evidence_references(&mut refs)?;
+            Session::read(session_path)?.id
+        };
+        ensure!(
+            valid_id(&session_id),
+            "session id is not a valid archive id"
+        );
+        budget.charge(journal.len)?;
+
+        let mut members = vec![journal];
+        if let Some(side) = side {
+            budget.charge(side.len)?;
+            members.push(side);
         }
+        if let Some(mut stream) = stream {
+            budget.charge(stream.len)?;
+            stream.discard_torn_tail()?;
+            members.push(stream);
+        }
+        let transcripts = pack_transcripts(layout, &session_id, strict)?;
+        for path in &transcripts {
+            let file = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .context("child transcript has no UTF-8 file name")?;
+            ensure!(
+                safe_jsonl_name(file),
+                "child transcript {file:?} has an unsupported name"
+            );
+            let mut transcript = Source::open(format!("{SUBAGENT_PREFIX}{file}"), path, strict)?
+                .context("worker transcript disappeared")?;
+            budget.charge(transcript.len)?;
+            transcript.discard_torn_tail()?;
+            // A worker may have created its file but not yet written a complete header.
+            if transcript.len != 0 {
+                members.push(transcript);
+            }
+        }
+        Ok(Self {
+            session_path: session_path.to_path_buf(),
+            session_id,
+            members,
+            budget,
+            strict,
+        })
     }
 
-    let mut uris: Vec<String> = refs.into_iter().collect();
-    uris.sort();
-    for uri in &uris {
-        let id = crate::storage::artifact::artifact_id(uri).map_err(anyhow::Error::msg)?;
-        let blob = blob_path(uri)?;
-        let file = open_member(&blob, strict)?.with_context(|| {
-            format!(
-                "referenced artifact {uri} is missing from {}",
-                source_root.display()
-            )
-        })?;
-        budget.charge(&file)?;
-        sources.push(Source {
-            name: format!("{ARTIFACT_PREFIX}{id}"),
-            path: blob,
-        });
-    }
+    fn write(mut self, out: Output<'_>) -> Result<PackReport> {
+        let source_root = artifact_root(&self.session_path)?;
+        let limits = self.budget.limits;
+        let mut refs = HashSet::new();
+        // Discover dependencies from the exact same prefixes that will be archived.
+        for source in &mut self.members {
+            if source.name == STREAM_MEMBER {
+                source.file.rewind()?;
+                for node in
+                    crate::runtime::stream_journal::recover_file_prefix(&source.file, source.len)?
+                {
+                    collect_references(&serde_json::to_value(node)?, &source_root, &mut refs);
+                    ensure!(refs.len() < limits.members, "too many referenced artifacts");
+                }
+            } else if source.name == SESSION_MEMBER || source.name.starts_with(SUBAGENT_PREFIX) {
+                collect_journal_references(source.reader()?, &source_root, &mut refs, limits)?;
+            }
+        }
+        if !refs.is_empty() {
+            if self.strict {
+                ArtifactStore::expand_evidence_references_with(&mut refs, |uri| {
+                    open_member(&artifact_path(&source_root, uri)?, true)
+                })?;
+            } else {
+                ArtifactStore::new(&source_root)?.expand_evidence_references(&mut refs)?;
+            }
+        }
 
-    let manifest = Manifest {
-        format: FORMAT.to_owned(),
-        version: PACK_VERSION,
-        schema_version: CURRENT_SCHEMA_VERSION,
-        session_id: session_id.clone(),
-        session_file: session_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("session path has no UTF-8 file name")?
-            .to_owned(),
-        source_path: session_path.to_path_buf(),
-        members: Vec::new(),
-        artifacts: uris.clone(),
-    };
-    let written = write_archive(out, journal, &sources, manifest, limits, strict)?;
-    let bytes = written.members.iter().map(|m| m.bytes).sum();
-    Ok(PackReport {
-        session_id,
-        members: written.members.len() + 1,
-        artifacts: uris.len(),
-        subagents: transcripts.len(),
-        bytes,
-    })
+        let mut uris: Vec<String> = refs.into_iter().collect();
+        uris.sort();
+        let manifest = Manifest {
+            format: FORMAT.to_owned(),
+            version: PACK_VERSION,
+            schema_version: CURRENT_SCHEMA_VERSION,
+            session_id: self.session_id.clone(),
+            session_file: self
+                .session_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .context("session path has no UTF-8 file name")?
+                .to_owned(),
+            source_path: self.session_path.clone(),
+            members: Vec::new(),
+            artifacts: uris,
+        };
+        let written = write_archive(out, self, &source_root, manifest)?;
+        Ok(PackReport {
+            session_id: written.session_id,
+            members: written.members.len() + 1,
+            artifacts: written.artifacts.len(),
+            subagents: written
+                .members
+                .iter()
+                .filter(|member| member.name.starts_with(SUBAGENT_PREFIX))
+                .count(),
+            bytes: written.members.iter().map(|member| member.bytes).sum(),
+        })
+    }
+}
+
+fn artifact_path(root: &Path, uri: &str) -> Result<PathBuf> {
+    let id = crate::storage::artifact::artifact_id(uri).map_err(anyhow::Error::msg)?;
+    Ok(root.join(id))
 }
 
 /// Writes the archive, streaming each member once through SHA-256. The manifest is written last
 /// because it records what was hashed. Returns the completed manifest.
 fn write_archive(
     out: Output<'_>,
-    journal: File,
-    sources: &[Source],
+    mut snapshot: PackSnapshot,
+    source_root: &Path,
     mut manifest: Manifest,
-    limits: Limits,
-    strict: bool,
 ) -> Result<Manifest> {
     let (file, staged) = match out {
         Output::Legacy(path) => (
@@ -414,18 +517,14 @@ fn write_archive(
             })?,
             None,
         ),
-        Output::Project(dir, name) => {
+        Output::Project(dir, _) => {
             // Publish only complete ZIPs. Never unlink the confirmed destination, including on failure.
-            let stage = PathBuf::from(format!(
-                ".{}.{:032x}.partial",
-                name.display(),
-                rand::random::<u128>()
-            ));
+            let stage = PathBuf::from(format!(".dialpack-{:032x}.partial", rand::random::<u128>()));
             let file = platform_fs::create_new_beneath(dir, &stage, true)?;
             (file, Some(stage))
         }
     };
-    let result = write_members(file, journal, sources, &mut manifest, limits, strict);
+    let result = write_members(file, &mut snapshot, source_root, &mut manifest);
     match (out, staged) {
         (Output::Project(dir, name), Some(stage)) => {
             let published = result
@@ -446,26 +545,26 @@ fn write_archive(
 
 fn write_members(
     file: std::fs::File,
-    mut journal: File,
-    sources: &[Source],
+    snapshot: &mut PackSnapshot,
+    source_root: &Path,
     manifest: &mut Manifest,
-    limits: Limits,
-    strict: bool,
 ) -> Result<()> {
-    use std::io::Seek;
-    journal.rewind()?;
     let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default();
+    let limits = snapshot.budget.limits;
     let mut remaining = limits.total_bytes;
-    for source in sources {
-        zip.start_file(source.name.as_str(), options)?;
-        let mut input = if source.name == SESSION_MEMBER {
-            journal.try_clone()?
-        } else {
-            open_member(&source.path, strict)?.context("archive member disappeared")?
-        };
-        let (sha256, bytes) = copy_hashed(&mut input, &mut zip, limits.member_bytes.min(remaining))
-            .with_context(|| format!("archiving {}", source.name))?;
+    let mut write_member = |source: &mut Source| -> Result<()> {
+        zip.start_file(&source.name, zip::write::SimpleFileOptions::default())?;
+        let (sha256, bytes) = copy_hashed(
+            &mut source.reader()?,
+            &mut zip,
+            limits.member_bytes.min(remaining),
+        )
+        .with_context(|| format!("archiving {}", source.name))?;
+        ensure!(
+            bytes == source.len,
+            "archive member {} was truncated during packing",
+            source.name
+        );
         remaining -= bytes;
         if let Some(id) = source.name.strip_prefix(ARTIFACT_PREFIX) {
             ensure!(sha256 == id, "referenced artifact {id} has corrupt content");
@@ -475,7 +574,27 @@ fn write_members(
             sha256,
             bytes,
         });
+        Ok(())
+    };
+    for source in &mut snapshot.members {
+        write_member(source)?;
     }
+    // Artifacts are immutable and content-addressed; validating the digest lets us open just one
+    // at a time instead of holding potentially thousands of descriptors for the archive.
+    for uri in &manifest.artifacts {
+        let id = crate::storage::artifact::artifact_id(uri).map_err(anyhow::Error::msg)?;
+        let path = source_root.join(&id);
+        let mut source = Source::open(format!("{ARTIFACT_PREFIX}{id}"), &path, snapshot.strict)?
+            .with_context(|| {
+                format!(
+                    "referenced artifact {uri} is missing from {}",
+                    source_root.display()
+                )
+            })?;
+        snapshot.budget.charge(source.len)?;
+        write_member(&mut source)?;
+    }
+    let options = zip::write::SimpleFileOptions::default();
     zip.start_file(MANIFEST, options)?;
     let bytes = serde_json::to_vec_pretty(manifest)?;
     ensure!(
@@ -489,19 +608,15 @@ fn write_members(
 }
 
 fn collect_journal_references(
-    file: File,
+    input: impl Read,
     root: &Path,
     refs: &mut HashSet<String>,
     limits: Limits,
 ) -> Result<()> {
-    use std::io::Seek;
-    let mut file = file;
-    file.rewind()?;
-    let mut reader = BufReader::new(file.take(limits.member_bytes + 1));
+    let mut reader = BufReader::new(input.take(limits.member_bytes.saturating_add(1)));
     let mut line = Vec::new();
     while let Some(raw) = read_bounded_line(&mut reader, &mut line)? {
-        if raw.terminated
-            && !raw.oversized
+        if !raw.oversized
             && let Ok(value) = serde_json::from_slice::<Value>(&line)
         {
             collect_references(&value, root, refs);

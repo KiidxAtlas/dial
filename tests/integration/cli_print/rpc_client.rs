@@ -1880,3 +1880,97 @@ fn native_peer_board_and_human_mail_are_session_bound_even_during_inference() {
     assert_eq!(deliveries, [json!({"from":my_peer,"text":text})]);
     assert!(recipient.shutdown(WAIT).unwrap().success());
 }
+
+#[test]
+fn native_export_snapshots_the_active_branch_while_a_reply_is_streaming() {
+    let env = Env::new();
+    let server = Server::new(vec![
+        json!({"split_after_release":["The unfinished ", "reply."]}),
+    ]);
+    let mut client = Client::connect(&launch(&env, &server), WAIT).unwrap();
+    let session = client.ready().session_id.clone();
+    let turn = client.send("Keep <this prompt> in the export.").unwrap();
+    loop {
+        match next(&mut client) {
+            Message::Event(event) if event.kind == "text" => break,
+            Message::Event(_) => {}
+            other => panic!("turn settled before the export snapshot: {other:?}"),
+        }
+    }
+
+    let output = |path: &str| env.project.path().join(path);
+    std::fs::create_dir(output("notes")).unwrap();
+    for (format, path, prompt, header) in [
+        ("markdown", "notes/chat.md", "<this prompt>", "# "),
+        (
+            "html",
+            "chat.html",
+            "&lt;this prompt&gt;",
+            "<!doctype html>",
+        ),
+    ] {
+        let params = json!({"format":format,"path":path,"session_id":session});
+        assert_eq!(
+            client.call("export", params.clone(), WAIT).unwrap(),
+            json!({"path":path,"format":format})
+        );
+        let transcript = std::fs::read_to_string(output(path)).unwrap();
+        assert!(transcript.starts_with(header), "{transcript}");
+        assert!(transcript.contains(prompt), "{transcript}");
+        assert!(!transcript.contains("The unfinished"), "{transcript}");
+        assert!(client.call("export", params, WAIT).is_err());
+        assert_eq!(std::fs::read_to_string(output(path)).unwrap(), transcript);
+    }
+    for (params, expected) in [
+        (
+            json!({"path":"wrong.html","session_id":"stale-session"}),
+            "conflict",
+        ),
+        (json!({"path":"../escaped.html"}), "invalid_params"),
+    ] {
+        assert_eq!(
+            code(client.call("export", params, WAIT).unwrap_err()),
+            expected
+        );
+    }
+    assert!(!output("wrong.html").exists());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(env.home.path(), output("outside")).unwrap();
+        assert_eq!(
+            code(
+                client
+                    .call("export", json!({"path":"outside/escaped.html"}), WAIT)
+                    .unwrap_err()
+            ),
+            "invalid_params"
+        );
+        assert!(!env.home.path().join("escaped.html").exists());
+    }
+    let state = client.call("state", json!({}), WAIT).unwrap();
+    assert_eq!(state["busy"], true);
+    assert_eq!(state["session_id"], session);
+
+    server.release_stalled_response();
+    loop {
+        match next(&mut client) {
+            Message::Response { id, result, .. } if id == turn => {
+                assert_eq!(result.unwrap()["text"], "The unfinished reply.");
+                break;
+            }
+            Message::Event(_) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let settled = client.call("export", json!({}), WAIT).unwrap();
+    assert_eq!(
+        settled,
+        json!({"path":format!("dial-session-{session}.html"),"format":"html"})
+    );
+    assert!(
+        std::fs::read_to_string(output(settled["path"].as_str().unwrap()))
+            .unwrap()
+            .contains("The unfinished reply.")
+    );
+    assert!(client.shutdown(WAIT).unwrap().success());
+}
