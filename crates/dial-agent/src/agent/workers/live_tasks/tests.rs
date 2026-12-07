@@ -311,12 +311,29 @@ fn wait_pumps_completion_bookkeeping_after_the_body_has_settled() {
                 delivered: false,
             },
         );
+        tasks
+            .team
+            .enlist("task-1", "scout", Box::new(|| {}))
+            .unwrap();
+        let progress = route(
+            &tasks.team,
+            "task-1",
+            &json!({"to":"parent","text":"routine update","progress":true}),
+        )
+        .unwrap();
+        assert_eq!(progress["receipts"][0]["status"], "queued");
         // Release Done only once wait observes pending bookkeeping. No timing window
         // or sleeping worker is needed to reproduce body publication before Done.
-        struct CompletingUi(Option<mpsc::Sender<Event>>);
+        struct CompletingUi {
+            release: Option<mpsc::Sender<Event>>,
+            messages: Vec<String>,
+        }
         impl Ui for CompletingUi {
+            fn received_message(&mut self, _notice: &str, _from: &str, text: &str) {
+                self.messages.push(text.to_owned());
+            }
             fn pending_input(&mut self) -> bool {
-                if let Some(tx) = self.0.take() {
+                if let Some(tx) = self.release.take() {
                     tx.send(Event::Done(
                         "task-1".into(),
                         json!({"id":"task-1","status":"done","result":"finished"}),
@@ -327,7 +344,10 @@ fn wait_pumps_completion_bookkeeping_after_the_body_has_settled() {
                 false
             }
         }
-        let mut ui = CompletingUi(Some(tasks.tx.clone()));
+        let mut ui = CompletingUi {
+            release: Some(tasks.tx.clone()),
+            messages: Vec::new(),
+        };
         let (_, stopped) = tasks
             .wait(
                 target,
@@ -346,11 +366,16 @@ fn wait_pumps_completion_bookkeeping_after_the_body_has_settled() {
             )
             .unwrap();
         assert!(stopped.is_none());
+        assert_eq!(ui.messages, ["routine update"]);
+        assert!(tasks.take_parent_messages().is_empty());
         assert!(
             tasks.running_ids().is_empty(),
             "wait must drain Done and join"
         );
-        assert!(ui.0.is_none(), "wait observed the unfinished bookkeeping");
+        assert!(
+            ui.release.is_none(),
+            "wait observed the unfinished bookkeeping"
+        );
     }
 }
 
@@ -762,11 +787,17 @@ fn a_worker_message_to_the_parent_ends_a_wait_early_and_stays_queued() {
 #[test]
 fn event_wait_wakes_for_a_worker_terminal_result_without_delivering_it_twice() {
     use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
-    struct Release(mpsc::Sender<()>);
+    struct Release {
+        start: mpsc::Sender<()>,
+        messages: Vec<String>,
+    }
     impl Ui for Release {
+        fn received_message(&mut self, _notice: &str, _from: &str, text: &str) {
+            self.messages.push(text.to_owned());
+        }
         fn notice(&mut self, text: &str) {
             if text.starts_with("Waiting for running work without model polling:") {
-                self.0.send(()).unwrap();
+                self.start.send(()).unwrap();
             }
         }
     }
@@ -789,6 +820,17 @@ fn event_wait_wakes_for_a_worker_terminal_result_without_delivering_it_twice() {
                 delivered: false,
             },
         );
+        agent
+            .live_tasks
+            .team
+            .enlist("task-1", "scout", Box::new(|| {}))
+            .unwrap();
+        route(
+            &agent.live_tasks.team,
+            "task-1",
+            &json!({"to":"parent","text":"still working","progress":true}),
+        )
+        .unwrap();
         let (send, receive) = mpsc::channel();
         let tx = agent.live_tasks.tx.clone();
         let worker = std::thread::spawn(move || {
@@ -800,8 +842,14 @@ fn event_wait_wakes_for_a_worker_terminal_result_without_delivering_it_twice() {
             .unwrap();
             crate::platform::wake::signal();
         });
-        assert!(agent.wait_for_background_event(&mut Release(send)).unwrap());
+        let mut ui = Release {
+            start: send,
+            messages: Vec::new(),
+        };
+        assert!(agent.wait_for_background_event(&mut ui).unwrap());
         worker.join().unwrap();
+        assert_eq!(ui.messages, ["still working"]);
+        assert!(agent.background_notices.is_empty());
         assert!(agent.live_tasks.running_ids().is_empty());
         assert_eq!(agent.live_tasks.undelivered().len(), 1);
         agent.deliver_worker_results().unwrap();

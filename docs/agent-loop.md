@@ -1365,6 +1365,10 @@ diagnostics to repair. Initial work, verification repair and stop-hook continuat
 finite `max_steps` budget; zero remains unlimited. The edited tree and final diagnostics remain
 visible for `/undo` or manual repair. Behavioral credit and final verification use the same
 observed-process verdict; printed success without complete process evidence earns no credit.
+When a process exits zero but lacks the evidence required for a pass, `verify` reports the
+observed exit separately from the unverified verdict and gives the reason credit was withheld.
+Registered acceptance helpers report the same distinction; exit zero alone does not release
+the existing completion gate.
 Behavioral outcome credit uses the latest controller-observed result for each command at the final
 effect revision (native edits, opaque shell attempts, and extension effects). A failing pre-edit
 baseline is preserved separately and can become a passing repair; it does not permanently poison

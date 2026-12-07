@@ -170,3 +170,40 @@ fn batch_receipt_leads_with_settled_status_when_later_repro_stales_a_pass() {
             .contains("Passes count toward final verification")
     );
 }
+
+#[test]
+fn zero_exit_reports_unverified_separately_from_check_failure() {
+    for (command, reason) in [
+        ("false | cat", "pipeline can mask failure"),
+        ("echo 'running 0 tests'", "runner reported zero tests"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = config();
+        config.experimental.check_predictions = true;
+        config.verification.commands[1].command = command.into();
+        let mut agent = hermetic_agent(&config, root.path());
+        let output = agent.verify_tool(&json!({"targets":["lint"],"expect":"fail"}), &mut NullUi);
+        assert!(output.is_error, "{}", output.text);
+        let data = output.data.as_ref().unwrap();
+        let result = &data["results"][0];
+        assert_eq!(result["process"]["exit_code"], 0);
+        assert_eq!(result["status"], "unverified");
+        assert_eq!(result["current_status"], "unverified");
+        assert_eq!(
+            data["counts"],
+            json!({"passed":0,"failed":0,"unverified":1})
+        );
+        assert!(result["reason"].as_str().unwrap().contains(reason));
+        assert!(
+            data.get("prediction").is_none(),
+            "unverified is not a failed prediction"
+        );
+        assert!(
+            output.text.contains("Exited 0; no verification credit:"),
+            "{}",
+            output.text
+        );
+        assert!(output.text.contains(reason), "{}", output.text);
+        assert!(agent.step_checks.failed);
+    }
+}

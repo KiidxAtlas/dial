@@ -523,6 +523,13 @@ fn message_reaches_a_project_peer_by_id_and_lists_live_peers() {
         let chat = agent.peer_messages().unwrap();
         assert!(chat[0].outgoing && chat[0].peer == peer.id());
 
+        for progress in [json!(true), json!("false")] {
+            let refusal = agent
+                .message_tool(&json!({"to":peer.id(), "text":"do not send", "progress":progress}));
+            assert!(refusal.is_error, "{}", refusal.text);
+            assert!(peer.drain().unwrap().is_empty());
+        }
+
         // `all` stays within this session; an unknown non-peer name keeps the worker error.
         assert!(
             agent

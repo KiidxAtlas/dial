@@ -33,9 +33,13 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "trace",
             "expected_exit_codes",
             "idle_timeout",
+            "output",
         ],
     ),
-    ("bg", &["persist", "lifetime", "call"]),
+    (
+        "bg",
+        &["persist", "lifetime", "call", "cursor", "until_exit"],
+    ),
     (
         "monitor",
         &[
@@ -49,7 +53,8 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "head_sha",
         ],
     ),
-    ("grep", &["output", "preview", "ast", "lang"]),
+    // Explicit grep excerpts do not change searches that omit the selector.
+    ("grep", &["output", "preview", "ast", "lang", "focus_line"]),
     ("glob", &["preview"]),
     (
         "edit",
@@ -103,7 +108,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "inputs",
         ],
     ),
-    ("message", &["output"]),
+    ("message", &["output", "progress"]),
     ("find", &["related", "sources"]),
     ("lsp", &["payload", "direction"]),
     (

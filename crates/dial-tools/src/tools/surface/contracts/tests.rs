@@ -11,7 +11,12 @@ fn data_io_and_scoped_checks_resume_old_builtin_contracts_without_replay() {
         ("write", &["encoding"][..]),
         (
             "bash",
-            &["check_paths", "expected_exit_codes", "idle_timeout"][..],
+            &[
+                "check_paths",
+                "expected_exit_codes",
+                "idle_timeout",
+                "output",
+            ][..],
         ),
     ] {
         let current =
@@ -583,7 +588,18 @@ fn task_and_message_history_before_collaboration_still_resumes() {
             json!({"type":"array","items":{"type":"string"}}),
             task,
         ),
-        ("message", "output", json!({"type":"object"}), message),
+        (
+            "message",
+            "output",
+            json!({"type":"object"}),
+            message.clone(),
+        ),
+        ("message", "progress", json!({"type":"boolean"}), {
+            let mut before_progress = message;
+            before_progress["function"]["parameters"]["properties"]["output"] =
+                json!({"type":"object"});
+            before_progress
+        }),
     ] {
         let old = identities(std::slice::from_ref(&before), &registry)[name].clone();
         let mut current = before;
@@ -1829,6 +1845,13 @@ fn a_consolidated_successor_accepts_history_from_before_a_members_additions() {
         ]
     };
     let schemas = std::slice::from_ref(&current);
+    // Reopening history from before either of the two latest session job fields is safe.
+    for removed in [&["until_exit"][..], &["cursor", "until_exit"][..]] {
+        assert!(matches!(
+            project_history(&recorded(removed), schemas, &registry),
+            Ok(None)
+        ));
+    }
     // The shape a 0.3.4 session recorded, each later release, and the members' additions alone.
     for removed in [
         &[][..],
@@ -1839,7 +1862,11 @@ fn a_consolidated_successor_accepts_history_from_before_a_members_additions() {
         &["persist", "lifetime", "call", "pid", "save"],
         &["pid", "save"],
     ] {
-        let removed = [removed, &["github_repo", "head_sha"]].concat();
+        let removed = [
+            removed,
+            &["github_repo", "head_sha", "cursor", "until_exit"],
+        ]
+        .concat();
         let projected = project_history(&recorded(&removed), schemas, &registry);
         assert!(matches!(projected, Ok(None)), "{removed:?}: {projected:?}");
     }

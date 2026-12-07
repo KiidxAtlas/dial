@@ -1140,6 +1140,7 @@ fn automatic_numbered_excerpt(args: &Value) -> bool {
         && args["invert"] != true
         && args["multiline"] != true
         && args["ast"] != true
+        && args["focus_line"].is_null()
 }
 
 /// Restore only fresh numbered grep previews, constrained to the original scope and glob.
@@ -1149,7 +1150,9 @@ pub(in crate::tools) fn grep_source_targets(
     text: &str,
 ) -> Vec<String> {
     if OutputMode::parse(args) != Ok(OutputMode::Lines)
-        || (args["preview"] != true && !automatic_numbered_excerpt(args))
+        || (args["preview"] != true
+            && args["focus_line"].is_null()
+            && !automatic_numbered_excerpt(args))
     {
         return Vec::new();
     }
@@ -1242,6 +1245,7 @@ struct GrepFile {
 
 struct PageMatch {
     file: usize,
+    number: usize,
     consumed: usize,
     start: usize,
     end: usize,
@@ -1303,6 +1307,7 @@ struct GrepState {
     summary_files: usize,
     summary_rows: Vec<(PathBuf, usize)>,
     preview: bool,
+    focus_line: Option<usize>,
 }
 
 impl GrepState {
@@ -1339,7 +1344,14 @@ impl GrepState {
     /// A match and its preceding context are committed together. Never advance
     /// the result cursor until the matching row itself is visible. A match that is
     /// held back (skipped, or past its file's cap) is `Hidden`: the walk goes on.
-    fn emit(&mut self, path: &Path, consumed: usize, matched: &str, before: &str) -> Emitted {
+    fn emit(
+        &mut self,
+        path: &Path,
+        number: usize,
+        consumed: usize,
+        matched: &str,
+        before: &str,
+    ) -> Emitted {
         if self.skip > 0 {
             self.skip -= 1;
             return Emitted::Hidden;
@@ -1377,6 +1389,7 @@ impl GrepState {
         self.matches += 1;
         self.page_matches.push(PageMatch {
             file: self.files.len(),
+            number,
             consumed,
             start,
             end: self.out.len(),
@@ -1556,7 +1569,12 @@ impl GrepState {
         if self.out.len() > start {
             let mut header_span = None;
             // Move the exact read snapshot, never reconstruct it from rendered rows.
-            let source = if rows.is_empty() && self.upgrade.is_none() {
+            let focus_matched = self.focus_line.is_some_and(|line| {
+                self.page_matches[match_start..]
+                    .iter()
+                    .any(|m| m.number == line)
+            });
+            let source = if rows.is_empty() && self.upgrade.is_none() && !focus_matched {
                 None
             } else {
                 String::from_utf8(std::mem::take(bytes)).ok()
@@ -1761,7 +1779,7 @@ impl GrepState {
                 }
                 let row = self.match_row(rel, number, raw);
                 let start = self.out.len();
-                let shown = match self.emit(path, seen - 1, &row.text, &preceding) {
+                let shown = match self.emit(path, number, seen - 1, &row.text, &preceding) {
                     Emitted::Stop => return,
                     Emitted::Shown => true,
                     Emitted::Hidden => false,
@@ -1905,7 +1923,7 @@ impl GrepState {
                     escaped.as_bytes(),
                 );
                 let output_start = self.out.len();
-                let shown = match self.emit(path, seen - 1, &row.text, &preceding) {
+                let shown = match self.emit(path, first + 1, seen - 1, &row.text, &preceding) {
                     Emitted::Stop => return,
                     Emitted::Shown => true,
                     Emitted::Hidden => false,
@@ -1962,7 +1980,7 @@ impl GrepState {
         mut next: Option<(PathBuf, usize)>,
         walk_coverage: &str,
         walk_complete: bool,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<GrepFile>), String> {
         let too_large = || {
             "grep result and continuation exceed 48 KiB; narrow the scope or context".to_string()
         };
@@ -2160,7 +2178,15 @@ impl GrepState {
             let excerpts = preview::render(ws, &self.files, &self.out, returned_body);
             self.out.push_str(&excerpts);
         }
-        Ok(self.out)
+        // Pass the selected snapshot along without publishing extra witnesses until the
+        // caller has accepted this page (including the optional auto-context rerender).
+        let focused = self.focus_line.and_then(|line| {
+            self.page_matches
+                .iter()
+                .find(|m| m.number == line)
+                .map(|m| self.files.swap_remove(m.file))
+        });
+        Ok((self.out, focused))
     }
 }
 
@@ -2281,6 +2307,19 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
     if invert && multiline {
         return Err("invert cannot be combined with multiline".into());
     }
+    let focus_line = opt_u64(args, "focus_line")?
+        .map(|line| {
+            usize::try_from(line)
+                .ok()
+                .filter(|&n| n > 0)
+                .ok_or("focus_line must be a positive line number")
+        })
+        .transpose()?;
+    if focus_line.is_some()
+        && (preview || invert || multiline || OutputMode::parse(args)? != OutputMode::Lines)
+    {
+        return Err("focus_line requires positive, single-line matches in lines output, without preview=true".into());
+    }
     let matcher = build_matcher(pattern, fixed, opt_bool(args, "ignore_case")?, word)?;
     // One remote or retained text (an ssh:// file or an artifact:// body) is matched line by line.
     let single = match args.get("path").and_then(Value::as_str) {
@@ -2291,6 +2330,9 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
         _ => None,
     };
     if let Some((path, scheme)) = single {
+        if focus_line.is_some() {
+            return Err("focus_line requires path to name one local code file".into());
+        }
         if multiline {
             return Err(format!("multiline grep is unavailable for {scheme} paths"));
         }
@@ -2334,6 +2376,16 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
     let glob = Glob::grep_filter(ws, args)?;
     let resolved = resolve_scopes(ws, args, glob.as_ref())?;
     let roots = &resolved.roots;
+    if focus_line.is_some() {
+        let input = req_str(args, "path")?;
+        let exact_path = ws.resolve_read(input)?;
+        if roots.as_slice() != [exact_path.as_path()]
+            || !exact_path.is_file()
+            || ast_grep_language::SupportLang::from_path(&exact_path).is_none()
+        {
+            return Err("focus_line requires path to name one local code file".into());
+        }
+    }
     let (resume, skip) = continuation(args, ws)?;
     if mode != OutputMode::Lines && resume.as_ref().is_some_and(|(_, consumed)| *consumed != 0) {
         return Err(
@@ -2399,6 +2451,7 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
         summary_files: 0,
         summary_rows: Vec::new(),
         preview,
+        focus_line,
     };
     let mut bytes = Vec::new();
     let mut batch: Vec<PathBuf> = Vec::new();
@@ -2527,6 +2580,7 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
             summary_files: 0,
             summary_rows: Vec::new(),
             preview,
+            focus_line,
         };
         let mut ctx_batch: Vec<PathBuf> =
             state.files.iter().map(|file| file.path.clone()).collect();
@@ -2555,18 +2609,18 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
             ctx_state
                 .finish(ws, None, &coverage, complete)
                 .ok()
-                .filter(|text| {
+                .filter(|(text, _)| {
                     !text.contains("next_cursor=")
                         && !text.contains("output size limit")
                         && !text.contains("context lines omitted")
                         && text.len() + resolved_note.len() + clamped.len() + auto_note.len()
                             <= MAX_GREP_OUTPUT
                 })
-                .map(|mut text| {
+                .map(|(mut text, focused)| {
                     text.push_str(&resolved_note);
                     text.push_str(&clamped);
                     text.push_str(&auto_note);
-                    text
+                    (text, focused)
                 })
         } else {
             None
@@ -2574,7 +2628,7 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
     } else {
         None
     };
-    if let Some(mut page) = expanded_page {
+    let (mut page, focused) = if let Some((mut page, focused)) = expanded_page {
         if automatic_numbered_excerpt(args)
             && complete
             && resolved.missing.is_empty()
@@ -2585,19 +2639,24 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
         {
             preview::append_single(ws, &state.files, &state.matcher, &mut page);
         }
-        return Ok(page);
-    }
-    let mut page = if mode == OutputMode::Lines {
-        state.finish(ws, next, &coverage, complete)?
+        (page, focused)
     } else {
-        let mut page = state.finish_summary(ws, next, &coverage, complete)?;
-        if preview {
-            page.push_str(preview::UNAVAILABLE);
-        }
-        page
+        let (mut page, focused) = if mode == OutputMode::Lines {
+            state.finish(ws, next, &coverage, complete)?
+        } else {
+            let mut page = state.finish_summary(ws, next, &coverage, complete)?;
+            if preview {
+                page.push_str(preview::UNAVAILABLE);
+            }
+            (page, None)
+        };
+        page.push_str(&resolved.note());
+        page.push_str(&clamped_note(args)?);
+        (page, focused)
     };
-    page.push_str(&resolved.note());
-    page.push_str(&clamped_note(args)?);
+    if let Some(line) = focus_line {
+        preview::append_focused(ws, focused.as_ref(), line, &mut page);
+    }
     Ok(page)
 }
 

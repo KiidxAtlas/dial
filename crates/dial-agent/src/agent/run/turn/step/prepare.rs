@@ -131,6 +131,10 @@ impl Agent<'_> {
                 .into_iter()
                 .map(|text| json!({"role":"user","content":text,"dial_transient":true})),
         );
+        // Progress is data for an already-admitted request, never a readiness predicate.
+        if let Some(note) = self.live_tasks.take_parent_progress_notice() {
+            turn.notices.push_protocol(note);
+        }
         // Sample only on an admitted request with bg available. Output is not a wake event,
         // completion receipt, or new user instruction.
         if let Some(bg) = self.ext.get("bg") {

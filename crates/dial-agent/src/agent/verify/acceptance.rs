@@ -1,5 +1,5 @@
 //! Explicit, turn-scoped model helper checks reuse the normal verification execution owner.
-use crate::agent::verify::verification::FocusedCheck;
+use super::verification::{CheckStatus, FocusedCheck, unverified_note};
 use crate::agent::*;
 use crate::runtime::tool_output::ToolOutput;
 
@@ -77,43 +77,73 @@ impl Agent<'_> {
         let mut results = Vec::new();
         let mut failures = Vec::new();
         let mut diagnostics = Vec::new();
+        let mut unverified = Vec::new();
         for check in checks {
             let output = self.run_focused_check(check, ui);
             let status = self.step_checks.evidence.latest_status(&check.command);
             self.step_checks
                 .failed_checks
                 .retain(|prior| prior.command != check.command);
-            if status != Some(super::verification::CheckStatus::Passed) {
+            let reason = self.step_checks.evidence.unverified_reason(&check.command);
+            if status != Some(CheckStatus::Passed) {
                 let diagnostic = crate::agent::safety::guard::clip_evidence(&output.text, 2048);
-                failures.push(format!("{}: {diagnostic}", check.name));
+                let failure = if let Some(reason) = reason {
+                    let note = format!("{}: {}", check.name, unverified_note(&output, reason));
+                    let failure = format!("{note}\n{diagnostic}");
+                    unverified.push(note);
+                    failure
+                } else {
+                    format!("{}: {diagnostic}", check.name)
+                };
+                failures.push(failure);
                 if show_source
-                    && status == Some(super::verification::CheckStatus::CodeFailed)
+                    && status == Some(CheckStatus::CodeFailed)
                     && let Some(source) = self.command_failure_source(&output)
                 {
                     failures.push(source);
                 }
                 diagnostics.push((
                     check.clone(),
-                    status.unwrap_or(super::verification::CheckStatus::Unverified),
-                    diagnostic,
+                    status.unwrap_or(CheckStatus::Unverified),
+                    match reason {
+                        Some(reason) => format!("{reason}\n{diagnostic}"),
+                        None => diagnostic,
+                    },
                 ));
                 self.step_checks.failed_checks.push(check.clone());
             }
-            results.push(json!({"name":check.name,"command":check.command,"origin":"model_registered",
+            let mut result = json!({"name":check.name,"command":check.command,"origin":"model_registered",
                 "status":status,"ran":output.process_outcome().is_some_and(|process| process.started),
                 "reused":false,"process":output.execution.process,
-                "evidence_ref":self.step_checks.evidence.evidence_ref(&check.command)}));
+                "evidence_ref":self.step_checks.evidence.evidence_ref(&check.command)});
+            if let Some(reason) = reason {
+                result["reason"] = json!(reason);
+            }
+            results.push(result);
         }
         self.step_checks.failed = !self.step_checks.failed_checks.is_empty();
         let repeated =
             !diagnostics.is_empty() && diagnostics == self.step_checks.registered_failures;
+        let unverified_only = !unverified.is_empty() && unverified.len() == diagnostics.len();
         self.step_checks.registered_failures = diagnostics;
         ToolOutput {
             text: if failures.is_empty() {
                 "Registered helper checks passed on this revision. Reuse this result until inputs or acceptance criteria change; further tests need a concrete uncovered case. This is not proof of task-supplied acceptance.".into()
             } else if repeated {
+                let verdict = if unverified_only {
+                    "are still unverified"
+                } else if unverified.is_empty() {
+                    "still fail"
+                } else {
+                    "still did not all pass"
+                };
+                let reasons = if unverified.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n{}", unverified.join("\n"))
+                };
                 format!(
-                    "Registered helper checks still fail with unchanged diagnostics: {}. Checks ran again; current statuses, process outcomes and retained log references are in results. The earlier diagnostic remains available; successful completion is still blocked.",
+                    "Registered helper checks {verdict} with unchanged diagnostics: {}. Checks ran again; current statuses, process outcomes and retained log references are in results. The earlier diagnostic remains available; successful completion is still blocked.{reasons}",
                     self.step_checks
                         .registered_failures
                         .iter()
@@ -122,8 +152,15 @@ impl Agent<'_> {
                         .join(", ")
                 )
             } else {
+                let verdict = if unverified_only {
+                    "did not earn verification credit"
+                } else if unverified.is_empty() {
+                    "failed"
+                } else {
+                    "did not all pass"
+                };
                 format!(
-                    "Registered helper checks failed:\n{}\nIf the helper contradicts earlier passing evidence, minimize the helper and artifact before rewriting the implementation.",
+                    "Registered helper checks {verdict}:\n{}\nIf the helper contradicts earlier passing evidence, minimize the helper and artifact before rewriting the implementation.",
                     failures.join("\n")
                 )
             },

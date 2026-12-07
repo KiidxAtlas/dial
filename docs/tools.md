@@ -170,6 +170,10 @@ Existing calls can also supply the next piece of context automatically:
   approval. The exit status and retained command output are unchanged.
 - With default context settings, a single complete, uncapped local `search.text` match can
   include an editable numbered excerpt. Multiple matches keep their normal search context.
+  If you choose a hit from a multi-match result, pass its exact local file as `path` and its
+  line number as `focus_line` on the next `search.text` call with the same query. This requests
+  a bounded editable excerpt only if the selected line still matches; Dial does not choose a
+  different hit for you. Use an ordinary `read` when you need a specific wider range.
 - Native Git `status` and local `diff` can identify paths changed in both the index and the
   worktree. `diff` labels which two versions it compares without including the other patch.
   Historical comparisons and jj results are unchanged.

@@ -1118,6 +1118,7 @@ fn search_state(mode: OutputMode, max_matches: usize) -> GrepState {
         summary_files: 0,
         summary_rows: Vec::new(),
         preview: false,
+        focus_line: None,
     }
 }
 
@@ -1183,7 +1184,7 @@ fn grep_footer_reports_the_continuation_budget_cause_in_every_mode() {
             state.cap = cap.map(str::to_string);
             let next = Some((path.clone(), 0));
             let text = if mode == OutputMode::Lines {
-                state.finish(&ws, next, "", false)
+                state.finish(&ws, next, "", false).map(|(text, _)| text)
             } else {
                 state.finish_summary(&ws, next, "", false)
             }
@@ -1243,7 +1244,7 @@ fn prefetched_rows_use_observed_bytes_but_stale_witnesses_are_refused() {
     fs::write(&path, "replacement\n").unwrap();
     state.search_file(&ws, &path, &mut Vec::new(), Some(probed));
     assert_eq!(state.read_bytes, 0, "rendering must not reopen a probe");
-    let output = state.finish(&ws, None, "", true).unwrap();
+    let (output, _) = state.finish(&ws, None, "", true).unwrap();
     assert!(output.contains("needle original"), "{output}");
     assert!(output.contains(GREP_WITNESS_WARNING), "{output}");
 }
@@ -1714,6 +1715,141 @@ fn grep_numbered_excerpt_is_small_and_requires_an_unambiguous_default_result() {
 }
 
 #[test]
+fn grep_focus_witnesses_only_the_selected_match_neighborhood_and_keeps_the_page() {
+    let (dir, ws) = workspace();
+    let path = dir.path().join("calc.py");
+    let source = "def first():\n    return needle(1)\n\ndef selected():\n    value = 7\n    return needle(value)\n";
+    fs::write(&path, source).unwrap();
+    let mut args = json!({"pattern":"needle", "path":"calc.py", "context":0});
+    let plain = grep(&ws, args.clone());
+    args["focus_line"] = json!(6);
+    let shown = grep(&ws, args.clone());
+    let excerpt = shown.strip_prefix(&plain).unwrap();
+    assert!(excerpt.contains("\n4:def selected():\n"), "{excerpt}");
+    assert!(
+        excerpt.contains("\n6:    return needle(value)\n"),
+        "{excerpt}"
+    );
+    assert!(!excerpt.contains("def first"), "{excerpt}");
+
+    let tag = crate::tools::edit::hashline::tag_of(source);
+    for resumed in [false, true] {
+        fs::write(&path, source).unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        if resumed {
+            crate::tools::edit::hashline::rehydrate(&ws, [("grep", &args, shown.as_str())]);
+        } else {
+            grep(&ws, args.clone());
+        }
+        let unseen = format!("[calc.py#{tag}]\nPUT 1.=1:\n+def not_seen():\n");
+        assert!(crate::tools::edit::hashline::edit(&ws, &unseen).is_err());
+        let shown = format!("[calc.py#{tag}]\nPUT 5.=5:\n+    value = 8\n");
+        crate::tools::edit::hashline::edit(&ws, &shown).unwrap();
+    }
+
+    let stale = Workspace::new(dir.path()).unwrap();
+    crate::tools::edit::hashline::rehydrate(&stale, [("grep", &args, shown.as_str())]);
+    let edit = format!("[calc.py#{tag}]\nPUT 4.=4:\n+def stale():\n");
+    assert!(crate::tools::edit::hashline::edit(&stale, &edit).is_err());
+}
+
+#[test]
+fn grep_focus_never_uses_context_only_filtered_or_paged_away_matches() {
+    let (dir, ws) = workspace();
+    fs::write(
+        dir.path().join("calc.py"),
+        "def first():\n    return needle(1)\n\ndef second():\n    return needle(2)\n",
+    )
+    .unwrap();
+    let base = json!({"pattern":"needle", "path":"calc.py", "context":1});
+    for options in [
+        json!({"focus_line":1}),
+        json!({"focus_line":2, "glob":"*.go"}),
+        json!({"focus_line":5, "limit":1}),
+        json!({"focus_line":2, "cursor":"1"}),
+    ] {
+        let mut args = base.clone();
+        args.as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        let shown = grep(&ws, args.clone());
+        args.as_object_mut().unwrap().remove("focus_line");
+        let plain = grep(&ws, args);
+        let receipt = shown.strip_prefix(&plain).unwrap();
+        assert!(receipt.starts_with("[grep focus:"), "{shown}");
+        assert!(!shown.contains("Source excerpts"), "{shown}");
+    }
+    let shown = grep(
+        &ws,
+        json!({"pattern":"needle", "path":"calc.py", "limit":1, "cursor":"1", "focus_line":5}),
+    );
+    assert!(shown.contains("\n4:def second():\n"), "{shown}");
+}
+
+#[test]
+fn grep_focus_prioritizes_the_selected_row_and_screens_the_matched_revision() {
+    let (dir, ws) = workspace();
+    let path = dir.path().join("calc.py");
+    let source = format!(
+        "def first():\n    {}\n    return needle()\n",
+        "#".repeat(2500)
+    );
+    let args = json!({"pattern":"needle", "path":"calc.py", "context":0, "focus_line":3});
+    fs::write(&path, &source).unwrap();
+    let shown = grep(&ws, args.clone());
+    assert!(shown.contains("\n3:    return needle()\n"), "{shown}");
+    assert!(shown.len() <= MAX_GREP_OUTPUT);
+
+    fs::write(
+        &path,
+        format!("{source}key = 'sk-abcdefghijklmnopqrstuvwxyz123456'\n"),
+    )
+    .unwrap();
+    let screened = grep(&ws, args);
+    assert!(!screened.contains("Source excerpts"), "{screened}");
+    assert!(!screened.contains("abcdefghijklmnopqrstuvwxyz"));
+
+    let mut state = search_state(OutputMode::Lines, 10);
+    state.focus_line = Some(3);
+    let mut bytes = source.into_bytes();
+    state.absorb(
+        &ws,
+        &path,
+        false,
+        Read::Text(bytes.len() as u64),
+        None,
+        &mut bytes,
+    );
+    fs::write(&path, "def changed():\n    pass\n    return needle()\n").unwrap();
+    let (mut stale, focused) = state.finish(&ws, None, "walk complete", true).unwrap();
+    preview::append_focused(&ws, focused.as_ref(), 3, &mut stale);
+    assert!(stale.contains("[grep focus:"), "{stale}");
+    assert!(!stale.contains("Source excerpts"), "{stale}");
+}
+
+#[test]
+fn grep_focus_refuses_ambiguous_paths_and_incompatible_modes() {
+    let (dir, ws) = workspace();
+    fs::write(dir.path().join("calc.py"), "needle()\n").unwrap();
+    for options in [
+        json!({"focus_line":0}),
+        json!({"path":"."}),
+        json!({"path":"calc.py;missing.py"}),
+        json!({"path":"artifact://unused"}),
+        json!({"output":"files"}),
+        json!({"invert":true}),
+        json!({"multiline":true}),
+        json!({"preview":true}),
+    ] {
+        let mut args = json!({"pattern":"needle", "path":"calc.py", "focus_line":1});
+        args.as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        assert!(grep_tool(&ws, &args).is_err(), "{args}");
+    }
+}
+
+#[test]
 fn grep_preview_encloses_retained_matches_and_restores_only_fresh_visible_rows() {
     let (dir, ws) = workspace();
     let ws = ws.with_edit_mode(crate::tools::EditMode::Hashline);
@@ -1865,7 +2001,7 @@ fn grep_preview_reports_budget_omissions_and_refuses_changed_locations() {
         &mut bytes,
     );
     fs::write(dir.path().join("calc.py"), "def changed():\n    return 1\n").unwrap();
-    let stale = state.finish(&ws, None, "walk complete", true).unwrap();
+    let (stale, _) = state.finish(&ws, None, "walk complete", true).unwrap();
     assert!(
         grep_source_targets(&ws, &args, &stale).is_empty(),
         "{stale}"

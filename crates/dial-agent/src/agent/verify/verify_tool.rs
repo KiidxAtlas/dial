@@ -13,7 +13,7 @@
 //! failure at an earlier effect revision and a pass at the final one (`evidence::ReproState`).
 use crate::agent::verify::evidence::{MAX_REPROS, ReproState};
 use crate::agent::verify::verification::test_targets::{self, TestCounts};
-use crate::agent::verify::verification::{CheckStatus, FocusedCheck};
+use crate::agent::verify::verification::{CheckStatus, FocusedCheck, unverified_note};
 use crate::agent::*;
 use crate::tools::edit::editing::MAX_VERIFY_TARGETS;
 
@@ -105,9 +105,11 @@ fn result_counts(status: CheckStatus, output: Option<&ToolOutput>) -> TestCounts
 }
 
 /// Compare a declared `expect` with the observed outcome. `None` without a prediction (or when
-/// predictions are off) or when nothing ran to completion (cancelled).
-fn prediction(enabled: bool, args: &Value, all_passed: bool, cancelled: bool) -> Option<Value> {
-    let expected = args["expect"].as_str().filter(|_| enabled && !cancelled)?;
+/// predictions are off) or when no pass/fail verdict can be established.
+fn prediction(enabled: bool, args: &Value, all_passed: bool, inconclusive: bool) -> Option<Value> {
+    let expected = args["expect"]
+        .as_str()
+        .filter(|_| enabled && !inconclusive)?;
     let expected_pass = match expected {
         "pass" => true,
         "fail" => false,
@@ -605,6 +607,7 @@ impl Agent<'_> {
         let mut results = Vec::new();
         let mut text = Vec::new();
         let mut counts = TestCounts::default();
+        let mut unverified = 0;
         let mut all_passed = true;
         let mut cancelled = false;
         let mut refused = None;
@@ -650,7 +653,9 @@ impl Agent<'_> {
                 cancelled |= status == CheckStatus::Cancelled;
                 (status, Some(output))
             };
-            if status != CheckStatus::Cancelled {
+            if status == CheckStatus::Unverified {
+                unverified += 1;
+            } else if status != CheckStatus::Cancelled {
                 let ran = result_counts(status, output.as_ref());
                 counts.passed += ran.passed;
                 counts.failed += ran.failed;
@@ -663,6 +668,10 @@ impl Agent<'_> {
             text.push(format!("{name}: {}\n  $ {}", check.name, check.command));
             if reused {
                 text.push("  reused: declared inputs unchanged; not rerun".into());
+            }
+            let reason = self.step_checks.evidence.unverified_reason(&check.command);
+            if let (Some(output), Some(reason)) = (&output, reason) {
+                text.push(format!("  {}", unverified_note(output, reason)));
             }
             if status != CheckStatus::Passed {
                 self.step_checks.reproduced |= status == CheckStatus::CodeFailed;
@@ -693,6 +702,9 @@ impl Agent<'_> {
             let mut result = json!({"name":check.name,"command":check.command,"status":name,"reused":reused,"ran":output.is_some(),"evidence_ref":self.step_checks.evidence.evidence_ref(&check.command)});
             if let Some(process) = output.as_ref().and_then(ToolOutput::process_outcome) {
                 result["process"] = json!(process);
+            }
+            if let Some(reason) = reason {
+                result["reason"] = json!(reason);
             }
             if test_targets::exit_status_target(&check.name) {
                 result["evidence"] = json!("exit_status_only");
@@ -746,9 +758,14 @@ impl Agent<'_> {
         text.insert(
             0,
             format!(
-                "Verify: Passed {}, Failed {}{}",
+                "Verify: Passed {}, Failed {}{}{}",
                 counts.passed,
                 counts.failed,
+                if unverified > 0 {
+                    format!(", Unverified {unverified} check(s)")
+                } else {
+                    String::new()
+                },
                 if cancelled {
                     " (cancelled before every check ran)"
                 } else {
@@ -767,6 +784,8 @@ impl Agent<'_> {
         } else if !all_passed {
             text.push(if let Some(name) = expected_failure.as_deref().filter(|_| !unexpected_failure) {
                 format!("Reproduction {name} failed as expected before any change: it reproduces the bug and is now registered. Fix the code, then rerun it by name or with targets [\"failed\"]; the final gate reruns it.")
+            } else if unverified == selected.len() {
+                "No check failure was established; address the verification gaps above before rerunning.".into()
             } else if registered.is_some() && selected.len() == 1 {
                 "Reproduction registered. Fix the code, then rerun it by name or with targets [\"failed\"]; the final gate reruns it.".into()
             } else {
@@ -776,7 +795,8 @@ impl Agent<'_> {
         if !limits.is_empty() {
             text.push(format!("Coverage gaps: {}", limits.join("; ")));
         }
-        let prediction = prediction(predictions, args, all_passed, cancelled);
+        let inconclusive = cancelled || (unverified > 0 && counts.failed == 0);
+        let prediction = prediction(predictions, args, all_passed, inconclusive);
         if let Some(prediction) = &prediction
             && prediction["matched"] == false
         {
@@ -786,7 +806,7 @@ impl Agent<'_> {
                 prediction["observed"].as_str().unwrap_or_default()
             ));
         }
-        let mut data = json!({"revision":self.step_checks.revision(),"counts":{"passed":counts.passed,"failed":counts.failed},"results":results,"coverage_limits":limits});
+        let mut data = json!({"revision":self.step_checks.revision(),"counts":{"passed":counts.passed,"failed":counts.failed,"unverified":unverified},"results":results,"coverage_limits":limits});
         if let Some(prediction) = prediction {
             data["prediction"] = prediction;
         }

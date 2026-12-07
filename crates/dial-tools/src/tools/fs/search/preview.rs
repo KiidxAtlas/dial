@@ -29,6 +29,17 @@ fn declaration(file: &GrepFile, source: &str, number: usize) -> Option<(usize, u
         .map(|(start, end, _)| (start, end))
 }
 
+fn single_span(file: &GrepFile, source: &str, number: usize) -> (usize, usize) {
+    declaration(file, source, number)
+        .filter(|&(start, end)| end - start < SINGLE_LINES)
+        .unwrap_or_else(|| {
+            (
+                number.saturating_sub(3).max(1),
+                (number + 3).min(source.lines().count()),
+            )
+        })
+}
+
 /// Append only for one complete, positive matching row in a supported source file.
 pub(super) fn append_single(
     ws: &Workspace,
@@ -58,18 +69,39 @@ pub(super) fn append_single(
     if !matcher.find(trim_eol(line)).is_some_and(|m| !m.is_empty()) {
         return;
     }
-    let (start, end) = declaration(file, source, number)
-        .filter(|&(start, end)| end - start < SINGLE_LINES)
-        .unwrap_or_else(|| {
-            (
-                number.saturating_sub(3).max(1),
-                (number + 3).min(source.lines().count()),
-            )
-        });
+    let (start, end) = single_span(file, source, number);
     let excerpt = navigation::source_section(ws, &[(&rel, start, end, "")], SINGLE_BYTES);
     // The shared renderer can emit a section label even when screening withholds the read.
     if excerpt.contains("\n[Source raw SHA256:") {
         page.push_str(&excerpt);
+    }
+}
+
+/// Use spare output bytes only, so the selected excerpt never changes the match page or cursor.
+pub(super) fn append_focused(
+    ws: &Workspace,
+    file: Option<&GrepFile>,
+    line: usize,
+    page: &mut String,
+) {
+    // Leave room for a regex-to-literal diagnostic that may be prepended after the page is built.
+    let budget = MAX_GREP_OUTPUT
+        .saturating_sub(page.len() + 1024)
+        .min(SINGLE_BYTES);
+    let excerpt = file.filter(|_| budget >= 512).and_then(|file| {
+        let source = file.source.as_deref()?;
+        navigation::focused_source_section(
+            ws,
+            (&file.path, source, line),
+            single_span(file, source, line),
+            budget,
+        )
+    });
+    const UNAVAILABLE_FOCUS: &str = "[grep focus: no editable excerpt for the selected line (not on this page, screened, changed or over budget)]\n";
+    if let Some(excerpt) = excerpt {
+        page.push_str(&excerpt);
+    } else if budget >= UNAVAILABLE_FOCUS.len() {
+        page.push_str(UNAVAILABLE_FOCUS);
     }
 }
 

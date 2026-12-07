@@ -481,7 +481,10 @@ fn unattended_launch_defers_session_helpers_but_lists_them_as_loadable() {
         assert!(!prompt.contains("Ask before destructive"), "{prompt}");
         assert!(!prompt.contains("Ask one question only"), "{prompt}");
         assert!(!prompt.contains("Give progress updates"), "{prompt}");
-        assert!(!prompt.contains("While jobs or tests run"), "{prompt}");
+        assert!(
+            !prompt.contains(crate::agent::prompts::system::LEAN_WAITING),
+            "{prompt}"
+        );
         assert!(
             !prompt.contains("Configured MCP servers are not connection evidence"),
             "{prompt}"

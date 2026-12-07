@@ -1639,6 +1639,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 "ignore_case": {"type": "boolean", "description": "Case-insensitive (default false)."},
                 "context": {"type": "integer", "minimum": 0, "description": "Lines before and after each match (default: 2 when at most 8 lines match, otherwise 0; max 10)."},
                 "preview": {"type": "boolean", "description": "Bounded enclosing-source previews for first matching code files (default false)."},
+                "focus_line": {"type": "integer", "minimum": 1, "description": "Editable excerpt for this matching line on the page; set path to one local code file."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Most matching lines (default 400; otherwise at most 20 per file)."},
                 "output": {"type": "string", "enum": ["lines", "files", "count"], "description": "lines (default); files lists matching files with counts; count gives totals."},
                 "multiline": {"type": "boolean", "description": "Match across lines (automatic when pattern has \\n); use (?s) for dotall."},
@@ -1651,22 +1652,29 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
         "bash" => tool_schema(
             "bash",
             if cfg!(windows) {
-                "bash: execute `command` with the configured shell (default embedded Bash; bundled utilities precede PATH). `cwd` selects the directory. Captures merged stdout/stderr with head/tail and raw exit status. Default foreground: wait until exit or timeout; use background only for services or work you will run beside, pty for terminal input. On Windows sandbox.mode=dev uses Low integrity (project-confined writes); strict or allow_network=false uses an AppContainer (confined reads; no network); off uses your privileges."
+                "Run a shell command (default embedded Bash; bundled utilities first). Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Windows dev sandbox uses Low integrity; strict or no network uses an AppContainer. Off uses your privileges."
             } else {
-                "bash: execute `command` with the configured shell (default embedded Bash; bundled utilities precede PATH). `cwd` selects the directory. Captures merged stdout/stderr with head/tail and raw exit status. Default foreground: wait until exit or timeout; use background only for services or work you will run beside, pty for terminal input. Sandbox may confine writes and network; use $TMPDIR for temporary files."
+                "Run a shell command (default embedded Bash; bundled utilities first). Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Sandbox may restrict writes and network; use $TMPDIR for temporary files."
             },
             json!({
-                "command": {"type": "string", "description": "Shell command to run."},
-                "check": {"type":"boolean", "description":"This foreground command is an acceptance check: record its actual exit status as verification. Preserve failures (no || echo or trailing successful command); use assertions or cmp -s for generated artifacts. Omit for ordinary commands."},
-                "check_paths": {"type":"array","items":{"type":"string"},"maxItems":32,"description":"Files this check exercises. A passing foreground check releases rewrite pressure only for these paths."},
-                "expected_exit_codes": {"type":"array", "items":{"type":"integer", "minimum":0, "maximum":255}, "minItems":1, "maxItems":8, "description":"Foreground inspection only: accepted exit codes (default [0]); e.g. [0,1] for grep match/no-match. Raw exit stays visible. Not with check, background, pty or trace; stays foreground."},
-                "cwd": {"type": "string", "description": "Working directory: relative to the workspace root, or absolute in an added root. Defaults to the root; do not prefix `cd <root> &&`."},
-                "session": {"type":"string", "description":"Embedded backend only: keep cwd and exported variables across commands with the same session name."},
-                "pty": {"type": "boolean", "description": "Start as a terminal `bg` job (default false). Incompatible with session and timeout."},
+                "command": {"type": "string"},
+                "check": {"type":"boolean", "description":"Record foreground acceptance; preserve failures and assert expected results."},
+                "check_paths": {"type":"array","items":{"type":"string"},"maxItems":32,"description":"Limit passing check credit to these files."},
+                "expected_exit_codes": {"type":"array", "items":{"type":"integer", "minimum":0, "maximum":255}, "minItems":1, "maxItems":8, "description":"Accept these raw exits for foreground inspection only (default [0]). Not with check, background, pty or trace."},
+                "output": {"type":"object", "description":"Select head, tail or pattern from the retained log, preserving status. Requires exit 0 and a complete raw artifact up to 4 MiB. Foreground only; not with check, background, pty or trace.", "additionalProperties":false, "properties":{
+                    "head":{"type":"integer","minimum":1,"maximum":200,"description":"First N lines."},
+                    "tail":{"type":"integer","minimum":1,"maximum":200,"description":"Last N lines."},
+                    "pattern":{"type":"string","minLength":1,"maxLength":512,"description":"Rust regex matched against individual lines."},
+                    "context":{"type":"integer","minimum":0,"maximum":10,"description":"Lines on either side of a pattern match (default 0)."},
+                    "limit":{"type":"integer","minimum":1,"maximum":100,"description":"Maximum pattern matches (default 40)."}
+                }},
+                "cwd": {"type": "string", "description": "Directory relative to workspace root or absolute in an added root; defaults to root."},
+                "session": {"type":"string", "description":"Embedded only: share cwd and exports by session name."},
+                "pty": {"type": "boolean", "description": "Start a terminal job; not with session or timeout."},
                 "timeout": {"type": "integer", "minimum": 1, "description": "Seconds to wait before the command is killed (or moved to `bg` when `shell.auto_background_secs` is enabled and shorter)."},
-                "idle_timeout": {"type": "integer", "minimum": 1, "description": "Opt-in: kill after this many seconds with no output (at most timeout). Not with background, pty or session."},
-                "background": {"type": "boolean", "description": "Start as a `bg` job immediately (servers, watchers)."},
-                "trace": {"type": "boolean", "description": "Run this foreground command under strace -f on Linux and append a summary of programs executed, failed exits, missing paths, permission denials, network activity and files written."},
+                "idle_timeout": {"type": "integer", "minimum": 1, "description": "Kill after N quiet seconds; not with background, pty or session."},
+                "background": {"type": "boolean", "description": "Start a managed job immediately."},
+                "trace": {"type": "boolean", "description": "Linux foreground strace: summarize programs, failed exits, paths, denials, network and writes."},
             }),
             &["command"],
         ),

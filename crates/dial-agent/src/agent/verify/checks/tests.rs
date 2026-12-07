@@ -1504,6 +1504,20 @@ fn failed_contract_capture_is_unverified_in_gate_and_verify_tool() {
             "{}",
             output.text
         );
+        let data = output.data.as_ref().unwrap();
+        let result = &data["results"][0];
+        assert_eq!(result["process"]["exit_code"], exit);
+        assert_eq!(result["status"], "unverified");
+        assert!(
+            result["reason"]
+                .as_str()
+                .unwrap()
+                .contains("declared input contract could not be captured before execution")
+        );
+        assert_eq!(
+            data["counts"],
+            json!({"passed":0,"failed":0,"unverified":1})
+        );
         assert!(!agent.reuse_check(&check));
     }
 }

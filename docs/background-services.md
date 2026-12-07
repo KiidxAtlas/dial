@@ -10,6 +10,21 @@ When `bg` is offered on a model request, Dial includes a short preview of new ou
 
 A session `bg wait` without `timeout` (and without `until` or `ready`) waits until the job exits or prints its first failure line: a failed Rust or pytest test, `error:`/`error[E…]:`, a panic, a Python traceback, `npm ERR!`, a Jest `FAIL` or a Make `*** [...] Error N`. A failure line returns at once with the output so far, and the job keeps running so the agent can diagnose it or stop it. The wait costs one model request however long the job runs, and a new user message still ends it. PTY jobs and unattended runs (`dial -p`, RPC turns) keep a bound when `timeout` is omitted: five seconds for PTY jobs, 60 seconds in unattended runs. A bounded wait that times out returns only the size and last five lines of new output, and leaves that output unread for `bg output`; PTY waits still return the current screen. `bg wait`, `output` and `list` touch only the job table, so they can run in one batch wave beside workspace reads and edits. Stopping a job still goes through the normal `kill` approval.
 
+For a finite session job such as a build or test, use `jobs` action `wait` with
+`until_exit: true` (native `bg` accepts the same option). It ignores early failure-line matches
+and returns the terminal status and captured output together. A failed exit includes bounded
+diagnostic context and a retained log reference when available, even if earlier output was
+already read. This is process evidence, not a verification verdict. Timeout and user interruption
+still apply and do not stop the job. Use ordinary waits for early diagnostics and `until` or
+`ready` for readiness; those selectors cannot be combined with `until_exit: true`.
+
+For incremental, non-consuming observation of a session pipe job, call `bg output` with
+`cursor: "start"`, then pass the returned `next_cursor` in a later `output` call for the same
+job. This starts at the ordinary unread position without moving it. Repeat calls can use
+independent cursors; a cursor for another or replaced job is refused. Ring loss is reported
+explicitly, and output remains bounded. PTY, durable, and structured tool jobs continue to use
+their ordinary observation paths.
+
 A `bg start` whose work matches a job that is still running (the same script, however it is launched or piped, or the same command text) succeeds and adds `Already running the same work: NAME (command)`, since two copies compete for CPU and write the same outputs. A foreground `bash` call that detaches a process with `setsid` or `disown` gets a `detached_job` notice that the process is untracked by Dial and should be checked before the work is started again; a `&` job beside a fixed `sleep` of 20 seconds or more gets an `async_sleep` notice that the sleep waits its full length even after the job finished or failed.
 
 The PTY viewer preserves the emulator's indexed/RGB foreground and background colours, bold,

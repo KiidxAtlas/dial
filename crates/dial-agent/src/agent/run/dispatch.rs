@@ -3179,14 +3179,14 @@ impl<'a> Agent<'a> {
         if !self.interrupt.load(Ordering::Relaxed) {
             if !jobs.is_empty() {
                 self.background_notices.push(format!(
-                    "[Background work is still running]\n{}\nDo independent work first. When blocked, use `jobs` action=wait with a bounded timeout; check the result before claiming success.",
+                    "[Background work is still running]\n{}\nDo independent work first. For a finite build or test you need to finish, use `jobs` action=wait with `until_exit: true`; check its exit and output before claiming success.",
                     jobs.join("\n")
                 ));
             }
             // Live workers are awaited like background jobs: the turn waits for their results rather than ending.
             if !workers.is_empty() {
                 self.background_notices.push(format!(
-                    "[Live workers are still running]\n{}\nDo independent work first. When blocked on a worker, use `agent` action=wait if offered.",
+                    "[Live workers are still running]\n{}\nDo independent work first. If blocked, use `agent` action=wait if offered, selecting the worker that unblocks you without a status preflight.",
                     workers.join("\n")
                 ));
             }

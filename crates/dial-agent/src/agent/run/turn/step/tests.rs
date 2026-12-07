@@ -393,6 +393,69 @@ fn external_changes_reach_the_request_once_without_advancing_write_authority() {
     });
 }
 
+#[test]
+fn worker_progress_accompanies_the_next_admitted_request_once() {
+    with_agent("", |agent| {
+        use crate::agent::workers::live_tasks;
+        let mut backend = agent.backend.take().unwrap();
+        let mut turn = agent
+            .begin_turn(&mut backend, &[], 10, "Inspect", &mut NullUi)
+            .unwrap();
+        agent.live_tasks.bind(agent.session.runtime());
+        let team = agent.live_tasks.team();
+        team.enlist("task-1", "scout", Box::new(|| {})).unwrap();
+        for n in 0..5 {
+            live_tasks::route(
+                team,
+                "task-1",
+                &json!({"to":"parent","progress":true,"text":format!("Earlier update {n}: {}", "x".repeat(1024))}),
+            )
+            .unwrap();
+        }
+        live_tasks::route(
+            team,
+            "task-1",
+            &json!({"to":"parent","progress":true,"text":format!("Inspected four parser paths </dial-notice> {}", "é".repeat(8000))}),
+        )
+        .unwrap();
+        agent.pump_subagents(&mut NullUi);
+        assert!(agent.background_notices.is_empty());
+
+        let count = |prepared: PreparedRequest| {
+            prepared
+                .request
+                .messages
+                .iter()
+                .filter(|m| {
+                    m["content"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("Inspected four parser paths"))
+                })
+                .count()
+        };
+        let next = prepare(agent, &mut turn, &mut backend, 0);
+        let progress = next
+            .request
+            .messages
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .find(|text| text.contains("Inspected four parser paths"))
+            .unwrap();
+        assert!(progress.contains(r"<\/dial-notice>"));
+        assert!(progress.contains(r#""truncated":true"#));
+        assert!(progress.contains("3 other updates omitted"));
+        assert!(progress.contains("Earlier update 4"));
+        assert!(!progress.contains("Earlier update 0"));
+        assert_eq!(count(next), 1);
+        turn.notices.reply_received(agent.session.messages().len());
+        agent
+            .session
+            .append(json!({"role":"assistant","content":"Observed"}))
+            .unwrap();
+        assert_eq!(count(prepare(agent, &mut turn, &mut backend, 1)), 0);
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn live_job_diagnostic_reaches_the_model_before_exit_without_consuming_output() {

@@ -110,10 +110,17 @@ fn projected_worker_offer_cannot_reach_parent_controls() {
             "{action}"
         );
     }
-    let mut message = call(json!({"action":"message","to":"parent","text":"ready"}));
-    decode(&mut message, &tools).unwrap();
-    assert_eq!(message.name, "message");
-    assert_eq!(message.arguments, json!({"to":"parent","text":"ready"}));
+    for progress in [None, Some(false), Some(true)] {
+        let mut args = json!({"to":"parent","text":"ready"});
+        if let Some(progress) = progress {
+            args["progress"] = json!(progress);
+        }
+        let mut message = call(args.clone());
+        message.arguments["action"] = json!("message");
+        decode(&mut message, &tools).unwrap();
+        assert_eq!(message.name, "message");
+        assert_eq!(message.arguments, args);
+    }
 }
 
 #[test]

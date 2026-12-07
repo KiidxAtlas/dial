@@ -122,6 +122,10 @@ const MAX_PATTERN: usize = 512;
 const MAX_INPUT: usize = 64 * 1024;
 /// Most bytes one `output` call returns; the rest of a larger burst is reported as omitted.
 const MAX_OUTPUT: usize = 32 * 1024;
+/// 16 hex digits, two separators, and two unsigned 64-bit decimal fields.
+const MAX_OUTPUT_CURSOR: usize = 58;
+// `Proc::instance` is unique only within a process; never follow a saved token across restarts.
+static OUTPUT_CURSOR_EPOCH: std::sync::LazyLock<u64> = std::sync::LazyLock::new(rand::random);
 const MAX_MATCH_LINE: usize = 300;
 const MAX_LISTED_COMMAND: usize = 80;
 const DEFAULT_WAIT_SECS: u64 = 5;
@@ -144,12 +148,18 @@ static FAILURE_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
 /// The next step after a wait that used the whole bounded cap and the job still runs. Long jobs
 /// (CI watchers, benchmarks) were re-waited at the 300s cap up to 17 times in a row, one model
 /// request each; one wait without `timeout` costs a single request and stays interruptible.
-fn capped_wait_hint(name: &str, secs: u64, startup: bool, condition: bool) -> Option<String> {
+fn capped_wait_hint(
+    name: &str,
+    secs: u64,
+    startup: bool,
+    condition: bool,
+    until_exit: bool,
+) -> Option<String> {
     (!startup && secs >= MAX_WAIT_SECS).then(|| {
         format!(
             "[hint] {name} outlasted the longest bounded wait. To keep waiting, call wait once without `timeout`{}: it returns when {name} {} (a new user message, an interrupt or the run's time limit still stops the wait), instead of repeating bounded waits.",
-            if condition { " (or `timeout: 0`)" } else { "" },
-            if condition { "is ready or exits" } else { "exits or prints a failure line" }
+            if condition { " (or `timeout: 0`)" } else if until_exit { " and keep `until_exit: true`" } else { "" },
+            if condition { "is ready or exits" } else if until_exit { "exits" } else { "exits or prints a failure line" }
         )
     })
 }
@@ -296,7 +306,21 @@ impl Background {
         if tool_call_request(args)?.is_some() {
             return Err("background tool calls require controller admission; this direct tool context cannot launch them".into());
         }
-        if opt_bool(args, "persist")? {
+        let persist = opt_bool(args, "persist")?;
+        if present(args, "cursor") {
+            if req_str(args, "action")? != "output" {
+                return Err("cursor is accepted only by output".into());
+            }
+            if persist {
+                return Err(
+                    "cursor is not supported for durable jobs; omit it for a snapshot".into(),
+                );
+            }
+        }
+        if present(args, "until_exit") && (persist || req_str(args, "action")? != "wait") {
+            return Err("until_exit is accepted only by session wait".into());
+        }
+        if persist {
             return durable::dispatch(ws, args, cancel, &self.interrupt);
         }
         // A session job has no deadline of its own. A start that names one still starts the job
@@ -545,8 +569,15 @@ impl Background {
             None => None,
         };
         let snap = self.table().snapshot(name)?;
+        let cursor = opt_str(args, "cursor")?;
+        let from = cursor
+            .map(|cursor| parse_output_cursor(&snap, cursor))
+            .transpose()?;
         snap.settle();
-        Ok(snapshot_output(ws, &snap, tail))
+        match from {
+            Some(from) => cursor_output(&snap, tail, from),
+            None => Ok(snapshot_output(ws, &snap, tail)),
+        }
     }
 
     fn wait(
@@ -566,6 +597,10 @@ impl Background {
         let requested_timeout = opt_u64(args, "timeout")?;
         if ready.is_some() && present(args, "until") {
             return Err("use either until or ready.log, not both".into());
+        }
+        let until_exit = opt_bool(args, "until_exit")?;
+        if until_exit && (ready.is_some() || present(args, "until")) {
+            return Err("until_exit cannot be combined with until or ready".into());
         }
         if let Some(refusal) = ready
             .as_ref()
@@ -594,10 +629,9 @@ impl Background {
                 "tool jobs support completion waits, not shell readiness conditions".into(),
             );
         }
-        // A plain wait observes exit only. Without `timeout` it parks until the job exits or
-        // prints a failure line (one model request, interruptible by new user input), instead of
-        // a short default that turned long builds into polling loops. PTY sessions often never
-        // exit and unattended runs have nobody to interrupt them, so those stay bounded.
+        // Without `timeout` a plain wait parks until exit or an early failure line (unless the
+        // caller asked only for exit). PTY sessions often never exit and unattended runs have
+        // nobody to interrupt them, so those stay bounded.
         let plain = !startup && !service && until.is_none();
         let secs = match requested_timeout {
             Some(0) => 0,
@@ -616,10 +650,11 @@ impl Background {
         let mut matched = None;
         let mut next_probe = Instant::now();
         // Scan from the model's read cursor: an unread failure line is news, a read one is not.
-        let mut failure_scan = (plain && !tool_job && !initial.terminal).then(|| ReadinessScan {
-            cursor: lock(&initial.ring).cursor,
-            ..ReadinessScan::default()
-        });
+        let mut failure_scan =
+            (plain && !until_exit && !tool_job && !initial.terminal).then(|| ReadinessScan {
+                cursor: lock(&initial.ring).cursor,
+                ..ReadinessScan::default()
+            });
         loop {
             let seen = wake::generation();
             if let Some(on_event) = on_event {
@@ -760,10 +795,12 @@ impl Background {
                     return Ok(snapshot_output(ws, &snap, None));
                 }
                 let state = snap.state.label();
-                // The exit result carries the unread output, so a finished build or test needs no
-                // separate `output` round trip. Shares the model-visible cursor with `output`.
-                let (body, lost, integrity) = take_presented(ws, &snap, None);
-                let output = render_body(&snap, body, lost, None);
+                let (output, integrity) = if plain && !snap.terminal {
+                    completion_body(ws, &snap)
+                } else {
+                    let (body, lost, integrity) = take_presented(ws, &snap, None);
+                    (render_body(&snap, body, lost, None), integrity)
+                };
                 let observation_satisfied = !conditions && lock(&snap.ring).error.is_none();
                 // A plain `wait` ends when its pattern matches or the job exits, so a clean exit
                 // is a normal ending that reports the unmatched pattern. Service readiness and
@@ -816,9 +853,13 @@ impl Background {
             if deadline.is_some_and(|end| Instant::now() >= end) {
                 let mut text =
                     format!("not ready: timed out after {secs}s; {name} is still running");
-                if let Some(hint) =
-                    capped_wait_hint(name, secs, startup, until.is_some() || port.is_some())
-                {
+                if let Some(hint) = capped_wait_hint(
+                    name,
+                    secs,
+                    startup,
+                    until.is_some() || port.is_some(),
+                    until_exit,
+                ) {
                     text.push('\n');
                     text.push_str(&hint);
                 }
@@ -1230,6 +1271,15 @@ fn take_presented(
     snap: &Snapshot,
     tail: Option<usize>,
 ) -> (String, u64, OutputIntegrity) {
+    take_presented_inner(ws, snap, tail, true)
+}
+
+fn take_presented_inner(
+    ws: &Workspace,
+    snap: &Snapshot,
+    tail: Option<usize>,
+    inline_digest: bool,
+) -> (String, u64, OutputIntegrity) {
     let minimized = if ws.minimizing_output()
         && !snap.terminal
         && tail.is_none()
@@ -1268,18 +1318,61 @@ fn take_presented(
     }
     let (mut body, lost) = take_unread(snap);
     let integrity = output_integrity(snap, &body, lost, tail);
-    if !body.is_empty()
+    if inline_digest
+        && !body.is_empty()
         && let Some(digest) = failed_job_digest(snap)
         && !digest.lines().all(|line| body.contains(line))
     {
-        // A capped read keeps only the newest output, so a failed build's first error may be gone
-        // from this view while the ring still holds it.
-        body.insert_str(
-            0,
-            &format!("[failure digest: failing tests and first errors; the newest output follows]\n{digest}[end of digest]\n"),
-        );
+        body.insert_str(0, &format!("[failure digest: failing tests and first errors; the newest output follows]\n{digest}[end of digest]\n"));
     }
     (body, lost, integrity)
+}
+
+/// Keep the diagnostic outside the newest-output cap. The unread cursor and integrity describe
+/// the ordinary output below it; an independently recovered diagnostic is not new output.
+fn completion_body(ws: &Workspace, snap: &Snapshot) -> (String, OutputIntegrity) {
+    let (body, lost, integrity) = take_presented_inner(ws, snap, None, false);
+    let context = if matches!(snap.state, State::Exited { status: Some(status), .. } if !status.success())
+    {
+        let visible = &body[body.ceil_char_boundary(body.len().saturating_sub(MAX_OUTPUT))..];
+        let (bytes, evicted) = lock(&snap.ring).since(0);
+        let digest = super::minimizer::failure_digest_of_unseen(
+            &snap.command,
+            &String::from_utf8_lossy(&bytes),
+        )
+        .or_else(|| {
+            if evicted != 0
+                && let Some(Ok(Some(line))) = find_match_in_spool(
+                    &snap.ring,
+                    false,
+                    &FAILURE_LINE,
+                    &mut ReadinessScan::default(),
+                    ws.artifacts(),
+                )
+            {
+                return Some(line);
+            }
+            extract_match_line(&bytes, false, &FAILURE_LINE)
+        });
+        digest.filter(|digest| !digest.lines().all(|line| visible.contains(line)))
+    } else {
+        None
+    };
+    let mut rendered = render_body(snap, body, lost, None);
+    if let Some(digest) = context {
+        rendered.insert_str(0, &failure_context(&digest));
+    }
+    (rendered, integrity)
+}
+
+fn failure_context(digest: &str) -> String {
+    const MAX_CONTEXT_BYTES: usize = 4 * 1024;
+    let cut = digest.floor_char_boundary(digest.len().min(MAX_CONTEXT_BYTES));
+    let digest = &digest[..cut];
+    format!(
+        "[failure digest: failing tests and first errors; the newest output follows]\n{}\n[end of digest]\n",
+        digest.trim_end_matches('\n'),
+    )
 }
 
 /// The first error lines of a pipe job that exited unsuccessfully, from everything the ring
@@ -1324,20 +1417,90 @@ fn take_unread(snap: &Snapshot) -> (String, u64) {
     let fresh = match ring.screen_text() {
         Some(screen) => (screen, 0),
         None => {
-            // Preserve a UTF-8 lookbehind before render_body applies its character-safe cap.
-            let (mut bytes, lost) = ring.recent_since(ring.cursor, MAX_OUTPUT + 3);
-            // A character still being written is left unread for the next call instead of
-            // becoming a replacement character at the end of this read and the start of the next.
-            let held = bytes.len() - super::shell::complete_utf8_prefix(&bytes);
-            bytes.truncate(bytes.len() - held);
-            cursor -= held as u64;
-            let text = String::from_utf8(bytes)
-                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+            let (text, lost, end) = pipe_delta(&ring, ring.cursor, false);
+            cursor = end;
             (text, lost)
         }
     };
     ring.cursor = cursor;
     fresh
+}
+
+fn pipe_delta(ring: &Ring, from: u64, flush: bool) -> (String, u64, u64) {
+    // Preserve a UTF-8 lookbehind before render_body applies its character-safe cap.
+    let (mut bytes, lost) = ring.recent_since(from, MAX_OUTPUT + 3);
+    // A character still being written stays unread. An ended stream cannot finish that character.
+    let end = if flush {
+        bytes.len()
+    } else {
+        super::shell::complete_utf8_prefix(&bytes)
+    };
+    let cursor = ring.total - (bytes.len() - end) as u64;
+    bytes.truncate(end);
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+    (text, lost, cursor)
+}
+
+enum OutputFrom {
+    Unread,
+    Offset(u64),
+}
+
+fn output_cursor_job(snap: &Snapshot) -> String {
+    format!("{:016x}:{}", *OUTPUT_CURSOR_EPOCH, snap.instance)
+}
+
+fn parse_output_cursor(snap: &Snapshot, cursor: &str) -> Result<OutputFrom, String> {
+    if snap.terminal || lock(&snap.ring).tool_job {
+        return Err(
+            "cursor is only supported for session jobs with pipe output; omit it for a snapshot"
+                .into(),
+        );
+    }
+    if cursor == "start" {
+        return Ok(OutputFrom::Unread);
+    }
+    let invalid = "invalid output cursor; pass the returned next_cursor or use cursor=\"start\"";
+    if cursor.len() > MAX_OUTPUT_CURSOR {
+        return Err(invalid.into());
+    }
+    let (job, offset) = cursor.rsplit_once(':').ok_or(invalid)?;
+    let offset = offset.parse::<u64>().map_err(|_| invalid)?;
+    if job != output_cursor_job(snap) {
+        return Err("output cursor belongs to a different or replaced job; use cursor=\"start\" for this job".into());
+    }
+    Ok(OutputFrom::Offset(offset))
+}
+
+/// Replay the retained delta without moving the shared output/wait cursor or notification cursors.
+fn cursor_output(
+    snap: &Snapshot,
+    tail: Option<usize>,
+    from: OutputFrom,
+) -> Result<ToolOutput, String> {
+    let (body, lost, end, ring_lost) = {
+        let ring = lock(&snap.ring);
+        let from = match from {
+            OutputFrom::Unread => ring.cursor,
+            OutputFrom::Offset(offset) if offset <= ring.total => offset,
+            OutputFrom::Offset(_) => {
+                return Err("output cursor is beyond the end of this job's stream".into());
+            }
+        };
+        let ring_lost = (ring.total - ring.retained_bytes()).saturating_sub(from);
+        let (body, lost, end) = pipe_delta(&ring, from, ring.closed);
+        (body, lost, end, ring_lost)
+    };
+    let integrity = output_integrity(snap, &body, lost, tail);
+    let next = format!("{}:{end}", output_cursor_job(snap));
+    let mut output = process_snapshot_output(snap, body, lost, tail, integrity);
+    output.text.push_str(&format!("[next_cursor: {next}]\n"));
+    if let Some(data) = output.data.as_mut().and_then(Value::as_object_mut) {
+        data.insert("next_cursor".into(), json!(next));
+        data.insert("ring_lost_bytes".into(), json!(ring_lost));
+    }
+    Ok(output)
 }
 
 fn process_outcome(snap: &Snapshot) -> ProcessOutcome {
@@ -1391,6 +1554,16 @@ fn snapshot_output(ws: &Workspace, snap: &Snapshot, tail: Option<usize>) -> Tool
         return tool_snapshot_output(ws, snap, tail);
     }
     let (body, lost, integrity) = take_presented(ws, snap, tail);
+    process_snapshot_output(snap, body, lost, tail, integrity)
+}
+
+fn process_snapshot_output(
+    snap: &Snapshot,
+    body: String,
+    lost: u64,
+    tail: Option<usize>,
+    integrity: OutputIntegrity,
+) -> ToolOutput {
     let is_error = lock(&snap.ring).error.is_some();
     snap.with_launch(
         ToolOutput {
@@ -1590,8 +1763,10 @@ impl Tool for Background {
                     "timeout": {"type": "integer", "minimum": 0, "maximum": 300, "description": "seconds, 0 unlimited (default the outer timeout or 5)"}
                 }},
                 "tail": {"type": "integer", "minimum": 1, "description": "output: only the last N lines"},
+                "cursor": {"type": "string", "maxLength": MAX_OUTPUT_CURSOR, "description": "output only, session pipe jobs: use \"start\" to view unread output without consuming it, then pass the returned next_cursor for only newer output from the same job. Bounded newest output may omit earlier bytes. Omit cursor for the default view."},
                 "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300, 0 unlimited); omitted waits until the job exits or prints a failure line; input/close_stdin/resize: 0 unlimited, max 3600"},
                 "until": {"type": "string", "description": "wait: regex to wait for, ^/$ per line (default: exit)"},
+                "until_exit": {"type": "boolean", "description": "session wait only: skip early failure-line returns and wait for the exit receipt (still subject to timeout and interruption). Cannot combine with until or ready."},
                 "all": {"type": "boolean", "description": "kill: every job"},
             }),
             &["action"],

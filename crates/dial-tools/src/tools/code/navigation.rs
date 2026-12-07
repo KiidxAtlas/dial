@@ -1388,6 +1388,30 @@ pub(in crate::tools) fn source_section(
     render_source_section(ws, hits, budget, false, false, |_, start, end| (start, end)).0
 }
 
+/// Screen and witness the selected hit and surrounding rows within the same source revision.
+pub(in crate::tools) fn focused_source_section(
+    ws: &Workspace,
+    (path, snapshot, line): (&Path, &str, usize),
+    (start, end): (usize, usize),
+    budget: usize,
+) -> Option<String> {
+    let rel = ws.rel(path);
+    if !safe_source_path(&rel) || SupportLang::from_path(path).is_none() {
+        return None;
+    }
+    let share = bounded_source_share(&rel, budget.checked_sub(SOURCE_SECTION.len() + 1)?)?;
+    let text = crate::tools::edit::hashline::read_focused_navigation(
+        ws,
+        &rel,
+        (path, snapshot, line),
+        start,
+        end - start + 1,
+        share,
+    )
+    .ok()?;
+    Some(format!("{SOURCE_SECTION}{text}\n"))
+}
+
 pub(super) fn safe_source_path(path: &str) -> bool {
     path.len() <= 256
         && !path

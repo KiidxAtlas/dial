@@ -1,9 +1,9 @@
 //! Agent-to-agent mailboxes for one parent agent's team.
 //!
 //! A parent opens a [`Team`]; its live workers enlist under their job id. A send only pushes onto
-//! the recipient's bounded queue and runs that recipient's wake hook; it never waits for the
-//! recipient. Recipients drain their queue at their next model step, in send order. Delivery is
-//! limited to the sender's own team, and a letter is text only: it carries no authority.
+//! the recipient's bounded queue and signals a wake; it never waits for the recipient. Actionable
+//! letters reach the model at its next step. Routine worker-to-parent progress uses a separate
+//! mailbox so it can reach the UI without requesting a model step. A letter carries no authority.
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -29,6 +29,7 @@ const PREVIEW_CHARS: usize = 80;
 const TOMBSTONES_KEEP: usize = 64;
 
 /// One delivered message: who sent it, shown to the recipient, and its text.
+#[derive(Clone)]
 pub struct Letter {
     pub from: String,
     pub text: String,
@@ -48,6 +49,8 @@ pub type Wake = Box<dyn Fn() + Send + Sync>;
 struct Queue {
     letters: VecDeque<Letter>,
     bytes: usize,
+    /// Prefix already published to the UI; only the progress inbox uses this cursor.
+    shown: usize,
 }
 
 struct Inbox {
@@ -87,6 +90,7 @@ impl Inbox {
     fn drain(&self) -> Vec<Letter> {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         queue.bytes = 0;
+        queue.shown = 0;
         Vec::from(std::mem::take(&mut queue.letters))
     }
 }
@@ -106,6 +110,8 @@ struct Tombstone {
 struct Room {
     limit: usize,
     parent: Arc<Inbox>,
+    /// UI-only progress cannot use up the actionable inbox's count or byte budget.
+    parent_progress: Arc<Inbox>,
     workers: BTreeMap<String, Member>,
     traffic: BTreeMap<String, VecDeque<Traffic>>,
     /// Oldest first, at most [`TOMBSTONES_KEEP`].
@@ -139,8 +145,8 @@ pub struct Refusal {
     pub reason: String,
 }
 
-/// Per-recipient outcome of a send. A letter a mailbox accepted is `queued`: it is delivered when
-/// the recipient drains its mailbox at its next model step, which the sender cannot know
+/// Per-recipient outcome of a send. An accepted letter is `queued`: it is delivered at the next
+/// model step (and shown at the next controller pump for progress). The sender cannot know this
 /// synchronously, so `delivered` is never claimed. A recipient that could not take the letter
 /// (full mailbox) is listed with its reason. A recently finished worker is reported `finished`
 /// with its final status and nothing is delivered; unknown recipients fail the whole send.
@@ -175,7 +181,7 @@ impl Receipt {
 }
 
 impl Team {
-    /// Opens a team whose parent mailbox and each worker mailbox hold at most `limit` letters.
+    /// Opens a team whose mailboxes each hold at most `limit` letters.
     pub fn open(limit: usize) -> Self {
         let id = NEXT_ROOM.fetch_add(1, Ordering::Relaxed);
         rooms().insert(
@@ -183,6 +189,7 @@ impl Team {
             Room {
                 limit,
                 parent: Inbox::new(None),
+                parent_progress: Inbox::new(None),
                 workers: BTreeMap::new(),
                 traffic: BTreeMap::new(),
                 retired: VecDeque::new(),
@@ -278,7 +285,40 @@ impl Team {
             .unwrap_or_default()
     }
 
-    /// Whether `who` (`parent` or a worker id) has undelivered letters. Never takes them.
+    fn progress_inbox(&self) -> Option<Arc<Inbox>> {
+        rooms()
+            .get(&self.id())
+            .map(|room| room.parent_progress.clone())
+    }
+
+    /// Reads only progress not previously shown in the UI, without removing it from the inbox.
+    pub fn progress_for_ui(&self) -> Vec<Letter> {
+        let Some(inbox) = self.progress_inbox() else {
+            return Vec::new();
+        };
+        let mut queue = inbox.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = queue.letters.range(queue.shown..).cloned().collect();
+        queue.shown = queue.letters.len();
+        fresh
+    }
+
+    /// Takes displayed progress for an already-admitted model request. An update that raced the
+    /// previous UI pump remains queued, so taking progress for the model never hides it from the UI.
+    pub fn drain_progress(&self) -> Vec<Letter> {
+        let Some(inbox) = self.progress_inbox() else {
+            return Vec::new();
+        };
+        let mut queue = inbox.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let shown = std::mem::take(&mut queue.shown);
+        let letters: Vec<_> = queue.letters.drain(..shown).collect();
+        queue.bytes -= letters
+            .iter()
+            .map(|letter| letter.text.len())
+            .sum::<usize>();
+        letters
+    }
+
+    /// Whether `who` has undelivered actionable letters. Never takes them.
     pub fn has_mail(&self, who: &str) -> bool {
         self.inbox(who).is_some_and(|inbox| {
             let queue = inbox.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -290,6 +330,24 @@ impl Team {
     /// A single recipient that refuses the letter makes the whole send fail; a broadcast reports
     /// each refusal in the receipt.
     pub fn send(&self, from: &str, to: &str, text: &str) -> Result<Receipt, String> {
+        self.send_with(from, to, text, false)
+    }
+
+    /// Queues a routine worker update for the parent UI without waking the parent model.
+    pub fn send_progress(&self, from: &str, to: &str, text: &str) -> Result<Receipt, String> {
+        if from == PARENT || to != PARENT {
+            return Err("progress messages must be sent by a live worker to parent".into());
+        }
+        self.send_with(from, to, text, true)
+    }
+
+    fn send_with(
+        &self,
+        from: &str,
+        to: &str,
+        text: &str,
+        progress: bool,
+    ) -> Result<Receipt, String> {
         if text.trim().is_empty() {
             return Err("message text is empty".into());
         }
@@ -308,14 +366,19 @@ impl Team {
                     .ok_or("sender is no longer a live worker")?;
                 display(from, &member.label)
             };
-            match resolve(room, from, to)? {
-                Resolved::Live(targets) => (room.limit, sender, targets),
-                Resolved::Finished(id, status) => {
-                    return Ok(Receipt {
-                        queued: Vec::new(),
-                        refused: Vec::new(),
-                        finished: vec![(id, status)],
-                    });
+            if progress {
+                let target = (PARENT.to_owned(), room.parent_progress.clone());
+                (room.limit, sender, vec![target])
+            } else {
+                match resolve(room, from, to)? {
+                    Resolved::Live(targets) => (room.limit, sender, targets),
+                    Resolved::Finished(id, status) => {
+                        return Ok(Receipt {
+                            queued: Vec::new(),
+                            refused: Vec::new(),
+                            finished: vec![(id, status)],
+                        });
+                    }
                 }
             }
         };

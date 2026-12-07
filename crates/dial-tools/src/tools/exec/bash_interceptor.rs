@@ -302,7 +302,7 @@ pub fn trim_hint(config: &BashInterceptorConfig, command: &str) -> Option<String
         })
     });
     trims.then(|| {
-        "[hint] bash already keeps the start and end of long output; this `| head`/`| tail` only hides lines.".to_owned()
+        "[hint] bash already keeps the start and end of long output; this `| head`/`| tail` only hides lines. For future foreground inspections, use `output: {head: N}` or `output: {tail: N}` to focus the view without changing the command's status.".to_owned()
     })
 }
 
