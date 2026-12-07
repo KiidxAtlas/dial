@@ -85,6 +85,15 @@ provider completion/error ownership. UI/journal failures disconnect delivery bef
 full queue cannot by itself prevent shutdown. These transport regressions use local fixtures;
 they do not establish live-provider cancellation latency or measured memory/performance gains.
 
+Foreground local and hosted model requests record lifecycle milestones in the existing per-session
+`.streams` journal: request start, first observed response content, reported provider retries,
+cancellation or discard when observed, and settlement. Foreground tool nodes also record start and
+settlement, with a changed-path count when supplied by the typed result. These fields contain no
+prompt, answer, or reasoning text. They are written as the events happen, so an interrupted session
+can retain partial observations without requiring a final reply. Missing milestones do not imply
+that the provider or tool did no work. Timestamps are wall-clock milliseconds; use the request
+latency fields for elapsed durations. This is not a trace of provider internals or background jobs.
+
 Session behavior measures the current reasoning phase from the first visible reasoning chunk;
 it cannot see hidden reasoning. Reaching the time threshold (30 seconds by default) updates the
 dashboard but does not by itself discard generation. After a tool round that stalled, an eligible

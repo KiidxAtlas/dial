@@ -132,6 +132,7 @@ pub(super) fn node_metadata(node: &crate::runtime::Node) -> Value {
         "phase": node.result.phase,
         "execution": node.result.execution,
         "data": node.result.data,
+        "timeline": node.result.timeline,
     })
 }
 

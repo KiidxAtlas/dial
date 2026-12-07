@@ -263,6 +263,9 @@ pub trait Ui {
         self.request_phase(RequestPhase::Waiting);
     }
     fn request_phase(&mut self, _phase: RequestPhase) {}
+    /// The request delivered nonempty text, reasoning or tool content, even if not rendered.
+    /// Usage and model phase reports alone are not content.
+    fn request_content(&mut self) {}
     /// Bind the current model request's retry-wait control; `None` unbinds a finished request.
     fn provider_retry_control(&mut self, _control: Option<crate::llm::provider::RetryControl>) {}
     /// Ends an inference attempt, including errors and cancellations, before tool execution.

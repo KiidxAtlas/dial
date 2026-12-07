@@ -572,3 +572,89 @@ fn arguments_only_retry_announces_one_boundary_without_executed_tool_results() {
     assert_eq!(observer.results, 0);
     assert!(!tree.snapshots().iter().any(|node| node.kind == "tool"));
 }
+
+#[test]
+fn timeline_recovers_pending_milestones_and_typed_tool_settlement() {
+    use crate::{agent::RequestPhase, runtime::stream_journal};
+    struct Quiet;
+    impl Ui for Quiet {}
+
+    let dir = tempfile::tempdir().unwrap();
+    let session = dir.path().join("session.jsonl");
+    let tree = Tree::default();
+    tree.journal(stream_journal::Journal::open(&session).unwrap());
+    let mut sink = Quiet;
+    let mut ui = StateUi::new(&mut sink, tree.clone(), None);
+
+    let recover = |kind: &str| {
+        stream_journal::recover(&session)
+            .unwrap()
+            .into_iter()
+            .find(|node| node.kind == kind)
+            .unwrap()
+    };
+    ui.request_started();
+    // Provider phase reports are not content. This also checks that start is recoverable
+    // before the controller finishes or flushes its session.
+    ui.request_phase(RequestPhase::Generating);
+    let start = recover("inference").result.timeline.unwrap();
+    assert!(start.started_ms.is_some());
+    assert_eq!(start.first_content_ms, None);
+    assert_eq!(start.ended_ms, None);
+
+    ui.request_content();
+    let first = recover("inference");
+    assert!(
+        first
+            .result
+            .timeline
+            .as_ref()
+            .unwrap()
+            .first_content_ms
+            .is_some()
+    );
+    ui.request_content();
+    ui.request_phase(RequestPhase::Generating);
+    assert_eq!(recover("inference"), first);
+
+    ui.request_phase(RequestPhase::Backoff);
+    assert_eq!(recover("inference").result.timeline.unwrap().restarts, None);
+    ui.request_phase(RequestPhase::Retrying);
+    ui.request_phase(RequestPhase::Cancelling);
+    ui.inference_discarded("private discard diagnostic");
+    let interrupted = recover("inference");
+    assert_eq!(interrupted.result.phase, Phase::Interrupted);
+    let timeline = interrupted.result.timeline.unwrap();
+    assert_eq!(
+        timeline.first_content_ms,
+        first.result.timeline.unwrap().first_content_ms
+    );
+    assert_eq!(timeline.restarts, Some(1));
+    assert!(timeline.last_restart_ms.is_some());
+    assert!(timeline.cancel_requested_ms.is_some());
+    assert!(timeline.discarded_ms.is_some());
+    assert_eq!(timeline.ended_ms, None);
+
+    ui.request_finished(false);
+    let ended = recover("inference");
+    assert_eq!(ended.result.phase, Phase::Interrupted);
+    assert!(ended.result.timeline.unwrap().ended_ms.is_some());
+    assert!(!ended.result.text.contains("private discard diagnostic"));
+
+    ui.tool_call_with_id("write-1", "write", "write file");
+    let running = recover("tool");
+    assert_eq!(running.call_id.as_deref(), Some("write-1"));
+    let running = running.result.timeline.unwrap();
+    assert!(running.started_ms.is_some());
+    assert_eq!(running.ended_ms, None);
+    let mut output = ToolOutput::ok("written".into());
+    output.execution.changed_paths = vec!["actual.txt".into()];
+    output.data = Some(json!({"reported_changed_paths": 99}));
+    ui.tool_result_with_id("write-1", "write", &output);
+    let settled = recover("tool");
+    assert_eq!(settled.result.data, output.data);
+    let timeline = settled.result.timeline.unwrap();
+    assert_eq!(timeline.started_ms, running.started_ms);
+    assert!(timeline.ended_ms.is_some());
+    assert_eq!(timeline.reported_changed_paths, Some(1));
+}

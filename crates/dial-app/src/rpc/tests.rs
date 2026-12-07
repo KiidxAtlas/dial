@@ -293,6 +293,7 @@ fn node_metadata_ignores_text_growth_and_tracks_every_other_field() {
             data: None,
             phase: Phase::Running,
             revision: 1,
+            timeline: None,
         },
         presentation: None,
     };
@@ -308,6 +309,12 @@ fn node_metadata_ignores_text_growth_and_tracks_every_other_field() {
     node.result.data = Some(json!({"progress": 1}));
     assert_ne!(node_metadata(&node), before);
     node.result.data = None;
+    node.result.timeline = Some(crate::runtime::Timeline {
+        started_ms: Some(1),
+        ..Default::default()
+    });
+    assert_ne!(node_metadata(&node), before);
+    node.result.timeline = None;
     node.result.phase = Phase::Completed;
     assert_ne!(node_metadata(&node), before);
 }

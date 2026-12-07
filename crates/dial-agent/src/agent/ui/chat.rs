@@ -738,6 +738,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         review.end_span(ui);
                     }
                     if !text.is_empty() {
+                        ui.request_content();
                         last_progress = Instant::now();
                         generating = true;
                         ui.request_phase(RequestPhase::Generating);
@@ -752,6 +753,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                 }
                 Ok(ChatEvent::Text(text) | ChatEvent::Reasoning(text)) if text.is_empty() => {}
                 Ok(ChatEvent::Text(text)) => {
+                    ui.request_content();
                     reasoning_only = false;
                     if let Some(review) = review.as_deref_mut() {
                         review.end_span(ui);
@@ -808,6 +810,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     ui.notice(&notice);
                 }
                 Ok(ChatEvent::Reasoning(text)) => {
+                    ui.request_content();
                     if rules.as_deref_mut().is_some_and(|m| !m.text(&text, true)) {
                         cancel_request.store(true, Ordering::SeqCst);
                         ui.inference_discarded("Portable guidance intercepted this inference (match or coverage limit); no attempted tools will execute.");
@@ -865,6 +868,9 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         || external_interrupt.load(Ordering::SeqCst)
                     {
                         continue;
+                    }
+                    if !delta.is_empty() {
+                        ui.request_content();
                     }
                     if rules
                         .as_deref_mut()
@@ -933,6 +939,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     if !value.is_object() {
                         continue;
                     }
+                    ui.request_content();
                     let call = ToolCall {
                         id: id.clone(),
                         name: name.clone(),
@@ -1053,6 +1060,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
             return Err(anyhow::anyhow!("model worker panicked"));
         }
         if external_interrupt.load(Ordering::SeqCst) {
+            ui.request_phase(RequestPhase::Cancelling);
             return Err(llm::Interrupted.into());
         }
         if let Some(count) = header_runaway {

@@ -31,6 +31,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Workers can post routine progress without waking the parent model. Session builds and tests can wait directly for exit and get a diagnostic and retained log reference together. [Subagents](docs/subagents.md#live-tasks) · [Background services](docs/background-services.md)
 - Foreground shell results warn when a Python traceback is followed by a successful final step that masks the failure. The raw exit code is unchanged. [Shell](docs/shell.md#exit-status-and-inspection-results)
 - Session Behavior keeps long reasoning after productive work. Its one-shot reasoning restart now requires a stalled tool round instead of elapsed reasoning alone. [Agent loop](docs/agent-loop.md#streaming-delivery-and-cancellation)
+- Foreground session journals retain request and tool milestones even when a session ends before a final reply. [Agent loop](docs/agent-loop.md#streaming-delivery-and-cancellation)
 - Foreground shell suggests `"$TMPDIR"` for recognized Unix scratch-write failures without changing permissions or exit status. [Shell](docs/shell.md)
 - Desktop joins tool calls that Dial requested together in one model response with a solid green line through their dots when you expand a tool group, so batched calls are easy to spot. This works for live turns and reopened chats.
 - Desktop restores your reading position when you return to a chat, even if a short saved preview appears before the full conversation loads.
