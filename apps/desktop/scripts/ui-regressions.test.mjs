@@ -698,6 +698,46 @@ test(`${browserName}: a chat preview stays readable without mounting full histor
   } finally { await page.close(); }
 });
 
+test(`${browserName}: reopening a chat restores its reading position after the saved preview`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.waitForFunction(() => window.__preview?.snap?.workspace);
+    const show = (id, preview = false) => page.evaluate(({ id, preview }) => {
+      const entries = Array.from({ length: 100 }, (_, i) => ({ kind: 'user', text: `${id} message ${i}`, images: 0 }));
+      window.__preview.patch({ sessionId: id, historyLoading: preview, entriesFrom: 0,
+        entriesTail: preview ? entries.slice(-3) : entries });
+    }, { id, preview });
+    const scroller = page.locator('.scroller');
+    const row = index => scroller.locator(`[data-entry="${index}"]`);
+    const offset = el => el.getBoundingClientRect().top - el.closest('.scroller').getBoundingClientRect().top;
+    await show('reading-chat');
+    await row(72).evaluate(el => {
+      const view = el.closest('.scroller');
+      view.scrollTop += el.getBoundingClientRect().top - view.getBoundingClientRect().top + 12;
+      view.dispatchEvent(new Event('scroll'));
+    });
+    const before = await row(72).evaluate(offset);
+    assert.ok(Math.abs(before + 12) <= 2, `initial offset: ${before}`);
+    await show('other-chat');
+    await scroller.getByText('other-chat message 99', { exact: true }).waitFor();
+    await show('reading-chat', true);
+    await scroller.getByText('reading-chat message 99', { exact: true }).waitFor();
+    // The short preview can emit a scroll event while it fits entirely in the viewport.
+    await scroller.evaluate(el => el.dispatchEvent(new Event('scroll')));
+    await show('reading-chat');
+    await row(72).waitFor();
+    await scroller.evaluate(() => new Promise(resolve => {
+      let frames = 20;
+      const frame = () => --frames ? requestAnimationFrame(frame) : resolve();
+      requestAnimationFrame(frame);
+    }));
+    const after = await row(72).evaluate(offset);
+    assert.ok(Math.abs(after - before) <= 2, `reopened offset: ${after}; expected ${before}`);
+    assert.equal(await scroller.evaluate(el => el.classList.contains('following')), false);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: Find reaches messages outside the rendered history`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   try {

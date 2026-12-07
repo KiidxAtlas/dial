@@ -18,6 +18,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 ## [Unreleased]
 
 - Desktop joins tool calls that Dial requested together in one model response with a solid green line through their dots when you expand a tool group, so batched calls are easy to spot. This works for live turns and reopened chats.
+- Desktop restores your reading position when you return to a chat, even if a short saved preview appears before the full conversation loads.
 - Fixed a Companion Research startup race where Identity tool registration could make the engine reject the research prompt as busy. Failed research now shows the engine's reason when available.
 - Desktop puts Types below Identities in the sidebar and collapses Types by default. Companion chat, Chats, and the Identities/Types panel are visually separate, and the Companion chat row shows **Working · N** while N of its sessions are running.
 - The plan tool can append a late finding without overwriting the original inspection. The follow-up has a stable identity, and replanning preserves completed records and linked steps. [Agent loop](docs/agent-loop.md#efficient-tool-use)

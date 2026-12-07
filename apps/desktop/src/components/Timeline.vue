@@ -281,16 +281,17 @@ const progressLabel = computed(() => {
 let lastTop = 0;
 function onScroll() {
   const el = scroller.value;
-  if (el) {
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    // At the end: follow. Moving up: the reader is leaving, even within a few lines of the end
-    // (otherwise the next streamed update snaps them straight back down). Moving down near the
-    // end: follow again. Moving down further up (a smooth jump to the end) keeps the current state.
-    if (distance <= 2) pinned.value = true;
-    else if (el.scrollTop < lastTop - 1) pinned.value = false;
-    else if (el.scrollTop > lastTop && distance < 48) pinned.value = true;
-    lastTop = el.scrollTop;
-  }
+  // Preview and initial layout scroll events do not describe the reader's position in
+  // the full conversation. In particular, a short preview can look pinned at its end.
+  if (!el || props.snap.historyLoading || restoreTop !== null) return;
+  const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+  // At the end: follow. Moving up: the reader is leaving, even within a few lines of the end
+  // (otherwise the next streamed update snaps them straight back down). Moving down near the
+  // end: follow again. Moving down further up (a smooth jump to the end) keeps the current state.
+  if (distance <= 2) pinned.value = true;
+  else if (el.scrollTop < lastTop - 1) pinned.value = false;
+  else if (el.scrollTop > lastTop && distance < 48) pinned.value = true;
+  lastTop = el.scrollTop;
   if (pinned.value) seen.value = props.snap.entries.length;
   if (selection.value) selection.value = null;
   if (!pinned.value || savedScroll(positionKey.value) !== null) {
@@ -527,6 +528,8 @@ function saveReadingPosition() { savePosition(positionKey.value); }
 function applyRestore() {
   const el = scroller.value;
   if (restoreTop === null || !el?.clientHeight || !props.snap.entries.length || props.snap.historyLoading) return;
+  stopFollowing();
+  pinned.value = false;
   el.scrollTop = restoreTop;
   lastTop = el.scrollTop;
   restoreTop = null;
