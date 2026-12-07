@@ -88,6 +88,42 @@ fn completed_reads_start_early_and_serve_only_the_identical_call() {
 }
 
 #[test]
+fn scheduling_counts_only_reused_work_before_the_reply_ended() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut stream = dispatch(dir.path());
+    let base = Instant::now();
+    stream.reply_ended = Some(base + Duration::from_millis(10));
+
+    for (id, start_ms, end_ms) in [("a", 2, 20), ("b", 3, 9), ("c", 11, 30)] {
+        let call = read(id, "a.txt");
+        let (tx, receiver) = mpsc::sync_channel(1);
+        tx.send((
+            (ToolOutput::ok("read".into()), 0.0),
+            base + Duration::from_millis(start_ms),
+            base + Duration::from_millis(end_ms),
+        ))
+        .unwrap();
+        stream.started.insert(
+            key(&call),
+            Started {
+                receiver,
+                footprint: None,
+            },
+        );
+        stream.started_count += 1;
+        assert!(stream.take(&call, &mut NullUi).is_some());
+    }
+
+    let mut metrics = crate::agent::workflow::efficiency::Scheduling::default();
+    stream.record_scheduling(&mut metrics);
+    assert_eq!(metrics.early_read_overlap_us, 8_000, "max, not sum");
+    assert_eq!(metrics.early_reads_reused, 3);
+    assert_eq!(metrics.early_reads_discarded, 0);
+}
+
+#[test]
 fn restart_drops_partial_calls_and_invalidation_discards_results() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
@@ -103,8 +139,14 @@ fn restart_drops_partial_calls_and_invalidation_discards_results() {
 
     stream.arguments(0, "c0", "read", r#"{"path":"a.txt"}"#);
     stream.arguments(1, "c1", "read", "{}");
+    let old_attempt = stream.runner.clone();
     assert_eq!(stream.started(), 1);
     stream.restart();
+    assert!(old_attempt.discarded());
+    assert!(
+        !stream.cancelled(),
+        "the new attempt has its own cancel flag"
+    );
     assert!(stream.take(&read("c0", "a.txt"), &mut NullUi).is_none());
     stream.invalidate();
     assert!(
@@ -114,6 +156,11 @@ fn restart_drops_partial_calls_and_invalidation_discards_results() {
     stream.arguments(2, "c2", "read", "{}");
     stream.arguments(3, "c3", "read", "{}");
     assert_eq!(stream.started(), 0);
+    let mut metrics = crate::agent::workflow::efficiency::Scheduling::default();
+    stream.record_scheduling(&mut metrics);
+    assert_eq!(metrics.early_reads_retry_discarded, 1);
+    assert_eq!(metrics.early_reads_discarded, 1);
+    assert_eq!(metrics.early_read_overlap_us, 0);
 }
 
 #[test]
@@ -170,7 +217,7 @@ fn provider_confirmed_single_read_finishes_while_response_is_pending() {
     // No response-end or next-index event is delivered. Waiting on the worker channel
     // proves overlap deterministically, without a scheduler-dependent sleep threshold.
     let receiver = stream.started.get(&key(&read("c0", "a.txt"))).unwrap();
-    let (output, read_secs) = receiver
+    let ((output, read_secs), _, _) = receiver
         .receiver
         .recv_timeout(Duration::from_secs(5))
         .unwrap();

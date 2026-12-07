@@ -51,6 +51,7 @@ impl Agent<'_> {
             observed_check_failure,
             !form_kinds.is_empty(),
         );
+        turn.review_stalled_round = progress == crate::agent::run::engine::RoundProgress::Stalled;
         if let Some(reason) = engine.pending_refusal() {
             self.accept_steering(round_steering, ui)?;
             return self

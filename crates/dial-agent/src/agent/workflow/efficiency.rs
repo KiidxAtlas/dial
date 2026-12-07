@@ -68,6 +68,13 @@ pub(in crate::agent) struct Scheduling {
     pub early_reads_started: u64,
     pub early_reads_reused: u64,
     pub early_reads_discarded: u64,
+    /// Sum of each reply's longest reused read overlap with model streaming, not speedup.
+    #[serde(default)]
+    pub early_read_overlap_us: u64,
+    #[serde(default)]
+    pub early_reads_invalidated: u64,
+    #[serde(default)]
+    pub early_reads_retry_discarded: u64,
 }
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub(in crate::agent) struct GroupTiming {
@@ -152,6 +159,15 @@ impl Scheduling {
         self.early_reads_discarded = self
             .early_reads_discarded
             .saturating_add(other.early_reads_discarded);
+        self.early_read_overlap_us = self
+            .early_read_overlap_us
+            .saturating_add(other.early_read_overlap_us);
+        self.early_reads_invalidated = self
+            .early_reads_invalidated
+            .saturating_add(other.early_reads_invalidated);
+        self.early_reads_retry_discarded = self
+            .early_reads_retry_discarded
+            .saturating_add(other.early_reads_retry_discarded);
     }
     /// Count one closed prefix; `tool` names the call that closed it, when one did.
     pub fn barrier(&mut self, reason: &str, tool: Option<&str>) {

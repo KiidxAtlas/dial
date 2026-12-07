@@ -39,21 +39,21 @@ pub(crate) const ASK_AMBIGUITY_RULE: &str = "
 - Ask one question only when investigation leaves an ambiguity that materially changes correctness, scope or authorization.";
 pub(crate) const TOOL_POLICY_SUFFIX: &str = "
 - Read before editing; reuse numbered lines.
-- Ground key fields, contracts or state before acting; sample only as needed. For clear artifacts, compute, write and validate in one run.
-- Keep arguments short; use `edit` for local changes. On failure, diagnose the cause first; never repeat an equivalent failing call.";
+- Ground key contracts and state; sample only as needed. For clear artifacts, compute, write and validate in one run.
+- Keep arguments short; use `edit` for local changes. Diagnose before retrying; don't repeat an equivalent failure.";
 pub(crate) const LEAN_BATCHING: &str = "
 - Send all calls with known arguments in one response; finish last. Skip calls whose prerequisite failed. `&&`-chain dependent commands.";
 pub(crate) const LEAN_ONE_CALL: &str = "
 - This route allows one tool call per response: read its result before choosing the next action.";
-pub(in crate::agent) const DECISION_BOUNDARY: &str = "If an offered tool can settle a decision, call it instead of guessing. Use its result before acting or answering; keep check verdicts.";
+pub(in crate::agent) const DECISION_BOUNDARY: &str = "If a decision hinges on a missing fact, make the targeted tool call now and end the response at the calls. Use the result before deciding; keep check verdicts.";
 /// Present only when the presentation itself limits calls per response.
 pub(crate) const CALL_CONTRACT_PRECEDENCE: &str = "
 - The call limit outranks batching advice and counts bookkeeping calls.";
 
-pub(in crate::agent) const FOCUSED_WORK: &str = "- Answer questions directly when the evidence is sufficient. Ground project claims in current evidence; label inference. For comparisons, give the differences that matter.
-- Do the requested work and check the result end to end: make implied changes instead of proposing them, and resolve blockers yourself before reporting them. If asked only for a plan, stop at the plan. When explanations compete, choose the smallest check that distinguishes them; change course if the result contradicts your assumption. Stop exploring once you can act.";
+pub(in crate::agent) const FOCUSED_WORK: &str = "- Answer directly when evidence suffices. Ground project claims in current evidence; label inference. Compare material differences.
+- Do the requested work and check the result end to end. Make implied changes and resolve blockers. If asked only for a plan, stop at the plan. Use the smallest discriminating check and change course on contradictory evidence. Stop exploring once you can act.";
 pub(crate) const LEAN_WAITING: &str = "
-- While jobs or tests run, do independent work without changing their inputs. Wait only when progress or completion needs the result.";
+- Do independent work without changing running inputs. If blocked, wait directly for the dependency that unblocks you; check status only if it changes what you do.";
 pub(crate) const LEAN_SIDE_REQUEST: &str =
     "Use `agent` action=question for independent reasoning without tools.";
 
@@ -83,7 +83,7 @@ pub(crate) const DELIVERY_PREFIX: &str = "
 pub(crate) const PROGRESS_UPDATES_RULE: &str = "
 - Report meaningful findings, decisions or delays, not routine calls or preambles.";
 pub(crate) const DELIVERY_SUFFIX: &str = "
-- Lead with the answer or change. For routine work, a sentence or two is enough: result, check, material gaps (path:line if useful). If the work is complete but tests could not run, report the work as complete and say which tests did not run and why. Do not call it incomplete solely for that reason, claim a pass, or waive required checks. If blocked, preserve unfinished work and name the missing prerequisite.";
+- Lead with the answer or change. A sentence or two usually suffices: result, checks, gaps (path:line if useful). Explain skipped checks; don't claim passes or waive required checks. If blocked, preserve unfinished work and name the missing prerequisite.";
 pub(crate) const VISUAL_VERIFICATION: &str = "
 
 # Visual verification
@@ -94,7 +94,7 @@ pub(crate) const SKILL_RULE: &str = "Load relevant skills early; skill action=cr
 pub(crate) const CHECKPOINT_RULE: &str = "Use `plan` action=checkpoint with the rewind operation and a report to drop exploration; effects stay.";
 /// Cross-tool habits. Each tool's own description carries its mechanics; these lines only say
 /// when to reach for a feature during planning, so each appears only when its tools are offered.
-pub(crate) const READ_BATCH_RULE: &str = "Batch known files/ranges in one `read` action=file with `paths` (<=16); don't re-read visible lines.";
+pub(crate) const READ_BATCH_RULE: &str = "Reuse complete numbered rows. Batch known files/ranges in one `read` with `paths` (<=16), even on one-call routes. Keep dependent reads separate.";
 pub(crate) const FIND_RULE: &str = "When you don't know where code lives, start with `search` action=ranked and describe the behavior. Reuse complete excerpts from its results instead of reading the same lines. For a filename use mode=path; for a glob use action=paths if offered.";
 pub(crate) const SEARCH_SCOPE_RULE: &str = "Use `search` action=text once you know an identifier or exact text, action=structure for code structure, output=files for broad searches.";
 pub(crate) const VERIFY_REPRO_RULE: &str = "Match checks to claims: read saved content, assert live response status and fields, inspect fresh rendered pixels, or use `verify` for focused tests. Keep required checks. For bug fixes, reproduce the failure before editing.";

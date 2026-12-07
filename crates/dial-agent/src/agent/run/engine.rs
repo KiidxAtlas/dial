@@ -191,8 +191,12 @@ impl Engine {
         self.research.cue(capped)
     }
 
-    pub fn confirm_research_cue(&mut self, messages: &[serde_json::Value]) {
-        self.research.confirm_cue(messages);
+    pub fn note_research_reply(
+        &mut self,
+        messages: &[serde_json::Value],
+        elapsed: std::time::Duration,
+    ) {
+        self.research.note_reply(messages, elapsed);
     }
 
     pub fn research_exhausted(&self, capped: bool) -> bool {

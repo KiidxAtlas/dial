@@ -242,7 +242,7 @@ fn grounding_before_action_reaches_all_builtin_message_profiles() {
     let harness = Harness::default();
     let template = prompt_template::compile("CUSTOM TEMPLATE").unwrap();
     let tools = names(&["eval", "write", "read"]);
-    let grounding = "Ground key fields, contracts or state before acting";
+    let grounding = "Ground key contracts and state";
     let artifact = "compute, write and validate in one run";
     for (lean, one_call, concise) in [
         (false, false, false),
@@ -291,8 +291,8 @@ fn advisory_research_economy_is_carried_by_every_focused_profile() {
     let grounding = "Ground project claims in current evidence; label inference";
     for (profile, guidance) in [("full", &full), ("lean", &lean)] {
         for phrase in [
-            "Answer questions directly when the evidence is sufficient",
-            "For comparisons, give the differences that matter",
+            "Answer directly when evidence suffices",
+            "Compare material differences",
             "Stop exploring once you can act",
             "most precise tool available",
         ] {
@@ -318,9 +318,9 @@ fn supported_target_guidance_is_carried_by_every_focused_profile() {
         for phrase in [
             "instead of asking",
             "narrowest useful check first",
-            "smallest check that distinguishes them",
+            "smallest discriminating check",
             "materially changes correctness, scope or authorization",
-            "change course if the result contradicts your assumption",
+            "change course on contradictory evidence",
         ] {
             assert!(guidance.contains(phrase), "lean={lean} lost {phrase:?}");
         }
@@ -353,7 +353,8 @@ fn planning_and_delivery_keep_optional_work_separate_in_every_profile() {
             "If asked only for a plan, stop at the plan",
             "preserve unfinished work and name the missing prerequisite",
             "not after each edit",
-            "Wait only when progress or completion needs the result",
+            "wait directly for the dependency that unblocks you",
+            "check status only if it changes what you do",
         ] {
             assert!(
                 guidance.contains(contract),
@@ -383,7 +384,7 @@ fn response_format_guidance_applies_to_all_prompt_profiles() {
             "for an exact reply send only that",
             "failed/unverified check or safety gap",
             "Lead with the answer or change",
-            "For routine work, a sentence or two",
+            "A sentence or two usually suffices",
         ] {
             assert!(
                 guidance.contains(phrase),
@@ -479,7 +480,9 @@ fn cross_tool_rules_require_every_named_tool() {
         (&["eval", "bash"], EVAL_SHELL_RULE),
     ] {
         for lean in [false, true] {
-            assert!(guidance_for(&names(tools), lean, false).contains(rule));
+            for one_call in [false, true] {
+                assert!(guidance_for(&names(tools), lean, one_call).contains(rule));
+            }
             for missing in tools {
                 let rest: Vec<&str> = tools.iter().copied().filter(|t| t != missing).collect();
                 assert!(
@@ -535,6 +538,7 @@ fn one_call_guidance_replaces_batching() {
     assert!(!one.contains("Batch independent calls"), "{one}");
     assert!(!one.contains("never alone"), "{one}");
     assert!(one.contains("execution steps with `plan`"));
+    assert!(one.contains(READ_BATCH_RULE));
     for (lean, concise) in [(false, false), (true, false), (false, true)] {
         let batching = scoped_guidance(
             &Offer {

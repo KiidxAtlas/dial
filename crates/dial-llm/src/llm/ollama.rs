@@ -426,6 +426,7 @@ impl Accumulator {
             bail!("Ollama stream reported a provider error; no tool calls were accepted");
         }
         let mut advanced = false;
+        let can_signal_early = event["done"] == false;
         if let Some(message) = event.get_mut("message") {
             ensure!(
                 message.is_object(),
@@ -525,6 +526,9 @@ impl Accumulator {
                             "Ollama changed the function name within a call"
                         );
                     }
+                    // The native protocol seals explicit argument objects, but strings are
+                    // deltas even when a particular fragment happens to parse as JSON.
+                    let closed = can_signal_early && function["arguments"].is_object();
                     let raw = function
                         .get_mut("arguments")
                         .map(Value::take)
@@ -554,6 +558,16 @@ impl Accumulator {
                         name: call.name.clone(),
                         delta,
                     }) {
+                        return Err(Interrupted.into());
+                    }
+                    if closed
+                        && !on_event(&StreamEvent::ToolCallComplete {
+                            index,
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            arguments: call.complete.as_ref().expect("explicit object").to_string(),
+                        })
+                    {
                         return Err(Interrupted.into());
                     }
                 }

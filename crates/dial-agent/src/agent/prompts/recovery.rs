@@ -13,13 +13,12 @@ pub(crate) fn quoted(text: &str) -> String {
     text.replace("</dial-notice", "<\\/dial-notice")
 }
 
-pub(crate) const RESEARCH_CUE: &str = "<dial-notice kind=\"research_progress\">\nUse the evidence to act or answer. If more is needed, name the specific missing evidence and seek only that.\n</dial-notice>";
+pub(crate) const RESEARCH_CUE: &str = "<dial-notice kind=\"research_progress\">\nUse the evidence you have. If you can safely produce the requested result, do that and run the most relevant check. If the result is already checked, report it. Otherwise seek only the specific evidence that could change your next decision.\n</dial-notice>";
 
 pub(crate) const DISCOVERY_RECOVERY: &str = "If you are locating a declaration, read that file's declaration before guessing another representation. If these were intentional absence checks, use the negative evidence rather than searching again.";
 /// Route-specific clauses: targets must already be known; serial rounds do not prove that
 /// the earlier requests could have been combined.
-pub(crate) const KNOWN_READ_TARGETS: &str =
-    " If several relevant paths or ranges are already known, use one `read` with `paths`.";
+pub(crate) const KNOWN_READ_TARGETS: &str = " Reuse complete numbered rows. Put already-known paths or ranges in one `read` with `paths`; keep dependent lookups separate.";
 pub(crate) const KNOWN_LOOKUPS: &str =
     " Send other independent lookups with known arguments in one response.";
 /// Follows a count of lone edits whose next round was a lone edit or check.

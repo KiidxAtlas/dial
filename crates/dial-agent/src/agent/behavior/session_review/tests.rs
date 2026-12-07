@@ -98,3 +98,24 @@ fn custom_reasoning_threshold_round_trips_and_old_sessions_get_defaults() {
     control[KEY].as_object_mut().unwrap().remove("thresholds");
     assert!(Review::restore(&control).reasoning_reached(30_000));
 }
+
+#[test]
+fn long_reasoning_only_interrupts_after_stalled_work_on_eligible_requests() {
+    let base = Review::default();
+    let now = Instant::now();
+    for (eligible, stalled, reasoning_only, expected) in [
+        (true, false, true, false),
+        (true, true, false, false),
+        (false, true, true, false),
+        (true, true, true, true),
+    ] {
+        let mut ui = crate::agent::NullUi;
+        let mut live = Live::new("test", &base, eligible, stalled);
+        live.stream.reasoning(now, "Considering the evidence.");
+        assert!(!live.tick(now + Duration::from_secs(29), reasoning_only, &mut ui));
+        assert_eq!(
+            live.tick(now + Duration::from_secs(30), reasoning_only, &mut ui),
+            expected
+        );
+    }
+}

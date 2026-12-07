@@ -11,6 +11,8 @@ fn scheduling_records_sizes_barriers_and_delivered_worker_metrics_once() {
     );
     scheduling.barrier("resource_conflict", Some("edit"));
     scheduling.stream(3, 2);
+    scheduling.early_read_overlap_us = 8_000;
+    scheduling.early_reads_invalidated = 1;
     let mut metrics = Metrics::default();
     let worker = serde_json::json!({"id":"worker-1","status":"done","scheduling":scheduling});
     metrics.worker_results(&worker);
@@ -25,6 +27,8 @@ fn scheduling_records_sizes_barriers_and_delivered_worker_metrics_once() {
         1
     );
     assert_eq!(metrics.worker_scheduling.early_reads_discarded, 1);
+    assert_eq!(metrics.worker_scheduling.early_read_overlap_us, 8_000);
+    assert_eq!(metrics.worker_scheduling.early_reads_invalidated, 1);
 }
 #[test]
 fn smaller_inspections_preserve_errors_snapshots_and_unretained_evidence() {

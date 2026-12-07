@@ -75,17 +75,22 @@ pub(in crate::agent) struct ReasoningThreshold;
 /// chunk confirms the span, or Dial itself ends it at the threshold.
 pub(in crate::agent) struct Live<'a> {
     pub stream: Stream,
-    pub interruptible: bool,
+    interruptible: bool,
     session_id: &'a str,
     base: &'a Review,
     last_publish: Option<Instant>,
 }
 
 impl<'a> Live<'a> {
-    pub fn new(session_id: &'a str, base: &'a Review, interruptible: bool) -> Self {
+    pub fn new(
+        session_id: &'a str,
+        base: &'a Review,
+        restart_eligible: bool,
+        stalled_round: bool,
+    ) -> Self {
         Self {
             stream: Stream::default(),
-            interruptible,
+            interruptible: restart_eligible && stalled_round,
             session_id,
             base,
             last_publish: None,

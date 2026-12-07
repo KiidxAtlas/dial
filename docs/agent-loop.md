@@ -86,11 +86,12 @@ full queue cannot by itself prevent shutdown. These transport regressions use lo
 they do not establish live-provider cancellation latency or measured memory/performance gains.
 
 Session behavior measures the current reasoning phase from the first visible reasoning chunk;
-it cannot see hidden reasoning. At 30 seconds by default in a reasoning-only response, Dial can cancel
-that request and start a new one with the four session bars, counts and redacted evidence in a
-transient review. It does this at most once per turn, before any answer or tool output has started.
-Signed-thinking routes, provider-owned agents, and repair requests do not restart this way.
-An earlier inference limit or a user stop still takes precedence.
+it cannot see hidden reasoning. Reaching the time threshold (30 seconds by default) updates the
+dashboard but does not by itself discard generation. After a tool round that stalled, an eligible
+reasoning-only response can restart once per turn with a transient review. A first request or a
+request following productive work is not restarted by this review. If an answer or tool output
+has started, the review does not interrupt it. Signed-thinking routes, provider-owned agents,
+and repair requests remain excluded; user stops and inference limits remain in force.
 The bars use observations saved across the session: longest visible reasoning span (including the
 live span while it streams), read imbalance, unchanged repeat rate, and wandering rate. Recent
 calls still supply examples and trigger reviews; a past pattern does not by itself trigger another review.
@@ -282,15 +283,18 @@ invariant or failure boundary, at the lowest sufficient layer, without duplicati
 matrices. Worker/test-runner role guidance and the example test-runner skill follow the same
 decision rule. Reports briefly identify reused coverage or the gap requiring new tests.
 Checks are optional unless required by configured/user gates; when warranted they start focused
-once relevant edits settle, not after each edit. While a job or test runs, do independent work
-without changing its inputs. Wait only if its result blocks progress or completion.
+once relevant edits settle, not after each edit. While work runs, advance independent steps
+without changing its inputs. When blocked, wait directly for the dependency that unblocks you;
+check status only when it changes the next action, such as when diagnosing a stall.
 A model-registered acceptance helper runs on registration and stays in the turn's verification
 selection. To rerun it automatically between
 edit batches, opt in with `verification.auto_registered_checks = true`. Diagnose errors before a
-rerun and disclose gaps rather than inventing required optional checks. When three model rounds in a row each make one lookup (`read`, search or safe
-shell, ignoring a `todo` call beside it), the turn adds advice to batch known
-lookups in one response — read every relevant search hit together with the next searches — and
-repeats it every three such rounds. When a round whose only work call was a successful `edit` or
+rerun and disclose gaps rather than inventing required optional checks. When three model rounds
+in a row each make one lookup (`read`, search or safe shell, ignoring a `todo` call beside it),
+the turn can advise batching independent lookups with known arguments. Reuse complete numbered
+source already returned. Collect known files and ranges into one `read` with `paths`, even on a
+one-call route; keep dependent lookups separate. The advice can repeat every three such rounds.
+When a round whose only work call was a successful `edit` or
 `write` is followed by a round whose only work call is another edit or a `bash`/`verify` call, and
 that happens twice without a multi-call round between, the turn adds advice to send the next edit
 or the check in the same response as the edit, and repeats it every second occurrence. A failed
@@ -610,7 +614,7 @@ accept a delivery candidate. Neither system changes the rules for tool admission
 | Capability-search reminder | An otherwise deliverable plain answer denies a capability, with an eligible unoffered tool and no search since the budget was last reset | 1 per instruction or resumed round | Non-hermetic lean local and locally escalated routes, before a stop boundary |
 | Unverified-edit check run | Current edits with no passing applicable check (`automatic_checks` off) | 0, the controller runs the checks itself | All |
 | Missing validation runner | A directly invoked runner is observed missing, with no other binding completion blocker | Uses the existing completion nudge to try recovery. If still unavailable, accept the finished work and report that tests did not run; record no pass. | Routes with completion evidence enabled |
-| Research cue | 24 observation rounds without progress on capped lean routes; 60 elsewhere | 0, one request-tail cue per observation window | All |
+| Research cue | At least two observation rounds with 60 s of cumulative model-request time and no progress; otherwise 24 rounds on capped lean routes or 60 elsewhere | 0, one request-tail cue per observation window | All |
 | Research limit | 27 observation rounds without progress | 0, ends `Incomplete` without removing tools from earlier requests | Lean local foreground turns and workers that may change files |
 | Subagent step limit | A worker reaches its role's default or the task's `max_steps` | 1 reserved tool-free summary request | Workers |
 | Coach review | Configured coach review and a change with uncheckpointed effects, `min_changed_files`, a sensitive path or uncovered declared requirements | Up to `verification.review.max_rounds` | Where a coach route is usable |
@@ -705,13 +709,14 @@ attempt budget remains in effect. A primary that cannot be rebuilt when the fall
 ends keeps the fallback and is retried 5 minutes later. With `retry.fallback_revert = "never"` the
 session does not return at cooldown end at all; see [model routing](model-routing.md).
 
-After a long run of successful observations without a novel committed change or accepted task
-resolution, Dial asks once to act on the evidence, answer, or name the specific missing evidence
-and seek only that. On lean local foreground turns and mutating workers this cue is due after 24
-observation rounds; if those runs reach 27, Dial stops incomplete without another request. Hosted,
-full-tier local and read-only worker routes get the cue after 60 rounds and no research-specific
-stop. The cue does not change available tools or require checkpoint JSON. A worker's reserved final
-summary still takes precedence over the research limit.
+After a run of successful observations without a novel committed change or accepted task
+resolution, Dial asks once to produce and check the result, report an already checked result, or
+seek only the specific missing evidence. The cue can arrive early after at least two observation
+rounds with a minute of cumulative model-request time. Idle time and tool execution are not
+charged to this timer. It is evaluated between rounds, never interrupts a request, and does not
+change available tools or verification. The round-count fallback stays at 24 on lean local
+foreground turns and mutating workers, and at 60 elsewhere. Only capped routes stop at 27 rounds;
+a worker's reserved final summary still takes precedence over that stop.
 
 Batches count as one round. Successful skill, memory recall, capability discovery and peer-list
 lookups count too. No-op edits, todo polling, failures, automatic continuation and compaction do
@@ -1856,10 +1861,11 @@ opt-in, independent of normal verification. Enable or disable each independently
   `data.prediction`; it does not change the check status. Sessions recorded with or without the
   property resume under either setting.
 - `experimental.streaming_dispatch` (default on) starts parallel-safe reads while the reply is
-  still streaming. Anthropic and Bedrock content-block stops and Responses finished output items
-  explicitly close a call, allowing even the last or only read to start before the reply ends.
-  Other streams retain the next-tool-index fallback; merely parseable partial JSON never starts
-  a call. Reads require the normal parallel-read admission (no hooks for the tool, no deny rule,
+  still streaming. Anthropic and Bedrock content-block stops, Responses finished output items,
+  Cursor MCP execute requests, and native Ollama's sealed argument objects can explicitly close a
+  call, allowing even the last or only read to start before the reply ends. Other streams retain
+  the next-tool-index fallback; merely parseable partial JSON never starts a call. Reads require
+  the normal parallel-read admission (no hooks for the tool, no deny rule,
   valid offered form, at most `task.max_concurrency` per request). Results are reused only for
   identical calls after ordinary admission runs again, and only while preceding calls were grouped
   reads or admitted disjoint native work; otherwise they are discarded. Forced single-call mode remains excluded: an invalid
@@ -1867,6 +1873,12 @@ opt-in, independent of normal verification. Enable or disable each independently
   can make early results older than serial reads; set the option to `false` to disable it.
   Child loops share this observer and require live owning-controller authorization before starting
   early reads. An observed effect seals the early-read prefix; later calls wait for dispatch.
+  A provider retry cancels outstanding early reads from the discarded attempt.
+  When a decision hinges on a missing fact, request the targeted tool early and end the reply at
+  the calls. Results are available on the next model request, not to the current generation.
+  Scheduling metrics distinguish starts, reuse, invalidation, and retry discards. The overlap
+  metric sums each recorded reply's longest reused read overlap with generation; it isn't
+  wall-clock time saved. Compare complete turns with streaming on and off to measure speedup.
 
 ## Human questions and investigation checkpoints
 

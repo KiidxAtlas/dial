@@ -114,7 +114,8 @@ pub(in crate::agent) struct TurnState<'a> {
     recovering_output: bool,
     repair: crate::agent::model::constrained_repair::Repair,
     stall_continues: u32,
-    /// Visible reasoning may restart one inference per turn; evidence is consumed by that retry.
+    /// A stalled tool round permits at most one reasoning redirect per turn.
+    review_stalled_round: bool,
     review_restarted: bool,
     review_restart_evidence: Option<String>,
     rejected_edit_previews: u32,
@@ -458,6 +459,7 @@ impl Agent<'_> {
             recovering_output: false,
             repair: Default::default(),
             stall_continues: 0,
+            review_stalled_round: false,
             review_restarted: false,
             review_restart_evidence: None,
             rejected_edit_previews: 0,

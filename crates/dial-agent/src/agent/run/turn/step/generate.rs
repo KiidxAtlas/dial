@@ -292,7 +292,12 @@ impl Agent<'_> {
         // A request already carrying a review gets to finish without another redirect.
         let review_restart_eligible =
             review_restart_eligible && !carried(&provider_request.messages);
-        let mut review = Live::new(&review_session, &review_base, review_restart_eligible);
+        let mut review = Live::new(
+            &review_session,
+            &review_base,
+            review_restart_eligible,
+            turn.review_stalled_round,
+        );
         let review_started = Instant::now();
         let result = if self.hermetic {
             crate::learn::compute::background_call(self.config, backend, |backend, cancel| {
@@ -371,6 +376,9 @@ impl Agent<'_> {
                 },
             )
         };
+        if let Some(stream) = streamed.as_mut() {
+            stream.end_reply();
+        }
         backend.set_agy_approval(None);
         let carried_review = carried(&provider_request.messages);
         let review_interrupted = result

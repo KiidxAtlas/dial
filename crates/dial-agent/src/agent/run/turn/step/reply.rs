@@ -28,7 +28,7 @@ impl Agent<'_> {
         // ends in text, a tool dispatch, or a guidance discard. Pre-reply regenerations, stream failures
         // and interceptions return earlier and are not counted.
         self.metrics.tool_trace.record_offered(&sent.request_tools);
-        engine.confirm_research_cue(&sent.context_before);
+        engine.note_research_reply(&sent.context_before, sent.started.elapsed());
         self.normalize_reply(&mut reply, true, ui);
         self.context_meter.complete(
             sent.request_estimate,

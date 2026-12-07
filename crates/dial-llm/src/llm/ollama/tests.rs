@@ -188,6 +188,57 @@ fn native_ndjson_stream_delivers_text_thinking_and_object_arguments_with_counts(
 }
 
 #[test]
+fn only_sealed_argument_objects_in_nonterminal_frames_emit_completion() {
+    let mut accumulator = Accumulator::default();
+    let patience = Patience::for_stream(10, true);
+    let mut completed = Vec::new();
+    for (name, arguments, done) in [
+        ("string", json!(r#"{"path":"x"}"#), false),
+        ("object", json!({"path": "a.txt"}), false),
+        ("terminal", json!({"path": "b.txt"}), true),
+    ] {
+        let event = json!({"message":{"tool_calls":[{
+            "function":{"name":name,"arguments":arguments}
+        }]},"done":done,"done_reason":if done {"length"} else {""}});
+        accumulator
+            .feed(
+                event.to_string().as_bytes(),
+                &patience,
+                &mut None,
+                &mut |event| {
+                    if let StreamEvent::ToolCallComplete {
+                        index,
+                        id,
+                        name,
+                        arguments,
+                    } = event
+                    {
+                        completed.push((*index, id.clone(), name.clone(), arguments.clone()));
+                    }
+                    true
+                },
+            )
+            .unwrap();
+        if name == "object" {
+            assert_eq!(
+                completed,
+                [(
+                    1,
+                    accumulator.calls[&1].id.clone(),
+                    name.into(),
+                    arguments.to_string()
+                )]
+            );
+        }
+    }
+    assert_eq!(completed.len(), 1);
+    assert!(
+        accumulator.calls.is_empty(),
+        "truncated calls cannot settle"
+    );
+}
+
+#[test]
 fn local_hints_reach_ollama_body_and_explicit_profile_values_win() {
     use crate::llm::local_hints::{LocalHints, LocalServer};
     let hints = LocalHints {

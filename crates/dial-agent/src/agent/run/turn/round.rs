@@ -478,8 +478,7 @@ impl Agent<'_> {
         }
         self.verify_batch.end();
         if let Some(stream) = round.streamed.take() {
-            let (started, reused) = stream.statistics();
-            self.efficiency_metrics.scheduling.stream(started, reused);
+            stream.record_scheduling(&mut self.efficiency_metrics.scheduling);
         }
         round.outcome = outcome;
         Ok(ControlFlow::Continue(()))

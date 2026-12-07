@@ -97,6 +97,7 @@ impl TurnState<'_> {
             notices,
             // Turn-wide: steering or a resumed round cannot reopen the reminder budget.
             exploration_reminders: _,
+            review_stalled_round,
             review_restarted: _,
             review_restart_evidence,
             coach_turn,
@@ -118,6 +119,7 @@ impl TurnState<'_> {
             *enrichment_epoch = enrichment_epoch.wrapping_add(1);
             *solo_todo_noted = false;
             *coach_turn = Default::default();
+            *review_stalled_round = false;
             *review_restart_evidence = None;
         }
         if steering || resumed {

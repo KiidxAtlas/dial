@@ -1070,8 +1070,7 @@ impl<'a> ChildTurn<'a> {
         );
         backend.next_request_profile(profile);
         if let Some(stream) = self.streamed.take() {
-            let (started, reused) = stream.statistics();
-            self.scheduling.stream(started, reused);
+            stream.record_scheduling(&mut self.scheduling);
         }
         let mut streamed = (config.experimental.streaming_dispatch && !text_only).then(|| {
             crate::agent::run::streaming_dispatch::StreamingDispatch::new(
@@ -1141,6 +1140,9 @@ impl<'a> ChildTurn<'a> {
                 review: None,
             },
         );
+        if let Some(stream) = streamed.as_mut() {
+            stream.end_reply();
+        }
         self.streamed = streamed;
         // Matches whose interruptMode let this reply proceed; journaled once the reply is accepted.
         let rule_deferred = std::mem::take(&mut rule_monitor.deferred);
@@ -1170,7 +1172,7 @@ impl<'a> ChildTurn<'a> {
             approver.add_cost(cost);
         }
         if result.is_ok() {
-            engine.confirm_research_cue(&provider_request.messages);
+            engine.note_research_reply(&provider_request.messages, started.elapsed());
         }
         record_child_request(env, &children.namespace, backend, &result, started);
         self.messages = request.messages;
@@ -2920,8 +2922,7 @@ impl<'a> ChildTurn<'a> {
             }
         };
         if let Some(stream) = self.streamed.take() {
-            let (started, reused) = stream.statistics();
-            self.scheduling.stream(started, reused);
+            stream.record_scheduling(&mut self.scheduling);
         }
         outcome.scheduling = self.scheduling;
         outcome.inspections = self.inspections;
