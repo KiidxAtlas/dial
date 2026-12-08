@@ -2120,7 +2120,11 @@ fn foreground_scratch_write_hint_keeps_the_exit_status_and_points_to_real_scratc
             );
         }
         let out = launch(&ws, "mkdir -p \"$TMPDIR/scratch-dir\"", &cancel);
-        assert!(!out.is_error, "{name}: {}", out.text);
+        if backend == ShellBackend::InProcess {
+            inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&out);
+        } else {
+            assert!(!out.is_error, "{name}: {}", out.text);
+        }
         assert!(
             ws.root().join(SCRATCH_DIR).join("scratch-dir").is_dir(),
             "{name}"
