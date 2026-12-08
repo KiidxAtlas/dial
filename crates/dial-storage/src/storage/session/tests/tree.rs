@@ -54,7 +54,10 @@ fn live_bookmark_and_snapshot_keep_the_exact_entry_and_boundary() {
     let snapshot = lease.snapshot().unwrap();
     let later = s.append(assistant("later")).unwrap();
     let leaf = s.leaf.clone();
-    assert_eq!(lease.label(Some(&user), "  before   later ").unwrap(), (user.clone(), "before later".into()));
+    assert_eq!(
+        lease.label(Some(&user), "  before   later ").unwrap(),
+        (user.clone(), "before later".into())
+    );
     assert!(lease.label(Some("missing"), "wrong entry").is_err());
     assert_eq!(s.leaf, leaf);
     let before = snapshot.read().unwrap();
@@ -62,7 +65,13 @@ fn live_bookmark_and_snapshot_keep_the_exact_entry_and_boundary() {
     assert_eq!(before.label_of(&user), None);
     assert_eq!(s.label_target(), Some(later.as_str()));
     assert_eq!(s.label_of(&user).as_deref(), Some("before later"));
-    assert_eq!(Session::read(s.path().unwrap()).unwrap().label_of(&user).as_deref(), Some("before later"));
+    assert_eq!(
+        Session::read(s.path().unwrap())
+            .unwrap()
+            .label_of(&user)
+            .as_deref(),
+        Some("before later")
+    );
     let copy = s.fork(&env.layout).unwrap();
     assert_eq!(copy.label_of(&user).as_deref(), Some("before later"));
     drop(s);

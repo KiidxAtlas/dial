@@ -389,7 +389,8 @@ impl<'a> Agent<'a> {
                 ))
             });
         let image_input_supported = backend.accepts_image_input();
-        let session_review = crate::agent::behavior::session_review::Review::restore(&session.control_state());
+        let session_review =
+            crate::agent::behavior::session_review::Review::restore(&session.control_state());
         let mut agent = Self {
             cancellation: Default::default(),
             step_probe: None,

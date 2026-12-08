@@ -331,8 +331,7 @@ fn thinking_tool_handoff_uses_the_first_enabled_complete_call() {
         finish_chat_tools(&mut refused, local, &req, Some(&enabled), None).unwrap();
         assert_eq!(refused, original);
     }
-    let build =
-        |url, req, profile| profiled_chat_body(url, SERVER_MODEL, req, 5, true, profile);
+    let build = |url, req, profile| profiled_chat_body(url, SERVER_MODEL, req, 5, true, profile);
     let (body, _) = build(local, &req, Some(&enabled)).unwrap();
     assert!(
         body["messages"][0]["content"]

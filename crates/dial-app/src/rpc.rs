@@ -54,8 +54,8 @@ mod shared_settings;
 mod side_control;
 mod skills;
 mod training;
-mod tree;
 mod transcript_export;
+mod tree;
 mod ui;
 use actor::voice_stream;
 mod workflows;
@@ -1288,7 +1288,12 @@ fn run_control(
             if out.unavailable() || worker.is_finished() {
                 break;
             }
-            for job in [&mut saved_move, &mut session_rename, &mut session_bookmark, &mut session_snapshot] {
+            for job in [
+                &mut saved_move,
+                &mut session_rename,
+                &mut session_bookmark,
+                &mut session_snapshot,
+            ] {
                 if job.as_ref().is_some_and(|(_, job)| job.is_finished())
                     && let Some((id, job)) = job.take()
                 {
@@ -2253,9 +2258,19 @@ fn run_control(
                 }
                 "export" | "pack_session" | "label_session" if !acp && !private_print => {
                     let method = request["method"].as_str().unwrap_or_default();
-                    let job_slot = if method == "label_session" { &mut session_bookmark } else { &mut session_snapshot };
+                    let job_slot = if method == "label_session" {
+                        &mut session_bookmark
+                    } else {
+                        &mut session_snapshot
+                    };
                     if job_slot.is_some() {
-                        out.result(&id, Err(coded(ErrorCode::Busy, "another operation of this kind is already running")));
+                        out.result(
+                            &id,
+                            Err(coded(
+                                ErrorCode::Busy,
+                                "another operation of this kind is already running",
+                            )),
+                        );
                         continue;
                     }
                     let params = &request["params"];
@@ -2264,20 +2279,39 @@ fn run_control(
                         None => None,
                         Some(Value::Null) if method == "pack_session" => None,
                         _ => {
-                            out.result(&id, Err(coded(ErrorCode::InvalidParams, "session_id must be a nonempty string")));
+                            out.result(
+                                &id,
+                                Err(coded(
+                                    ErrorCode::InvalidParams,
+                                    "session_id must be a nonempty string",
+                                )),
+                            );
                             continue;
                         }
                     };
                     let live = (|| {
                         let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
-                        if !projection.turn_running && !prompt_queued.load(Ordering::SeqCst) && busy.load(Ordering::SeqCst) {
+                        if !projection.turn_running
+                            && !prompt_queued.load(Ordering::SeqCst)
+                            && busy.load(Ordering::SeqCst)
+                        {
                             return Err(coded(ErrorCode::Busy, "session is changing"));
                         }
-                        let session_id = projection.state["session_id"].as_str().ok_or_else(|| coded(ErrorCode::Busy, "session is not ready"))?;
+                        let session_id = projection.state["session_id"]
+                            .as_str()
+                            .ok_or_else(|| coded(ErrorCode::Busy, "session is not ready"))?;
                         if target.is_some_and(|target| target != session_id) {
-                            return Err(coded(ErrorCode::Conflict, "the requested session is no longer active"));
+                            return Err(coded(
+                                ErrorCode::Conflict,
+                                "the requested session is no longer active",
+                            ));
                         }
-                        let lease = projection.title.clone().ok_or_else(|| coded(ErrorCode::Refused, "this operation requires a locally owned journal"))?;
+                        let lease = projection.title.clone().ok_or_else(|| {
+                            coded(
+                                ErrorCode::Refused,
+                                "this operation requires a locally owned journal",
+                            )
+                        })?;
                         Ok((lease, session_id.to_owned()))
                     })();
                     let (lease, session_id) = match live {
@@ -2290,11 +2324,16 @@ fn run_control(
                     let layout = admin.layout();
                     let method = method.to_owned();
                     let params = params.clone();
-                    match thread::Builder::new().name(format!("rpc-{method}")).spawn(move || match method.as_str() {
-                        "pack_session" => maintenance::pack_live(&layout, &lease, &params),
-                        "label_session" => maintenance::label_live(&lease, &session_id, &params),
-                        _ => transcript_export::Request::parse(&session_id, &params)?.snapshot(&layout, lease.snapshot()?),
-                    }) {
+                    match thread::Builder::new()
+                        .name(format!("rpc-{method}"))
+                        .spawn(move || match method.as_str() {
+                            "pack_session" => maintenance::pack_live(&layout, &lease, &params),
+                            "label_session" => {
+                                maintenance::label_live(&lease, &session_id, &params)
+                            }
+                            _ => transcript_export::Request::parse(&session_id, &params)?
+                                .snapshot(&layout, lease.snapshot()?),
+                        }) {
                         Ok(job) => *job_slot = Some((id, job)),
                         Err(error) => out.result(&id, Err(coded(ErrorCode::Failed, error))),
                     }
@@ -2620,7 +2659,12 @@ fn run_control(
     drop(question_tx);
     let cleanup = Instant::now();
     // Admitted journal mutations settle before disconnect, just like an actor mutation.
-    let session_jobs = [saved_move, session_rename, session_bookmark, session_snapshot];
+    let session_jobs = [
+        saved_move,
+        session_rename,
+        session_bookmark,
+        session_snapshot,
+    ];
     while !worker.is_finished()
         || session_jobs
             .iter()

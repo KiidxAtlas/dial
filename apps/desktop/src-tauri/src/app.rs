@@ -2053,7 +2053,10 @@ fn workspace_rpc_scoped(
     let inner = shared.lock();
     inner.sessions.allow_work()?;
     if let Some(scope) = scope {
-        if matches!(method, "undo" | "export" | "branch_session" | "pack_session" | "label_session") {
+        if matches!(
+            method,
+            "undo" | "export" | "branch_session" | "pack_session" | "label_session"
+        ) {
             check_worker_scope(&inner, root, scope)?;
         } else {
             check_scope(&inner, root, scope)?;
@@ -2279,8 +2282,8 @@ async fn engine_call(
     }
     // Target lookup is a view read; the writes must acknowledge their original destination even
     // if the user switches chats while the journal or archive is being synced.
-    let transcript_write = method == "pack_session"
-        || (method == "label_session" && params.get("action").is_none());
+    let transcript_write =
+        method == "pack_session" || (method == "label_session" && params.get("action").is_none());
     let reply = workspace_rpc_scoped(
         &shared,
         &workspace_root,
@@ -2296,7 +2299,8 @@ async fn engine_call(
             | "set_setting"
             | "reset_setting"
             | "apply_settings"
-    ) || transcript_write {
+    ) || transcript_write
+    {
         // These writes stay in the scope chosen at dispatch. Switching tabs cannot redirect
         // them or obscure their outcome; a later settings apply has its own scope check.
         rpc_reply_coded(reply, Some(Duration::from_secs(secs))).await?

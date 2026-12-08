@@ -824,14 +824,7 @@ fn chat_at_controlled(
         model: model_label,
         headers,
     } = endpoint;
-    let (body, dialect) = profiled_chat_body(
-        url,
-        model_label,
-        req,
-        timeout_secs,
-        false,
-        profile,
-    )?;
+    let (body, dialect) = profiled_chat_body(url, model_label, req, timeout_secs, false, profile)?;
     let mut response = send_with_headers(url, auth, &body, timeout_secs, None, interrupt, headers)?;
     let status = response.status().as_u16();
     let retry_after = retry::server_delay(response.headers());
@@ -910,14 +903,7 @@ fn chat_stream_at_controlled(
         model: model_label,
         headers,
     } = endpoint;
-    let (body, dialect) = profiled_chat_body(
-        url,
-        model_label,
-        req,
-        timeout_secs,
-        true,
-        profile,
-    )?;
+    let (body, dialect) = profiled_chat_body(url, model_label, req, timeout_secs, true, profile)?;
     let patience = Patience::for_stream(
         timeout_secs,
         host_of(url).is_some_and(|host| is_local_host(&host)),

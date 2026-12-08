@@ -1123,9 +1123,11 @@ impl Engine {
             Call::Rpc("runtime_update", params) if params["action"] == "apply" => {
                 Some(self.runtime_install.clone())
             }
-            Call::Rpc("rename_session" | "move_saved_session" | "export" | "pack_session" | "label_session", _) => {
-                Some(self.session_mutation.clone())
-            }
+            Call::Rpc(
+                "rename_session" | "move_saved_session" | "export" | "pack_session"
+                | "label_session",
+                _,
+            ) => Some(self.session_mutation.clone()),
             _ => None,
         };
         self.queue(Work {

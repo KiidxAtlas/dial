@@ -162,7 +162,10 @@ impl JournalSnapshot {
 
     pub fn read(self) -> Result<Session> {
         let session = Session::load_bounded_snapshot(&self.path, self.file, false, self.len)?;
-        ensure!(session.id() == self.session_id, "journal snapshot identity changed");
+        ensure!(
+            session.id() == self.session_id,
+            "journal snapshot identity changed"
+        );
         Ok(session)
     }
 }
@@ -176,15 +179,30 @@ impl LiveTitle {
         let writer = lock_writer(&self.writer)?;
         let owned = self.current_file(&writer)?;
         // Open independently so reading cannot move the append handle's cursor.
-        let file = platform_fs::open_nofollow_nonblocking(OpenOptions::new().read(true), &self.path)?;
-        ensure!(platform_fs::identity(&file)? == platform_fs::identity(&owned)?, "journal changed before snapshot");
+        let file =
+            platform_fs::open_nofollow_nonblocking(OpenOptions::new().read(true), &self.path)?;
+        ensure!(
+            platform_fs::identity(&file)? == platform_fs::identity(&owned)?,
+            "journal changed before snapshot"
+        );
         let len = file.metadata()?.len();
-        Ok(JournalSnapshot { file, len, path: self.path.clone(), session_id: self.session_id.clone() })
+        Ok(JournalSnapshot {
+            file,
+            len,
+            path: self.path.clone(),
+            session_id: self.session_id.clone(),
+        })
     }
 
     fn current_file(&self, writer: &JournalWriter) -> Result<Arc<File>> {
-        ensure!(!writer.title_source_moved, "session writer lease is stale after relocation");
-        let file = self.file.upgrade().context("session writer lease is stale")?;
+        ensure!(
+            !writer.title_source_moved,
+            "session writer lease is stale after relocation"
+        );
+        let file = self
+            .file
+            .upgrade()
+            .context("session writer lease is stale")?;
         writer.check(&file, &self.path)?;
         Ok(file)
     }
@@ -193,23 +211,42 @@ impl LiveTitle {
     pub fn label(&self, target: Option<&str>, label: &str) -> Result<(String, String)> {
         let label = super::tree::normalize_label(label)?;
         let snapshot = self.snapshot()?.read()?;
-        let target = target.or_else(|| snapshot.label_target()).context("nothing to label yet: the conversation has no messages")?;
-        ensure!(snapshot.is_label_target(target), "message is not a bookmark target in this journal");
+        let target = target
+            .or_else(|| snapshot.label_target())
+            .context("nothing to label yet: the conversation has no messages")?;
+        ensure!(
+            snapshot.is_label_target(target),
+            "message is not a bookmark target in this journal"
+        );
         self.label_known(target, &label, snapshot.label_of(target).as_deref())?;
         Ok((target.to_owned(), label))
     }
 
-    pub(super) fn label_known(&self, target: &str, label: &str, previous: Option<&str>) -> Result<()> {
+    pub(super) fn label_known(
+        &self,
+        target: &str,
+        label: &str,
+        previous: Option<&str>,
+    ) -> Result<()> {
         let mut writer = lock_writer(&self.writer)?;
         let file = self.current_file(&writer)?;
-        let current = writer.detached_labels.get(target).map(String::as_str).or(previous).unwrap_or("");
+        let current = writer
+            .detached_labels
+            .get(target)
+            .map(String::as_str)
+            .or(previous)
+            .unwrap_or("");
         if current == label {
             return Ok(());
         }
         let mut line = json!({"type":DETACHED_LABEL,"target":target,"label":label}).to_string();
         line.push('\n');
-        writer.append(&file, &self.path, |mut file| file.write_all(line.as_bytes()))?;
-        writer.detached_labels.insert(target.to_owned(), label.to_owned());
+        writer.append(&file, &self.path, |mut file| {
+            file.write_all(line.as_bytes())
+        })?;
+        writer
+            .detached_labels
+            .insert(target.to_owned(), label.to_owned());
         if let Err(error) = writer.sync(&file, &self.path, platform_fs::sync_file_data) {
             writer.fenced = true;
             return Err(error);
@@ -757,7 +794,12 @@ impl Session {
         Self::load_bounded_snapshot(path, file, restore_runtime, u64::MAX)
     }
 
-    fn load_bounded_snapshot(path: &Path, file: File, restore_runtime: bool, len: u64) -> Result<Session> {
+    fn load_bounded_snapshot(
+        path: &Path,
+        file: File,
+        restore_runtime: bool,
+        len: u64,
+    ) -> Result<Session> {
         let meta = file
             .metadata()
             .with_context(|| format!("session {}", path.display()))?;
@@ -885,7 +927,9 @@ impl Session {
             }
             if v["type"] == DETACHED_LABEL {
                 if let (Some(target), Some(label)) = (v["target"].as_str(), v["label"].as_str()) {
-                    writer.detached_labels.insert(target.to_owned(), label.to_owned());
+                    writer
+                        .detached_labels
+                        .insert(target.to_owned(), label.to_owned());
                 }
                 continue;
             }

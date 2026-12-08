@@ -365,9 +365,11 @@ impl Agent<'_> {
                     sent.started.elapsed(),
                     &error,
                 );
-                return Err(error.context(crate::agent::behavior::failure_guidance::PROVIDER_RECOVERY))
-                    .map(crate::agent::run::engine::Tick::Finished)
-                    .map(ControlFlow::Break);
+                return Err(
+                    error.context(crate::agent::behavior::failure_guidance::PROVIDER_RECOVERY)
+                )
+                .map(crate::agent::run::engine::Tick::Finished)
+                .map(ControlFlow::Break);
             }
         };
         Ok(ControlFlow::Continue(ReceivedReply { reply, sent }))

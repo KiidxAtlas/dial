@@ -17,6 +17,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-07
+
 - The integrated Chromium browser accepts script bundles up to 8 MiB, without raising the 4 MiB limit for other responses. Navigation warns when blocked scripts may have left the page incomplete. [Browser](docs/execution-and-web.md)
 - Desktop no longer opens a new turn with the previous turn's finished plan. The plan card appears once the agent sends a new plan; an unfinished plan still carries over.
 - The local recovery advisor is enabled by default. It selects one next action from a stalled reasoning trace and gives it to the original model. [Agent loop](docs/agent-loop.md#local-recovery-advisor)
@@ -3620,7 +3622,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.6...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -3682,3 +3684,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.3]: https://github.com/KiidxAtlas/dial/tree/v0.4.3
 [0.4.4]: https://github.com/KiidxAtlas/dial/tree/v0.4.4
 [0.4.5]: https://github.com/KiidxAtlas/dial/tree/v0.4.5
+[0.4.6]: https://github.com/KiidxAtlas/dial/tree/v0.4.6

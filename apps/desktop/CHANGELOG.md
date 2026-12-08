@@ -8,6 +8,23 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-07
+
+### Conversations
+- Pasted and attached recordings play inline in live and reopened chats. Editing a sent prompt preserves its images.
+- The transcript groups batched calls and completed work, shows which tools ran, and keeps the current turn’s plan separate from the previous one. The Activity panel shows the last turn’s outcome and verification.
+- Saved chats open faster and restore your reading position as the full conversation loads.
+- Running turns no longer block read-only chat actions, task recipe drafts, settings changes, or model downloads that can safely run alongside them.
+- Suggested image and embedding models can download while a chat runs. Image setup and verification wait for the chat to be idle; embedding settings apply between turns.
+
+### Companion, voice, and appearance
+- Companion gives delegation updates as one short sentence, finishes speaking when you switch chats, and no longer reports that a session failed to start when only its acknowledgment is late.
+- Read-aloud skips failed-check diagnostics without hiding them in chat. Replies queued for speech show a speaker icon, and Piper setup offers five voices.
+- Identity actions open in a dedicated editor. Chat folders support a default Identity and allow dragging chats back out.
+- Flowline Library replaces Lantern Watch in the background picker. If Lantern Watch was selected, Desktop falls back to no background.
+
+## [0.4.5] - 2026-12-06
+
 - Desktop builds in Dial’s per-session Cargo directories no longer overwrite the global Desktop tools bridge with a temporary path.
 - Running workers in the Workers panel show an animated **Working…** label that respects reduced motion.
 - The Companion chat header is now a single compact row of Memory, Research, and Working on. Delegation status text no longer appears there.
@@ -20,7 +37,6 @@ engine are released separately; the engine's notes are in its own
 - **Settings → Types** lets you choose a default model for new Type conversations without changing the model for ordinary chats.
 - **Settings → Models → Providers** explains how to sign in through Antigravity CLI and can check whether the engine can list its models.
 - **Model library** filters out unrelated and manual-setup routes for image, embedding, and decision roles. **Download & use** handles setup and assignment for suggested local image and embedding models.
-- Suggested image and embedding models can download while a chat runs. Image setup and verification wait for the chat to be idle; embedding settings apply between turns.
 - The Model Library puts one search field at the top and shows suggested models before Hugging Face results. Public browsing and file lists no longer need the Hugging Face download helper.
 - Desktop downloads, installer scripts, and support links now use the Dial monorepo.
 
@@ -316,5 +332,7 @@ engine are released separately; the engine's notes are in its own
 - Browser, files and terminal panels; self-updating app and Dial engine management; Windows
   signing; release workflow.
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.4...main
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.6...main
+[0.4.6]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.6
+[0.4.5]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.5
 [0.4.4]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.4

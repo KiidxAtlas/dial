@@ -341,7 +341,8 @@ impl Ui for RpcUi {
         self.out.emit(json!({"event":"efficiency","report":report}));
     }
     fn session_review(&mut self, session_id: &str, report: &Value) {
-        self.out.emit(json!({"event":"session_review","session_id":session_id,"report":report}));
+        self.out
+            .emit(json!({"event":"session_review","session_id":session_id,"report":report}));
     }
     fn check_passed_with_delivery(&mut self, open_count: &dyn Fn() -> usize) {
         self.out

@@ -20,17 +20,10 @@ fn tool_dialect_requires_a_private_chat_route_and_compatible_profile() {
         max_tokens: 64,
     };
     assert!(
-        profiled_chat_body(
-            "https://example.com/v1",
-            "model",
-            &req,
-            5,
-            false,
-            Some(&p)
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("private")
+        profiled_chat_body("https://example.com/v1", "model", &req, 5, false, Some(&p))
+            .unwrap_err()
+            .to_string()
+            .contains("private")
     );
     p.capabilities.strict_tools = true;
     assert!(p.validate().is_err());

@@ -15,7 +15,10 @@ const NODE_PREVIEW_CHARS: usize = 120;
 
 pub(super) fn normalize_label(label: &str) -> Result<String> {
     let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
-    ensure!(label.chars().count() <= MAX_LABEL_CHARS, "a label is at most {MAX_LABEL_CHARS} characters");
+    ensure!(
+        label.chars().count() <= MAX_LABEL_CHARS,
+        "a label is at most {MAX_LABEL_CHARS} characters"
+    );
     Ok(label)
 }
 
@@ -77,8 +80,13 @@ impl Session {
     }
 
     pub fn label_target(&self) -> Option<&str> {
-        self.active.branch.iter().rev().map(|&i| &self.entries[i])
-            .find(|entry| Self::bookmarkable(&entry.kind)).map(|entry| entry.id.as_str())
+        self.active
+            .branch
+            .iter()
+            .rev()
+            .map(|&i| &self.entries[i])
+            .find(|entry| Self::bookmarkable(&entry.kind))
+            .map(|entry| entry.id.as_str())
     }
 
     fn bookmarkable(kind: &Kind) -> bool {
@@ -90,13 +98,18 @@ impl Session {
     }
 
     pub(super) fn is_label_target(&self, target: &str) -> bool {
-        self.by_id.get(target).is_some_and(|&i| Self::bookmarkable(&self.entries[i].kind))
+        self.by_id
+            .get(target)
+            .is_some_and(|&i| Self::bookmarkable(&self.entries[i].kind))
     }
 
     /// Label the newest bookmarkable entry on the active branch; an empty label clears it.
     pub fn label_leaf(&mut self, label: &str) -> Result<String> {
         let label = normalize_label(label)?;
-        let target = self.label_target().context("nothing to label yet: the conversation has no messages")?.to_owned();
+        let target = self
+            .label_target()
+            .context("nothing to label yet: the conversation has no messages")?
+            .to_owned();
         let current = self.label_of(&target);
         if let Some(lease) = self.live_title() {
             lease.label_known(&target, &label, current.as_deref())?;

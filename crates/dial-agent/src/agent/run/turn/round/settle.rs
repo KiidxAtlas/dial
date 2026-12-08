@@ -708,7 +708,9 @@ impl Agent<'_> {
                 output.text.push_str(&advice);
             }
         }
-        if let Some(hint) = crate::agent::behavior::failure_guidance::command_shape_hint(call, &output) {
+        if let Some(hint) =
+            crate::agent::behavior::failure_guidance::command_shape_hint(call, &output)
+        {
             output.text.push_str(&hint);
         }
         if let Some(deadline) = self.modes.launch.deadline
@@ -720,10 +722,12 @@ impl Agent<'_> {
         {
             output.text.push_str(&note);
         }
-        if let Some(notice) = crate::agent::behavior::failure_guidance::directory_request_unavailable(
-            &output,
-            !self.hermetic && ui.interactive_input(),
-        ) {
+        if let Some(notice) =
+            crate::agent::behavior::failure_guidance::directory_request_unavailable(
+                &output,
+                !self.hermetic && ui.interactive_input(),
+            )
+        {
             output.text.push_str(&notice);
         }
         // A command that outlived its bash call is only reachable through `bg`. Load it for the

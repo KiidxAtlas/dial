@@ -259,10 +259,13 @@ impl Session {
         }
         let overrides = self.detached_labels();
         if !overrides.is_empty() {
-            let legacy: HashMap<_, _> = kept.iter().filter_map(|entry| match &entry.kind {
-                Kind::Label { target, label } => Some((target.as_str(), label.as_str())),
-                _ => None,
-            }).collect();
+            let legacy: HashMap<_, _> = kept
+                .iter()
+                .filter_map(|entry| match &entry.kind {
+                    Kind::Label { target, label } => Some((target.as_str(), label.as_str())),
+                    _ => None,
+                })
+                .collect();
             let writer = s.live_title().context("fork has no journal writer")?;
             for entry in &kept {
                 if let Some(label) = overrides.get(&entry.id) {

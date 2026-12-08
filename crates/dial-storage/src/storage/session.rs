@@ -59,11 +59,11 @@ pub use context::{ContextNotesRevision, MAX_CONTEXT_NOTES_BYTES};
 use context::{context_notes_text, ensure_closed_context_groups, valid_context_bootstrap};
 pub use exploration::ExplorationRewind;
 pub use fork_journal::ForkJournal;
-pub use journal::{JournalSnapshot, LiveTitle};
 use journal::{
     AppendTitle, Claimed, JournalWriter, MAX_LINE, busy_session_error, entry_json,
     read_bounded_line,
 };
+pub use journal::{JournalSnapshot, LiveTitle};
 pub use lifecycle::Resumed;
 pub use listing::{SessionInfo, latest_conversation};
 use listing::{TITLE_CHARS, artifact_root, file_id, session_files, valid_id};
