@@ -98,7 +98,7 @@ export const ui = reactive({
   /** The session whose name is being edited, and where: the sidebar row or the title bar. */
   renaming: null as { id: string; place: "sidebar" | "title" } | null,
   /** The open context menu, at a point in the window. */
-  menu: null as { x: number; y: number; items: MenuItem[]; title?: string; anchor?: HTMLElement | null } | null,
+  menu: null as { x: number; y: number; items: MenuItem[]; title?: string; anchor?: HTMLElement | null; trigger?: Element } | null,
   /** The command palette (⌘K). */
   paletteOpen: false,
   filePalette: false,
@@ -134,11 +134,12 @@ export type MenuItem =
 export function openMenu(event: MouseEvent, items: MenuItem[], anchor?: HTMLElement | null, title?: string) {
   event.preventDefault();
   event.stopPropagation();
+  const trigger = anchor ?? (event.currentTarget instanceof Element ? event.currentTarget : undefined);
   if (anchor) {
     const box = anchor.getBoundingClientRect();
-    ui.menu = { x: box.left, y: box.bottom + 4, items, anchor, title };
+    ui.menu = { x: box.left, y: box.bottom + 4, items, anchor, title, trigger };
   } else {
-    ui.menu = { x: event.clientX, y: event.clientY, items, title };
+    ui.menu = { x: event.clientX, y: event.clientY, items, title, trigger };
   }
 }
 

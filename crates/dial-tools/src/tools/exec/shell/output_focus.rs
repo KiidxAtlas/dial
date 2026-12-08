@@ -123,18 +123,17 @@ impl Focus {
                 context,
                 limit,
             } => {
-                let mut matches = 0;
                 let mut excess = false;
-                for (index, _) in raw
+                for (matches, (index, _)) in raw
                     .lines()
                     .enumerate()
                     .filter(|(_, line)| regex.is_match(line))
+                    .enumerate()
                 {
                     if matches == *limit {
                         excess = true;
                         break;
                     }
-                    matches += 1;
                     let start = index.saturating_sub(*context);
                     let end = (index + 1 + context).min(count);
                     if let Some(last) = ranges.last_mut().filter(|last| last.end >= start) {

@@ -73,7 +73,7 @@ pub struct Worker {
 /// Reads complete message records from one pinned transcript prefix, even while it is growing.
 pub fn read_worker(path: &Path) -> Result<Worker> {
     let file =
-        crate::platform::fs::open_nofollow_nonblocking(&fs::OpenOptions::new().read(true), path)
+        crate::platform::fs::open_nofollow_nonblocking(fs::OpenOptions::new().read(true), path)
             .with_context(|| format!("opening {}", path.display()))?;
     let metadata = file.metadata()?;
     anyhow::ensure!(

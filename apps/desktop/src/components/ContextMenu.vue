@@ -87,7 +87,11 @@ function onOutside(event: MouseEvent) {
   if (root.value && !root.value.contains(event.target as Node)) close();
 }
 function onScroll(event: Event) {
-  if (event.target !== root.value) close();
+  const target = event.target;
+  const trigger = ui.menu?.trigger;
+  // Only scrolling that can move the menu's trigger should dismiss it. An
+  // unrelated transcript can auto-scroll continuously during a running turn.
+  if (target === document || (target instanceof Element && target !== root.value && (!trigger || target.contains(trigger)))) close();
 }
 
 function listen(on: boolean) {

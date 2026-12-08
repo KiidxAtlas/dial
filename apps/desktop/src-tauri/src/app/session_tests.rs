@@ -391,7 +391,6 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
     for tab in shared.lock().sessions.tabs_mut().iter_mut() {
         tab.engine.as_mut().unwrap().shutdown();
     }
-    drop(shared);
 
     let mut shared = project_tests::test_shared(Source::Engine {
         program: program.clone(),
