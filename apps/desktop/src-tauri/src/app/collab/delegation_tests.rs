@@ -74,11 +74,26 @@ fn delegation_with_no_row_notifies_even_when_storage_is_unavailable() {
 
 #[test]
 fn delegation_that_never_acknowledges_its_prompt_fails_without_resending() {
-    let (delegation, requests) = run_delegation_with_fixture(0, false, true);
+    let (delegation, requests, statuses) = run_delegation_with_status(0, false, "silent");
     assert_eq!(delegation.state, "failed", "{delegation:?}");
     assert_eq!(delegation.session_id.as_deref(), Some("d1"));
     assert!(delegation.started_at.is_none());
     assert!(delegation.summary.unwrap().contains("first turn"));
+    assert_eq!(requests.lines().collect::<Vec<_>>(), ["rename", "send"]);
+    assert_eq!(
+        statuses,
+        [
+            "On it.\n\nCouldn't start: Verify fixture (no first turn was acknowledged within 10 seconds of queuing)"
+        ]
+    );
+}
+
+#[test]
+fn delegation_with_completed_tool_work_starts_before_its_delayed_send_reply() {
+    let (delegation, requests, statuses) = run_delegation_with_status(0, false, "delayed");
+    assert_eq!(delegation.state, "done", "{delegation:?}");
+    assert!(delegation.started_at.is_some());
+    assert_eq!(statuses, ["On it.\n\nStarted: Verify fixture"]);
     assert_eq!(requests.lines().collect::<Vec<_>>(), ["rename", "send"]);
 }
 
@@ -105,11 +120,7 @@ fn accepted_delegation_without_a_reply_notifies_only_after_idling_and_when_chat_
 }
 
 fn run_delegation(busy_sends: u8, stall: bool) -> (Delegation, String) {
-    run_delegation_with_fixture(busy_sends, stall, false)
-}
-
-fn run_delegation_with_fixture(busy_sends: u8, stall: bool, silent: bool) -> (Delegation, String) {
-    let (delegation, requests, _) = run_delegation_with_status(busy_sends, stall, silent);
+    let (delegation, requests, _) = run_delegation_with_status(busy_sends, stall, "");
     (delegation, requests)
 }
 
@@ -117,16 +128,14 @@ fn run_delegation_with_fixture(busy_sends: u8, stall: bool, silent: bool) -> (De
 fn run_delegation_with_status(
     busy_sends: u8,
     stall: bool,
-    silent: bool,
+    mode: &str,
 ) -> (Delegation, String, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("busy-sends"), busy_sends.to_string()).unwrap();
     if stall {
         std::fs::write(dir.path().join("stall"), "").unwrap();
     }
-    if silent {
-        std::fs::write(dir.path().join("silent"), "").unwrap();
-    }
+    std::fs::write(dir.path().join("mode"), mode).unwrap();
     let program = dir.path().join("dial");
     std::fs::write(
         &program,
@@ -152,7 +161,13 @@ while IFS= read -r line; do
         continue
       fi
       echo send >> requests
-      if [ -f silent ]; then continue; fi
+      case "$(cat mode)" in
+        silent) continue ;;
+        delayed)
+          printf '%s\n' '{"event":"tool_call","session_id":"d1","call_id":"call-1","name":"read"}'
+          printf '%s\n' '{"event":"tool_result","session_id":"d1","call_id":"call-1","name":"read","text":"Read completed.","status":"ok"}'
+          while [ ! -f release-send ]; do sleep 0.01; done ;;
+      esac
       if [ -f stall ]; then result='{"outcome":"completed","text":""}'
       else result='{"outcome":"completed","text":"Delegated work finished."}'; fi ;;
     *'"method":"get_settings"'*) result='{"settings":[]}' ;;
@@ -195,10 +210,23 @@ done
         for tab in tabs.iter_mut() {
             let Some(engine) = &tab.engine else { continue };
             for update in engine.drain() {
+                chat.engine_update(tab, &update);
                 for command in tab.apply(update) {
                     tab.engine.as_ref().unwrap().send(command);
                 }
             }
+        }
+        let release = dir.path().join("release-send");
+        let delayed_work = mode == "delayed"
+            && !release.exists()
+            && tabs.iter().any(|tab| {
+                tab.session() == Some("d1")
+                    && tab.model.conversation.entries().iter().any(|entry| {
+                        matches!(entry, dial_client::Entry::Tool(tool) if tool.result.is_some())
+                    })
+            });
+        if delayed_work {
+            chat.delegations[0].since = Instant::now() - Duration::from_secs(11);
         }
         chat.drive_delegations(&mut tabs, &host);
         let delegation = chat.board().delegations.remove(0);
@@ -213,26 +241,34 @@ done
             }
             statuses.push(status);
         }
-        if silent
+        if mode == "silent"
             && std::fs::read_to_string(dir.path().join("requests"))
                 .is_ok_and(|requests| requests.lines().any(|line| line == "send"))
         {
             chat.delegations[0].since = Instant::now() - Duration::from_secs(11);
             chat.companion_open = true;
             let update = chat.observe(&mut tabs, &host).unwrap().unwrap();
-            let reply = update.reply.expect("startup failure must reach chat");
+            let notice = update.mind.unwrap().delegation_notice.unwrap();
             assert!(
-                reply.contains("never started") && reply.contains("first turn"),
-                "{reply}"
+                notice.contains("never started") && notice.contains("first turn"),
+                "{notice}"
             );
-            assert_eq!(update.mind.unwrap().delegation_notice, Some(reply));
+            assert_eq!(update.reply.as_deref(), Some(notice.as_str()));
+            statuses.push(chat.advance_reply_status(None).unwrap());
             break chat.board().delegations.remove(0);
+        }
+        if delayed_work {
+            // Release the fixture even on failure so it can shut down normally.
+            std::fs::write(release, "").unwrap();
+            assert_eq!(delegation.state, "running", "{delegation:?}");
+            assert!(delegation.started_at.is_some(), "{delegation:?}");
+            assert_eq!(statuses, ["On it.\n\nStarted: Verify fixture"]);
         }
         if stall
             && chat
                 .delegations
                 .first()
-                .is_some_and(|runner| runner.last_activity.is_some())
+                .is_some_and(|runner| runner.accepted() && runner.last_activity.is_some())
             && tabs
                 .iter()
                 .any(|tab| tab.session() == Some("d1") && !tab.protects_work())
@@ -274,14 +310,14 @@ done
 
 #[test]
 fn a_delegate_reply_reports_started_after_the_first_turn_is_accepted() {
-    let (delegation, _, statuses) = run_delegation_with_status(0, false, false);
+    let (delegation, _, statuses) = run_delegation_with_status(0, false, "");
     assert_eq!(delegation.state, "done");
     assert_eq!(statuses, ["On it.\n\nStarted: Verify fixture"]);
 }
 
 #[test]
 fn a_refused_first_turn_reports_couldnt_start_with_the_reason() {
-    let (delegation, _, statuses) = run_delegation_with_status(1, false, false);
+    let (delegation, _, statuses) = run_delegation_with_status(1, false, "");
     assert_eq!(delegation.state, "failed");
     assert_eq!(
         statuses,

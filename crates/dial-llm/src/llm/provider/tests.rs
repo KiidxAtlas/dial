@@ -273,6 +273,40 @@ fn endpoint_structured_output_is_detected_on_local_llama_servers_only() {
     assert_eq!(hosted.endpoint_structured_output(), None);
 }
 
+#[test]
+fn local_recovery_advisor_isolates_one_shot_controls_and_excludes_hosted_routes() {
+    use crate::config::types::FallbackOn;
+    use llm::local_hints::LocalHints;
+
+    assert!(!backend(endpoint("https://api.example.invalid/v1")).allows_local_recovery_advisor());
+    let mut local = backend(endpoint("http://127.0.0.1:1234/v1"));
+    assert!(local.allows_local_recovery_advisor());
+    local.next_request_profile(Some(llm::profiles::ModelProfile::minimal(
+        "endpoint", "test",
+    )));
+    local.next_local_hints(LocalHints {
+        thinking: Some(false),
+        ..Default::default()
+    });
+    local.last_local_hints.thinking = Some(true);
+    local.next_request_failover(Some(FallbackOn::default()));
+    local.expect_model_load();
+    let result: Result<()> = local.with_isolated_request_controls(|side| {
+        assert!(side.next_profile.is_none());
+        assert!(side.next_local_hints.is_none());
+        assert!(side.next_failover.is_none());
+        assert!(!side.next_model_loading);
+        side.last_local_hints.thinking = Some(false);
+        Err(anyhow::anyhow!("side request failed"))
+    });
+    assert!(result.is_err());
+    assert!(local.next_profile.is_some());
+    assert_eq!(local.next_local_hints.unwrap().thinking, Some(false));
+    assert_eq!(local.last_local_hints.thinking, Some(true));
+    assert!(local.next_failover.is_some());
+    assert!(local.next_model_loading);
+}
+
 /// Local hints reach a detected local llama-server only: the request carries them, a hosted
 /// route is never probed or hinted, and a loop retry needs a penalty configured on a local route.
 #[test]

@@ -346,6 +346,7 @@ experimental.mutation_runs
 experimental.changed_line_coverage
 experimental.outcome_gradient_rounds
 experimental.streaming_dispatch
+experimental.local_recovery_advisor
 goal.progress_file
 experimental.check_predictions
 preparation.local_prefix

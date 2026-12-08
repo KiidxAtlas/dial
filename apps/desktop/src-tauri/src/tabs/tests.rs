@@ -57,6 +57,79 @@ fn tab(session: &str, busy: bool) -> Tab {
     Tab::new(model(session, busy), None)
 }
 
+fn speech_event(tab: &mut Tab, kind: &str, body: serde_json::Value) {
+    assert!(
+        tab.apply(Update::Message(Message::Event(Event {
+            kind: kind.into(),
+            body,
+        })))
+        .is_empty()
+    );
+}
+
+#[test]
+fn switching_chats_keeps_the_companion_playback_lane_until_it_drains() {
+    let mut tabs = Tabs::new(tab("companion", true));
+    let companion = tabs.active().id;
+    tabs.add_background(tab("other", false));
+
+    speech_event(tabs.active_mut(), "live_speech_queue", json!({"delta": 1}));
+    finish(&mut tabs.active_mut().model);
+    assert!(
+        !tabs.active().protects_work(),
+        "the model turn is already done"
+    );
+    assert_eq!(
+        tabs.route_resume("saved"),
+        Route::Spawn,
+        "resuming in place would cancel speech before playback starts"
+    );
+    speech_event(tabs.active_mut(), "live_speech", json!({"speaking": true}));
+
+    assert_eq!(tabs.route_resume("other"), Route::Switch(1));
+    tabs.switch(1);
+    assert!(
+        tabs.close_idle().is_empty(),
+        "switching must not retire the player mid-utterance"
+    );
+    assert!(tabs.tabs[0].model.voice.reading);
+    assert_eq!(tabs.route_resume("companion"), Route::Switch(0));
+    tabs.switch(0);
+    assert_eq!(tabs.active().id, companion, "return to the original player");
+    assert!(tabs.active().model.voice.reading);
+    tabs.switch(1);
+
+    speech_event(&mut tabs.tabs[0], "live_speech", json!({"speaking": false}));
+    assert!(
+        tabs.close_idle().is_empty(),
+        "the playback lane still owns queued audio"
+    );
+    speech_event(&mut tabs.tabs[0], "live_speech_queue", json!({"delta": -1}));
+    assert_eq!(tabs.close_idle().pop().unwrap().id, companion);
+    assert_eq!(tabs.route_resume("saved"), Route::Here);
+}
+
+#[test]
+fn switching_chats_keeps_an_explicit_readout_until_it_ends() {
+    let mut tabs = Tabs::new(tab("companion", false));
+    let companion = tabs.active().id;
+    speech_event(
+        tabs.active_mut(),
+        "live_speech",
+        json!({"speaking": true, "speech_request_id": 2}),
+    );
+    tabs.add_background(tab("saved", false));
+    assert_eq!(tabs.route_resume("saved"), Route::Switch(1));
+    tabs.switch(1);
+    assert!(tabs.close_idle().is_empty());
+    speech_event(
+        &mut tabs.tabs[0],
+        "live_speech",
+        json!({"speaking": false, "speech_request_id": 2, "cancelled": true}),
+    );
+    assert_eq!(tabs.close_idle().pop().unwrap().id, companion);
+}
+
 #[test]
 fn busy_tab_keeps_latest_model_and_effort_until_both_settle() {
     let mut tabs = Tabs::new(tab("one", true));

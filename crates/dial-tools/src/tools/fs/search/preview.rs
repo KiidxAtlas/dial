@@ -8,6 +8,9 @@ const NOTICE: &str = "[grep preview: bounded to 3 files among the first 16 match
 pub(super) const RESERVE: usize = NOTICE.len();
 const SINGLE_LINES: usize = 16;
 const SINGLE_BYTES: usize = 2 * 1024;
+/// Matching files a small default page may excerpt, and the widest merged span per file.
+pub(super) const FEW_FILES: usize = 3;
+const FEW_SPAN_LINES: usize = 40;
 
 fn fresh_source<'a>(ws: &Workspace, file: &'a GrepFile, rel: &str) -> Option<&'a str> {
     let source = file.source.as_deref()?;
@@ -40,37 +43,61 @@ fn single_span(file: &GrepFile, source: &str, number: usize) -> (usize, usize) {
         })
 }
 
-/// Append only for one complete, positive matching row in a supported source file.
-pub(super) fn append_single(
+/// Excerpt a small page's complete, positive matching rows in supported source files: at most
+/// [`FEW_FILES`] files, one merged span per file, so the usual follow-up `read` is not needed.
+pub(super) fn append_few(
     ws: &Workspace,
     files: &[GrepFile],
     matcher: &regex::bytes::Regex,
     page: &mut String,
 ) {
-    let [file] = files else { return };
-    let [row] = file.rows.as_slice() else { return };
-    if page.len() + SINGLE_BYTES > MAX_GREP_OUTPUT
-        || ast_grep_language::SupportLang::from_path(&file.path).is_none()
-    {
+    if files.is_empty() || files.len() > FEW_FILES {
         return;
     }
-    let rel = ws.rel(&file.path);
-    let Some(source) = fresh_source(ws, file, &rel) else {
-        return;
-    };
-    let number = row.number;
-    let Some(line) = source
-        .as_bytes()
-        .split_inclusive(|&b| b == b'\n')
-        .nth(number - 1)
-    else {
-        return;
-    };
-    if !matcher.find(trim_eol(line)).is_some_and(|m| !m.is_empty()) {
+    let budget = (files.len() * SINGLE_BYTES).min(MAX_GREP_OUTPUT.saturating_sub(page.len()));
+    if budget < SINGLE_BYTES {
         return;
     }
-    let (start, end) = single_span(file, source, number);
-    let excerpt = navigation::source_section(ws, &[(&rel, start, end, "")], SINGLE_BYTES);
+    let mut targets = Vec::new();
+    for file in files {
+        if file.rows.is_empty() || ast_grep_language::SupportLang::from_path(&file.path).is_none() {
+            continue;
+        }
+        let rel = ws.rel(&file.path);
+        let Some(source) = fresh_source(ws, file, &rel) else {
+            continue;
+        };
+        let lines: Vec<&[u8]> = source.as_bytes().split_inclusive(|&b| b == b'\n').collect();
+        let mut span: Option<(usize, usize)> = None;
+        for row in &file.rows {
+            let positive = lines
+                .get(row.number.wrapping_sub(1))
+                .is_some_and(|line| matcher.find(trim_eol(line)).is_some_and(|m| !m.is_empty()));
+            if !positive {
+                continue;
+            }
+            let (start, end) = single_span(file, source, row.number);
+            span = Some(match span {
+                // Keep later matches only while the merged span stays readable in one window.
+                Some((s, e)) if end.max(e) - start.min(s) < FEW_SPAN_LINES => {
+                    (start.min(s), end.max(e))
+                }
+                Some(kept) => kept,
+                None => (start, end),
+            });
+        }
+        if let Some((start, end)) = span {
+            targets.push((rel, start, end));
+        }
+    }
+    let hits: Vec<_> = targets
+        .iter()
+        .map(|(path, start, end)| (path.as_str(), *start, *end, ""))
+        .collect();
+    if hits.is_empty() {
+        return;
+    }
+    let excerpt = navigation::source_section(ws, &hits, budget);
     // The shared renderer can emit a section label even when screening withholds the read.
     if excerpt.contains("\n[Source raw SHA256:") {
         page.push_str(&excerpt);

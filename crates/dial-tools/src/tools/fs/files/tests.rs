@@ -632,6 +632,48 @@ fn read_rejects_offset_combined_with_a_selector_and_reads_odd_names_literally() 
 }
 
 #[test]
+fn whole_file_writes_report_line_counts_for_clients_without_a_model_diff() {
+    let (dir, ws) = workspace();
+    let counts = |out: &crate::tools::ToolOutput| {
+        let entry = &out.data.as_ref().unwrap()["line_counts"][0];
+        assert!(
+            entry["path"].as_str().unwrap().ends_with("n.txt"),
+            "{entry}"
+        );
+        (
+            entry["added"].as_u64().unwrap(),
+            entry["removed"].as_u64().unwrap(),
+        )
+    };
+    let created = run(
+        &ws,
+        "write",
+        json!({"path": "n.txt", "content": "a\nb\nc\n"}),
+    );
+    assert!(
+        !created.is_error && !created.text.contains("change preview"),
+        "{}",
+        created.text
+    );
+    assert_eq!(counts(&created), (3, 0));
+    let replaced = run(
+        &ws,
+        "write",
+        json!({"path": "n.txt", "content": "a\nB\nc\nd\n"}),
+    );
+    assert_eq!(counts(&replaced), (2, 1));
+    assert!(!replaced.text.contains("line_counts"), "{}", replaced.text);
+    // Totals cover the whole change even where the preview's hunks are cut short.
+    let big: String = (0..500).map(|i| format!("row {i}\n")).collect();
+    fs::write(dir.path().join("n.txt"), "").unwrap();
+    let _ = run(&ws, "read", json!({"path": "n.txt"}));
+    assert_eq!(
+        counts(&run(&ws, "write", json!({"path": "n.txt", "content": big}))),
+        (500, 0)
+    );
+}
+
+#[test]
 fn write_creates_parents_and_enforces_limit() {
     let (dir, ws) = workspace();
     let out = run(&ws, "write", json!({"path": "a/b/c.txt", "content": "hi"}));
@@ -1176,11 +1218,11 @@ fn structural_context_is_opt_in_budgeted_and_not_an_edit_witness() {
     let source = "fn compute() {\n    work();\n    finish();\n}\n";
     let path = dir.path().join("source.rs");
     fs::write(&path, source).unwrap();
-    let normal = run(&ws, "read", json!({"path":"source.rs:3-3"}));
+    let normal = run(&ws, "read", json!({"path":"source.rs:3-3","widen":false}));
     let extra = run(
         &ws,
         "read",
-        json!({"path":"source.rs:3-3","structural_context":true,"budget":1024}),
+        json!({"path":"source.rs:3-3","widen":false,"structural_context":true,"budget":1024}),
     );
     assert!(!normal.text.contains("[Context:"));
     assert!(extra.text.starts_with(&normal.text), "{}", extra.text);
@@ -1195,6 +1237,43 @@ fn structural_context_is_opt_in_budgeted_and_not_an_edit_witness() {
     let seen = |row| crate::tools::edit::editing::seen_guard(&ws, &path, source, &[(row, row)]);
     assert!(seen(3).is_ok());
     assert!(seen(1).is_err());
+}
+
+#[test]
+fn line_ranges_widen_to_a_small_enclosing_declaration_unless_disabled() {
+    let (dir, ws) = workspace();
+    let source = "fn other() {}\n\nfn compute() {\n    work();\n    finish();\n}\n\nfn tail() {}\n";
+    let path = dir.path().join("source.rs");
+    fs::write(&path, source).unwrap();
+    let widened = run(&ws, "read", json!({"path":"source.rs:4-4"}));
+    assert!(
+        widened.text.contains("\n3:fn compute() {\n"),
+        "{}",
+        widened.text
+    );
+    assert!(widened.text.contains("\n6:}\n"), "{}", widened.text);
+    assert!(!widened.text.contains("\n1:fn other"), "{}", widened.text);
+    assert!(
+        widened
+            .text
+            .contains("Range widened to the enclosing declaration: 4-4 to 3-6")
+    );
+    let seen = |row| crate::tools::edit::editing::seen_guard(&ws, &path, source, &[(row, row)]);
+    assert!(seen(3).is_ok() && seen(6).is_ok());
+
+    let (dir, ws) = workspace();
+    let path = dir.path().join("source.rs");
+    fs::write(&path, source).unwrap();
+    let exact = run(&ws, "read", json!({"path":"source.rs:4-4","widen":false}));
+    assert!(!exact.text.contains("\n3:fn compute"), "{}", exact.text);
+    assert!(!exact.text.contains("Range widened"));
+    // A range that already covers whole declarations, and non-code files, are unchanged.
+    let whole = run(&ws, "read", json!({"path":"source.rs:3-6"}));
+    assert!(!whole.text.contains("Range widened"), "{}", whole.text);
+    fs::write(dir.path().join("notes.txt"), source).unwrap();
+    let text = run(&ws, "read", json!({"path":"notes.txt:4-4"}));
+    assert!(!text.text.contains("Range widened"), "{}", text.text);
+    let _ = path;
 }
 
 #[test]

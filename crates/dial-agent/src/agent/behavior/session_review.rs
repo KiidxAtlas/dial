@@ -4,10 +4,15 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::time::Instant;
 
+mod phrases;
+use phrases::Phrases;
+
 const WINDOW: usize = 10;
 const KEY: &str = "session_review_v1";
 const REASONING_THRESHOLD_MS: u64 = 30_000;
 const LIVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+// Bound transient memory. An incomplete trace is not usable as the full advisor input.
+const ADVISOR_TRACE_MAX_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -39,6 +44,10 @@ pub(in crate::agent) fn carried(messages: &[Value]) -> bool {
         .any(|message| message["dial_session_review"] == true)
 }
 
+pub(in crate::agent) fn advisor_note(action: &str) -> Value {
+    json!({"role":"user", "content":format!("Dial recovery guidance for the current request. Execute this exact next action: {action}\nDo it now rather than comparing methods or exploring beyond the previous reasoning. Continue under the original user request and normal tool permissions. If the action is blocked, report the blocker rather than substituting an unrelated action."), "dial_transient":true, "dial_session_review":true})
+}
+
 fn excerpt(text: &str) -> String {
     crate::storage::redact::redact_text(text)
         .chars()
@@ -67,18 +76,34 @@ pub(in crate::agent) struct Stream {
     longest_excerpt: String,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("Visible reasoning reached the session review threshold")]
-pub(in crate::agent) struct ReasoningThreshold;
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+pub(in crate::agent) enum ReasoningNudge {
+    #[error("Visible reasoning reached the session review threshold")]
+    Threshold,
+    #[error("Visible reasoning kept repeating the same phrase")]
+    Repetition,
+}
+
+impl ReasoningNudge {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Threshold => "Visible reasoning reached the session review threshold",
+            Self::Repetition => "Visible reasoning kept repeating the same phrase",
+        }
+    }
+}
 
 /// Request-local dashboard projection. Heartbeats are provisional until another reasoning
 /// chunk confirms the span, or Dial itself ends it at the threshold.
 pub(in crate::agent) struct Live<'a> {
     pub stream: Stream,
-    interruptible: bool,
+    restart_eligible: bool,
+    stalled_round: bool,
+    phrases: Option<Phrases>,
     session_id: &'a str,
     base: &'a Review,
     last_publish: Option<Instant>,
+    advisor_trace: Option<Result<String, ()>>,
 }
 
 impl<'a> Live<'a> {
@@ -87,18 +112,58 @@ impl<'a> Live<'a> {
         base: &'a Review,
         restart_eligible: bool,
         stalled_round: bool,
+        check_repetition: bool,
     ) -> Self {
         Self {
             stream: Stream::default(),
-            interruptible: restart_eligible && stalled_round,
+            restart_eligible,
+            stalled_round,
+            phrases: (restart_eligible
+                && check_repetition
+                && base.thresholds.reasoning != 0
+                && base.thresholds.repeats != 0)
+                .then(Phrases::default),
             session_id,
             base,
             last_publish: None,
+            advisor_trace: None,
+        }
+    }
+
+    pub fn capture_advisor_trace(&mut self) {
+        if self.phrases.is_some() {
+            self.advisor_trace = Some(Ok(String::new()));
+        }
+    }
+
+    pub fn advisor_trace(&self) -> Option<&str> {
+        self.advisor_trace
+            .as_ref()?
+            .as_ref()
+            .ok()
+            .map(String::as_str)
+            .filter(|trace| !trace.is_empty())
+    }
+
+    pub fn reasoning(&mut self, now: Instant, text: &str) {
+        self.stream.reasoning(now, text);
+        if let Some(Ok(trace)) = &mut self.advisor_trace {
+            if text.len() <= ADVISOR_TRACE_MAX_BYTES - trace.len() {
+                trace.push_str(text);
+            } else {
+                self.advisor_trace = Some(Err(()));
+            }
+        }
+        if let Some(phrases) = &mut self.phrases {
+            phrases.push(text, self.base.thresholds.repeats);
         }
     }
 
     pub fn end_span(&mut self, ui: &mut dyn super::super::Ui) {
         self.stream.end_span();
+        if let Some(phrases) = &mut self.phrases {
+            *phrases = Phrases::default();
+        }
         if self.last_publish.take().is_some() {
             ui.session_review(self.session_id, &self.base.report());
         }
@@ -107,6 +172,9 @@ impl<'a> Live<'a> {
     pub fn restart(&mut self, ui: &mut dyn super::super::Ui) {
         self.end_span(ui);
         self.stream = Stream::default();
+        if let Some(trace) = &mut self.advisor_trace {
+            *trace = Ok(String::new());
+        }
     }
 
     pub fn tick(
@@ -114,12 +182,25 @@ impl<'a> Live<'a> {
         now: Instant,
         may_interrupt: bool,
         ui: &mut dyn super::super::Ui,
-    ) -> bool {
-        let Some(ms) = self.stream.elapsed_ms(now) else {
-            return false;
+    ) -> Option<ReasoningNudge> {
+        let ms = self.stream.elapsed_ms(now)?;
+        let nudge = if self.restart_eligible && may_interrupt && self.base.reasoning_reached(ms) {
+            // Shorter phrases are easier to repeat in useful work. Require twice the
+            // configured reasoning time before treating them as evidence of a loop.
+            if self.phrases.as_ref().is_some_and(|phrases| {
+                phrases.repeated()
+                    || (self.base.reasoning_reached(ms / 2) && phrases.short_repeated())
+            }) {
+                Some(ReasoningNudge::Repetition)
+            } else if self.stalled_round {
+                Some(ReasoningNudge::Threshold)
+            } else {
+                None
+            }
+        } else {
+            None
         };
-        let interrupt = self.interruptible && may_interrupt && self.base.reasoning_reached(ms);
-        if interrupt
+        if nudge.is_some()
             || self
                 .last_publish
                 .is_none_or(|last| now.duration_since(last) >= LIVE_INTERVAL)
@@ -127,7 +208,7 @@ impl<'a> Live<'a> {
             self.last_publish = Some(now);
             ui.session_review(self.session_id, &self.base.report_with_live(Some(ms)));
         }
-        interrupt
+        nudge
     }
 
     pub fn cutoff(&mut self) {
@@ -407,11 +488,11 @@ impl Review {
         self.render_note(ask, None)
     }
 
-    pub fn restart_note(&self, ask: bool, evidence: &str) -> Option<Value> {
-        self.render_note(ask, Some(evidence))
+    pub fn restart_note(&self, ask: bool, nudge: ReasoningNudge, evidence: &str) -> Option<Value> {
+        self.render_note(ask, Some((nudge, evidence)))
     }
 
-    fn render_note(&self, ask: bool, interrupted: Option<&str>) -> Option<Value> {
+    fn render_note(&self, ask: bool, interrupted: Option<(ReasoningNudge, &str)>) -> Option<Value> {
         if !self.pending && interrupted.is_none() {
             return None;
         }
@@ -447,8 +528,12 @@ impl Review {
                 metric["detail"].as_str()?
             ));
         }
-        if let Some(evidence) = interrupted {
-            text.push_str(&format!("Dial interrupted the previous reasoning-only attempt at the visible reasoning threshold. Its observed excerpt: {evidence:?}. Consolidate what is known and take the next evidence-backed action or answer. Do not start the same deliberation again. "));
+        if let Some((nudge, evidence)) = interrupted {
+            if matches!(nudge, ReasoningNudge::Repetition) {
+                text.push_str(&format!("Dial interrupted the previous reasoning-only attempt: {}. If you have a plausible candidate, use your next action to run the smallest reversible check most likely to disprove it, before comparing more designs. In an executable probe, assert the expected result so a mismatch exits nonzero; read the result, fix a mismatch, and rerun the same check. If you deliver an artifact, check the saved result with its actual consumer before reporting success. If no useful check applies, take the next evidence-backed action or answer. Observed excerpt: {evidence:?}. ", nudge.description()));
+            } else {
+                text.push_str(&format!("Dial interrupted the previous reasoning-only attempt: {}. Its observed excerpt: {evidence:?}. Consolidate what is known. If you have a plausible candidate, run the smallest useful reversible check instead of revisiting the design. Otherwise take the next evidence-backed action or answer. ", nudge.description()));
+            }
         }
         let [reads, repeats, wandering] = self.tool_thresholds_reached();
         if repeats {

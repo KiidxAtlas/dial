@@ -78,6 +78,8 @@ export interface ToolEntry {
   input: Block | null;
   output: Block | null;
   changedPaths: string[];
+  /** Lines each changed file gained and lost, as the call reported them (workspace-relative). */
+  lineCounts?: { path: string; added: number; removed: number }[];
   /** Absolute paths of images the call wrote or viewed (an `image_gen`, a written image, a `read`); shown in the row. */
   images: string[];
   facts: string[];

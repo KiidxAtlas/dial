@@ -1597,6 +1597,7 @@ measured reason), or **remove**. Record the run files next to the verdict.
 | `experimental.dependency_dispatch` | `true` | unmeasured against `false`; shipped on |
 | `experimental.edit_bisection_runs` | `0` | unmeasured |
 | `experimental.fault_witness` | `false` | unmeasured |
+| `experimental.local_recovery_advisor` | `true` | unmeasured in a matched Harbor comparison |
 | `experimental.mutation_runs` | `0` | unmeasured |
 | `experimental.outcome_gradient_rounds` | `0` | unmeasured |
 | `experimental.profile_matching` | `false` | unmeasured; needs configured profiles |

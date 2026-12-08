@@ -120,6 +120,8 @@ pub struct ExperimentalConfig {
     /// Start admitted read-only calls as soon as their arguments finish streaming, before the
     /// assistant reply ends. Results are delivered in call order after the reply completes.
     pub streaming_dispatch: bool,
+    /// On a local reasoning stall, ask the same model to choose one trace-grounded next action.
+    pub local_recovery_advisor: bool,
     /// Present exact native edit calls as a finite one-shot approval batch.
     pub batch_approvals: bool,
     /// Schedule only operations with trusted resource contracts across independent calls.
@@ -155,6 +157,7 @@ impl Default for ExperimentalConfig {
             changed_line_coverage: false,
             outcome_gradient_rounds: 0,
             streaming_dispatch: true,
+            local_recovery_advisor: true,
             batch_approvals: false,
             dependency_dispatch: true,
             background_checks: false,

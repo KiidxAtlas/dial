@@ -838,7 +838,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     last_progress = Instant::now();
                     if !text.is_empty() {
                         if let Some(review) = review.as_deref_mut() {
-                            review.stream.reasoning(last_progress, &text);
+                            review.reasoning(last_progress, &text);
                         }
                         generating = true;
                         ui.request_phase(RequestPhase::Generating);
@@ -1012,7 +1012,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                 } else if stalled.is_none()
                     && !cancel_request.load(Ordering::SeqCst)
                     && let Some(review) = review.as_deref_mut()
-                    && review.tick(
+                    && let Some(nudge) = review.tick(
                         Instant::now(),
                         reasoning_only && restart_state.load(Ordering::SeqCst) == OPEN,
                         ui,
@@ -1025,8 +1025,8 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     cancel_request.store(true, Ordering::SeqCst);
                     review.cutoff();
                     ui.request_phase(RequestPhase::Cancelling);
-                    ui.inference_discarded("Visible reasoning reached the session review threshold. Restarting this request with a session behavior review; completed work is kept.");
-                    break Err(crate::agent::behavior::session_review::ReasoningThreshold.into());
+                    ui.inference_discarded(&format!("{}. Restarting this request with a session behavior review; completed work is kept.", nudge.description()));
+                    break Err(nudge.into());
                 } else if stalled.is_none()
                     && silence_exceeded(
                         generation_silence_limit(silence_limit, buffering_tool_arguments),

@@ -9,7 +9,7 @@ import { engineCall, readable } from "../engineTools";
 import { checksLabel, turnSummary } from "../toolFolds";
 import { turnFilesLabel, type Review } from "../turnReview";
 import type { ProofState } from "../types";
-import { changeRows, type GitStatusView } from "../workspaceGit";
+import { changeRows, gitStatusOf, type GitStatusView } from "../workspaceGit";
 import { ui } from "../ui";
 import { showPanel } from "../workspace";
 import CodeBlock from "./CodeBlock.vue";
@@ -144,6 +144,18 @@ const settled = computed(() => {
   return new Set(rows.filter((row) => row.settled).map((row) => row.item.path));
 });
 const filesLabel = computed(() => turnFilesLabel(props.review, settled.value.size));
+/** Files no call reported lines for (a shell command or script changed them) take git's count
+ *  against the last commit, so every pill still says how much differs. */
+const chipFiles = computed(() => {
+  const git = props.git;
+  if (!git?.repo) return summary.value.files;
+  return summary.value.files.map((file) => {
+    if (file.added !== null || file.removed !== null) return file;
+    const status = gitStatusOf(git.files, relative(file.path.replace(/\\/g, "/")));
+    if (status?.added === undefined && status?.removed === undefined) return file;
+    return { ...file, added: status.added ?? 0, removed: status.removed ?? 0, sinceCommit: true };
+  });
+});
 
 function reviewChanges() {
   ui.diffPath = null;
@@ -252,7 +264,7 @@ function workingTree(path: string) {
         </span>
       </div>
     </div>
-    <FileChips v-else-if="summary.files.length" class="chips" :files="summary.files" :settled="settled" />
+    <FileChips v-else-if="summary.files.length" class="chips" :files="chipFiles" :settled="settled" />
       <section v-if="review.files.length">
         <h4>Files</h4>
         <details v-for="file in review.files" :key="file.path">
@@ -267,6 +279,7 @@ function workingTree(path: string) {
           <button class="btn btn-secondary" @click="workingTree(file.path)">Compare current working tree</button>
         </details>
       </section>
+      <button v-if="checkpoints" class="btn btn-secondary results" @click="emit('checkpoint', '')">Recorded results &amp; checkpoints…</button>
       </template>
     </div>
   </section>
@@ -379,5 +392,6 @@ p { margin: 4px 0; }
 .receipts section summary { padding: 6px 0; font-family: var(--font-mono); }
 .receipts section .btn { max-width: 100%; height: auto; min-height: 28px; margin: 4px 0; white-space: normal; }
 .receipts section details > div { padding-inline-start: 14px; }
+.results { margin: 8px 12px; }
 @media (prefers-reduced-motion: reduce) { .chevron { transition: none; } }
 </style>

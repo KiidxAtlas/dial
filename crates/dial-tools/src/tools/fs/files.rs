@@ -779,7 +779,18 @@ fn read_target(
             return read_plain(ws, path_text, &sel, offset, limit, budget);
         }
     }
-    let (text, lines) = hashline::read_selection(
+    // A range that starts or ends inside a small declaration is widened to the whole
+    // declaration, so the usual follow-up read for the rest of the function is not needed.
+    let widened = if sel.symbols.is_empty()
+        && sel.tail.is_none()
+        && !present(args, "limit")
+        && args["widen"] != false
+    {
+        widen_to_declarations(ws, path_text, &mut sel)
+    } else {
+        None
+    };
+    let (mut text, lines) = hashline::read_selection(
         ws,
         path_text,
         &sel,
@@ -792,10 +803,74 @@ fn read_target(
             whole,
         },
     )?;
+    if let Some(note) = widened {
+        text.push_str(&note);
+    }
     if let Some(lines) = lines {
         *coverage = ReadCoverage::Lines(lines);
     }
     Ok(text)
+}
+
+/// Lines a range may grow by on each side to reach its enclosing declaration.
+const WIDEN_LINES: usize = 40;
+
+/// Widen closed line ranges that cut a declaration to that declaration's bounds, within
+/// [`WIDEN_LINES`] on each side. Returns a note naming the change, or `None` if none applied.
+fn widen_to_declarations(
+    ws: &Workspace,
+    path_text: &str,
+    sel: &mut select::Selector,
+) -> Option<String> {
+    if sel.ranges.is_empty() || sel.ranges.iter().any(|(_, end)| end.is_none()) {
+        return None;
+    }
+    let path = ws.resolve_read(path_text).ok()?;
+    <ast_grep_language::SupportLang as ast_grep_core::Language>::from_path(&path)?;
+    if fs::metadata(&path).ok()?.len() > hashline::MAX_FILE {
+        return None;
+    }
+    let source = fs::read_to_string(&path).ok()?;
+    let declarations = crate::tools::code::navigation::declarations(&path, &source);
+    // The smallest declaration strictly containing `line` with room to widen to it.
+    let enclosing = |line: usize| {
+        declarations
+            .iter()
+            .filter(|(start, end, _)| *start <= line && line <= *end)
+            .min_by_key(|(start, end, _)| end - start)
+            .map(|(start, end, _)| (*start, *end))
+    };
+    let mut changed = Vec::new();
+    for (start, end) in sel.ranges.iter_mut() {
+        let Some(last) = *end else { continue };
+        let (mut a, mut b) = (*start, last);
+        if let Some((s, _)) = enclosing(a).filter(|&(s, _)| s < a && a - s <= WIDEN_LINES) {
+            a = s;
+        }
+        if let Some((_, e)) = enclosing(b).filter(|&(_, e)| e > b && e - b <= WIDEN_LINES) {
+            b = e;
+        }
+        if (a, b) != (*start, last) {
+            changed.push(format!("{}-{} to {a}-{b}", *start, last));
+            (*start, *end) = (a, Some(b));
+        }
+    }
+    if changed.is_empty() {
+        return None;
+    }
+    // Widening can make neighbors overlap; keep the selector's sorted, merged invariant.
+    let mut merged: Vec<(usize, Option<usize>)> = Vec::new();
+    for (a, b) in std::mem::take(&mut sel.ranges) {
+        match merged.last_mut() {
+            Some((_, Some(end))) if a <= end.saturating_add(1) => *end = (*end).max(b.unwrap_or(a)),
+            _ => merged.push((a, b)),
+        }
+    }
+    sel.ranges = merged;
+    Some(format!(
+        "\n[Range widened to the enclosing declaration: {}; pass widen=false for the exact range]",
+        changed.join(", ")
+    ))
 }
 
 struct TargetOutcome {

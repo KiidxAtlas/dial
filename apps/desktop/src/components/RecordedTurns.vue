@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { ask } from "../confirmation";
 import { engineCall, readable } from '../engineTools';
 import { diffHunks } from '../diff';
@@ -24,9 +24,21 @@ const hunks = computed(() => (diff.value?.diff ? diffHunks(diff.value.diff) : []
 let revision = 0;
 let listRequest = 0;
 function reset() { revision++; diff.value = null; error.value = ''; }
+/** The results stay out of the way under the turn's summary line until asked for, or until the
+ *  last turn ended unusually (stopped, failed, hit the step limit). */
+const asked = ref(false);
+const unusual = computed(() => !!turns.value[0] && (turns.value[0].step_limit || !/^(complete|completed)$/i.test(turns.value[0].outcome)));
+const shown = computed(() => !props.running && (asked.value || unusual.value || !!loadError.value));
+async function reveal() {
+  asked.value = true;
+  await nextTick();
+  if (panel.value) { panel.value.open = true; panel.value.scrollIntoView({ block: 'center' }); }
+}
+/** Open the results at `path`'s retained checkpoints, or every recorded turn when empty. */
 function chooseCheckpoint(path: string) {
   if (props.running) return;
-  if (panel.value) { panel.value.open = true; panel.value.scrollIntoView({ block: 'center' }); }
+  void reveal();
+  if (!path) { showAll(); return; }
   reset();
   reviewPath.value = path.startsWith(props.root + '/') ? path.slice(props.root.length + 1) : path;
   selected.value = '';
@@ -92,7 +104,7 @@ async function restoreHunk(hunkIndex: number) {
 function workingTree(path: string) { ui.diffPath = path; showPanel('changes'); }
 </script>
 <template>
-  <details ref="panel" class="recorded">
+  <details v-if="shown" ref="panel" class="recorded">
     <summary><Icon class="chevron" name="chevronRight" :size="12" />Turn results<span v-if="turns[0]" class="status">&nbsp;· {{ turns[0].outcome.replaceAll('_', ' ') }}{{ turns[0].step_limit ? ' (step limit)' : '' }}</span></summary>
     <p v-if="loadError" role="alert">{{ loadError }} <button class="btn btn-secondary" @click="load">Reload</button></p>
     <p v-if="error" role="alert">{{ error }}</p>

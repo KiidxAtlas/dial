@@ -1441,6 +1441,7 @@ fn finish_impl(
     let mut report = Vec::new();
     let mut records = Vec::new();
     let mut receipts = Vec::new();
+    let mut line_counts = Vec::new();
     if let Some((policies, _)) = write {
         execution.check_cancel()?;
         // Even an unchanged retry must pass admission for every requested destination.
@@ -1618,7 +1619,18 @@ fn finish_impl(
                     }
                 )
             });
-        report.push(format!("{header}{summary}{}",if change.authored_whole && !repaired {String::new()}else if kind_changed{"\nCarrier extension changed; raw bytes were retained. Read the destination before further edits.".into()}else{super::diff::preview(logical_before,logical_after)}));
+        let diff = if change.authored_whole && !repaired || kind_changed {
+            String::new()
+        } else {
+            super::diff::preview(logical_before, logical_after)
+        };
+        // A whole-file write shows the model no diff, but clients still show what it changed.
+        if !kind_changed {
+            let counts = super::diff::preview_counts(&diff)
+                .unwrap_or_else(|| super::diff::line_counts(logical_before, logical_after));
+            line_counts.push(super::diff::line_count_entry(&change.path, counts));
+        }
+        report.push(format!("{header}{summary}{}",if change.authored_whole && !repaired {String::new()}else if kind_changed{"\nCarrier extension changed; raw bytes were retained. Read the destination before further edits.".into()}else{diff}));
     }
     if commit && !changes.is_empty() {
         let paths = if let Some((policies, _)) = write {
@@ -1707,7 +1719,7 @@ fn finish_impl(
         } else {
             "requested"
         };
-        let data = json!({"files":receipts,"changed":!changes.is_empty(),"verification":{"status":verification},"warnings":warnings});
+        let mut data = json!({"files":receipts,"changed":!changes.is_empty(),"verification":{"status":verification},"warnings":warnings});
         if args["receipt"] == true || present(args, "files") || changes.is_empty() {
             let headers = receipts
                 .iter()
@@ -1725,6 +1737,10 @@ fn finish_impl(
                 .join("\n");
             output = format!("{headers}\n{data}");
         }
+        // For clients only; the receipt text above stays as it was.
+        if commit && !line_counts.is_empty() {
+            data["line_counts"] = json!(line_counts);
+        }
         let output = crate::tools::ToolOutput {
             text: output,
             data: Some(data),
@@ -1737,7 +1753,11 @@ fn finish_impl(
             output
         })
     } else {
-        Ok(crate::tools::ToolOutput::ok(output))
+        let mut output = crate::tools::ToolOutput::ok(output);
+        if commit && !line_counts.is_empty() {
+            output.data = Some(json!({"line_counts": line_counts}));
+        }
+        Ok(output)
     }
 }
 

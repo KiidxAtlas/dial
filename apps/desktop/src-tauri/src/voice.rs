@@ -86,6 +86,11 @@ impl Voice {
         self.active() || self.stopping
     }
 
+    /// Playback outlives the turn that queued it, including synthesis between clips.
+    pub fn playback_pending(&self) -> bool {
+        self.reading || self.speech_lanes != 0
+    }
+
     /// Nothing in voice mode would be talked over or delayed by another turn on this engine:
     /// speech said during that turn is queued by the engine, never lost.
     pub fn idle_for_notice(&self) -> bool {

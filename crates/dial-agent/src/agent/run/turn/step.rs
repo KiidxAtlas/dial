@@ -4,6 +4,7 @@ use super::*;
 use std::ops::ControlFlow;
 
 mod admit;
+mod advisor;
 mod generate;
 mod prepare;
 mod recover;

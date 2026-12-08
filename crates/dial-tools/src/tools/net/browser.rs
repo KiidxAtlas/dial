@@ -66,6 +66,12 @@ fn driver_source() -> String {
     )
 }
 const MAX_BODY: usize = 4 * 1024 * 1024;
+// Large page bundles need more room than ordinary HTTP responses. Leave space for base64,
+// response headers and the callback envelope in the shared JSON transport frame.
+const MAX_SCRIPT_BODY: usize = 8 * 1024 * 1024;
+const _: () = assert!(
+    MAX_SCRIPT_BODY.div_ceil(3) * 4 + 1024 * 1024 < crate::runtime::json_transport::MAX_FRAME
+);
 const PREFLIGHT: &str = r#"const readline=require('node:readline');readline.createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);try{const entry=r.entry || require.resolve(process.env.DIAL_PLAYWRIGHT);const result={entry,node:process.execPath};if(r.entry)result.executable=require(entry).chromium.executablePath();process.stdout.write(JSON.stringify({id:r.id,result})+'\n')}catch(e){process.stdout.write(JSON.stringify({id:r.id,error:'Playwright failed to load (built-in runtime, or browser.playwright_module override which must be Playwright-core >=1.48): '+e.message})+'\n')}});"#;
 
 pub fn tools(config: &Config) -> Vec<Arc<dyn Tool>> {
@@ -1686,15 +1692,23 @@ fn bridge(
             }
         }
     }
+    let limit = if event["resource_type"] == "script" {
+        MAX_SCRIPT_BODY
+    } else {
+        MAX_BODY
+    };
     let mut body = Vec::new();
     response
         .body_mut()
         .as_reader()
-        .take(MAX_BODY as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut body)
         .map_err(|e| format!("browser response body: {e}"))?;
-    if body.len() > MAX_BODY {
-        return Err("browser response exceeds 4 MiB".into());
+    if body.len() > limit {
+        return Err(format!(
+            "browser response exceeds {} MiB",
+            limit / (1024 * 1024)
+        ));
     }
     Ok(json!({"status":status,"headers":headers,"body":STANDARD.encode(body)}))
 }

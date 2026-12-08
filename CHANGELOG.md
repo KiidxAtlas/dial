@@ -17,6 +17,13 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- The integrated Chromium browser accepts script bundles up to 8 MiB, without raising the 4 MiB limit for other responses. Navigation warns when blocked scripts may have left the page incomplete. [Browser](docs/execution-and-web.md)
+- Desktop no longer opens a new turn with the previous turn's finished plan. The plan card appears once the agent sends a new plan; an unfinished plan still carries over.
+- The local recovery advisor is enabled by default. It selects one next action from a stalled reasoning trace and gives it to the original model. [Agent loop](docs/agent-loop.md#local-recovery-advisor)
+- Companion no longer reports that a delegated job failed to start when its session is already doing work but the first-turn acknowledgment is delayed.
+- Companion finishes speaking when you select another chat, without restarting the reply when you return. [Voice](docs/voice.md#read-answers-aloud)
+- Desktop read-aloud and automatic speech read the assistant reply once without the failed-check diagnostic from the completion report. The diagnostic remains visible in chat. [Voice](docs/voice.md#read-answers-aloud)
+- Desktop shows pasted and attached recordings as playable video cards in chat and reopened transcripts, with model input and inspection details separate from the caption. [Composer](docs/composer.md#video-attachments-in-desktop)
 - Desktop adds Flowline Library, an animated bookshelf drawn in colored lines that reshape books into objects and turn a page.
 - Desktop removes the Lantern Watch background. New installs and anyone who had Lantern Watch selected now use no background; other selections are unchanged.
 - Desktop shows the TTS speaker icon to the left of chat messages queued for automatic speech, before playback begins. [Voice](docs/voice.md#read-answers-aloud)
@@ -30,7 +37,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Cursor MCP and native Ollama can signal complete tool calls early, so eligible reads can start while the reply still streams. Provider retries cancel speculative reads from the discarded attempt.
 - Workers can post routine progress without waking the parent model. Session builds and tests can wait directly for exit and get a diagnostic and retained log reference together. [Subagents](docs/subagents.md#live-tasks) · [Background services](docs/background-services.md)
 - Foreground shell results warn when a Python traceback is followed by a successful final step that masks the failure. The raw exit code is unchanged. [Shell](docs/shell.md#exit-status-and-inspection-results)
-- Session Behavior keeps long reasoning after productive work. Its one-shot reasoning restart now requires a stalled tool round instead of elapsed reasoning alone. [Agent loop](docs/agent-loop.md#streaming-delivery-and-cancellation)
+- Session Behavior can nudge a reasoning-only request once per turn when it keeps repeating a phrase. The repetition retry asks for a decisive check with an explicit failure verdict, not more design comparison. Elapsed time alone still requires a prior stalled tool round. [Agent loop](docs/agent-loop.md#streaming-delivery-and-cancellation)
 - Foreground session journals retain request and tool milestones even when a session ends before a final reply. [Agent loop](docs/agent-loop.md#streaming-delivery-and-cancellation)
 - Foreground shell suggests `"$TMPDIR"` for recognized Unix scratch-write failures without changing permissions or exit status. [Shell](docs/shell.md)
 - Desktop joins tool calls that Dial requested together in one model response with a solid green line through their dots when you expand a tool group, so batched calls are easy to spot. This works for live turns and reopened chats.

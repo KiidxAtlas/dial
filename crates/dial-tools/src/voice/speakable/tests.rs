@@ -22,3 +22,27 @@ fn keeps_identifiers_and_unclosed_brackets() {
         "a link and  end"
     );
 }
+
+#[test]
+fn verification_rejection_reads_only_the_candidate() {
+    let reply = "## Read tool\n\n1. Updated **the description** in [the docs](https://example.com).\n~~~text\nduplicate Markdown source\n~~~\n- Kept `snake_case`.";
+    for status in ["Incomplete", "Blocked"] {
+        let report = format!(
+            "{status}: focused checks failed and have not passed since. Blocking checks: cargo check. First error: error[E0433]: cannot find type `DataType`.\n\n{reply}"
+        );
+        let expected = "Read tool Updated the description in the docs. Kept snake_case.";
+        assert_eq!(speakable(&report, expected.chars().count()), expected);
+        assert_eq!(speakable(reply, 4000), expected);
+    }
+}
+
+#[test]
+fn explicit_blockers_and_intentional_repetition_still_speak() {
+    assert_eq!(
+        speakable(
+            "Blocked: the focused checks failed.\n\nTry again.\n\nTry again.",
+            200
+        ),
+        "Blocked: the focused checks failed. Try again. Try again."
+    );
+}

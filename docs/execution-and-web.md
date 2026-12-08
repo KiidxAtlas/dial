@@ -529,6 +529,9 @@ Up to 4,096 additional page requests wait for capacity, with an independent 8 Mi
 request data. The queue is cancelled at operation end. A single operation admits at most 16,384 HTTP jobs.
 Jobs are cancelled/joined before the operation returns. Their network waits do not block reading
 driver completion/error messages. They retain the guarded host, redirect and body-size policies.
+Guarded HTTP response bodies are limited to 4 MiB (8 MiB for Chromium script requests),
+including after decompression. Navigation with blocked scripts can return an HTTP success status
+and a `navigation_note`; inspect the page before reporting that it loaded.
 `events.network_failures` retains the latest 100 blocked-request causes separately from routine
 network traffic and honors the same `after` sequence cursor. Consult these causes before interpreting
 Chromium's generic `ERR_BLOCKED_BY_CLIENT`: a denied endpoint, resource limit, and unavailable server

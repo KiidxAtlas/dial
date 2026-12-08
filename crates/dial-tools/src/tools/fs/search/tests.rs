@@ -1696,7 +1696,23 @@ fn grep_numbered_excerpt_is_small_and_requires_an_unambiguous_default_result() {
     fs::write(&path, format!("{source}\nneedle()\n")).unwrap();
     let multi = grep(&ws, args.clone());
     assert!(multi.contains("results=2"), "{multi}");
-    assert!(!multi.contains("Source excerpts"), "{multi}");
+    // Two nearby matches in one file share one merged excerpt.
+    assert!(multi.contains("Source excerpts"), "{multi}");
+    assert!(multi.contains("\n28:needle()\n"), "{multi}");
+    assert_eq!(grep_source_targets(&ws, &args, &multi), vec!["calc.py"]);
+    // Four matching files exceed the small-page excerpt limit.
+    for name in ["b.py", "c.py", "d.py"] {
+        fs::write(dir.path().join(name), "def f():\n    return needle()\n").unwrap();
+    }
+    let wide = grep(&ws, args.clone());
+    assert!(!wide.contains("Source excerpts"), "{wide}");
+    fs::remove_file(dir.path().join("d.py")).unwrap();
+    let few = grep(&ws, args.clone());
+    assert!(few.contains("Source excerpts"), "{few}");
+    assert!(few.contains("\n2:    return needle()\n"), "{few}");
+    for name in ["b.py", "c.py"] {
+        fs::remove_file(dir.path().join(name)).unwrap();
+    }
     let capped = grep(&ws, json!({"pattern":"needle", "limit":1}));
     assert!(page(&capped)["next_cursor"].is_string(), "{capped}");
     assert!(!capped.contains("Source excerpts"), "{capped}");

@@ -282,7 +282,7 @@ impl Agent<'_> {
                 .iter()
                 .any(|rule| rule.effect != crate::agent::safety::approval::Effect::Allow);
         backend.set_agy_approval(agy_auto_eligible.then(|| self.live_approval()));
-        use crate::agent::behavior::session_review::{Live, ReasoningThreshold, carried};
+        use crate::agent::behavior::session_review::{Live, ReasoningNudge, carried};
         let review_base = self.session_review.clone();
         let review_session = self.session.id().to_owned();
         let review_restart_eligible = !repairing
@@ -297,9 +297,20 @@ impl Agent<'_> {
             &review_base,
             review_restart_eligible,
             turn.review_stalled_round,
+            self.external_thinking_instruction().is_none()
+                && provider_request
+                    .tools
+                    .iter()
+                    .any(|schema| crate::llm::tool_offer::mark_of(schema).callable),
         );
+        if backend.allows_local_recovery_advisor()
+            && self.effective_config().experimental.local_recovery_advisor
+            && !turn.final_step
+        {
+            review.capture_advisor_trace();
+        }
         let review_started = Instant::now();
-        let result = if self.hermetic {
+        let mut result = if self.hermetic {
             crate::learn::compute::background_call(self.config, backend, |backend, cancel| {
                 chat_with_ui(
                     backend,
@@ -381,9 +392,12 @@ impl Agent<'_> {
         }
         backend.set_agy_approval(None);
         let carried_review = carried(&provider_request.messages);
-        let review_interrupted = result
+        let review_nudge = result
             .as_ref()
-            .is_err_and(|error| error.is::<ReasoningThreshold>());
+            .err()
+            .and_then(|error| error.downcast_ref::<ReasoningNudge>())
+            .copied();
+        let review_interrupted = review_nudge.is_some();
         self.session_review
             .inference(&review.stream, review_started.elapsed().as_millis() as u64);
         if result.is_ok() && carried_review {
@@ -417,6 +431,85 @@ impl Agent<'_> {
             }
             Err(error) if !review_interrupted => self.observe_local_failure(error, backend),
             Err(_) => {}
+        }
+        let mut advisor_action = None;
+        if matches!(review_nudge, Some(ReasoningNudge::Repetition))
+            && backend.allows_local_recovery_advisor()
+            && self.effective_config().experimental.local_recovery_advisor
+            && !turn.final_step
+            && !steered_during_generation
+            && steering_error.is_none()
+            && !generation_cancel.load(Ordering::SeqCst)
+            && !self.modes.launch.expired()
+            && let Some(trace) = review.advisor_trace()
+        {
+            use super::advisor::{self, TIMEOUT_SECS};
+            let request = advisor::request(turn.user_goal, trace, provider_request);
+            // Optional recovery must not turn a refused request hook into a failed turn.
+            if let Ok(rewritten) = self.provider_request_with(&request, ui) {
+                let mut advice = rewritten.unwrap_or(request);
+                advice.tools.clear();
+                let usage = backend.set_usage_scope(Some(
+                    self.usage_scope
+                        .for_purpose(crate::llm::usage::Purpose::Auxiliary),
+                ));
+                let started = Instant::now();
+                let advisor_cancel = Arc::new(AtomicBool::new(false));
+                let timeout = match self.request_timeout() {
+                    0 => TIMEOUT_SECS,
+                    remaining => remaining.min(TIMEOUT_SECS),
+                };
+                ui.diagnostic("Local recovery advisor: selecting one next action from the trace.");
+                let choice = backend.with_isolated_request_controls(|backend| {
+                    crate::agent::ui::chat::chat_attempt_with_ui(
+                        backend,
+                        turn.adapter.as_deref(),
+                        &advice,
+                        ChatOptions {
+                            timeout,
+                            render_text: false,
+                            context_tokens: None,
+                            recovery: None,
+                        },
+                        advisor_cancel.clone(),
+                        crate::agent::ChatSinks {
+                            ui,
+                            on_idle: &mut |ui| {
+                                self.pump_subagents(ui);
+                                deadline_cancelled |= self.modes.launch.expired();
+                                generation_scope.sync();
+                                if deadline_cancelled
+                                    || generation_cancel.load(Ordering::SeqCst)
+                                    || started.elapsed().as_secs() >= timeout
+                                {
+                                    advisor_cancel.store(true, Ordering::SeqCst);
+                                }
+                            },
+                        },
+                        crate::agent::ChatMonitors {
+                            rules: None,
+                            stream: None,
+                            review: None,
+                            wrap_up: None,
+                        },
+                    )
+                });
+                backend.set_usage_scope(usage);
+                self.record_aux_request(backend, &choice, started);
+                generation_scope.sync();
+                deadline_cancelled |= self.modes.launch.expired();
+                if let Some(error) = ui.execution_error() {
+                    return Err(anyhow::Error::msg(error));
+                }
+                if !deadline_cancelled
+                    && !generation_cancel.load(Ordering::SeqCst)
+                    && !advisor_cancel.load(Ordering::SeqCst)
+                    && started.elapsed().as_secs() < timeout
+                    && let Some(action) = choice.ok().and_then(advisor::next_action)
+                {
+                    advisor_action = Some(action);
+                }
+            }
         }
         self.observe_cost_warnings(&mut turn.turn_cost_warn, ui);
         // The projected request is not reused after inference: move its history instead of
@@ -480,12 +573,20 @@ impl Agent<'_> {
                 .apply_generation_discard(turn, engine, step, started, discard, ui)
                 .map(ControlFlow::Break);
         }
-        if review_interrupted {
+        if let Some(nudge) = review_nudge.filter(|_| !interrupted) {
             turn.review_restarted = true;
-            turn.review_restart_evidence = Some(review.stream.longest_excerpt().to_owned());
+            turn.review_restart_evidence = Some((
+                nudge,
+                review.stream.longest_excerpt().to_owned(),
+                advisor_action,
+            ));
             // This is Dial's own one-shot redirect, not a model failure or an extra work step.
             turn.budget.give_back();
             return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
+        }
+        if interrupted && review_interrupted {
+            // A user stop takes precedence over restarting with advice.
+            result = Err(llm::Interrupted.into());
         }
         // A reply's thinking is bound to the notes this request carried; keep them on the wire.
         if result.is_ok() {

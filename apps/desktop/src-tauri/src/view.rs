@@ -430,6 +430,8 @@ pub struct ToolView {
     pub output: Option<Block>,
     /// Changed files, relative to the workspace.
     pub changed_paths: Vec<String>,
+    /// Lines each changed file gained and lost, when the call reported them (relative paths).
+    pub line_counts: Vec<LineCount>,
     /// Absolute paths of images the call produced or viewed, shown inline in the row.
     pub images: Vec<String>,
     /// Warnings about the outcome ("status: timeout", "side effects unknown").
@@ -439,6 +441,14 @@ pub struct ToolView {
     pub spoken: Option<String>,
     /// The model response that requested the call; calls with the same number were batched.
     pub batch: u32,
+}
+
+/// One changed file's line totals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LineCount {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
 }
 
 impl ToolView {
@@ -517,6 +527,11 @@ impl ToolView {
                 facts.push("side effects unknown".to_owned());
             }
         }
+        let line_counts = tool
+            .result
+            .as_ref()
+            .map(|result| line_counts(result, workspace))
+            .unwrap_or_default();
         let (outcome, retry_key) = transcript_outcome(tool, &args, activity);
         let state = ToolState::of(tool);
         let spoken = matches!(state, ToolState::Running | ToolState::Succeeded)
@@ -541,6 +556,7 @@ impl ToolView {
             output,
             images: shown_images(tool, workspace, activity, &args),
             changed_paths,
+            line_counts,
             facts,
             spoken,
             batch: tool.batch,
@@ -557,6 +573,52 @@ fn spoken_text(name: &str, args: &Value) -> Option<String> {
     };
     let text = args["text"].as_str()?.trim();
     (speaks && !text.is_empty()).then(|| text.to_owned())
+}
+
+/// The line totals an edit or write reported: its `line_counts` data, or for older results the
+/// `change preview (+A -R lines)` header of a single-file change (the header counts the whole
+/// change even when its hunks were cut short).
+fn line_counts(result: &dial_client::ToolOutcome, workspace: &Workspace) -> Vec<LineCount> {
+    let reported = result
+        .data
+        .as_ref()
+        .and_then(|data| data["line_counts"].as_array())
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    Some(LineCount {
+                        path: workspace.relative(entry["path"].as_str()?).to_owned(),
+                        added: entry["added"].as_u64()?,
+                        removed: entry["removed"].as_u64()?,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !reported.is_empty() || result.changed_paths.len() != 1 {
+        return reported;
+    }
+    const HEADER: &str = "\nchange preview (+";
+    let Some((_, rest)) = result.text.split_once(HEADER) else {
+        return reported;
+    };
+    if rest.contains(HEADER) {
+        return reported;
+    }
+    let counts = rest.split_once(" -").and_then(|(added, rest)| {
+        let (removed, _) = rest.split_once(" lines)")?;
+        Some((added.parse().ok()?, removed.parse().ok()?))
+    });
+    counts
+        .map(|(added, removed)| {
+            vec![LineCount {
+                path: workspace.relative(&result.changed_paths[0]).to_owned(),
+                added,
+                removed,
+            }]
+        })
+        .unwrap_or_default()
 }
 
 /// The unified hunks the engine appends to an `edit` or `write` result after its

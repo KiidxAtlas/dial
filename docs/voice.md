@@ -15,6 +15,7 @@ separate toggles, so installing a backend does not turn on the microphone or aut
 - In `/settings` → **Voice** → **Spoken replies**, turn on `voice.tts.auto_speak` to hear each final agent answer. It is off by default and independent of microphone input. Answers longer than `voice.tts.auto_speak_max_chars` are cut short.
 - Press the speech key, Esc, or send a new prompt to stop a read-out in progress. Starting microphone capture stops playback so it is not transcribed as your speech.
 - In Desktop chat, the TTS speaker icon appears to the left of an agent message when it is queued to be read aloud. Silent replies do not get the icon.
+- **Read aloud** on a Desktop reply and automatic playback skip the controller’s failed-check diagnostic when it accompanies a copy of the reply. The diagnostic stays visible in chat.
 - In Desktop, go to **Settings → Health & setup → Local voice** and click **Download and use** to select Kokoro-82M. Dial downloads and verifies about 130 MB, then tests synthesis before switching speech output. No Python, terminal, or API key is needed. This English voice runs offline after setup; microphone recognition is separate. An already-open hands-free session keeps its original voice settings until restarted.
 - In Desktop, select **Piper** under **Settings → Voice → Speech program**, then choose **Jarvis**, **Hfc Male**, **Ryan**, **Cori**, or **Mei**. Dial installs Piper if needed, verifies the selected ONNX model and its matching JSON, and tests speech before switching. Piper runs offline afterward. Lessac is no longer offered; existing models stay on disk, and your current voice keeps working until you switch. Failed downloads leave your settings unchanged.
   - Sources: [Jarvis Medium](https://huggingface.co/jgkawell/jarvis), [Hfc Male, Ryan, and Cori Medium](https://huggingface.co/rhasspy/piper-voices), and [Mei High](https://huggingface.co/VINUK/piper-gpl-revamped-voices/tree/main/en/en_US/mei/high_extened). Dial downloads each voice directly from its upstream repository.
@@ -211,6 +212,9 @@ text-only. A simple answer without tools or a handoff has no separate acknowledg
 stops the audio, not the work. With spoken replies enabled, automatic delegation notices can be
 read once nothing is being heard, queued or read; the microphone stays open while they play.
 Companion reads one short first-person sentence and leaves detailed job status and diagnostics in the widget. If the model can't supply a suitable sentence, Companion announces only the job and its known state.
+
+Selecting another chat in the same project lets Companion finish speaking on its original chat
+without replaying the reply when you return. Companion's speaker and Stop controls still silence it.
 
 Live voice synthesizes each read-out whole and plays it as one continuous clip, so replies are
 never broken up at sentence boundaries. This applies to every TTS backend (`say`, eSpeak NG,

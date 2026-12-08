@@ -232,8 +232,13 @@ impl Agent<'_> {
                 schema["function"]["name"] == "ask"
                     && crate::llm::tool_offer::mark_of(schema).callable
             });
-            let note = match turn.review_restart_evidence.as_deref() {
-                Some(evidence) => self.session_review.restart_note(ask, evidence),
+            let note = match &turn.review_restart_evidence {
+                Some((_, _, Some(action))) => {
+                    Some(crate::agent::behavior::session_review::advisor_note(action))
+                }
+                Some((nudge, evidence, None)) => {
+                    self.session_review.restart_note(ask, *nudge, evidence)
+                }
                 None => self.session_review.note(ask),
             };
             messages.extend(note);

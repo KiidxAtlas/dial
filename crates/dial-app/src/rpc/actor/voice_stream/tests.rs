@@ -536,6 +536,55 @@ fn companion_reply_speech_never_reads_the_handoff_envelope_aloud() {
     }
 }
 
+const FAILED_CHECK_REPORT: &str = "Incomplete: focused checks failed and have not passed since. Blocking checks: cargo check. First error: error[E0433]: cannot find type `DataType`.\n\n## Read tool\n\n- Updated **the description**.";
+
+#[test]
+fn desktop_read_aloud_sends_only_the_reply_to_synthesis() {
+    use crate::config::voice::TtsBackendChoice;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let synth = dir.path().join("say");
+    // Capture the speech input without playing audio during a test.
+    std::fs::write(&synth, "#!/bin/sh\ncat > \"$0.input\"\nexit 1\n").unwrap();
+    std::fs::set_permissions(&synth, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut env = env(dir.path(), false);
+    env.voice.tts.backend = TtsBackendChoice::Say;
+    env.voice.tts.say_program = synth;
+    let session = crate::voice::live::start(&env, None, None).unwrap();
+    let control = Control::default();
+    read_aloud(
+        &Mutex::new(LiveState::default()),
+        &control,
+        &session,
+        FAILED_CHECK_REPORT,
+        &control.attempt(),
+        |_| {},
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("say.input"))
+            .unwrap()
+            .trim_end(),
+        "Read tool Updated the description."
+    );
+}
+
+#[test]
+fn desktop_queues_only_the_reply_from_a_verification_rejection() {
+    let config = Config::default();
+    let live = Arc::new(Mutex::new(LiveState::default()));
+    set_spoken_replies(&mut live_state(&live), true);
+    let stream = Stream::start(&live, &sender(), Some((false, &config))).unwrap();
+    let (send, receive) = mpsc::channel();
+    live_state(&stream.lane.queue).sender = Some(send);
+    assert!(stream.finish(FAILED_CHECK_REPORT, &AtomicBool::new(false)));
+    assert_eq!(
+        receive.try_recv().unwrap().text,
+        "Read tool Updated the description."
+    );
+    assert!(receive.try_recv().is_err(), "only one final clip is queued");
+}
+
 #[test]
 fn companion_does_not_repeat_the_prompt_when_no_opening_was_written() {
     let config = Config::default();

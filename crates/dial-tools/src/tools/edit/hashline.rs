@@ -3009,7 +3009,24 @@ pub(crate) fn edit_output_with(
             }
         }
     }
-    let output = crate::tools::surface::outcome::edit_projection(out, model);
+    let mut output = crate::tools::surface::outcome::edit_projection(out, model);
+    // Each file's totals, for clients: the diff's header counts the whole change even when its
+    // hunks were cut short.
+    let line_counts: Vec<_> = prepared
+        .iter()
+        .filter(|p| p.changed && !p.carrier_changed)
+        .filter_map(|p| {
+            let counts = super::diff::preview_counts(&p.diff)?;
+            Some(super::diff::line_count_entry(
+                p.mv.as_ref().map_or(&p.abs, |(abs, _)| abs),
+                counts,
+            ))
+        })
+        .collect();
+    if commit && !line_counts.is_empty() {
+        output.data.get_or_insert_with(|| serde_json::json!({}))["line_counts"] =
+            serde_json::json!(line_counts);
+    }
     Ok(if commit {
         super::editing::with_outcome(output, super::editing::EditOutcome::Applied)
     } else {

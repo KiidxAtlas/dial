@@ -8,6 +8,15 @@ fn changing_middle_shows_context_and_both_versions() {
     );
 }
 #[test]
+fn totals_come_from_the_header_even_when_hunks_are_cut_short() {
+    let after: String = (0..500).map(|i| format!("row {i}\n")).collect();
+    let p = preview("", &after);
+    assert!(p.contains("[diff preview truncated"), "{p}");
+    assert_eq!(preview_counts(&p), Some((500, 0)));
+    assert_eq!(line_counts("keep\nold\n", "keep\nnew\nmore\n"), (2, 1));
+    assert_eq!(preview_counts("updated (+1 -1 lines)"), None);
+}
+#[test]
 fn separate_edits_stay_separate_hunks_without_unchanged_lines_marked() {
     let before: String = (1..=40).map(|i| format!("line {i}\n")).collect();
     let after = before

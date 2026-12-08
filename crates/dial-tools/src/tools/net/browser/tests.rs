@@ -95,6 +95,35 @@ fn bridge_rejects_oversize_upload_before_network() {
     .unwrap_err();
     assert!(error.contains("1 MiB"));
 }
+
+#[test]
+fn guarded_bridge_accepts_large_scripts_but_keeps_response_limits() {
+    let app = LocalApp::start();
+    let host = format!("127.0.0.1:{}", app.port);
+    let fetch = |path: &str, resource_type: &str| {
+        bridge(
+            &json!({"callback":"http","url":format!("http://{host}/{path}"),"method":"GET","resource_type":resource_type}),
+            Duration::from_secs(5),
+            std::slice::from_ref(&host),
+            Arc::new(AtomicBool::new(false)),
+        )
+    };
+    let response = fetch("large-script.js", "script").unwrap();
+    let bytes = STANDARD.decode(response["body"].as_str().unwrap()).unwrap();
+    assert!(bytes.len() > MAX_BODY);
+    assert!(bytes.ends_with(b"document.title='Large script ran';"));
+    assert!(
+        fetch("large-script.js", "fetch")
+            .unwrap_err()
+            .contains("4 MiB")
+    );
+    assert!(
+        fetch("oversize-script.js", "script")
+            .unwrap_err()
+            .contains("8 MiB")
+    );
+}
+
 #[test]
 fn every_browser_action_requires_approval_and_policy_applies_before_startup() {
     let dir = tempfile::tempdir().unwrap();
@@ -436,6 +465,9 @@ impl LocalApp {
                         Ok((mut stream, _)) => {
                             let stopping = &stopping;
                             scope.spawn(move || {
+                        // Some platforms inherit nonblocking mode from the listening socket.
+                        stream.set_nonblocking(false).unwrap();
+                        stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
                         stream
                             .set_read_timeout(Some(header_poll))
                             .unwrap();
@@ -497,7 +529,14 @@ impl LocalApp {
                             )
                         } else {
                             let request = String::from_utf8_lossy(&request);
-                            let (body, content_type) = if request.starts_with("GET /module-graph ") {
+                            let (body, content_type) = if request.starts_with("GET /large-script-page ") {
+                                ("<!doctype html><title>Script pending</title><script src='/large-script.js'></script>".to_owned(), "text/html")
+                            } else if request.starts_with("GET /oversize-script-page ") {
+                                ("<!doctype html><title>Script pending</title><script src='/oversize-script.js'></script>".to_owned(), "text/html")
+                            } else if request.starts_with("GET /large-script.js ") || request.starts_with("GET /oversize-script.js ") {
+                                let size = if request.starts_with("GET /large-script.js ") { 5 } else { 8 };
+                                (format!("/*{}*/document.title='Large script ran';", "x".repeat(size * 1024 * 1024)), "text/javascript")
+                            } else if request.starts_with("GET /module-graph ") {
                                 ("<!doctype html><title>Loading modules</title><script>import('/module-entry.js')</script>".to_owned(), "text/html")
                             } else if request.starts_with("GET /module-entry.js ") {
                                 // DOMContentLoaded need not wait for dynamically discovered modules.
@@ -1008,6 +1047,39 @@ fn builtin_runtime_end_to_end_sandboxed() {
         article_url
     );
     assert_eq!(call(json!({"action":"reload","tab":tab}))["status"], 200);
+    let navigate = |path: &str| {
+        call(json!({"action":"navigate", "tab":tab,
+            "url":format!("http://127.0.0.1:{}/{path}", app.port)}))
+    };
+    let large_script = navigate("large-script-page");
+    assert_eq!(large_script["title"], "Large script ran", "{large_script}");
+    assert!(
+        large_script.get("network_failures").is_none(),
+        "{large_script}"
+    );
+    assert!(
+        large_script.get("navigation_note").is_none(),
+        "{large_script}"
+    );
+    let oversize_script = navigate("oversize-script-page");
+    assert_eq!(oversize_script["status"], 200, "{oversize_script}");
+    assert_eq!(
+        oversize_script["title"], "Script pending",
+        "{oversize_script}"
+    );
+    assert!(
+        oversize_script["navigation_note"].is_string(),
+        "{oversize_script}"
+    );
+    assert!(
+        oversize_script["network_failures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|failure| failure["resource"] == "script"
+                && failure["error"] == "browser response exceeds 8 MiB"),
+        "{oversize_script}"
+    );
     let events = call(json!({"action":"events","tab":tab}));
     let all = events["events"].as_array().unwrap();
     assert!(

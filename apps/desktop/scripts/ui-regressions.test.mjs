@@ -799,17 +799,17 @@ test(`${browserName}: older chat stays outside the scroll range until drawn`, as
     const scroller = page.locator('.scroller');
     await scroller.locator('.row').last().waitFor();
     const first = await scroller.evaluate(el => {
-      const row = el.querySelector('.row');
+      const row = el.querySelector('.row:is([data-entry],[data-run])');
       return Number(row.dataset.entry ?? row.dataset.run);
     });
     assert.ok(first > 0, 'unprepared rows must not make up part of the scrollbar');
     const anchor = await scroller.evaluateHandle(el => {
-      const row = el.querySelector('.row');
+      const row = el.querySelector('.row:is([data-entry],[data-run])');
       const column = row.parentElement;
       const result = { row, el, first: row.dataset.entry ?? row.dataset.run, loading: false };
       const observer = new MutationObserver(() => {
         if (column.querySelector('[role=status].older-history')?.textContent.includes('Loading older messages')) {
-          result.loading = el.scrollTop === 0 && row === el.querySelector('.row');
+          result.loading = el.scrollTop === 0 && row === el.querySelector('.row:is([data-entry],[data-run])');
         }
       });
       observer.observe(column, { childList: true, subtree: true, attributes: true });
@@ -818,7 +818,7 @@ test(`${browserName}: older chat stays outside the scroll range until drawn`, as
       return result;
     });
     await page.waitForFunction(({ el, first }) => {
-      const row = el.querySelector('.row');
+      const row = el.querySelector('.row:is([data-entry],[data-run])');
       return Number(row.dataset.entry ?? row.dataset.run) < Number(first);
     }, anchor);
     const result = await anchor.evaluate(({ row, el, offset, loading }) => ({
@@ -830,12 +830,12 @@ test(`${browserName}: older chat stays outside the scroll range until drawn`, as
     // Keep moving through batches until the actual beginning, where there is no loading edge.
     for (let batch = 0; batch < 5 && await scroller.locator('.older-history').count(); batch++) {
       const previous = await scroller.evaluate(el => {
-        const row = el.querySelector('.row');
+        const row = el.querySelector('.row:is([data-entry],[data-run])');
         el.scrollTop = 0;
         return Number(row.dataset.entry ?? row.dataset.run);
       });
       await page.waitForFunction(previous => {
-        const row = document.querySelector('.scroller .row');
+        const row = document.querySelector('.scroller .row:is([data-entry],[data-run])');
         return Number(row.dataset.entry ?? row.dataset.run) < previous;
       }, previous);
     }
@@ -1086,6 +1086,90 @@ test(`${browserName}: a sent prompt image stays visible and opens after a follow
   } finally { await page.close(); }
 });
 
+test(`${browserName}: pasted videos play inline in new and reopened messages`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  page.setDefaultTimeout(5000);
+  const mp4 = await readFile(new URL('./fixtures/transcript.mp4', import.meta.url), 'base64');
+  const path = '.dial-attachments-Test12/1-demo.mp4';
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    await prompt.waitFor();
+    await page.evaluate(({ mp4, path }) => {
+      const backend = window.__dialDevInternals;
+      const invoke = backend.invoke.bind(backend);
+      window.videoSends = [];
+      window.videoReads = [];
+      backend.invoke = async (command, args) => {
+        if (command === 'read_transcript_video' && args.path === path) {
+          window.videoReads.push(args.path);
+          return `data:video/mp4;base64,${mp4}`;
+        }
+        if (command !== 'send_prompt') return invoke(command, args);
+        window.videoSends.push(args);
+        const text = (args.text ? `${args.text}\n\n` : '') +
+          `Attached files (read these workspace copies as needed):\n- \`${path}\`\n  - no transcript: whisper.cpp is not installed`;
+        const p = window.__preview;
+        p.patch({ entriesFrom: p.snap.entries.length, entriesTail: [{ kind: 'user', text, images: 0 }] });
+        return text;
+      };
+    }, { mp4, path });
+    for (const caption of ['', 'Look at the transition']) {
+      if (caption) await prompt.fill(caption);
+      await prompt.evaluate((el, mp4) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.items.add(new File([Uint8Array.from(atob(mp4), c => c.charCodeAt(0))], 'demo.mp4', { type: 'video/mp4' }));
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+      }, mp4);
+      await page.getByRole('button', { name: 'Remove demo.mp4' }).waitFor();
+      await prompt.press('Enter');
+      const row = page.locator('.k-user').last();
+      await row.getByRole('button', { name: 'Load video' }).click();
+      const player = row.locator('video');
+      await player.evaluate(el => el.play());
+      assert.equal(await player.evaluate(el => el.videoWidth), 32);
+      assert.equal((await row.locator('.user-text').allTextContents()).join(''), caption);
+      assert.equal(await row.getByText('Attached files (read these workspace copies as needed):').count(), 0);
+      await row.getByText('Prepared model input: file reference', { exact: true }).click();
+      await row.getByText('no transcript: whisper.cpp is not installed', { exact: true }).waitFor();
+    }
+    const sends = await page.evaluate(() => window.videoSends.map(({ text, documents }) => [text, documents[0].name, documents[0].data]));
+    assert.deepEqual(sends, [['', 'demo.mp4', mp4], ['Look at the transition', 'demo.mp4', mp4]]);
+    await page.evaluate(() => {
+      const p = window.__preview;
+      p.snap = { ...p.snap, sessionId: 'reopened', entries: structuredClone(p.snap.entries) };
+    });
+    const reopened = page.locator('.k-user').last();
+    await reopened.getByRole('button', { name: 'Load video' }).click();
+    await reopened.locator('video').evaluate(el => el.play());
+    assert.deepEqual(await page.evaluate(() => window.videoReads), [path, path, path]);
+    if (process.env.DIAL_VIDEO_SCREENSHOT) await reopened.screenshot({ path: process.env.DIAL_VIDEO_SCREENSHOT });
+    const platform = await page.evaluate(() => window.__preview.snap.platform);
+    await page.keyboard.press(platform === 'macos' ? 'Meta+f' : 'Control+f');
+    const find = page.getByRole('textbox', { name: 'Find in conversation' });
+    await find.fill('Look at the transition');
+    await reopened.locator('.user-text mark').getByText('Look at the transition', { exact: true }).waitFor();
+    await find.fill('whisper.cpp');
+    const match = page.locator('.k-user').getByText('Attachment search match', { exact: true });
+    await match.waitFor();
+    await match.locator('..').locator('mark').getByText('whisper.cpp', { exact: true }).waitFor();
+    assert.equal(await page.locator('.k-user .user-text mark').count(), 0);
+    await find.press('Escape');
+    await page.evaluate(() => {
+      const backend = window.__dialDevInternals;
+      const invoke = backend.invoke.bind(backend);
+      backend.invoke = (command, args) => command === 'read_transcript_video'
+        ? Promise.reject(new Error('File not found')) : invoke(command, args);
+      const p = window.__preview;
+      p.snap = { ...p.snap, sessionId: 'recording-missing', entries: structuredClone(p.snap.entries) };
+    });
+    await reopened.getByRole('button', { name: 'Load video' }).click();
+    await reopened.getByText('Video unavailable or unsupported by this player.', { exact: true }).waitFor();
+    assert.equal(await reopened.locator('video').count(), 0);
+    assert.equal(await reopened.locator('.user-text').textContent(), 'Look at the transition');
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: the composer keeps voice images until the engine accepts them`, async () => {
   const page = await browser.newPage();
   try {
@@ -1221,14 +1305,52 @@ test(`${browserName}: transcript glides on growth and holds position through lat
         const before = sample();
         p.patch({ historyLoading: false });
         for (let i = 0; i < 12 && !finish; i++) await tick();
-        finish({ session_id: p.snap.sessionId, turns: [{ id: 'done', outcome: 'completed' }] });
+        // Results appear on their own only when a turn ends unusually; that is the late arrival to hold steady through.
+        finish({ session_id: p.snap.sessionId, turns: [{ id: 'done', outcome: 'stopped' }] });
         await tick(); await tick();
         return { before, after: sample(), summary: el.querySelector('.recorded summary')?.textContent };
       } finally { ipc.invoke = original; }
     });
-    assert.match(reopen.summary, /Turn results.*completed/);
+    assert.match(reopen.summary, /Turn results.*stopped/);
     assert.ok(Math.abs(reopen.after.y - reopen.before.y) <= 1, 'late results do not move the reply');
     assert.ok(Math.abs(reopen.after.top - reopen.before.top) <= 1, 'late results do not change the scroll position');
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: a turn's work folds under Working/Worked for, with the plan checked off while it runs`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.scroller .row').last().waitFor();
+    const tool = (key, label, target, state = 'succeeded') => ({ kind: 'tool', key, label, activity: 'read', target, tone: null, check: false, state, progress: null, input: null, output: { caption: 'result', text: 'ok' }, changedPaths: [], images: [], facts: [] });
+    const tail = (running) => [
+      { kind: 'user', text: 'Put the batch back.', images: 0 },
+      tool('fold-r1', 'Read', 'src/a.ts'),
+      { kind: 'assistant', text: 'Restoring the batch now.', reasoning: '', streaming: false, abandoned: false },
+      tool('fold-c1', 'Run', 'pnpm test', running ? 'running' : 'succeeded'),
+      ...(running ? [] : [{ kind: 'assistant', text: 'Done, all tests pass.', reasoning: '', streaming: false, abandoned: false }]),
+    ];
+    const at = await page.evaluate(() => window.__preview.snap.entries.length);
+    await page.evaluate(({ at, entries }) => window.__preview.patch({ turnRunning: true, turnStartedAtMs: Date.now() - 14000, entriesFrom: at, entriesTail: entries,
+      plan: [{ text: 'Restore the batch', status: 'completed' }, { text: 'Run the tests', status: 'in_progress' }, { text: 'Open a PR', status: 'pending' }] }), { at, entries: tail(true) });
+    const live = page.locator('.k-work').last();
+    await live.getByRole('button', { name: /^Working for 1\ds · 1 tool call$/ }).waitFor();
+    const plan = live.getByRole('region', { name: 'Plan' });
+    await plan.getByText('1 of 3', { exact: true }).waitFor();
+    assert.equal(await plan.locator('[aria-current="step"]').textContent(), 'Run the tests');
+    assert.equal(await page.getByText('Restoring the batch now.').count(), 0, 'earlier work folds while the turn runs');
+    await page.locator('.k-run, .row', { hasText: 'pnpm test' }).last().waitFor();
+
+    await page.evaluate(({ at, entries }) => window.__preview.patch({ turnRunning: false, entriesFrom: at, entriesTail: entries }), { at, entries: tail(false) });
+    const worked = page.locator('.k-work').last().getByRole('button', { name: /^Worked for \d+s · 2 tool calls$/ });
+    await worked.waitFor();
+    assert.equal(await worked.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.getByRole('region', { name: 'Plan' }).count(), 0, 'the plan leaves with the finished turn');
+    await page.getByText('Done, all tests pass.').waitFor();
+    assert.equal(await page.getByText('Restoring the batch now.').count(), 0);
+    await worked.click();
+    assert.equal(await worked.getAttribute('aria-expanded'), 'true');
+    await page.getByText('Restoring the batch now.').waitFor();
   } finally { await page.close(); }
 });
 
@@ -2657,6 +2779,33 @@ test(`${browserName}: Workers animate Working… only while actively running`, a
   } finally { await page.close(); }
 });
 
+test(`${browserName}: a new turn does not start with the last turn's finished plan`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.sidebar').waitFor();
+    const card = page.locator('.plan-card');
+    const set = (fields) => page.evaluate((f) => { window.__preview.snap = { ...window.__preview.snap, ...f }; }, fields);
+    const user = { kind: 'user', text: 'Next request', images: 0 };
+    const finished = [{ text: 'Old step one', status: 'completed' }, { text: 'Old step two', status: 'completed' }];
+    // The last turn ended with every step done; the engine keeps that list.
+    await set({ turnRunning: false, plan: finished, entries: [user] });
+    await set({ turnRunning: true, entries: [user, { kind: 'assistant', text: '', reasoning: 'Thinking', streaming: true, abandoned: false }] });
+    await page.waitForTimeout(150);
+    assert.equal(await card.count(), 0, 'the finished plan from the last turn is not shown as this turn\'s plan');
+    // A plan this turn makes shows, and stays shown as it is checked off.
+    await set({ plan: [{ text: 'New step', status: 'in_progress' }] });
+    await card.getByText('New step').waitFor();
+    await set({ plan: [{ text: 'New step', status: 'completed' }] });
+    await card.getByText('1 of 1').waitFor();
+    // An unfinished plan carried into the next turn keeps showing.
+    await set({ turnRunning: false });
+    await set({ plan: [{ text: 'Carry on', status: 'completed' }, { text: 'Still open', status: 'pending' }] });
+    await set({ turnRunning: true });
+    await card.getByText('Still open').waitFor();
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: calls Dial batched are joined by one green line`, async () => {
   const page = await browser.newPage();
   try {
@@ -2677,6 +2826,8 @@ test(`${browserName}: calls Dial batched are joined by one green line`, async ()
         ],
       };
     });
+    // The finished turn's calls fold under its "Worked" line until opened.
+    await page.locator('.k-work').last().getByRole('button', { name: /^Worked/ }).click();
     const run = page.locator('.run').last();
     await run.locator('.line').click();
     const calls = run.locator('.call');

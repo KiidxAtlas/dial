@@ -307,7 +307,11 @@ enum DelegationLaunch {
     Name,
     Naming(crate::engine::RpcReply),
     Send,
-    Sending(crate::engine::RpcReply),
+    Sending {
+        reply: crate::engine::RpcReply,
+        request: Option<dial_client::RequestId>,
+        observed_work: bool,
+    },
     Accepted,
 }
 
@@ -319,7 +323,7 @@ impl DelegatedRunner {
     fn prompt_submitted(&self) -> bool {
         matches!(
             self.launch,
-            DelegationLaunch::Sending(_) | DelegationLaunch::Accepted
+            DelegationLaunch::Sending { .. } | DelegationLaunch::Accepted
         )
     }
 
@@ -332,14 +336,63 @@ impl DelegatedRunner {
         self.activity_at = self.activity_at.max(Some(unix));
     }
 
-    /// A queued send is not an accepted turn. Wait for the receipt for this exact
-    /// request (first attributable work, or its response for a non-streamed turn).
+    /// Only work after this runner's send was issued can stand in for its receipt. Older engines
+    /// may omit attribution; in that case use turn output from this dedicated session only.
+    fn observe_launch(&mut self, update: &crate::engine::Update) {
+        use crate::engine::Update;
+        use dial_client::Message;
+
+        let DelegationLaunch::Sending {
+            request,
+            observed_work,
+            ..
+        } = &mut self.launch
+        else {
+            return;
+        };
+        match update {
+            Update::Requested {
+                command: Command::Send { text, .. },
+                id,
+            } if request.is_none() && text == &self.prompt => *request = Some(*id),
+            Update::Message(Message::Event(event))
+                if request.is_some()
+                    && event
+                        .session_id()
+                        .is_none_or(|id| self.session_id.as_deref() == Some(id))
+                    && (event.body["request_id"].is_null() || event.request_id() == *request)
+                    && matches!(
+                        event.kind.as_str(),
+                        "text"
+                            | "reasoning"
+                            | "tool_call"
+                            | "tool_result"
+                            | "approval"
+                            | "question"
+                    ) =>
+            {
+                *observed_work = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// A queued send is not an accepted turn. Require observed work or the send receipt.
     fn advance_launch(&mut self, tab: &mut Tab, host: &Host) -> Result<bool, String> {
         use crate::engine::RpcFailure;
         use DelegationLaunch::*;
         use std::sync::mpsc::TryRecvError;
 
-        if let Naming(reply) | Sending(reply) = &self.launch {
+        if matches!(
+            self.launch,
+            Sending {
+                observed_work: true,
+                ..
+            }
+        ) {
+            self.launch = Accepted;
+        }
+        if let Naming(reply) | Sending { reply, .. } = &self.launch {
             let naming = matches!(self.launch, Naming(_));
             match reply.try_recv() {
                 Ok(Ok(_)) if naming => {
@@ -363,7 +416,7 @@ impl DelegatedRunner {
                     self.launch = Name;
                     return Ok(false);
                 }
-                // The title is optional; only the prompt receipt decides if work started.
+                // The title is optional; only evidence from the delegated turn counts.
                 Ok(Err(_)) if naming => self.launch = Send,
                 Ok(Err(error)) => return Err(error.to_string()),
                 Err(TryRecvError::Disconnected) => {
@@ -378,7 +431,7 @@ impl DelegatedRunner {
         if self.since.elapsed() >= DELEGATION_STARTUP {
             return Err(NO_DELEGATION_FIRST_TURN.into());
         }
-        if matches!(self.launch, Sending(_))
+        if matches!(self.launch, Sending { .. })
             || !host.allow_work
             || self.retry_at.is_some_and(|at| now() < at)
             || tab.session().is_none()
@@ -395,7 +448,13 @@ impl DelegatedRunner {
                 let (_, method, params) = Command::Rename(delegation_title(&self.goal)).request();
                 self.launch = Naming(engine.rpc(method, params)?);
             }
-            Send => self.launch = Sending(tab.submit_prompt(text_command(self.prompt.clone()))?),
+            Send => {
+                self.launch = Sending {
+                    reply: tab.submit_prompt(text_command(self.prompt.clone()))?,
+                    request: None,
+                    observed_work: false,
+                };
+            }
             _ => {}
         }
         Ok(false)
@@ -770,7 +829,7 @@ impl Chat {
         for (goal, work) in std::mem::take(&mut status.work) {
             let start = match &work {
                 Work::Unsaved(reason) => StartStatus::Failed(reason.clone()),
-                // The job 27 check: only an acknowledged first turn counts as started.
+                // Only evidence of the first turn counts, not a queued send or an open session.
                 Work::Delegation(id)
                     if self
                         .delegations
@@ -2670,14 +2729,16 @@ impl Chat {
                 self.unspoken_status.clear();
             }
         }
-        // Any engine message is activity, not only stream events (the journal is checked too).
-        if let crate::engine::Update::Message(_) = update
-            && let Some(runner) = self
-                .delegations
-                .iter_mut()
-                .find(|runner| runner.tab == tab.id)
+        if let Some(runner) = self
+            .delegations
+            .iter_mut()
+            .find(|runner| runner.tab == tab.id)
         {
-            runner.touch(std::time::Instant::now());
+            runner.observe_launch(update);
+            // Any engine message is activity, not only stream events (the journal is checked too).
+            if matches!(update, crate::engine::Update::Message(_)) {
+                runner.touch(std::time::Instant::now());
+            }
         }
     }
 

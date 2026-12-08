@@ -42,6 +42,13 @@ fn successful_edit_model_projection_keeps_fresh_anchors_and_raw_diff() {
     assert!(model.contains("2:TWO\n"), "{model}");
     let fresh = tag_of("one\nTWO\nthree\n");
     assert!(model.contains(&format!("[a.txt#{fresh}]")), "{model}");
+    // Clients get the file's totals as data; the model does not.
+    let counts = &output.data.as_ref().unwrap()["line_counts"];
+    assert_eq!(
+        counts,
+        &serde_json::json!([{"path": path.to_string_lossy(), "added": 1, "removed": 1}])
+    );
+    assert!(!model.contains("line_counts"), "{model}");
     // The retained anchor is immediately usable without a redundant read.
     edit(&ws, &format!("[a.txt#{fresh}]\nPUT 2.=2:\n+again\n")).unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), "one\nagain\nthree\n");
@@ -1013,7 +1020,8 @@ fn resume_rehydrates_witnesses_from_a_multi_path_read() {
     fs::create_dir(dir.path().join("pkg")).unwrap();
     fs::write(dir.path().join("a.py"), "x = 1\ny = 2\n").unwrap();
     fs::write(dir.path().join("b.py"), "def f():\n    return 1\n").unwrap();
-    let args = serde_json::json!({"paths": ["pkg", "a.py", "b.py:1-1"]});
+    // `widen: false` keeps `b.py:1-1` exact; by default it would widen to the whole `def f`.
+    let args = serde_json::json!({"paths": ["pkg", "a.py", "b.py:1-1"], "widen": false});
     let read = crate::tools::execute(&first, "read", &args, 20);
     assert!(!read.is_error, "{}", read.text);
     let tag_a = tag_of("x = 1\ny = 2\n");

@@ -1537,8 +1537,9 @@ impl Workspace {
     }
 }
 
-const HASHLINE_READ_DESC: &str = "read: view any file or directory without changing it; prefer it to shell viewers. Decodes text, \
-documents, data, databases (read-only), archives, media, executables; other binaries as hex. Suffixes: `:50-100`, \
+const HASHLINE_READ_DESC: &str = "read: first choice for inspecting any file or directory without changing it, even if the format is unknown. \
+Prefer it to shell viewers or custom parsing for inspection. It decodes text, documents, data, read-only databases, archives, media, and executables; \
+shows structure and integrity diagnostics when supported; and displays other binaries as hex. Suffixes: `:50-100`, \
 `:50+20`, `:-30`, `:80~10` (context), `:sym=NAME`, `:outline`, `:bytes=O+N`, `:raw` (non-editable); \
 format parts `:member`, `:table`, `:sheet=N`. `paths` reads up to 16 targets. Also `ssh://host/path`, `http(s)://`, \
 `pr://N`, `issue://N`, `conflict://`, `artifact://H`. Output: a `[PATH#TAG]` header, then `LINE:TEXT` rows; edit needs \
@@ -1561,8 +1562,9 @@ Move code: `CUT 3.=5 @tmp` then `PUT >9 @tmp` (across files too; `PUT N.=M @tmp`
 Example: `[src/main.rs#3FA9]` then `PUT 4.=4:` and `+    let total = a + b;` on separate lines.
 One section per file. Success returns a fresh header and changed lines. Unchanged witnessed lines survive version changes; conflicting anchors return current context. Read only missing target ranges, then retry with their header; complete numbered rows in the diagnostic already count."#;
 
-const REPLACE_READ_DESC: &str = "read: view any file or directory without changing it; use it over shell viewers, once per file. Decodes text, \
-documents, data, databases (read-only), archives, media, executables; other binaries as hex. Suffixes: `:50-100`, \
+const REPLACE_READ_DESC: &str = "read: first choice for inspecting any file or directory without changing it, even if the format is unknown. \
+Prefer it to shell viewers or custom parsing for inspection. It decodes text, documents, data, read-only databases, archives, media, and executables; \
+shows structure and integrity diagnostics when supported; and displays other binaries as hex. Suffixes: `:50-100`, \
 `:50+150`, `:80~10` (context), `:sym=NAME`, `:bytes=O+N`, `:outline` (file or dir); format parts `:member`, `:table`, \
 `:sheet=N`. `paths` reads up to 16 targets. Also `artifact://H`. Lines are numbered. Stops at 48 KiB; the footer \
 names the next range. Large or unfamiliar files: `grep`, `:outline` or `:sym=` first, then read only the needed \
@@ -1592,6 +1594,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                     "budget": {"type":"integer","minimum":1024,"maximum":49152,"description":"Smaller output byte cap."},
                     "fresh": {"type":"boolean","description":"Resend rows already visible."},
                     "structural_context": {"type":"boolean","description":"After anchored source rows, add bounded syntax context for enclosing declarations. Context is not editable evidence."},
+                    "widen": {"type":"boolean","description":"Line ranges that cut a small declaration are widened to it by default; false keeps the exact range."},
                 }),
                 &[],
             );

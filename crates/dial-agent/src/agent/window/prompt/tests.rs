@@ -321,6 +321,7 @@ fn supported_target_guidance_is_carried_by_every_focused_profile() {
             "smallest discriminating check",
             "materially changes correctness, scope or authorization",
             "change course on contradictory evidence",
+            "Test a plausible candidate with a cheap, reversible check before reconsidering",
         ] {
             assert!(guidance.contains(phrase), "lean={lean} lost {phrase:?}");
         }

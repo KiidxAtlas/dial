@@ -22,7 +22,9 @@ pub(crate) const KNOWN_READ_TARGETS: &str = " Reuse complete numbered rows. Put 
 pub(crate) const KNOWN_LOOKUPS: &str =
     " Send other independent lookups with known arguments in one response.";
 /// Follows a count of lone edits whose next round was a lone edit or check.
-pub(crate) const SPLIT_EDITS: &str = " When the next edit or the check is already decided, send it in the same response as the edit: one `edit` call can change several places and files, and a call needing a failed edit is skipped. Wait when a result decides the next step.";
+pub(crate) const SPLIT_EDITS: &str = " When the next edit or the check is already decided, send it in the same response as the edit: one `edit` call can change several places and files, its `verify` (test targets) or `acceptance` (a shell check) runs the check right after the change lands, and a call needing a failed edit is skipped. Wait when a result decides the next step.";
+/// Follows a count of lone shell commands that each ran in their own response.
+pub(crate) const SPLIT_SHELL: &str = " Chain commands whose order is already decided in one call (`a && b`, or `;` to keep going after a failure), and send independent commands in the same response. Wait when an output decides the next command.";
 pub(crate) const DISCOVERY_ONE_CALL: &str = "This request permits one tool call: inspect that declaration next if needed. One `read` can include other already-known relevant paths; wait for the result before choosing a dependent lookup.";
 pub(crate) const DISCOVERY_BATCH: &str = "Include other needed lookups in the same response only if their arguments are already known; wait for the result before choosing a dependent lookup.";
 

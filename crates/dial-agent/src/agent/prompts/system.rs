@@ -42,10 +42,10 @@ pub(crate) const TOOL_POLICY_SUFFIX: &str = "
 - Ground key contracts and state; sample only as needed. For clear artifacts, compute, write and validate in one run.
 - Keep arguments short; use `edit` for local changes. Diagnose before retrying; don't repeat an equivalent failure.";
 pub(crate) const LEAN_BATCHING: &str = "
-- Send all calls with known arguments in one response; finish last. Skip calls whose prerequisite failed. `&&`-chain dependent commands.";
+- Send all calls with known arguments in one response, including a read of the file a search will likely hit; finish last. Skip calls whose prerequisite failed. `&&`-chain dependent commands.";
 pub(crate) const LEAN_ONE_CALL: &str = "
 - This route allows one tool call per response: read its result before choosing the next action.";
-pub(in crate::agent) const DECISION_BOUNDARY: &str = "If a decision hinges on a missing fact, make the targeted tool call now and end the response at the calls. Use the result before deciding; keep check verdicts.";
+pub(in crate::agent) const DECISION_BOUNDARY: &str = "Missing fact? Make the targeted call and end at the calls. Test a plausible candidate with a cheap, reversible check before reconsidering. Use results; keep verdicts.";
 /// Present only when the presentation itself limits calls per response.
 pub(crate) const CALL_CONTRACT_PRECEDENCE: &str = "
 - The call limit outranks batching advice and counts bookkeeping calls.";

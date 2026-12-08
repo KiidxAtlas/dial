@@ -74,5 +74,42 @@ pub(super) fn preview(before: &str, after: &str) -> String {
     out
 }
 
+/// Lines added and removed between two texts, counted the same way as [`preview`].
+pub(super) fn line_counts(before: &str, after: &str) -> (usize, usize) {
+    if before == after {
+        return (0, 0);
+    }
+    let diff = TextDiff::configure()
+        .algorithm(Algorithm::Myers)
+        .timeout(DIFF_TIMEOUT)
+        .diff_lines(before, after);
+    let (mut added, mut removed) = (0, 0);
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            ChangeTag::Insert => added += 1,
+            ChangeTag::Delete => removed += 1,
+            ChangeTag::Equal => {}
+        }
+    }
+    (added, removed)
+}
+
+/// The totals in a [`preview`]'s `change preview (+A -R lines)` header; they count the whole
+/// change even when the hunks below were cut short.
+pub(super) fn preview_counts(preview: &str) -> Option<(usize, usize)> {
+    let rest = preview.split("change preview (+").nth(1)?;
+    let (added, rest) = rest.split_once(" -")?;
+    let (removed, _) = rest.split_once(" lines)")?;
+    Some((added.parse().ok()?, removed.parse().ok()?))
+}
+
+/// One file's entry in a result's `line_counts` data, which clients show beside the file.
+pub(crate) fn line_count_entry(
+    path: &std::path::Path,
+    (added, removed): (usize, usize),
+) -> serde_json::Value {
+    serde_json::json!({"path": path.to_string_lossy(), "added": added, "removed": removed})
+}
+
 #[cfg(test)]
 mod tests;

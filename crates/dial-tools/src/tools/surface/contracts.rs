@@ -91,6 +91,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "budget",
             "fresh",
             "structural_context",
+            "widen",
         ],
     ),
     ("ast_edit", &["allow_syntax_errors"]),

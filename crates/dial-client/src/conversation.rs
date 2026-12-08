@@ -12,7 +12,7 @@
 //! `ready` frame before feeding its messages.
 use crate::{ApprovalRequest, Event, Message, Ready, RequestId};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One row of the conversation, in display order.
@@ -213,6 +213,9 @@ pub struct Conversation {
     batch_used: bool,
     /// The response that produced the current batch has ended; the next tool row starts a new one.
     batch_closed: bool,
+    /// Ids of runtime nodes seen in `state_node` events. A node whose parent is one of them runs
+    /// inside another (a worker); any other parent is the journal entry it is anchored to.
+    runtime_nodes: HashSet<String>,
 }
 
 impl Conversation {
@@ -499,12 +502,22 @@ impl Conversation {
             }
             // A successful top-level model request: `state_node` from a tree-event client,
             // `inference_done` once the client turned tree events off (`Launch::tree_events`).
-            "state_node"
-                if body["node"]["kind"] == "inference"
-                    && body["node"]["parent"].is_null()
-                    && body["node"]["result"]["phase"] == "completed" =>
-            {
-                self.end_model_request()
+            "state_node" => {
+                let node = &body["node"];
+                let top_level = node["parent"]
+                    .as_str()
+                    .is_none_or(|parent| !self.runtime_nodes.contains(parent));
+                if let Some(id) = node["id"].as_str() {
+                    self.runtime_nodes.insert(id.to_owned());
+                }
+                node["kind"] == "inference"
+                    && top_level
+                    && node["result"]["phase"] == "completed"
+                    && self.end_model_request()
+            }
+            "state_reset" => {
+                self.runtime_nodes.clear();
+                false
             }
             "inference_done" => self.end_model_request(),
             "text" => {

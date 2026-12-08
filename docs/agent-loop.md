@@ -96,17 +96,43 @@ latency fields for elapsed durations. This is not a trace of provider internals 
 
 Session behavior measures the current reasoning phase from the first visible reasoning chunk;
 it cannot see hidden reasoning. Reaching the time threshold (30 seconds by default) updates the
-dashboard but does not by itself discard generation. After a tool round that stalled, an eligible
-reasoning-only response can restart once per turn with a transient review. A first request or a
-request following productive work is not restarted by this review. If an answer or tool output
-has started, the review does not interrupt it. Signed-thinking routes, provider-owned agents,
-and repair requests remain excluded; user stops and inference limits remain in force.
+dashboard. A reasoning-only request can restart once per turn with a transient review if the prior
+tool round stalled, or if a tool-enabled request keeps repeating a phrase (including on its first
+request). After the reasoning-time threshold, the detector looks for at least four disjoint matches
+of a ten-word phrase in a recent 2,048-word window, ignoring punctuation and case. After twice the
+threshold (60 seconds by default), disjoint matches of an eight-word phrase also qualify. Higher
+Repeats settings raise the count; zero disables the phrase signal. Elapsed time alone does not count
+as repetition. Repetition is a heuristic, not a verdict about correctness. A reply already producing
+answer text or tool calls is not interrupted. Signed-thinking
+routes, provider-owned agents, and repair requests remain excluded; user stops and inference limits
+remain in force.
+The repetition retry asks for the smallest check that could disprove a plausible candidate. It
+asks for an explicit failure on mismatch, a rerun after correction, and verification of any saved
+artifact with its actual consumer. If no useful check applies, it does not ask for a tool call.
 The bars use observations saved across the session: longest visible reasoning span (including the
 live span while it streams), read imbalance, unchanged repeat rate, and wandering rate. Recent
 calls still supply examples and trigger reviews; a past pattern does not by itself trigger another review.
 Each session can change its thresholds between turns: visible reasoning seconds, stale reads without
 actions, unchanged repeats, and switches between stale lookups. Zero disables the signal; wandering
 is off by default. Desktop's manual nudges use the regular steering queue instead of these triggers.
+
+#### Local recovery advisor
+
+**Settings → Experimental → Local recovery advisor** (`experimental.local_recovery_advisor`)
+is on by default and can be turned off with `experimental.local_recovery_advisor = false`.
+After the existing repetition detector stops a reasoning-only request, Dial
+can ask the active local model, on the same route, to consolidate the complete visible reasoning
+and select one concrete next action from the approaches already considered. This runs after the
+stopped request settles. The advisor has no tools. Dial sends only the selected action to the
+original model as a one-shot instruction to execute it without reopening the analysis. Any tool
+call the original model makes still goes through normal admission and permissions.
+The trace is transient and redacted before use; if it exceeds 256 KiB, Dial skips the advisor
+instead of sending a partial trace. The generic review restart still uses only its short excerpt.
+The advisor does not override temperature. Tie-break instructions do not guarantee determinism.
+
+Without an eligible action or a valid selection before the short deadline, Dial uses the existing
+review restart. A reply already producing an answer or tool call wins; user stops and turn limits
+still apply. This runs in the main chat loop, not in hosted inference or delegated worker loops.
 
 ## Launch-context recovery
 
@@ -1885,6 +1911,8 @@ opt-in, independent of normal verification. Enable or disable each independently
   A provider retry cancels outstanding early reads from the discarded attempt.
   When a decision hinges on a missing fact, request the targeted tool early and end the reply at
   the calls. Results are available on the next model request, not to the current generation.
+  Once there is a plausible candidate, prefer a cheap, reversible check that can inform the next
+  decision over rethinking the design without new evidence.
   Scheduling metrics distinguish starts, reuse, invalidation, and retry discards. The overlap
   metric sums each recorded reply's longest reused read overlap with generation; it isn't
   wall-clock time saved. Compare complete turns with streaming on and off to measure speedup.

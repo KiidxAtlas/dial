@@ -150,6 +150,53 @@ fn an_edit_shows_its_hunks_instead_of_the_patch_and_receipt() {
 }
 
 #[test]
+fn line_counts_come_from_result_data_else_a_single_file_preview_header() {
+    let call = |text: &str, paths: &[&str], data: Option<Value>| {
+        let tool = ToolEntry {
+            call_id: "w1".into(),
+            name: "write".into(),
+            result: Some(dial_client::ToolOutcome {
+                text: text.into(),
+                data,
+                ..outcome(Some(true), paths)
+            }),
+            ..ToolEntry::default()
+        };
+        ToolView::new(0, &tool, &workspace()).line_counts
+    };
+    let count = |path: &str, added, removed| LineCount {
+        path: path.into(),
+        added,
+        removed,
+    };
+    // A whole-file write reports its totals as data, for every file it changed.
+    let both = call(
+        "created 3319 supplied bytes (81 lines) to a.ts",
+        &["/home/ada/work/app/a.ts", "/home/ada/work/app/b.ts"],
+        Some(json!({"line_counts": [
+            {"path": "/home/ada/work/app/a.ts", "added": 81, "removed": 0},
+            {"path": "/home/ada/work/app/b.ts", "added": 2, "removed": 5},
+        ]})),
+    );
+    assert_eq!(both, vec![count("a.ts", 81, 0), count("b.ts", 2, 5)]);
+    // Older results: the header's totals, even when the hunks below were cut short.
+    let old = call(
+        "[a.ts#1]\nupdated (+3 -0 lines)\n\nchange preview (+300 -2 lines)\n@@ -1 +1,300 @@\n+x\n[diff preview truncated; read the changed region for full content]",
+        &["/home/ada/work/app/a.ts"],
+        None,
+    );
+    assert_eq!(old, vec![count("a.ts", 300, 2)]);
+    assert!(
+        call(
+            "created 2 supplied bytes (1 lines) to a.ts",
+            &["/home/ada/work/app/a.ts"],
+            None
+        )
+        .is_empty()
+    );
+}
+
+#[test]
 fn generated_images_show_inline_from_changed_paths_else_the_output_argument() {
     let w = workspace();
     let args = r#"{"prompt":"a kite","output":"art/kite.png"}"#;

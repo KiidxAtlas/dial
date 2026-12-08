@@ -560,6 +560,14 @@ impl Tree {
             .cloned()
             .collect()
     }
+    /// Whether `id` names a node of this tree (rather than, say, the journal entry it is anchored to).
+    pub fn contains(&self, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .nodes
+            .contains_key(id)
+    }
     pub fn start(&self, kind: &str, label: &str, parent: Option<String>) -> Body {
         self.start_with_timeline(kind, label, parent, None)
     }

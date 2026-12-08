@@ -775,6 +775,21 @@ impl Backend {
         self.next_failover = controls.failover;
     }
 
+    /// Keep auxiliary requests from inheriting or consuming controls for the main inference.
+    pub fn with_isolated_request_controls<T>(&mut self, call: impl FnOnce(&mut Self) -> T) -> T {
+        let controls = self.request_controls();
+        self.next_profile = None;
+        self.next_local_hints = None;
+        self.next_failover = None;
+        let model_loading = std::mem::take(&mut self.next_model_loading);
+        let last_local_hints = std::mem::take(&mut self.last_local_hints);
+        let result = call(self);
+        self.restore_request_controls(&controls);
+        self.next_model_loading = model_loading;
+        self.last_local_hints = last_local_hints;
+        result
+    }
+
     /// Consumed once at the request boundary; transport retries keep the same profile.
     pub fn next_request_profile(&mut self, profile: Option<llm::profiles::ModelProfile>) {
         self.next_profile = profile;
@@ -1173,6 +1188,12 @@ impl Backend {
             }
             _ => false,
         }
+    }
+
+    /// OAuth endpoint grants can replace the configured URL at dispatch; a loopback URL
+    /// alone is not enough to promise that an auxiliary request stays on-device.
+    pub fn allows_local_recovery_advisor(&self) -> bool {
+        self.local_inference() && self.oauth.is_none()
     }
 
     /// How this route carries a cache-stable tool surface ([`llm::tool_offer`]): deferred tools on

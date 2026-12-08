@@ -209,7 +209,7 @@ fn session_review_interrupts_the_stream_and_sends_one_transient_review() {
             self.threshold_seen |= report["critical"] == true
                 && report["live_reasoning_ms"]
                     .as_u64()
-                    .is_some_and(|ms| ms >= 30_000);
+                    .is_some_and(|ms| ms >= 5_000);
         }
         fn inference_discarded(&mut self, reason: &str) {
             assert!(reason.contains("session review threshold"), "{reason}");
@@ -223,7 +223,7 @@ fn session_review_interrupts_the_stream_and_sends_one_transient_review() {
     let (tx, rx) = std::sync::mpsc::channel();
     let first = json!({"choices":[{"delta":{"reasoning_content":"Checking the evidence."},"finish_reason":null}]});
     tx.send(format!("data: {first}\n\n")).unwrap();
-    let read = calls(&[("read", json!({"path": "value.txt"}))]);
+    let read = calls(&[("read", json!({"path": "missing.txt"}))]);
     let server = llm::fake::serve_chat_with_optional_probes(vec![
         read,
         llm::fake::Script::SseControlled(rx),
@@ -234,8 +234,11 @@ fn session_review_interrupts_the_stream_and_sends_one_transient_review() {
         "[compaction]\nenabled=false\n[harness]\ntools=['read']\n",
         |agent| {
             connect(agent, &server.url);
-            std::fs::write(agent.workspace.root().join("value.txt"), "fixture value\n").unwrap();
             let mut ui = ReviewUi::default();
+            // Test the review, not its race with the independent 30-second silence guard.
+            agent
+                .set_session_review_threshold("reasoning", 5, &mut ui)
+                .unwrap();
             assert_eq!(agent.turn("Say done", &mut ui).unwrap().text, "Done.");
             assert_eq!(ui.discarded, 1);
             assert!(ui.threshold_seen);
@@ -256,12 +259,12 @@ fn session_review_interrupts_the_stream_and_sends_one_transient_review() {
     drop(tx);
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 4);
-    assert!(mentions(&requests[1], "fixture value"));
-    assert!(mentions(&requests[2], "fixture value"));
+    assert!(mentions(&requests[1], "missing.txt"));
+    assert!(mentions(&requests[2], "missing.txt"));
     assert!(!mentions(&requests[1], "Session behavior review"));
     for text in [
         "Session behavior review",
-        "Reasoning time: [##########] 100/100",
+        "Reasoning time:",
         "Actions / reads:",
         "Repeats:",
         "Wandering:",
@@ -269,7 +272,159 @@ fn session_review_interrupts_the_stream_and_sends_one_transient_review() {
     ] {
         assert!(mentions(&requests[2], text), "replacement missing {text}");
     }
+    assert!(!mentions(&requests[2], "most likely to disprove it"));
     assert!(!mentions(&requests[3], "Session behavior review"));
+}
+
+#[test]
+fn session_review_nudges_repeating_reasoning_on_the_first_request_only() {
+    #[derive(Default)]
+    struct ReviewUi(Vec<String>);
+    impl Ui for ReviewUi {
+        fn inference_discarded(&mut self, reason: &str) {
+            self.0.push(reason.to_owned());
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thought = "The date must not immediately touch any letters or digits";
+    // Different surrounding text avoids triggering the separate exact-cycle guard.
+    for prefix in ["First", "Next", "Again", "Finally"] {
+        let frame = json!({"choices":[{"delta":{"reasoning_content":format!("{prefix}: {thought}. ")},"finish_reason":null}]});
+        tx.send(format!("data: {frame}\n\n")).unwrap();
+    }
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
+        llm::fake::Script::SseControlled(rx),
+        response("Done.", None),
+    ]);
+    with_agent(
+        "[compaction]\nenabled=false\n[harness]\ntools=['read']\n",
+        |agent| {
+            connect(agent, &server.url);
+            let mut ui = ReviewUi::default();
+            agent
+                .set_session_review_threshold("reasoning", 5, &mut ui)
+                .unwrap();
+            assert_eq!(
+                agent.turn("Check the boundary", &mut ui).unwrap().text,
+                "Done."
+            );
+            assert_eq!(ui.0.len(), 1);
+            assert!(ui.0[0].contains("repeating the same phrase"));
+            assert!(
+                agent
+                    .session
+                    .messages()
+                    .iter()
+                    .all(|message| !message.to_string().contains("Session behavior review"))
+            );
+        },
+    );
+    drop(tx);
+    let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 2);
+    assert!(!mentions(&requests[0], "Session behavior review"));
+    assert!(mentions(&requests[1], "repeating the same phrase"));
+    for text in [
+        "most likely to disprove it",
+        "assert the expected result",
+        "rerun the same check",
+        "check the saved result with its actual consumer",
+        "If no useful check applies",
+    ] {
+        assert!(mentions(&requests[1], text), "retry missing {text}");
+    }
+}
+
+#[test]
+fn local_recovery_advisor_redirects_the_original_model_with_one_action() {
+    let goal = "Prepare a client email about several weeks of underpayment";
+    let next_action = "Draft the email asking payroll to reconcile the last three pay periods against the written pay terms.";
+    for (enabled, selection, expect_action) in [
+        (true, json!({"next_action":next_action}).to_string(), true),
+        (true, json!({"next_action":null}).to_string(), false),
+        (true, "Draft something or keep exploring".into(), false),
+        (false, String::new(), false),
+    ] {
+        let mut stream = String::new();
+        let mut trace = String::new();
+        for prefix in ["First", "Next", "Again", "Finally"] {
+            let chunk =
+                format!("{prefix}: The written pay terms are the starting point for the email. ");
+            let frame =
+                json!({"choices":[{"delta":{"reasoning_content":chunk},"finish_reason":null}]});
+            stream.push_str(&format!("data: {frame}\n\n"));
+            trace.push_str(&chunk);
+        }
+        let tail = format!(
+            "{} Late evidence marker: there are three affected pay periods.",
+            "detail ".repeat(350)
+        );
+        let frame = json!({"choices":[{"delta":{"reasoning_content":tail},"finish_reason":null}]});
+        stream.push_str(&format!("data: {frame}\n\n"));
+        trace.push_str(&tail);
+        let mut scripts = vec![llm::fake::Script::DripAfter {
+            first: stream,
+            pause: std::time::Duration::from_millis(100),
+            count: 100,
+        }];
+        if enabled {
+            scripts.push(response(&selection, None));
+        }
+        scripts.push(response("Draft ready.", None));
+        scripts.push(response("Done.", None));
+        let server = llm::fake::serve_chat_with_optional_probes(scripts);
+        with_agent(
+            &format!(
+                "[compaction]\nenabled=false\n[harness]\ntools=['read']\ntemperature=0.65\n[experimental]\nlocal_recovery_advisor={enabled}\n"
+            ),
+            |agent| {
+                connect(agent, &server.url);
+                let mut ui = NullUi;
+                agent
+                    .set_session_review_threshold("reasoning", 5, &mut ui)
+                    .unwrap();
+                assert_eq!(agent.turn(goal, &mut ui).unwrap().text, "Draft ready.");
+                assert!(
+                    agent
+                        .session
+                        .messages()
+                        .iter()
+                        .all(|message| !message.to_string().contains(next_action))
+                );
+                assert_eq!(agent.turn("Thanks", &mut ui).unwrap().text, "Done.");
+            },
+        );
+        let requests = completion_requests(&server);
+        assert_eq!(requests.len(), 3 + usize::from(enabled));
+        let resumed = &requests[1 + usize::from(enabled)];
+        assert_eq!(requests[0]["temperature"], json!(0.65));
+        assert_eq!(resumed["temperature"], requests[0]["temperature"]);
+        if enabled {
+            assert_eq!(requests[1]["temperature"], requests[0]["temperature"]);
+            assert!(mentions(&requests[1], "You are a recovery advisor"));
+            let payload: Value =
+                serde_json::from_str(requests[1]["messages"][1]["content"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(payload["user_task"], goal);
+            assert_eq!(payload["stalled_reasoning_trace"], trace);
+            assert!(requests[1]["tools"].as_array().is_none_or(Vec::is_empty));
+        }
+        assert!(mentions(resumed, goal));
+        assert!(!mentions(resumed, "You are a recovery advisor"));
+        assert!(!mentions(resumed, "Late evidence marker"));
+        assert_eq!(
+            mentions(
+                resumed,
+                &format!("Execute this exact next action: {next_action}")
+            ),
+            expect_action
+        );
+        assert_eq!(
+            mentions(resumed, "repeating the same phrase"),
+            !expect_action
+        );
+        assert!(!mentions(requests.last().unwrap(), next_action));
+    }
 }
 
 #[test]

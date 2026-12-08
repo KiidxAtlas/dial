@@ -2632,12 +2632,12 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
         if automatic_numbered_excerpt(args)
             && complete
             && resolved.missing.is_empty()
-            && state.matches == 1
+            && state.files.len() <= preview::FEW_FILES
             && state.capped_files.is_empty()
             && state.unreadable == 0
             && state.oversized == 0
         {
-            preview::append_single(ws, &state.files, &state.matcher, &mut page);
+            preview::append_few(ws, &state.files, &state.matcher, &mut page);
         }
         (page, focused)
     } else {

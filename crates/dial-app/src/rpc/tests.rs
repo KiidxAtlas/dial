@@ -677,14 +677,27 @@ fn only_a_completed_top_level_inference_ends_a_model_request() {
         }))
         .unwrap()
     };
-    assert!(ends_model_request(&node("inference", None, "completed")));
-    assert!(!ends_model_request(&node("inference", None, "running")));
-    assert!(!ends_model_request(&node("inference", None, "failed")));
+    let top = |_: &str| false;
+    assert!(ends_model_request(
+        &node("inference", None, "completed"),
+        top
+    ));
+    assert!(!ends_model_request(
+        &node("inference", None, "running"),
+        top
+    ));
+    assert!(!ends_model_request(&node("inference", None, "failed"), top));
+    // In a session every node is anchored to the journal entry it follows.
     assert!(
-        !ends_model_request(&node("inference", Some("worker-1"), "completed")),
+        ends_model_request(&node("inference", Some("entry-7"), "completed"), top),
+        "anchored to a journal entry"
+    );
+    assert!(
+        !ends_model_request(&node("inference", Some("worker-1"), "completed"), |id| id
+            == "worker-1"),
         "a child's request"
     );
-    assert!(!ends_model_request(&node("tool", None, "completed")));
+    assert!(!ends_model_request(&node("tool", None, "completed"), top));
 }
 
 #[test]

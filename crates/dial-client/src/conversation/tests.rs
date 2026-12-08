@@ -933,6 +933,31 @@ fn completed_inference_keeps_earlier_rounds_out_of_later_retry_discard() {
     }
 }
 
+#[test]
+fn anchored_model_requests_end_a_batch_but_a_workers_do_not() {
+    let call = |id: &str| json!({"event":"tool_call","call_id":id,"name":"read","summary":""});
+    let node = |id: &str, kind: &str, parent: &str| json!({"event":"state_node","node":{"id":id,"kind":kind,"parent":parent,"result":{"phase":"completed"}}});
+    let mut view = Conversation::new();
+    feed(
+        &mut view,
+        vec![
+            // Session nodes hang off the journal entry they follow, not off another node.
+            call("a"),
+            node("runtime-1", "inference", "entry-1"),
+            call("b"),
+            node("runtime-2", "worker", "entry-2"),
+            node("runtime-3", "inference", "runtime-2"),
+            call("c"),
+            node("runtime-4", "inference", "entry-2"),
+            call("d"),
+        ],
+    );
+    let batches = batches(&view);
+    assert_ne!(batches[0], batches[1], "a completed request ends its batch");
+    assert_eq!(batches[1], batches[2], "a worker's request does not");
+    assert_ne!(batches[2], batches[3]);
+}
+
 /// Batch numbers of the tool rows, in order.
 fn batches(view: &Conversation) -> Vec<u32> {
     view.entries()

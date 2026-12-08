@@ -1066,6 +1066,7 @@ impl Tabs {
         let tab = self.active();
         if tab.protects_work()
             || tab.model.voice.prevents_restart()
+            || tab.model.voice.playback_pending()
             || matches!(
                 tab.model.connection(),
                 crate::model::Connection::Ended | crate::model::Connection::Failed(_)
@@ -1394,6 +1395,7 @@ impl Tabs {
             if index != self.active
                 && !retained.contains(&self.tabs[index].id)
                 && !self.tabs[index].protects_work()
+                && !self.tabs[index].model.voice.playback_pending()
             {
                 let tab = self.tabs.remove(index);
                 if let Some(id) = tab.session() {

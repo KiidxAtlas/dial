@@ -208,6 +208,9 @@ pub(crate) fn stage_prepared(
             let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(u64::MAX);
             if native_type(&name) && size > 0 && size <= MAX_NATIVE_BYTES {
                 media.push(format!("{relative}/{name}"));
+                if kind == super::media::Kind::Video {
+                    prompt.push_str("\n  - Sent to the model as video input: original recording.");
+                }
                 continue;
             }
             // Too large, or a container the engine does not send: a smaller copy goes instead.
