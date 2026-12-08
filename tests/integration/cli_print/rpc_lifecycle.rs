@@ -901,6 +901,8 @@ fn active_voice_picks_up_speaker_setup_and_reopens_with_the_saved_recognizer() {
     std::fs::write(&new_model, b"new").unwrap();
     let server = Server::new(vec![text("Spoken with the repaired backend.")]);
     let mut voice = RpcChild::start_with_companion_kind(&env, &server, "rpc", "conversation");
+    // Complete the first RPC's database initialization before opening a second connection.
+    assert_eq!(voice.next()["event"], "ready");
     let mut setup = RpcChild::start(&env, &server);
     setup.send(1, "set_settings", json!({"scope":"project","values":{
         "voice.stt.enabled":true, "voice.stt.capture":"command", "voice.stt.capture_command":[mic],
