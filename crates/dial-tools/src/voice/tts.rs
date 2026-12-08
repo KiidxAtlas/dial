@@ -1,4 +1,5 @@
 //! TTS backend resolution, safe command construction and audio playback.
+pub(crate) mod piper;
 pub mod tool;
 
 use super::barge_in::PlaybackEnvelope;

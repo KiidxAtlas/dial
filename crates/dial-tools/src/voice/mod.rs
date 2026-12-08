@@ -19,7 +19,7 @@ pub mod gesture;
 pub(crate) use tts::kokoro;
 pub mod listener;
 pub mod live;
-pub(crate) mod piper;
+pub(crate) use tts::piper;
 pub(crate) mod process;
 pub mod speakable;
 pub mod stt;

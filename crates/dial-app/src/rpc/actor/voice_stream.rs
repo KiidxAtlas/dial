@@ -11,7 +11,7 @@ use crate::voice::{
     speakable::speakable,
     tts::Audio,
 };
-use dial_desktop_companion::mind::{envelope_body, strip_envelope, visible_partial};
+use dial_protocol::companion_envelope::{envelope_body, strip_envelope, visible_partial};
 use std::collections::HashMap;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);

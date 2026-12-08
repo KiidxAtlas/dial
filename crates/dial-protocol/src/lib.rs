@@ -7,6 +7,7 @@
 
 pub mod capabilities;
 pub mod commands;
+pub mod companion_envelope;
 pub mod daemon;
 pub mod errors;
 pub mod events;

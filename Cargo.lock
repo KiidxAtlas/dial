@@ -2538,7 +2538,6 @@ dependencies = [
  "dial-build-info",
  "dial-computer",
  "dial-core",
- "dial-desktop-companion",
  "dial-llm",
  "dial-protocol",
  "dial-storage",
@@ -2722,6 +2721,7 @@ dependencies = [
 name = "dial-desktop-companion"
 version = "0.4.6"
 dependencies = [
+ "dial-protocol",
  "rusqlite",
  "serde",
  "serde_json",

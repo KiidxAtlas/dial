@@ -2,6 +2,8 @@
 //! `delete_session` and `pin_session`. They read or remove journals of the launched project only
 //! and never touch the active session, so they stay available while a turn runs. Opening and
 //! resuming sessions remain actor work (`resume`, `new_session`, `fork_session`).
+pub(super) mod transcript_export;
+
 use super::coded;
 use crate::config::paths::Layout;
 use crate::storage::{session::Session, session_pins};

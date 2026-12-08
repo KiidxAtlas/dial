@@ -6,19 +6,19 @@ use anyhow::{Context, Result};
 use dial_protocol::ErrorCode;
 use serde_json::{Value, json};
 
-use super::framing::{check_keys, coded};
+use super::super::framing::{check_keys, coded};
 use crate::config::paths::Layout;
 use crate::platform::fs as platform_fs;
 use crate::storage::session::{JournalSnapshot, Session};
 
-pub(super) struct Request {
+pub(in crate::rpc) struct Request {
     session_id: String,
     name: String,
     html: bool,
 }
 
 impl Request {
-    pub(super) fn parse(session_id: &str, params: &Value) -> Result<Self> {
+    pub(in crate::rpc) fn parse(session_id: &str, params: &Value) -> Result<Self> {
         if !params.is_null() {
             check_keys(params, &["format", "path", "session_id"], "export")?;
         }
@@ -66,11 +66,15 @@ impl Request {
         })
     }
 
-    pub(super) fn snapshot(self, layout: &Layout, snapshot: JournalSnapshot) -> Result<Value> {
+    pub(in crate::rpc) fn snapshot(
+        self,
+        layout: &Layout,
+        snapshot: JournalSnapshot,
+    ) -> Result<Value> {
         self.write(layout, &snapshot.read()?)
     }
 
-    pub(super) fn write(self, layout: &Layout, session: &Session) -> Result<Value> {
+    pub(in crate::rpc) fn write(self, layout: &Layout, session: &Session) -> Result<Value> {
         if session.id() != self.session_id {
             return Err(coded(ErrorCode::Conflict, "the active session changed"));
         }

@@ -54,7 +54,7 @@ mod shared_settings;
 mod side_control;
 mod skills;
 mod training;
-mod transcript_export;
+use sessions::transcript_export;
 mod tree;
 mod ui;
 use actor::voice_stream;
