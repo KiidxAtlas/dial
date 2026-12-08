@@ -1537,10 +1537,10 @@ impl Workspace {
     }
 }
 
-const HASHLINE_READ_DESC: &str = "read: first choice for inspecting any file or directory without changing it, even if the format is unknown. \
-Prefer it to shell viewers or custom parsing for inspection. It decodes text, documents, data, read-only databases, archives, media, and executables; \
-shows structure and integrity diagnostics when supported; and displays other binaries as hex. Suffixes: `:50-100`, \
-`:50+20`, `:-30`, `:80~10` (context), `:sym=NAME`, `:outline`, `:bytes=O+N`, `:raw` (non-editable); \
+const HASHLINE_READ_DESC: &str = "read: inspect files and directories without changes; prefer to shell viewers or custom parsing. \
+Decodes text, documents, data, read-only databases, archives, media and executables; other binaries use hex. \
+Shows structure and integrity when supported. Suffixes: `:50-100`, \
+`:50+20`, `:-30`, `:80~10`, `:sym=NAME`, `:outline`, `:bytes=O+N`, `:raw` (non-editable); \
 format parts `:member`, `:table`, `:sheet=N`. `paths` reads up to 16 targets. Also `ssh://host/path`, `http(s)://`, \
 `pr://N`, `issue://N`, `conflict://`, `artifact://H`. Output: a `[PATH#TAG]` header, then `LINE:TEXT` rows; edit needs \
 that TAG and may touch only shown lines. Stops at 48 KiB; the footer names the next range. Large files: `grep`, \
@@ -1562,9 +1562,9 @@ Move code: `CUT 3.=5 @tmp` then `PUT >9 @tmp` (across files too; `PUT N.=M @tmp`
 Example: `[src/main.rs#3FA9]` then `PUT 4.=4:` and `+    let total = a + b;` on separate lines.
 One section per file. Success returns a fresh header and changed lines. Unchanged witnessed lines survive version changes; conflicting anchors return current context. Read only missing target ranges, then retry with their header; complete numbered rows in the diagnostic already count."#;
 
-const REPLACE_READ_DESC: &str = "read: first choice for inspecting any file or directory without changing it, even if the format is unknown. \
-Prefer it to shell viewers or custom parsing for inspection. It decodes text, documents, data, read-only databases, archives, media, and executables; \
-shows structure and integrity diagnostics when supported; and displays other binaries as hex. Suffixes: `:50-100`, \
+const REPLACE_READ_DESC: &str = "read: inspect files and directories without changes; prefer to shell viewers or custom parsing. \
+Decodes text, documents, data, read-only databases, archives, media and executables; other binaries use hex. \
+Shows structure and integrity when supported. Suffixes: `:50-100`, \
 `:50+150`, `:80~10` (context), `:sym=NAME`, `:bytes=O+N`, `:outline` (file or dir); format parts `:member`, `:table`, \
 `:sheet=N`. `paths` reads up to 16 targets. Also `artifact://H`. Lines are numbered. Stops at 48 KiB; the footer \
 names the next range. Large or unfamiliar files: `grep`, `:outline` or `:sym=` first, then read only the needed \

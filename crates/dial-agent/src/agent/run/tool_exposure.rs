@@ -1371,10 +1371,10 @@ impl<'a> Agent<'a> {
             &self.ext,
             self.compact_search_schema_parameters(),
         );
-        // Do not spend the retired batching boilerplate on newly automatic schemas. Count its
-        // previous serialized footprint only for admission; no descriptions are copied to do so.
+        // Hosted admission counts what the model receives so retired prompt text cannot
+        // crowd out delegation. Keep the existing compact-route reservations.
         schemas.pop().map(|schema| {
-            let reserved = if self.local_one_call() {
+            let reserved = if self.local_one_call() || self.hosted_route() {
                 0
             } else {
                 match name {

@@ -285,19 +285,23 @@ fn session_review_nudges_repeating_reasoning_on_the_first_request_only() {
             self.0.push(reason.to_owned());
         }
     }
-    let (tx, rx) = std::sync::mpsc::channel();
+    let mut frames = String::new();
     let thought = "The date must not immediately touch any letters or digits";
     // Different surrounding text avoids triggering the separate exact-cycle guard.
     for prefix in ["First", "Next", "Again", "Finally"] {
         let frame = json!({"choices":[{"delta":{"reasoning_content":format!("{prefix}: {thought}. ")},"finish_reason":null}]});
-        tx.send(format!("data: {frame}\n\n")).unwrap();
+        frames.push_str(&format!("data: {frame}\n\n"));
     }
     let server = llm::fake::serve_chat_with_optional_probes(vec![
-        llm::fake::Script::SseControlled(rx),
+        llm::fake::Script::DripAfter {
+            first: frames,
+            pause: std::time::Duration::from_millis(100),
+            count: 150,
+        },
         response("Done.", None),
     ]);
     with_agent(
-        "[compaction]\nenabled=false\n[harness]\ntools=['read']\n",
+        "[compaction]\nenabled=false\n[harness]\ntools=['read']\n[experimental]\nlocal_recovery_advisor=false\n",
         |agent| {
             connect(agent, &server.url);
             let mut ui = ReviewUi::default();
@@ -319,7 +323,6 @@ fn session_review_nudges_repeating_reasoning_on_the_first_request_only() {
             );
         },
     );
-    drop(tx);
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 2);
     assert!(!mentions(&requests[0], "Session behavior review"));
@@ -569,7 +572,10 @@ fn native_tool_guidance_and_result_work_without_reasoning_output() {
     );
     let requests = completion_requests(&server);
     assert_eq!(requests.len(), 2);
-    assert!(mentions(&requests[0], "call it instead of guessing"));
+    assert!(mentions(
+        &requests[0],
+        crate::agent::prompts::system::DECISION_BOUNDARY
+    ));
     assert!(!mentions(&requests[0], "amber-472"));
     assert!(!mentions(&requests[0], "@tool {"));
     let messages = requests[1]["messages"].as_array().unwrap();
