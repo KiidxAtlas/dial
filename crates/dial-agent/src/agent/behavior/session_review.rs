@@ -587,7 +587,9 @@ impl super::super::Agent<'_> {
     ) -> anyhow::Result<Value> {
         let mut next = self.session_review.clone();
         match (signal, value) {
-            ("reasoning", 0 | 5..=120) if value % 5 == 0 => next.thresholds.reasoning = value,
+            ("reasoning", 0 | 5..=120) if value.is_multiple_of(5) => {
+                next.thresholds.reasoning = value
+            }
             ("reads", 0..=10) => next.thresholds.reads = value as usize,
             ("repeats", 0..=9) => next.thresholds.repeats = value as usize,
             ("wandering", 0..=9) => next.thresholds.wandering = value as usize,

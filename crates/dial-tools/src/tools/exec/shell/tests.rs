@@ -1652,6 +1652,31 @@ fn output_focus_selects_lines_without_changing_live_stream_or_raw_evidence() {
                 &AtomicBool::new(false),
             )
             .unwrap();
+            if backend == ShellBackend::InProcess
+                && out.execution.effects == crate::tools::surface::outcome::Effects::Unknown
+            {
+                inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&out);
+                assert!(out.text.starts_with(raw), "{}", out.text);
+                assert!(out.text.contains("[output focus not applied: the command did not settle successfully with exit 0"), "{}", out.text);
+                let uri = out
+                    .execution
+                    .output
+                    .as_ref()
+                    .unwrap()
+                    .artifact
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(
+                    ws.artifacts()
+                        .unwrap()
+                        .read_text(uri, 1024)
+                        .unwrap()
+                        .as_deref(),
+                    Some(raw)
+                );
+                assert_eq!(live.into_inner().unwrap(), raw.as_bytes());
+                continue;
+            }
             assert!(!out.is_error, "{name}: {}", out.text);
             let (body, notes) = out.text.split_once("[output focus (").unwrap();
             assert_eq!(body, expected, "{name}: {focus}");

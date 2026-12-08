@@ -50,7 +50,8 @@
     allowed.click();
     await wait('approved turn settled', () => contains('Approved turn finished.') && approvalSettled(allowedCard));
     await phase('after-allow');
-    await click('.recorded summary', 'Turn results');
+    await click('.turn-summary button.what', 'Changed files this turn: 1');
+    await click('.turn-summary button.results', 'Recorded results & checkpoints');
     await click('.recorded button', file);
     await wait('checkpoint patch', () => {
       const patch = document.querySelector('.recorded .hunk-body');
