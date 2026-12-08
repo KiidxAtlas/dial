@@ -2171,8 +2171,12 @@ fn foreground_surfaces_a_traceback_masked_by_a_later_command() {
     for (name, backend) in unsandboxed_backends() {
         let ws = ws.clone().with_shell_backend(backend);
         let masked = launch(&ws, &masked_step, &cancel);
-        assert_eq!(masked.process_outcome().unwrap().exit_code, Some(0));
-        assert!(!masked.is_error, "{name}: {}", masked.text);
+        if backend == ShellBackend::InProcess {
+            inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&masked);
+        } else {
+            assert_eq!(masked.process_outcome().unwrap().exit_code, Some(0));
+            assert!(!masked.is_error, "{name}: {}", masked.text);
+        }
         assert!(masked.text.contains(warning), "{name}: {}", masked.text);
 
         let failed = launch(&ws, failing_step, &cancel);
@@ -2181,7 +2185,12 @@ fn foreground_surfaces_a_traceback_masked_by_a_later_command() {
         assert!(!failed.text.contains(warning), "{name}: {}", failed.text);
 
         let passed = launch(&ws, "echo Traceback; echo done", &cancel);
-        assert!(!passed.is_error, "{name}: {}", passed.text);
+        if backend == ShellBackend::InProcess {
+            inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&passed);
+        } else {
+            assert_eq!(passed.process_outcome().unwrap().exit_code, Some(0));
+            assert!(!passed.is_error, "{name}: {}", passed.text);
+        }
         assert!(!passed.text.contains(warning), "{name}: {}", passed.text);
     }
 }
