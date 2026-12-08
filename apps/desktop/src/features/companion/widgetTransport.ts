@@ -1,4 +1,4 @@
-import type { CollabFinding } from "../../types";
+import type { CollabFinding, ModelOption } from "../../types";
 
 export type Approval = { id: string; tool: string; summary: string };
 /** A question Companion asked. `answerable` ones are answered right in the companion. */
@@ -63,8 +63,7 @@ export type ImageResult = { url: string; name?: string; path?: string };
 export type CaptureMode = 'region' | 'window' | 'screen';
 export type SurfaceLink = { label: string; host: string; url: string };
 
-export type ModelChoice = { provider: string; modelId: string; label: string; featured: boolean };
-export type ModelMenu = { choices: ModelChoice[]; current: [string, string] | null };
+export type ModelMenu = { choices: ModelOption[]; current: [string, string] | null };
 
 export type Transport = {
   subscribe: (update: (view: View) => void) => Promise<() => void>;

@@ -562,6 +562,7 @@ pub struct Model {
     /// This engine handles typed playback and speech-tool access using the speaker toggle.
     pub spoken_replies_supported: bool,
     pub live_images_supported: bool,
+    pub live_identity_supported: bool,
     /// Image IDs acknowledged by accepted voice transcripts, including after a late stop.
     pub accepted_voice_images: Vec<String>,
     /// Automatic speech is opt-in and bound to this model's current chat, not to the mic.
@@ -1146,11 +1147,19 @@ impl Model {
                     text,
                     images,
                     inline_images,
+                    identity_context,
                     ..
                 } = &command
                 {
                     self.conversation
                         .push_turn(text, images.len() + inline_images.len(), id);
+                    if self.identity_context_supported {
+                        self.conversation.set_prompt_identity_name(Some(
+                            identity_context
+                                .as_ref()
+                                .map_or("Dial", |identity| identity.name.as_str()),
+                        ));
+                    }
                 }
                 if matches!(command, Command::Retry { .. } | Command::CompanionNotice(_)) {
                     self.conversation.expect_turn(id);
@@ -1336,6 +1345,7 @@ impl Model {
                 .as_array()
                 .is_some_and(|methods| methods.iter().any(|m| m == method))
         };
+        self.live_identity_supported = supports("live_identity");
         self.session_messages_supported = supports("session_messages");
         self.rename_session_supported = supports("rename_session");
         self.connection = Some(Connection::Live {
@@ -1373,7 +1383,7 @@ impl Model {
             }
         }
         match message {
-            Message::Response { id, result, .. } => {
+            Message::Response { id, method, result } => {
                 let Some(purpose) = self.pending.remove(id) else {
                     return;
                 };
@@ -1813,6 +1823,11 @@ impl Model {
                             follow.push(Command::LiveSpeak(Some(text.to_owned())));
                         }
                         follow.push(Command::ListSessions);
+                        if method == "retry" && self.identity_context_supported {
+                            // A retry may replace the journaled prompt or append a continuation.
+                            // Reload that turn's attribution instead of relabeling the old prompt.
+                            follow.push(Command::Recover);
+                        }
                         // Keep the session's preview copy current.
                         if self.session_messages_supported
                             && let Some(id) = self.conversation.session_id()
@@ -2084,6 +2099,8 @@ impl Model {
                     }
                     self.pending.insert(id, Purpose::Listen);
                     self.conversation.push_turn(text, 0, id);
+                    self.conversation
+                        .set_prompt_identity_name(event.body["identity_name"].as_str());
                     if self.voice.transcript(utterance, text) {
                         follow.push(Command::Abort);
                     }

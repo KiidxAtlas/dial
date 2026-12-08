@@ -1965,3 +1965,34 @@ fn lean_concise_mcp_inventory_uses_one_line_summary() {
     );
     assert!(lean.len() < hosted.len());
 }
+
+#[test]
+fn desktop_browser_is_the_default_when_offered_or_loadable() {
+    let harness = Harness::default();
+    let panel = "mcp__dial_desktop__browser_open";
+    let discoverable = vec![(panel.to_owned(), String::new())];
+    for (tools, deferred, preferred, load) in [
+        (names(&["browser", panel]), false, true, false),
+        (names(&[panel]), false, true, false),
+        (names(&["browser", "tool_search"]), true, true, true),
+        (names(&["tool_load"]), true, true, true),
+        (names(&["browser"]), true, false, false),
+        (names(&["browser", "tool_search"]), false, false, false),
+        (names(&["mcp__other__browser_open"]), false, false, false),
+    ] {
+        let mut inputs = template_inputs_without_template(&harness, &[]);
+        inputs.tools = &tools;
+        inputs.discoverable = if deferred { &discoverable } else { &[] };
+        for compact in [false, true] {
+            inputs.lean = compact;
+            inputs.concise_guidance = compact;
+            inputs.context_overflow = compact;
+            let prompt = system_prompt(&inputs, &[], None).unwrap();
+            assert_eq!(
+                prompt.contains("Use Dial Desktop's Browser panel by default"),
+                preferred
+            );
+            assert_eq!(prompt.contains(&format!("names:[\"{panel}\"]")), load);
+        }
+    }
+}

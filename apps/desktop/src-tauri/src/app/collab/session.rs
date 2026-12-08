@@ -3,25 +3,15 @@
 
 use super::{Command, Inner, Shared, Tab};
 use crate::{
-    model::{Connection, Model},
+    model::{Connection, Model, ModelOption},
     voice::Phase,
 };
 use serde::Serialize;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(in crate::app) struct Choice {
-    pub provider: String,
-    pub model_id: String,
-    pub label: String,
-    /// Configured or downloaded: listed at the top. Others go under "More models".
-    pub featured: bool,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::app) struct Menu {
-    pub choices: Vec<Choice>,
+    pub choices: Vec<ModelOption>,
     /// `(provider, model_id)` in force for the Companion chat, once it has started.
     pub current: Option<(String, String)>,
 }
@@ -44,25 +34,11 @@ pub(super) fn model_menu(shared: &Shared, root: &str) -> Result<Menu, String> {
         let current = tab.model.current_model.as_ref()?;
         Some((current.provider.clone(), current.model_id.clone()))
     });
-    let choices = collab
-        .filter(|tab| !tab.model.models.is_empty())
-        .map(|tab| choices(&tab.model))
-        .unwrap_or_else(|| choices(&tabs.active().model));
+    let choices = match collab {
+        Some(tab) if !tab.model.models.is_empty() => tab.model.models.to_vec(),
+        _ => tabs.active().model.models.to_vec(),
+    };
     Ok(Menu { choices, current })
-}
-
-fn choices(model: &Model) -> Vec<Choice> {
-    model
-        .models
-        .iter()
-        .filter(|option| !option.catalog_only)
-        .map(|option| Choice {
-            provider: option.provider.clone(),
-            model_id: option.model_id.clone(),
-            label: option.label.clone(),
-            featured: option.configured || option.local,
-        })
-        .collect()
 }
 
 /// How long the widget trusts a pick the chat has not reported yet (a failed switch reverts).

@@ -2270,6 +2270,123 @@ fn live_listen_passes_images_to_the_provider() {
 
 #[cfg(unix)]
 #[test]
+fn live_identity_switches_without_reopening_the_microphone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    let server = Server::new(vec![
+        text("First reply"),
+        text("Second reply"),
+        text("Third reply"),
+    ]);
+    let project = env.project.path();
+    let program = |name: &str, script: &str| {
+        let path = project.join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    let mic = program(
+        "identity-mic",
+        "#!/bin/sh\necho opened >> capture-starts\nfor n in 1 2 3; do\n  until [ -f speak-$n ]; do sleep .02; done\n  cat speech.pcm\ndone\nexec sleep 20\n",
+    );
+    let stt = program(
+        "identity-stt",
+        "#!/bin/sh\nprintf 'Identify this turn.\\n'\n",
+    );
+    let model = project.join("speech.pcm");
+    let pcm: Vec<_> = [0x2000_i16.to_le_bytes().repeat(12_000), vec![0; 64_000]].concat();
+    std::fs::write(&model, pcm).unwrap();
+    let config = env.home.path().join("config.toml");
+    let settings = format!(
+        "\n[voice.stt]\nenabled=true\ncapture='command'\ncapture_command=[{mic:?}]\nbackend='whisper-cpp'\nwhisper_cpp_program={stt:?}\nwhisper_cpp_model={model:?}\n"
+    );
+    std::fs::write(
+        &config,
+        std::fs::read_to_string(&config).unwrap() + &settings,
+    )
+    .unwrap();
+
+    let mut rpc = RpcChild::start_transport(&env, &server, "rpc");
+    let ready = rpc.next();
+    assert_eq!(ready["event"], "ready");
+    assert!(
+        ready["methods"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("live_identity"))
+    );
+    let session = ready["session_id"].as_str().unwrap();
+    rpc.send(
+        1,
+        "live_start",
+        json!({"listen":true,"muted":true,
+        "identity_context":{"id":"atlas","name":"Atlas","agents_md":"Use atlas-alignment."}}),
+    );
+    assert_eq!(rpc.result(1)["listening"], true);
+    let speak = |rpc: &RpcChild, number, name| {
+        std::fs::write(project.join(format!("speak-{number}")), []).unwrap();
+        let mut transcript = None;
+        loop {
+            let event = rpc.next();
+            if event["event"] == "live_transcript" {
+                transcript = Some(event);
+                continue;
+            }
+            if event["event"] == "live_turn_done" {
+                assert!(event.get("result").is_some(), "{event}");
+                assert_eq!(transcript.unwrap()["identity_name"], name);
+                break;
+            }
+        }
+    };
+    speak(&rpc, 1, "Atlas");
+    rpc.send(
+        2,
+        "live_identity",
+        json!({"identity_context":{
+        "id":"orion","name":"Orion","agents_md":"Use orion-alignment."}}),
+    );
+    assert_eq!(rpc.result(2)["updated"], true);
+    speak(&rpc, 2, "Orion");
+    rpc.send(3, "live_identity", json!({"identity_context":null}));
+    assert_eq!(rpc.result(3)["updated"], true);
+    speak(&rpc, 3, "Dial");
+    rpc.send(4, "live_stop", json!({}));
+    rpc.result(4);
+    rpc.send(5, "session_messages", json!({"session_id":session}));
+    let saved = rpc.result(5);
+    let names: Vec<_> = saved["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["dial_identity_name"].as_str())
+        .collect();
+    assert_eq!(names, ["Atlas", "Orion", "Dial"]);
+
+    assert_eq!(
+        std::fs::read_to_string(project.join("capture-starts")).unwrap(),
+        "opened\n"
+    );
+    let requests = server.requests.lock();
+    let prompts: Vec<_> = requests
+        .iter()
+        .filter_map(|request| {
+            let messages = request["messages"].as_array()?;
+            let is_voice = messages.iter().any(|m| {
+                m["role"] == "user" && m["content"].to_string().contains("Identify this turn.")
+            });
+            is_voice.then(|| request["messages"].to_string())
+        })
+        .collect();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[0].contains("atlas-alignment") && !prompts[0].contains("orion-alignment"));
+    assert!(prompts[1].contains("orion-alignment") && !prompts[1].contains("atlas-alignment"));
+    assert!(!prompts[2].contains("orion-alignment") && !prompts[2].contains("atlas-alignment"));
+}
+
+#[cfg(unix)]
+#[test]
 fn live_barge_in_hands_off_one_recording_and_discards_the_sentence_queue() {
     barge_in_sentence_queue("espeak", None, false);
 }

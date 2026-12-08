@@ -27,7 +27,7 @@ import { findOccurrences, transcriptCandidates } from '../chatFind';
 import FindText from './FindText.vue';
 import { viewAttachment } from '../imageViewer';
 import { identityTurnsFor, openIdentityEditor, identities } from "../identities";
-import { identityMarks, type TurnSource } from "../identityTurns";
+import { identityMarks, identityNames, type TurnSource } from "../identityTurns";
 import { HISTORY_BATCH, readingOffsetChange, rememberScroll, savedAnchor, savedScroll, scrollKey, type ScrollAnchor } from "../chatScroll";
 import { chatMoveProposal } from '../chatMoveProposal';
 import { moveChatToProject } from '../sessionActions';
@@ -473,6 +473,7 @@ function lastIndex(test: (entry: OpenSnapshot["entries"][number]) => boolean) {
 const lastUser = computed(() => lastIndex((e) => e.kind === "user"));
 /** Answers an Identity shaped: its name above the first, what it drew on under the last. */
 const idMarks = computed(() => identityMarks(props.snap.entries, identityTurnsFor(props.snap.workspace.root, props.snap.sessionId), props.snap.turnRunning));
+const answerNames = computed(() => identityNames(props.snap.entries));
 const SOURCE_ICONS = { agents: "sparkle", file: "file", link: "globe", doc: "book" } as const satisfies Record<TurnSource["kind"], string>;
 function sourceTitle(source: TurnSource): string {
   return source.inContext ? `${source.label}: in this answer's context` : `${source.label}: read during this answer`;
@@ -934,7 +935,7 @@ const planInFold = computed(() => planShown.value && [...workFolds.value.values(
               :title="`Answered as ${idMarks.get(index)!.turn.name}. Edit this Identity`"
               @click="editMarked(idMarks.get(index)!.turn.id)"
             ><span class="glyph">{{ idMarks.get(index)!.turn.icon || "✦" }}</span>{{ idMarks.get(index)!.turn.name }}</button>
-            <div v-else-if="closingAnswers.has(index) && !entry.abandoned" class="speaker answer-mark"><span aria-hidden="true" />Dial</div>
+            <div v-else-if="closingAnswers.has(index) && !entry.abandoned" class="speaker answer-mark"><span aria-hidden="true" />{{ answerNames.get(index) ?? 'Dial' }}</div>
             <ReasoningDisclosure v-if="entry.reasoning" :text="entry.reasoning" :open="reasoningOpen(index)"
               :active="entry.streaming && !entry.text" :preview="snap.showThinking !== false"
               :match="current?.entry === index && current.field === 'reasoning' ? current : undefined" @toggle="toggleThought(index)" />

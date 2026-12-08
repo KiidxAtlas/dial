@@ -7,7 +7,7 @@ import { ask } from "../../confirmation";
 import { files as fileActions, showToast, workspaceChange, workspaceFiles } from "../../bridge";
 import { useFileTreeSearch } from "../../fileTreeSearch";
 import { openMenu, ui, type MenuItem } from "../../ui";
-import { addToPrompt, canGoBackFromFile, goBackFromFile, mention, projectPref, setProjectPref, showFile, showPanel, workspaceDrafts } from "../../workspace";
+import { addToPrompt, canGoBackFromFile, goBackFromFile, mention, projectPref, setProjectPref, showDiff, showFile, showPanel, workspaceDrafts } from "../../workspace";
 import { paneError, paneErrorText, type PaneError } from "../../paneErrors";
 import { joinPath } from "../../paths";
 import { gitMarkers, type GitFileStatus, type GrepMatch } from "../../workspaceGit";
@@ -290,10 +290,7 @@ function openInEditor(path: string, line?: number) {
   workspaceGitApi.open(path, props.snap.workspace.root, line).catch((error) => showToast(paneErrorText(error)));
 }
 
-function showChanges(path: string) {
-  ui.diffPath = path;
-  showPanel("changes");
-}
+const showChanges = showDiff;
 async function createWorkspaceFile(rawPath: string) {
   const path = rawPath.trim().replace(/^\/+/, "");
   if (!path) return;

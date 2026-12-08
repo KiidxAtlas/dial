@@ -2540,6 +2540,22 @@
         },
         {
           "type": "object",
+          "description": "Replace the Identity for future turns from the session microphone without restarting capture. A turn already admitted keeps its Identity.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "live_identity"},
+            "params": {
+              "type": "object",
+              "properties": {"identity_context": {"$ref": "#/$defs/identityContext"}},
+              "required": ["identity_context"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "set_model"},

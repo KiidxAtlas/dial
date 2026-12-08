@@ -161,6 +161,8 @@ pub enum EntryView {
     User {
         text: String,
         images: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        identity_name: Option<String>,
     },
     Assistant {
         text: String,
@@ -1365,6 +1367,7 @@ fn entry_view(
         Entry::User(user) => EntryView::User {
             text: user.text.clone(),
             images: user.images,
+            identity_name: user.identity_name.clone(),
         },
         Entry::Assistant(answer) => EntryView::Assistant {
             text: answer.text.clone(),

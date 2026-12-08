@@ -118,6 +118,27 @@ test(`${browserName}: speech queued by Dial marks only the matching chat rows`, 
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Companion transcript uses each turn's Identity name`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(() => {
+      const user = (identityName) => ({ kind: 'user', text: 'Introduce yourself', images: 0, identityName });
+      const answer = (text) => ({ kind: 'assistant', text, reasoning: '', streaming: false, abandoned: false });
+      window.__preview.patch({ entriesFrom: 0, entriesTail: [
+        user('Companion'), answer('Original reply.'),
+        user('Atlas'), answer('Reply from the selected Identity.'),
+        user('Orion'), answer('Reply after switching.'),
+        user(null), answer('Default chat reply.'),
+      ] });
+    });
+    const names = page.locator('.speaker.answer-mark, .id-mark');
+    await names.first().waitFor();
+    assert.deepEqual(await names.allTextContents(), ['Companion', 'Atlas', 'Orion', 'Dial']);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: pack and bookmark a chat without interrupting the turn`, async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -1802,15 +1823,35 @@ test(`${browserName}: a folded Companion widget stays folded and the model chip 
   const page = await context.newPage();
   try {
     await page.goto(origin + '/companion.html');
-    const chip = page.locator('.model-chip-label');
-    await page.locator('.model-chip').click();
-    await page.getByRole('menuitemradio', { name: /GPT-5/ }).click();
+    const trigger = page.locator('.model-chip');
+    const chip = trigger.locator('.model-chip-label');
+    const picker = page.getByRole('dialog', { name: 'Choose a model' });
+    const search = picker.getByRole('textbox', { name: 'Search models' });
+    await trigger.click();
+    await picker.getByRole('button', { name: /^openai 1$/ }).click();
+    assert.equal(await picker.getByRole('button', { name: /Claude Sonnet/ }).count(), 0);
+    await search.fill('not-a-model');
+    await picker.getByText('No model matches “not-a-model”.').waitFor();
+    await search.fill('gpt-5');
+    await search.press('Enter');
     await chip.getByText('GPT-5', { exact: true }).waitFor();
-    await page.locator('.model-chip').click();
-    const local = page.getByRole('menuitemradio', { name: /Qwen3-8B-4bit/ });
+
+    await trigger.click();
+    await picker.locator('button[aria-current="true"]').getByText('GPT-5', { exact: true }).waitFor();
+    await search.press('Escape');
+    await picker.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.activeElement?.matches('.model-chip'));
+    await trigger.click();
+    await picker.getByRole('button', { name: 'On-device', exact: true }).click();
+    assert.equal(await picker.getByRole('button', { name: /GPT-5/ }).count(), 0);
+    const local = picker.getByRole('button', { name: /Qwen3-8B-4bit/ });
     assert.equal((await local.innerText()).includes('/Users/'), false, 'local models show a name, not a path');
+    const bounds = await picker.boundingBox();
+    assert.ok(bounds && bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 396 && bounds.y + bounds.height <= 448);
+    await page.screenshot({ path: '.tmp/collab/model-picker.png' });
     await local.click();
     await chip.getByText('mlx-community/Qwen3-8B-4bit', { exact: true }).waitFor();
+    await picker.waitFor({ state: 'hidden' });
 
     await page.getByRole('button', { name: 'Collapse', exact: true }).click();
     await page.reload();
@@ -2140,6 +2181,56 @@ test(`${browserName}: Changes diffs and restores a file in a folder without Git`
     await inspector.getByText('No changes left').waitFor();
     assert.deepEqual(await page.evaluate(() => window.noGitFixture), ['diff:2:true', 'restore:2:notes/plan.md:tok', 'diff:2:true']);
     assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: an untracked file pill opens its turn diff in the Changes sidebar`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(3500);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(() => {
+      const state = window.__preview, ipc = window.__dialDevInternals, original = ipc.invoke.bind(ipc);
+      const path = 'models/local.json';
+      const assertCheckpoint = (params) => {
+        if (params.turn !== 7 || params.path !== path || params.session_id !== state.snap.sessionId) throw new Error('Wrong checkpoint');
+      };
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'file_git_status') return { repo: true, branch: null, files: [], nestedRepos: [] };
+        if (cmd === 'file_diff' && args.path === path) return { path, base: 'untracked', deleteOnRevert: true, diff: '@@ -0,0 +1 @@\n+whole model\n' };
+        if (cmd === 'engine_call' && args.method === 'checkpoint_diff') {
+          assertCheckpoint(args.params);
+          return { path, turn: 7, token: 'local', safe_restore: true, diff: '@@ -1 +1 @@\n-old model\n+new model\n' };
+        }
+        return original(cmd, args);
+      };
+      state.snap = { ...state.snap, turnRunning: false, entries: [
+        { kind: 'user', text: 'Update the local model', images: 0 },
+        { kind: 'assistant', text: 'Updated.', reasoning: '', streaming: false, abandoned: false },
+      ], turnFiles: { 0: { paths: [path], incomplete: null, changeset: {
+        outcome: 'completed', checkpoint_turn: 7, summary: {}, contract: {}, checks: [],
+        groups: [{ id: 'local', label: 'Local settings', files: [{ path }] }],
+      } } } };
+    });
+    const summary = page.getByRole('region', { name: 'Turn summary' });
+    await summary.getByRole('button', { name: /1 file changed/ }).click();
+    const pill = summary.getByRole('button', { name: 'models/local.json' });
+    await pill.click();
+    const inspector = page.locator('aside.inspector');
+    await inspector.getByText('Before this turn → now').waitFor({ timeout: 3000 });
+    await inspector.getByText('-old model', { exact: true }).waitFor();
+    await inspector.getByText('+new model', { exact: true }).waitFor();
+    assert.equal(await inspector.getByRole('button', { name: 'Stage hunk' }).count(), 0);
+    assert.equal(await inspector.getByRole('tablist', { name: 'Diff view' }).count(), 0);
+    if (process.env.DIAL_TURN_DIFF_SCREENSHOT) await page.screenshot({ path: process.env.DIAL_TURN_DIFF_SCREENSHOT });
+    await inspector.getByRole('button', { name: 'More file actions' }).click();
+    await page.getByRole('menuitem', { name: 'Compare current Git diff' }).press('Enter');
+    await inspector.getByText('Untracked file vs. empty file', { exact: true }).waitFor();
+    await inspector.getByText('+whole model', { exact: true }).waitFor();
+    assert.equal(await inspector.getByText('-old model', { exact: true }).count(), 0);
+    await pill.click();
+    await inspector.getByText('-old model', { exact: true }).waitFor();
   } finally { await page.close(); }
 });
 
@@ -2564,6 +2655,51 @@ test(`${browserName}: Piper voice setup in Health retries an offline download an
     assert.deepEqual(await page.evaluate(() => window.piperCalls), [
       ['speaker', null], ['speaker', 'piper:ryan'], ['speaker', 'piper:ryan'], ['apply_settings'], ['speaker', null],
     ]);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: model picker Voice tab changes speech without changing the model`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const trigger = page.locator('.picker .trigger');
+    await trigger.waitFor();
+    const model = await trigger.innerText();
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.pickerVoiceCalls = [];
+      ipc.invoke = (cmd, args) => {
+        if (cmd === 'voice_setup') window.pickerVoiceCalls.push(args.choice ?? null);
+        if (cmd === 'write_setting' || cmd === 'set_model' || cmd === 'set_thinking') {
+          window.pickerVoiceCalls.push([cmd, args.scope, args.write?.key, args.write?.value]);
+        }
+        return invoke(cmd, args);
+      };
+    });
+    await trigger.click();
+    const dialog = page.locator('dialog.menu');
+    const search = dialog.getByRole('textbox', { name: 'Search models' });
+    await search.waitFor();
+    const voice = dialog.getByRole('button', { name: 'Voice', exact: true });
+    await voice.click();
+    assert.equal(await voice.getAttribute('aria-pressed'), 'true');
+    assert.equal(await search.count(), 0);
+    await dialog.getByRole('radio', { name: 'Piper', exact: true }).click();
+    const picker = dialog.getByRole('combobox', { name: 'Piper voice' });
+    const download = dialog.getByRole('button', { name: 'Download and use' });
+    await picker.selectOption({ label: 'Cori' });
+    const beforeDownload = [['write_setting', 'project', 'voice.tts.backend', 'piper'], null];
+    assert.deepEqual(await page.evaluate(() => window.pickerVoiceCalls), beforeDownload);
+    await download.press('Enter');
+    await dialog.getByText('Piper needs a program and voice.', { exact: true }).waitFor({ state: 'hidden' });
+    await picker.waitFor();
+    assert.deepEqual(await page.evaluate(() => window.pickerVoiceCalls), [...beforeDownload, 'piper:cori', null]);
+    await dialog.getByRole('button', { name: 'Model', exact: true }).click();
+    await search.waitFor();
+    assert.equal(await search.evaluate(el => el === document.activeElement), true);
+    await search.press('Escape');
+    assert.equal(await trigger.innerText(), model);
   } finally { await page.close(); }
 });
 

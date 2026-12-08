@@ -690,7 +690,7 @@ pub(super) mod workers {
         let program = dir.join("dial");
         fs::write(&program, r#"#!/bin/sh
 case "$*" in *--help*) exit 0;; esac
-printf '%s\n' '{"event":"ready","session_id":"s1","model":"fixture","supported_protocol_versions":[1],"methods":["set_setting","get_settings","apply_settings","resume","state","list_models","list_sessions","abort","approve","set_approval","question_presented","question_answer","retry","compact","shutdown"]}'
+printf '%s\n' '{"event":"ready","session_id":"s1","model":"fixture","supported_protocol_versions":[1],"methods":["set_setting","get_settings","apply_settings","resume","state","list_models","list_sessions","abort","approve","set_approval","question_presented","question_answer","retry","compact","live_identity","shutdown"]}'
 n=0
 while IFS= read -r line; do
   n=$((n+1))
@@ -701,6 +701,7 @@ while IFS= read -r line; do
     *'"method":"list_models"'*) result='{"models":[]}' ;;
     *'"method":"list_sessions"'*) result='{"sessions":[]}' ;;
     *'"method":"state"'*) result='{}' ;;
+    *'"method":"live_identity"'*) printf '%s\n' "$line" >> identity-requests; result='{"updated":true}' ;;
     *'"method":"question_presented"'*)
       printf '%s\n' "$line" >> presentation-requests
       if [ -f delay-presentation ]; then
@@ -911,6 +912,91 @@ done
         }
         assert!(origin.join("resume-refused").exists());
         assert!(!selected.join("resume-refused").exists());
+    }
+
+    #[test]
+    fn live_identity_update_targets_the_owning_project_and_keeps_companion_workflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin");
+        let other = dir.path().join("other");
+        for root in [&origin, &other] {
+            fs::create_dir(root).unwrap();
+        }
+        let program = fixture_engine(dir.path());
+        let shared = project_tests::test_shared(Source::Engine {
+            program: program.clone(),
+            origin: launcher::EngineOrigin::Flag,
+            args: vec![],
+        });
+        *shared.selected.lock().unwrap() = Some(SelectedEngine {
+            program,
+            browser_warning: None,
+        });
+        let (wake, events) = mpsc::channel();
+        *shared.wake.lock().unwrap() = wake;
+        shared.open(&origin).unwrap();
+        shared.open(&other).unwrap();
+        let root = origin.to_str().unwrap();
+        let store = crate::identities::Store::new(Some(dir.path().join("identities")));
+        let id = store.create("Orion", None, None, None).unwrap().def.id;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut inner = shared.lock();
+            let (_, closed, _, _) = shared.drain_sessions(&mut inner, None, None, None, &|_| {});
+            let tab = inner.sessions.project_mut(root).unwrap().active_mut();
+            if tab.session() == Some("s1") {
+                assert!(tab.model.live_identity_supported);
+                assert!(tab.model.voice.start(None).is_some());
+                break;
+            }
+            drop(inner);
+            drop(closed);
+            events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+        }
+        let update = |id| {
+            let mut inner = shared.lock();
+            store.select(root, "s1", id, false).unwrap();
+            assert!(
+                sync_live_identity(&mut inner, &store, root, "wrong-session")
+                    .unwrap()
+                    .is_none()
+            );
+            sync_live_identity(&mut inner, &store, root, "s1")
+                .unwrap()
+                .unwrap()
+        };
+        let confirm = |reply: engine::RpcReply| {
+            assert_eq!(
+                reply.recv_timeout(Duration::from_secs(5)).unwrap().unwrap()["updated"],
+                true
+            );
+        };
+        confirm(update(Some(id.clone())));
+        confirm(update(None));
+        {
+            let mut inner = shared.lock();
+            inner.collab_chats.entry(root.into()).or_default().session = Some("s1".into());
+        }
+        confirm(update(Some(id)));
+        confirm(update(None));
+        let requests = fs::read_to_string(origin.join("identity-requests")).unwrap();
+        let contexts: Vec<_> = requests.lines().map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["params"]["identity_context"].clone()
+        }).collect();
+        assert_eq!(contexts.len(), 4);
+        assert_eq!(contexts[0]["name"], "Orion");
+        assert!(contexts[1].is_null());
+        assert_eq!(contexts[2]["name"], "Orion");
+        assert!(
+            contexts[2]["agents_md"]
+                .as_str()
+                .unwrap()
+                .contains(dial_desktop_companion::mind::PROTOCOL)
+        );
+        assert_eq!(contexts[3]["name"], "Companion");
+        assert!(!other.join("identity-requests").exists());
     }
 
     #[test]

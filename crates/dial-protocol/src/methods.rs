@@ -96,6 +96,7 @@ pub const METHODS: &[Method] = &[
     write("live_speak", "live_voice"),
     write("live_listen", "live_voice"),
     write("live_images", "live_voice"),
+    write("live_identity", "live_voice"),
     write("shutdown", "shutdown"),
     read("list_sessions", "sessions"),
     read("resolve_session", "session_admin"),

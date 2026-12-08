@@ -1,9 +1,9 @@
 # The agent drives the Browser panel
 
 Dial (the agent) can open pages in Dial Desktop's Browser panel, read them, click, type and take
-screenshots, in the same web view the user watches. When the panel tools are available, this is
-the default for ordinary browsing, including local dev servers. Ask for standalone Chromium when
-you want a separate session or need a Playwright feature such as tracing.
+screenshots, in the same web view the user watches. Dial prefers the panel for ordinary browsing,
+including local dev servers, and loads its tools when they are available but not yet offered. Ask
+for standalone Chromium when you want a separate session or need a Playwright feature such as tracing.
 
 ## How it fits together
 

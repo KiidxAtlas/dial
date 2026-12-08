@@ -942,11 +942,36 @@ impl Chat {
         live_summary: Option<String>,
         identity_scope: Option<(&Store, &str)>,
     ) -> Vec<i64> {
-        use crate::engine::{IdentityContext, IdentityDocRef};
-        use dial_desktop_companion::mind::{PERSONA, PROTOCOL};
         if !supported {
             return vec![];
         }
+        let slot = match command {
+            Command::Send {
+                identity_context, ..
+            }
+            | Command::Retry {
+                identity_context, ..
+            }
+            | Command::LiveListen {
+                identity_context, ..
+            }
+            | Command::LiveStart {
+                identity_context, ..
+            } => identity_context,
+            _ => return vec![],
+        };
+        let (identity, reported) = self.turn_identity(live_summary, identity_scope);
+        *slot = Some(identity);
+        reported
+    }
+
+    pub(super) fn turn_identity(
+        &mut self,
+        live_summary: Option<String>,
+        identity_scope: Option<(&Store, &str)>,
+    ) -> (crate::engine::IdentityContext, Vec<i64>) {
+        use crate::engine::{IdentityContext, IdentityDocRef};
+        use dial_desktop_companion::mind::{PERSONA, PROTOCOL};
         let facts = self.briefing_liveness();
         let mut briefing = self
             .mind()
@@ -982,21 +1007,6 @@ impl Chat {
                 .sections
                 .push(("What's happening in Dial right now".to_owned(), summary));
         }
-        let slot = match command {
-            Command::Send {
-                identity_context, ..
-            }
-            | Command::Retry {
-                identity_context, ..
-            }
-            | Command::LiveListen {
-                identity_context, ..
-            }
-            | Command::LiveStart {
-                identity_context, ..
-            } => identity_context,
-            _ => return vec![],
-        };
         let mut docs: Vec<_> = briefing
             .sections
             .into_iter()
@@ -1007,7 +1017,6 @@ impl Chat {
                 cache_path: None,
             })
             .collect();
-        let mut alignment = format!("{PERSONA}\n\n{PROTOCOL}");
         let selected = identity_scope.and_then(|(store, root)| {
             let id = store
                 .selected_identity(root, self.session.as_deref()?)
@@ -1016,7 +1025,10 @@ impl Chat {
                 .flatten()?;
             store.build_rpc_context(&id)
         });
-        *slot = Some(if let Some(mut identity) = selected {
+        let identity = if let Some(mut identity) = selected {
+            let mut alignment = format!(
+                "{PROTOCOL}\n\nUse the selected Identity's role and voice while following the Companion workflow above."
+            );
             if let Some(instructions) = identity.agents_md.take() {
                 alignment.push_str("\n\n## Selected Identity (AGENTS.md)\n\n");
                 let available = (64 * 1024usize).saturating_sub(alignment.len());
@@ -1051,14 +1063,14 @@ impl Chat {
                 id: "collab".into(),
                 name: "Companion".into(),
                 description: Some("A candid teammate for this project.".into()),
-                agents_md: Some(alignment),
+                agents_md: Some(format!("{PERSONA}\n\n{PROTOCOL}")),
                 resources_dir: None,
                 files: vec![],
                 links: vec![],
                 docs,
             }
-        });
-        briefing.reported_delegations
+        };
+        (identity, briefing.reported_delegations)
     }
 
     pub(super) fn mark_delivered(&mut self, reported_delegations: &[i64]) {

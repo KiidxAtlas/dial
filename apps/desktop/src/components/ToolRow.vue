@@ -3,7 +3,7 @@ import { computed } from "vue";
 import type { ToolEntry } from "../types";
 import { toggle, ui } from "../ui";
 import { snapshot } from "../bridge";
-import { addToPrompt, showFile, showPanel } from "../workspace";
+import { addToPrompt, showDiff, showFile } from "../workspace";
 import { relativeTo } from "../paths";
 import { namesFile, rowOutcome } from "../toolFolds";
 import Icon from "./Icon.vue";
@@ -15,10 +15,7 @@ import type { TextMatch } from '../chatFind';
 const props = defineProps<{ tool: ToolEntry; rerun?: boolean; occurrence?: TextMatch }>();
 const open = computed(() => !!props.occurrence || ui.expanded.has(props.tool.key));
 const outcome = computed(() => rowOutcome(props.tool, !!props.rerun));
-function openDiff(path: string) {
-  ui.diffPath = path;
-  showPanel("changes");
-}
+const openDiff = showDiff;
 function askAboutFailure() {
   const t = props.tool;
   const detail = t.output?.text || t.progress || t.facts.join("\n");

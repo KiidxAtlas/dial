@@ -37,6 +37,8 @@ pub struct UserEntry {
     pub text: String,
     /// Number of attached images.
     pub images: usize,
+    /// Display name of the Identity used for this turn, when known.
+    pub identity_name: Option<String>,
 }
 
 /// Assistant output.
@@ -433,6 +435,7 @@ impl Conversation {
         self.entries.push(Entry::User(UserEntry {
             text: text.to_owned(),
             images,
+            identity_name: None,
         }));
         self.set_turn_running(true);
         self.turn_request = None;
@@ -446,6 +449,13 @@ impl Conversation {
     pub fn push_turn(&mut self, text: &str, images: usize, request: RequestId) {
         self.push_user(text, images);
         self.turn_request = Some(request);
+    }
+
+    /// Attribute the prompt just queued by the frontend to the Identity sent with it.
+    pub fn set_prompt_identity_name(&mut self, name: Option<&str>) {
+        if let Some(Entry::User(prompt)) = self.entries.last_mut() {
+            prompt.identity_name = name.map(str::to_owned);
+        }
     }
 
     /// Track a turn started by a request other than `send` (for example `retry`), so that only its
@@ -941,7 +951,11 @@ impl Conversation {
             Some("user") => {
                 let (text, images) = content_text(&message["content"]);
                 match harness_kind(message, &text) {
-                    None => self.entries.push(Entry::User(UserEntry { text, images })),
+                    None => self.entries.push(Entry::User(UserEntry {
+                        text,
+                        images,
+                        identity_name: message["dial_identity_name"].as_str().map(str::to_owned),
+                    })),
                     Some(Harness::Hidden) => {}
                     Some(Harness::Compaction) => self.entries.push(Entry::Notice(NoticeEntry {
                         message: "Earlier conversation was compacted".into(),

@@ -2157,7 +2157,11 @@ impl ActorRuntime<'_> {
                     .retain(|image| !image_ids.contains(&image.id));
                 state.accepted_image_ids.extend(image_ids.iter().cloned());
             }
-            let mut event = json!({"event":"live_transcript","text":heard});
+            let identity_name = identity_context
+                .as_ref()
+                .map_or("Dial", |identity| identity.name.as_str());
+            let mut event =
+                json!({"event":"live_transcript","text":heard,"identity_name":identity_name});
             if let Some(id) = utterance_id {
                 event["utterance_id"] = json!(id);
             }

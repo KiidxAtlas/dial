@@ -2,17 +2,12 @@
 // Changed files as chips: the name, the lines added and removed when known, and a click that
 // opens the file's diff in the Changes panel.
 import type { FileChange } from "../toolFolds";
-import { ui } from "../ui";
-import { showPanel } from "../workspace";
+import { showDiff } from "../workspace";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ files: FileChange[]; /** Paths that no longer differ from the last commit. */ settled?: Set<string> }>();
 
 const name = (path: string) => path.split(/[\\/]/).pop() || path;
-function openDiff(path: string) {
-  ui.diffPath = path;
-  showPanel("changes");
-}
 </script>
 
 <template>
@@ -23,7 +18,7 @@ function openDiff(path: string) {
       class="file"
       :class="{ settled: props.settled?.has(file.path) }"
       :title="props.settled?.has(file.path) ? `${file.path} · no longer differs from the last commit` : file.sinceCommit ? `Show changes: ${file.path} · lines differ from the last commit (the call that changed it did not report them)` : `Show changes: ${file.path}`"
-      @click="openDiff(file.path)"
+      @click="showDiff(file.path)"
     >
       <Icon name="file" :size="12" />
       <span class="mono truncate">{{ name(file.path) }}</span>

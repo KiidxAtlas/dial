@@ -355,10 +355,13 @@ watch(workspaceChange, ({ root }) => {
 });
 /** Session-touched files; those git no longer reports as changed (committed or reverted) last. */
 const sessionPath = (c: Change) => (c.dir + c.name).replaceAll("\\", "/");
-/** Without a repository, Dial's checkpoints for this chat are what the file is compared with. */
-const checkpointScope = computed(() => {
+const canCompareGit = computed(() => {
   const path = ui.diffPath && relativeTo(props.snap.workspace.root, ui.diffPath);
-  if (gitRepo.value || !props.snap.sessionId || (path && inNestedRepo(path, nestedRepos.value))) return null;
+  return gitRepo.value || !!(path && inNestedRepo(path, nestedRepos.value));
+});
+/** An explicit turn review uses its checkpoint regardless of Git status. */
+const checkpointScope = computed(() => {
+  if (!props.snap.sessionId || (ui.diffTurn === null && canCompareGit.value)) return null;
   return { sessionId: props.snap.sessionId, engineId: props.snap.engineId };
 });
 const rows = computed(() => changeRows(props.snap.changes, sessionPath, gitFiles.value, gitRepo.value, nestedRepos.value));
@@ -522,8 +525,9 @@ function resizeByKey(event: KeyboardEvent) {
       <DiffPane
         :path="ui.diffPath" :root="snap.workspace.root" :expanded="expanded"
         :revision="diffFiles[fileIndex]?.revision"
-        :position="fileIndex < 0 ? null : { index: fileIndex, total: diffFiles.length }"
-        :session="checkpointScope"
+        :position="ui.diffTurn !== null || fileIndex < 0 ? null : { index: fileIndex, total: diffFiles.length }"
+        :session="checkpointScope" :turn="ui.diffTurn" :can-compare-git="canCompareGit"
+        @compare-git="ui.diffTurn = null"
         @back="ui.diffPath = null" @expand="toggleExpanded" @move="moveFile"
       />
     </div>

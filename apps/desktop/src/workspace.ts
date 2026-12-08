@@ -153,6 +153,16 @@ export function showPanel(tab: InspectorTab) {
   ui.inspectorTab = tab;
 }
 
+// List navigation and session changes select paths without a turn baseline.
+watch(() => ui.diffPath, () => { ui.diffTurn = null; }, { flush: "sync" });
+
+/** Open a file review in the sidebar, optionally against a specific turn's checkpoint. */
+export function showDiff(path: string, turn: number | null = null) {
+  ui.diffPath = path;
+  ui.diffTurn = turn;
+  showPanel("changes");
+}
+
 /** A citation can temporarily replace any inspector panel, including a search hit or another
  * citation. Keep the exact previous view and the activating control, never across sessions. */
 interface FileOrigin {

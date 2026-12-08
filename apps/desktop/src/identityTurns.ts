@@ -72,8 +72,9 @@ export function identityMarks(entries: readonly Entry[], records: readonly Ident
     if (entry.kind === "user") {
       close(true);
       const key = promptKey(entry.text);
-      const found = records.findIndex((r, i) => i >= next && r.prompt === key);
-      turn = found >= 0 ? records[found]! : null;
+      const found = records.findIndex((r, i) => i >= next && r.prompt === key
+        && (entry.identityName == null || entry.identityName === r.name));
+      turn = records[found] ?? null;
       if (found >= 0) next = found + 1;
       first = -1;
       last = -1;
@@ -87,4 +88,15 @@ export function identityMarks(entries: readonly Entry[], records: readonly Ident
   }
   close(!running);
   return marks;
+}
+
+/** The speaker comes from the submitted turn, not the currently selected Identity. */
+export function identityNames(entries: readonly Entry[]): Map<number, string> {
+  const names = new Map<number, string>();
+  let name: string | null | undefined;
+  for (const [index, entry] of entries.entries()) {
+    if (entry.kind === "user") name = entry.identityName;
+    else if (entry.kind === "assistant" && name) names.set(index, name);
+  }
+  return names;
 }

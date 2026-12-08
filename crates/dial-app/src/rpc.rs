@@ -2003,6 +2003,29 @@ fn run_control(
                     let result = stage_live_images(&mut live_state(&live), &request["params"]);
                     out.result(&id, result);
                 }
+                "live_identity" if !acp => {
+                    let result = (|| -> Result<Value> {
+                        let params = &request["params"];
+                        let identity = params
+                            .as_object()
+                            .filter(|fields| fields.len() == 1)
+                            .and_then(|fields| fields.get("identity_context"))
+                            .ok_or_else(|| {
+                                coded(ErrorCode::InvalidParams, "expected params.identity_context")
+                            })?;
+                        identity_context::parse(params)
+                            .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+                        let mut state = live_state(&live);
+                        let updated = state.session.is_some() && state.listening;
+                        if updated {
+                            // Only queued/future utterances see this change; admission snapshots
+                            // listen_params and does not touch the recorder or running turn.
+                            state.listen_params["identity_context"] = identity.clone();
+                        }
+                        Ok(json!({"updated":updated}))
+                    })();
+                    out.result(&id, result);
+                }
                 "live_mute" => {
                     let result = (|| -> Result<Value> {
                         anyhow::ensure!(!acp, "live voice is not available over ACP");

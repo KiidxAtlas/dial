@@ -2,7 +2,7 @@
 
 Use **Identities** in the Desktop sidebar to create a reusable set of instructions and reference resources. Click an Identity row to turn it on for the current chat. Click it again to turn it off and return to **Default Dial**. Click the pencil to edit its `AGENTS.md`, files, site links, or documentation without changing which Identity is active. You can also switch Identities with the picker beside the prompt. Desktop remembers the choice across reopening and restarts. New chats start with **Default Dial** unless you start them in a [folder with a default Identity](sessions.md#the-sidebar).
 
-Companion uses the Identity selected for its own chat on send, retry, and live voice. Its built-in instructions and project briefing still apply; the selected Identity adds its `AGENTS.md` and references. With no selection or **Default Dial**, Companion uses its built-in Identity alone.
+An Identity switch applies to the next turn, including when the microphone is already listening on a compatible engine. You do not need to stop or restart live voice. Companion uses the Identity selected for its own chat while keeping its workflow and project briefing. With no selection or **Default Dial**, Companion uses its built-in persona. Each reply keeps the Identity from its turn, so switching does not change a reply already in progress or rename earlier replies.
 
 **Agents locked** is on by default so only you can change Identities or which one a chat uses. The setting is shared by all projects and survives a restart. Click it to unlock or lock agent changes again. This never prevents you from managing Identities yourself. When locked, approving an agent tool call does not unlock anything: Desktop refuses the mutation and tells the agent why.
 

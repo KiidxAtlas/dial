@@ -2,16 +2,12 @@
 // What a finished turn did, in one card under it: the files it changed, how its verification
 // calls ended, and the next steps (review, undo). The recorded receipts open beneath.
 import { computed, ref, useId } from "vue";
-import { ask } from "../confirmation";
-import { showToast } from "../bridge";
-import { diffHunks } from "../diff";
-import { engineCall, readable } from "../engineTools";
 import { checksLabel, turnSummary } from "../toolFolds";
 import { turnFilesLabel, type Review } from "../turnReview";
 import type { ProofState } from "../types";
 import { changeRows, gitStatusOf, type GitStatusView } from "../workspaceGit";
 import { ui } from "../ui";
-import { showPanel } from "../workspace";
+import { showDiff, showPanel } from "../workspace";
 import CodeBlock from "./CodeBlock.vue";
 import FileChips from "./FileChips.vue";
 import Icon from "./Icon.vue";
@@ -64,12 +60,6 @@ const tone = computed(() => {
   return summary.value.failed ? "failed" : summary.value.passed && !summary.value.unknown ? "passed" : "plain";
 });
 
-interface InlineDiff { path: string; turn: number; token: string; diff: string; safe_restore?: boolean; conflict?: string }
-const activeDiff = ref<InlineDiff | null>(null);
-const diffError = ref("");
-const diffPending = ref(false);
-const activeHunks = computed(() => (activeDiff.value?.diff ? diffHunks(activeDiff.value.diff) : []));
-
 function proofLabel(state: ProofState): string {
   switch (state) {
     case "passed": return "passed";
@@ -81,59 +71,8 @@ function proofLabel(state: ProofState): string {
   }
 }
 
-async function inspectChangesetFile(path: string) {
-  const turn = changeset.value?.checkpoint_turn;
-  if (!turn) {
-    emit("checkpoint", path);
-    return;
-  }
-  if (activeDiff.value?.path === path) {
-    activeDiff.value = null;
-    diffError.value = "";
-    return;
-  }
-  diffError.value = "";
-  diffPending.value = true;
-  try {
-    activeDiff.value = await engineCall<InlineDiff>("checkpoint_diff", { turn, path }, props.root);
-  } catch (e) {
-    activeDiff.value = null;
-    diffError.value = readable(e);
-  } finally {
-    diffPending.value = false;
-  }
-}
-
-async function undoChangesetFile() {
-  const file = activeDiff.value;
-  if (!file || diffPending.value) return;
-  diffPending.value = true;
-  try {
-    if (!await ask(`Undo changes to ${file.path} from this turn without rewinding chat?`, { title: "Undo file", kind: "warning", okLabel: "Undo file" })) return;
-    await engineCall("restore_checkpoint_files", { turn: file.turn, files: [{ path: file.path, token: file.token }] }, props.root);
-    activeDiff.value = null;
-    showToast(`Reverted ${file.path} without rewinding chat`);
-  } catch (e) {
-    diffError.value = readable(e);
-  } finally {
-    diffPending.value = false;
-  }
-}
-
-async function undoChangesetHunk(hunkIndex: number) {
-  const file = activeDiff.value;
-  if (!file || diffPending.value) return;
-  diffPending.value = true;
-  try {
-    if (!await ask(`Undo hunk #${hunkIndex + 1} of ${file.path} without rewinding chat?`, { title: "Undo hunk", kind: "warning", okLabel: "Undo hunk" })) return;
-    await engineCall("restore_checkpoint_hunk", { turn: file.turn, path: file.path, token: file.token, hunk_index: hunkIndex }, props.root);
-    showToast(`Reverted hunk #${hunkIndex + 1} of ${file.path}`);
-    activeDiff.value = await engineCall<InlineDiff>("checkpoint_diff", { turn: file.turn, path: file.path }, props.root);
-  } catch (e) {
-    diffError.value = readable(e);
-  } finally {
-    diffPending.value = false;
-  }
+function inspectChangesetFile(path: string) {
+  showDiff(path, changeset.value?.checkpoint_turn ?? null);
 }
 const relative = (path: string) => (path.startsWith(`${props.root}/`) ? path.slice(props.root.length + 1) : path);
 /** The turn's files that git no longer reports as changed, matching the Changes panel. */
@@ -143,7 +82,7 @@ const settled = computed(() => {
   const rows = changeRows(summary.value.files, (file) => relative(file.path.replace(/\\/g, "/")), git.files, git.repo, git.nestedRepos ?? []);
   return new Set(rows.filter((row) => row.settled).map((row) => row.item.path));
 });
-const filesLabel = computed(() => turnFilesLabel(props.review, settled.value.size));
+const filesLabel = computed(() => turnFilesLabel(props.review, changeset.value?.checkpoint_turn == null ? settled.value.size : 0));
 /** Files no call reported lines for (a shell command or script changed them) take git's count
  *  against the last commit, so every pill still says how much differs. */
 const chipFiles = computed(() => {
@@ -162,8 +101,7 @@ function reviewChanges() {
   showPanel("changes");
 }
 function workingTree(path: string) {
-  ui.diffPath = path;
-  showPanel("changes");
+  showDiff(path);
 }
 </script>
 
@@ -220,7 +158,7 @@ function workingTree(path: string) {
               v-for="file in group.files"
               :key="file.path"
               class="file-pill"
-              :class="{ active: activeDiff?.path === file.path, settled: settled.has(file.path) }"
+              :class="{ active: ui.inspectorOpen && ui.inspectorTab === 'changes' && ui.diffPath === file.path && ui.diffTurn === (changeset.checkpoint_turn ?? null), settled: changeset.checkpoint_turn == null && settled.has(file.path) }"
               :title="file.contract_rules?.length ? `Contract rules: ${file.contract_rules.join(', ')}` : file.path"
               @click="inspectChangesetFile(file.path)"
             >
@@ -229,27 +167,6 @@ function workingTree(path: string) {
             </button>
           </div>
         </div>
-      </div>
-      <p v-if="diffError" class="diff-error" role="alert">{{ diffError }}</p>
-      <div v-if="activeDiff" class="inline-diff">
-        <div class="inline-diff-head">
-          <code>{{ activeDiff.path }}</code>
-          <span class="grow" />
-          <button v-if="activeDiff.diff" class="btn btn-secondary" :disabled="diffPending" @click="undoChangesetFile">Undo file</button>
-          <button class="btn btn-secondary" @click="workingTree(activeDiff.path)">Git diff</button>
-          <button class="btn btn-secondary" @click="activeDiff = null">Close</button>
-        </div>
-        <div v-if="activeHunks.length" class="hunks">
-          <div v-for="(hunk, idx) in activeHunks" :key="idx" class="hunk">
-            <div class="hunk-head">
-              <code>{{ hunk.header }}</code>
-              <button class="btn btn-secondary" :disabled="diffPending" @click="undoChangesetHunk(idx)">Undo hunk</button>
-            </div>
-            <pre class="hunk-pre"><span v-for="(line, li) in hunk.lines" :key="li" class="hunk-line" :class="line.kind">{{ line.text }}
-</span></pre>
-          </div>
-        </div>
-        <p v-else class="diff-empty">No remaining differences from checkpoint.</p>
       </div>
       <div v-if="changeset.checks.length" class="proof-strip">
         <span
@@ -350,16 +267,6 @@ function workingTree(path: string) {
 .file-pill:hover, .file-pill.active { border-color: var(--text-muted); background: var(--hover); }
 .file-pill.settled { opacity: 0.6; text-decoration: line-through; }
 .pill-warn { color: var(--danger); font-weight: 700; }
-.inline-diff { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface, transparent); }
-.inline-diff-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); font-size: var(--text-xs); }
-.hunks { display: flex; flex-direction: column; }
-.hunk + .hunk { border-top: 1px solid var(--border); }
-.hunk-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; background: var(--hover); font-size: var(--text-xs); }
-.hunk-pre { margin: 0; padding: 6px 8px; max-height: 220px; overflow: auto; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.45; }
-.hunk-line.add { color: var(--success); }
-.hunk-line.del { color: var(--danger); }
-.diff-error { color: var(--danger); margin: 0; font-size: var(--text-xs); }
-.diff-empty { padding: 8px; margin: 0; font-size: var(--text-xs); color: var(--text-faint); }
 .proof-strip { display: flex; flex-wrap: wrap; gap: 5px; }
 .proof-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: var(--radius-sm); border: 1px solid var(--border); font-size: var(--text-xs); font-family: var(--font-mono); }
 .proof-pill.passed { border-color: color-mix(in srgb, var(--success) 45%, transparent); color: var(--success); }

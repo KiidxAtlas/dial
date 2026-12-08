@@ -3438,6 +3438,75 @@ fn session_identity(
     }
 }
 
+#[tauri::command]
+async fn identities_select(
+    webview: tauri::Webview,
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    store: State<'_, crate::identities::Store>,
+    root: String,
+    session: String,
+    id: Option<String>,
+    draft: bool,
+) -> Result<(), String> {
+    main_only(&webview, "select a chat Identity")?;
+    let reply = {
+        // Share the lock with live_start and typed sends so a later request cannot
+        // queue before this selection's update.
+        let mut inner = shared.lock();
+        store.select(&root, &session, id, draft)?;
+        sync_live_identity(&mut inner, &store, &root, &session)
+    };
+    crate::identities::selection_changed(&app);
+    if let Some(reply) = reply? {
+        rpc_reply(reply, Some(Duration::from_secs(5))).await?;
+    }
+    Ok(())
+}
+
+fn sync_live_identity(
+    inner: &mut Inner,
+    store: &crate::identities::Store,
+    root: &str,
+    session: &str,
+) -> Result<Option<engine::RpcReply>, String> {
+    let Inner {
+        sessions,
+        collab_chats,
+        ..
+    } = inner;
+    let Some(tabs) = sessions.project_mut(root) else {
+        return Ok(None);
+    };
+    let Some(tab) = tabs.iter().find(|tab| {
+        tab.session() == Some(session)
+            && !tab.opening_session()
+            && tab.model.voice.active()
+            && tab.model.live_identity_supported
+    }) else {
+        return Ok(None);
+    };
+    let Some(engine) = tab.engine.as_ref() else {
+        return Ok(None);
+    };
+    let context = if let Some(chat) = collab_chats.get_mut(root).filter(|chat| chat.matches(tab)) {
+        let summary = chat.live_sessions_summary(tabs);
+        // Updating a future turn does not mark the briefing as delivered.
+        Some(chat.turn_identity(summary, Some((store, root))).0)
+    } else {
+        store
+            .selected_identity(root, session)?
+            .flatten()
+            .and_then(|id| store.build_rpc_context(&id))
+    };
+    engine
+        .rpc(
+            "live_identity",
+            serde_json::json!({"identity_context":context}),
+        )
+        .map(Some)
+}
+
 /// Send the last unanswered prompt of the session on screen again.
 #[tauri::command]
 async fn retry_turn(
@@ -4501,7 +4570,7 @@ fn run_app(
             crate::identities::identities_list,
             crate::identities::identities_preferences,
             crate::identities::identities_set_agent_lock,
-            crate::identities::identities_select,
+            identities_select,
             crate::identities::identities_get,
             crate::identities::identities_turn_sources,
             crate::identities::identities_create,

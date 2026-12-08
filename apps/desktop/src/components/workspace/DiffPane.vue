@@ -1,7 +1,6 @@
 <script setup lang="ts">
-// Review the current Git diff for one file, retaining both sides' line numbers. Outside a Git
-// repository, the diff comes from Dial's own checkpoints instead: the file as it was before Dial
-// first edited it in this chat, compared with the file now.
+// Review a file against Git or a turn checkpoint. Outside Git, the default is the file
+// as it was before Dial first edited it in this chat, compared with the file now.
 import { computed, ref, watch } from "vue";
 import { ask } from "../../confirmation";
 import { diffHunks, type DiffHunk } from "../../diff";
@@ -21,10 +20,11 @@ const props = defineProps<{
   revision?: number;
   expanded: boolean;
   position: { index: number; total: number } | null;
-  /** Set when the project has no Git repository: diff against Dial's checkpoints for this chat. */
   session?: SessionScope | null;
+  turn?: number | null;
+  canCompareGit?: boolean;
 }>();
-const emit = defineEmits<{ back: []; expand: []; move: [step: -1 | 1] }>();
+const emit = defineEmits<{ back: []; expand: []; move: [step: -1 | 1]; compareGit: [] }>();
 
 const view = ref<DiffView | null>(null);
 const scope = ref<DiffScope>("all");
@@ -36,18 +36,20 @@ interface Checkpoint { turn: number; token: string; safe_restore?: boolean; conf
 const checkpoint = ref<Checkpoint | null>(null);
 const tracked = computed(() => !!props.session?.sessionId);
 
-/** The earliest turn of this chat that edited the file: its saved copy is the file before Dial. */
-async function checkpointDiff(): Promise<DiffView> {
+async function checkpointDiff() {
   const scope = props.session!, path = relativeTo(props.root, props.path);
-  const turns = await engineCall<{ session_id: string; turns: { turn: number | null; files: string[] }[] }>(
-    "evidence", { action: "turns" }, props.root, scope);
-  if (turns.session_id !== scope.sessionId) throw new Error("The chat changed. Open the file again.");
-  const first = turns.turns.filter((t) => t.turn && t.files.includes(path)).map((t) => t.turn!).sort((a, b) => a - b)[0];
-  if (!first) throw new Error("Dial kept no copy of this file from before its edits in this chat.");
-  const result = await engineCall<Checkpoint & { path: string; diff: string }>(
-    "checkpoint_diff", { session_id: scope.sessionId, turn: first, path }, props.root, scope);
-  checkpoint.value = result;
-  return { path: result.path, diff: result.diff, base: "checkpoint", deleteOnRevert: false };
+  let turn = props.turn;
+  if (turn == null) {
+    const turns = await engineCall<{ session_id: string; turns: { turn: number | null; files: string[] }[] }>(
+      "evidence", { action: "turns" }, props.root, scope);
+    if (turns.session_id !== scope.sessionId) throw new Error("The chat changed. Open the file again.");
+    turn = turns.turns.filter((t) => t.turn && t.files.includes(path)).map((t) => t.turn!).sort((a, b) => a - b)[0];
+  }
+  if (!turn) throw new Error("Dial kept no copy of this file from before its edits in this chat.");
+  const checkpoint = await engineCall<Checkpoint & { path: string; diff: string }>(
+    "checkpoint_diff", { session_id: scope.sessionId, turn, path }, props.root, scope);
+  const view: DiffView = { path: checkpoint.path, diff: checkpoint.diff, base: "checkpoint", deleteOnRevert: false };
+  return { view, checkpoint };
 }
 
 let request = 0;
@@ -55,27 +57,32 @@ async function load() {
   const current = ++request;
   error.value = null;
   try {
-    const result = tracked.value ? await checkpointDiff() : await workspaceFiles.diff(props.path, props.root, scope.value);
-    if (current === request) view.value = result;
+    const result = tracked.value ? await checkpointDiff() : null;
+    const next = result?.view ?? await workspaceFiles.diff(props.path, props.root, scope.value);
+    if (current === request) {
+      checkpoint.value = result?.checkpoint ?? null;
+      view.value = next;
+    }
   } catch (e) {
     if (current === request) {
+      checkpoint.value = null;
       view.value = null;
       error.value = paneError(e);
     }
   }
 }
 
-/** Put the file back as it was before Dial's first edit in this chat, after the user confirms. */
+/** Restore the displayed checkpoint, after the user confirms. */
 async function restoreCheckpoint(hunk?: number) {
   const path = relative.value, root = props.root, saved = checkpoint.value, scope = props.session;
   if (!saved?.safe_restore || !scope) return;
   const confirmed = await ask(
     hunk === undefined
-      ? `Restore ${path} to how it was before Dial edited it in this chat? Only this file changes.`
+      ? `Restore ${path} to ${props.turn != null ? 'how it was before this turn' : 'how it was before Dial edited it in this chat'}? Only this file changes.`
       : `Undo this change in ${path}? The rest of the file stays as it is.`,
     { title: hunk === undefined ? "Restore file" : "Undo change", kind: "warning", okLabel: hunk === undefined ? "Restore file" : "Undo change" },
   );
-  if (!confirmed || root !== props.root || path !== relative.value) return;
+  if (!confirmed || root !== props.root || path !== relative.value || saved !== checkpoint.value) return;
   reverting.value = true;
   try {
     if (hunk === undefined) {
@@ -206,7 +213,7 @@ const rows = computed(() => hunks.value.flatMap((hunk) => hunk.lines));
 const added = computed(() => rows.value.filter((line) => line.kind === "add").length);
 const removed = computed(() => rows.value.filter((line) => line.kind === "del").length);
 const baseLabel = computed(() => {
-  if (view.value?.base === "checkpoint") return "Before Dial’s first edit in this chat → now";
+  if (view.value?.base === "checkpoint") return props.turn != null ? "Before this turn → now" : "Before Dial’s first edit in this chat → now";
   if (scope.value === "staged") return "Staged changes (index vs. HEAD)";
   if (scope.value === "unstaged") {
     return view.value?.base === "untracked" ? "Untracked file vs. empty file" : "Unstaged changes (working tree vs. index)";
@@ -223,10 +230,13 @@ function openInFiles() {
   showFile(relative.value);
 }
 
-watch([() => props.root, () => props.path, scope, () => props.revision, () => props.session?.sessionId], ([root, path, mode], previous) => {
-  // A hunk and its actions must belong to the selected file AND scope. Only refreshes
-  // of the same view can safely keep its content and scroll position while loading.
-  if (root !== previous[0] || path !== previous[1] || mode !== previous[2]) view.value = null;
+const comparison = computed(() => [props.root, props.path, scope.value, props.session?.sessionId, props.session?.engineId, props.turn] as const);
+watch([comparison, () => props.revision], ([next], [previous]) => {
+  // Only a refresh of the same comparison can retain its hunks and actions.
+  if (!previous || next.some((value, i) => value !== previous[i])) {
+    view.value = null;
+    checkpoint.value = null;
+  }
   void load();
 }, { immediate: true });
 watch(workspaceChange, ({ root }) => {
@@ -247,9 +257,10 @@ function copy() {
 /** The less-used file actions, behind "⋯" so the header stays one row. */
 function more(event: MouseEvent) {
   openMenu(event, [
-    { label: "Ask Dial about this change", icon: "chat", run: () => addToPrompt(`About the current working-tree diff for ${mention(relative.value)}: `) },
+    { label: "Ask Dial about this change", icon: "chat", run: () => addToPrompt(`About the ${tracked.value ? 'checkpoint' : 'current working-tree'} diff for ${mention(relative.value)}: `) },
     { label: "Open in Files", icon: "file", run: openInFiles },
     { label: "Copy diff", icon: "copy", disabled: !view.value?.diff, run: copy },
+    ...(props.turn != null && props.canCompareGit ? [{ label: "Compare current Git diff", icon: "diff" as const, run: () => emit("compareGit") }] : []),
     { label: "Refresh", icon: "refresh", run: () => void load() },
     ...(view.value?.nested ? [] : [
       { divider: true as const },
@@ -306,10 +317,11 @@ function more(event: MouseEvent) {
       <span v-if="error.hint">{{ error.hint }}</span>
       <span class="mono detail">{{ error.detail }}</span>
       <button class="btn btn-secondary" @click="load">Retry</button>
+      <button v-if="turn != null" class="btn btn-secondary" @click="openInFiles">Open in Files</button>
     </div>
     <div v-else-if="view && !view.diff" class="empty">
       <strong v-if="tracked">No changes left</strong>
-      <span v-if="tracked">This file is back to how it was before Dial edited it.</span>
+      <span v-if="tracked">This file matches {{ turn != null ? 'its checkpoint before this turn' : 'how it was before Dial edited it' }}.</span>
       <strong v-if="!tracked">{{ scope === 'staged' ? 'No staged changes' : scope === 'unstaged' ? 'No unstaged changes' : 'No uncommitted changes' }}</strong>
       <span v-if="!tracked">{{ scope === 'staged' ? 'Stage a file or hunk to include it in the next commit.' : scope === 'unstaged' ? 'Every change in this file is already staged.' : `This file matches ${view.base === 'head' ? 'the last commit' : 'Git’s index'}. Dial’s edits may have been committed or undone.` }}</span>
     </div>

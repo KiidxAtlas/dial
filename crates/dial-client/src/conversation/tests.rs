@@ -24,6 +24,30 @@ fn feed(view: &mut Conversation, frames: Vec<Value>) {
 }
 
 #[test]
+fn journal_replay_preserves_each_turn_identity_and_accepts_legacy_prompts() {
+    let mut view = Conversation::default();
+    view.load_history(
+        None,
+        &[
+            json!({"role":"user","content":"Same question","dial_identity_name":"Atlas"}),
+            json!({"role":"assistant","content":"First reply"}),
+            json!({"role":"user","content":"Same question","dial_identity_name":"Orion"}),
+            json!({"role":"assistant","content":"Second reply"}),
+            json!({"role":"user","content":"Older prompt"}),
+        ],
+    );
+    let names: Vec<_> = view
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::User(prompt) => Some(prompt.identity_name.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, [Some("Atlas"), Some("Orion"), None]);
+}
+
+#[test]
 fn background_wait_lives_with_the_running_turn_not_the_transcript() {
     let mut view = Conversation::new();
     view.apply(&event(json!({"event":"ready", "session_id":"s1"})));
@@ -121,7 +145,8 @@ fn a_streamed_turn_becomes_user_assistant_and_tool_rows() {
         entries[0],
         Entry::User(UserEntry {
             text: "fix it".into(),
-            images: 1
+            images: 1,
+            identity_name: None,
         })
     );
     assert_eq!(
@@ -232,7 +257,8 @@ fn history_loads_messages_with_images_reasoning_and_tool_results() {
         entries[0],
         Entry::User(UserEntry {
             text: "see".into(),
-            images: 1
+            images: 1,
+            identity_name: None,
         })
     );
     assert!(
@@ -268,7 +294,8 @@ fn a_session_switch_replays_the_new_history() {
         view.entries(),
         [Entry::User(UserEntry {
             text: "new".into(),
-            images: 0
+            images: 0,
+            identity_name: None,
         })]
     );
 }

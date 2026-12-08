@@ -113,7 +113,9 @@ fn companion_turns_merge_the_saved_identity_with_the_briefing() {
         assert_eq!(context["description"], "A strategic partner");
         assert_eq!(
             context["agents_md"],
-            format!("{PERSONA}\n\n{PROTOCOL}\n\n## Selected Identity (AGENTS.md)\n\n{alignment}")
+            format!(
+                "{PROTOCOL}\n\nUse the selected Identity's role and voice while following the Companion workflow above.\n\n## Selected Identity (AGENTS.md)\n\n{alignment}"
+            )
         );
         assert_eq!(context["resources_dir"], identity.resources_dir);
         assert_eq!(context["files"][0]["name"], "reference.txt");
@@ -179,7 +181,9 @@ fn companion_alignment_reserves_room_for_the_protocol_at_the_rpc_limit() {
     chat.attach_identity(&mut turn, true, None, Some((&store, root)));
     let params = turn.request().2;
     let alignment = params["identity_context"]["agents_md"].as_str().unwrap();
-    let prefix = format!("{PERSONA}\n\n{PROTOCOL}\n\n## Selected Identity (AGENTS.md)\n\n");
+    let prefix = format!(
+        "{PROTOCOL}\n\nUse the selected Identity's role and voice while following the Companion workflow above.\n\n## Selected Identity (AGENTS.md)\n\n"
+    );
     let custom = alignment.strip_prefix(&prefix).unwrap();
     assert!(custom.starts_with('😀'));
     assert!((64 * 1024 - 3..=64 * 1024).contains(&alignment.len()));

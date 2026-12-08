@@ -90,7 +90,7 @@ export interface ToolEntry {
 }
 
 export type Entry =
-  | { kind: "user"; text: string; images: number }
+  | { kind: "user"; text: string; images: number; identityName?: string | null }
   | { kind: "assistant"; text: string; reasoning: string; streaming: boolean; abandoned: boolean; speechQueued?: boolean }
   | ToolEntry
   | { kind: "received"; sender: string; text: string; source: "live" | "workerNotice" | "peerNotice" | "journal" }

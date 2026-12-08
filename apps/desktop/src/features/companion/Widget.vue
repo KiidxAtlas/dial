@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue';
 import { displayModelName } from "../../modelName";
-import type { CollabFinding } from "../../types";
+import type { CollabFinding, ModelOption } from "../../types";
 import Icon from "../../components/Icon.vue";
+import ModelPicker from "../../components/ModelPicker.vue";
 import CompanionResearchResults from "./CompanionResearchResults.vue";
 import VoiceSetupPrompt from '../../components/VoiceSetupPrompt.vue';
 import { useVoiceSetup, type VoiceTarget } from '../../voiceSetup';
@@ -52,6 +53,8 @@ const researchTopic = ref('');
 const researchBusy = ref(false);
 const researchInput = ref<HTMLInputElement>();
 const menu = ref<ModelMenu | null>(null);
+const modelButton = ref<HTMLButtonElement>();
+const loadingModels = ref(false);
 const lightbox = ref<{ url: string; label: string; detail?: string } | null>(null);
 const replyBox = ref<HTMLElement>();
 const composer = ref<HTMLTextAreaElement>();
@@ -170,6 +173,7 @@ void transport.subscribe((next) => {
     researchTopic.value = '';
     researchBusy.value = false;
     menu.value = null;
+    loadingModels.value = false;
     lightbox.value = null;
   }
   const fresh = next.reply && next.reply[0] !== view.value.reply?.[0];
@@ -342,7 +346,6 @@ function onWindowKey(event: KeyboardEvent) {
   if (event.target === composer.value) return;
   if (lightbox.value) lightbox.value = null;
   else if (researchOpen.value) researchOpen.value = false;
-  else if (menu.value) menu.value = null;
   else if (view.value.expanded) void toggleReply();
 }
 window.addEventListener('keydown', onWindowKey);
@@ -444,24 +447,30 @@ async function copyReply() {
   }
 }
 
-async function openModels() {
-  if (menu.value) { menu.value = null; return; }
-  const list = await act((generation) => transport.models(generation));
-  if (!list) return;
-  if (!list.choices.length) { status.value = 'No models available yet. Check Settings › Models.'; return; }
-  if (!view.value.expanded) await act((generation) => transport.expand(generation, true));
-  menu.value = list;
+async function loadModels() {
+  if (loadingModels.value) return;
+  const generation = view.value.generation;
+  const opening = !menu.value;
+  loadingModels.value = true;
+  const list = await act(async (g) => {
+    if (!view.value.expanded) await transport.expand(g, true);
+    if (view.value.generation === g && !disposed) return transport.models(g);
+  });
+  if (view.value.generation !== generation || disposed) return;
+  loadingModels.value = false;
+  if (list && (opening || menu.value)) menu.value = list;
 }
 
-async function pickModel(provider: string, modelId: string) {
+function closeModels() {
   menu.value = null;
-  await act((generation) => transport.chooseModel(generation, provider, modelId));
+  void nextTick(() => modelButton.value?.focus());
+}
+
+function pickModel(option: ModelOption) {
+  void act((generation) => transport.chooseModel(generation, option.provider, option.modelId));
 }
 
 const chipModel = computed(() => view.value.model ? displayModelName(view.value.model) : 'Default');
-const featured = computed(() => menu.value?.choices.filter((choice) => choice.featured) ?? []);
-const others = computed(() => menu.value?.choices.filter((choice) => !choice.featured) ?? []);
-const isCurrent = (provider: string, modelId: string) => menu.value?.current?.[0] === provider && menu.value?.current?.[1] === modelId;
 
 function drag(event: MouseEvent) {
   const { generation } = view.value;
@@ -504,24 +513,6 @@ function focusEditor(event: FocusEvent | PointerEvent) {
     </header>
 
     <section v-if="view.expanded" class="card">
-      <ul v-if="menu" class="models" role="menu" aria-label="Companion model">
-        <li v-for="choice in featured" :key="`${choice.provider}/${choice.modelId}`" role="none">
-          <button type="button" role="menuitemradio" :aria-checked="isCurrent(choice.provider, choice.modelId)" @click="pickModel(choice.provider, choice.modelId)">
-            <Icon v-if="isCurrent(choice.provider, choice.modelId)" name="check" :size="12" class="check-icon" />
-            <span class="model-name" :title="choice.modelId">{{ displayModelName(choice.label || choice.modelId) }}</span>
-          </button>
-        </li>
-        <li v-if="others.length" class="group" role="separator">More models</li>
-        <li v-for="choice in others" :key="`${choice.provider}/${choice.modelId}`" role="none">
-          <button type="button" role="menuitemradio" :aria-checked="isCurrent(choice.provider, choice.modelId)" @click="pickModel(choice.provider, choice.modelId)">
-            <Icon v-if="isCurrent(choice.provider, choice.modelId)" name="check" :size="12" class="check-icon" />
-            <span class="model-name" :title="choice.modelId">{{ displayModelName(choice.label || choice.modelId) }}</span>
-            <small>{{ choice.provider }}</small>
-          </button>
-        </li>
-      </ul>
-
-      <template v-else>
         <div v-if="live.transcript" class="voice-transcript">
           <div class="voice-phrase" role="log" aria-label="Voice transcript">
             <strong>You said:</strong> {{ live.transcript }}
@@ -604,7 +595,6 @@ function focusEditor(event: FocusEvent | PointerEvent) {
             <button v-for="option in live.question.options" :key="option" type="button" class="btn btn-secondary" :disabled="sending" @click="send(option)">{{ option }}</button>
           </div>
         </div>
-      </template>
     </section>
 
     <div v-if="view.expanded && (line || aside || live.working)" class="status" role="status" :title="line || aside">
@@ -738,11 +728,14 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         <Icon name="search" :size="14" />
       </button>
       <button
+        ref="modelButton"
         type="button"
         class="model-chip"
+        aria-haspopup="dialog"
         :aria-expanded="!!menu"
         :title="`Model: ${chipModel} · click to switch`"
-        @click="openModels"
+        :disabled="loadingModels"
+        @click="loadModels"
       >
         <span class="model-chip-label">{{ chipModel }}</span>
         <Icon name="chevronDown" :size="11" />
@@ -759,6 +752,10 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         <Icon :name="view.expanded ? 'chevronDown' : 'chevronUp'" :size="14" />
       </button>
     </footer>
+
+    <ModelPicker v-if="menu && view.expanded"
+      :widget="{ options: menu.choices, current: menu.current, loading: loadingModels, working: busy, choose: pickModel }"
+      @close="closeModels" @refresh="loadModels" />
 
     <div v-if="lightbox" class="lightbox" role="dialog" aria-label="Image preview" @click.self="lightbox = null">
       <div class="lightbox-card">
@@ -1215,58 +1212,6 @@ html[data-companion-panel] .widget {
   color: var(--text-muted);
 }
 
-.models {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  list-style: none;
-  margin: 0;
-  padding: 4px;
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  border: 1px solid var(--border);
-}
-
-.models button {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 9px;
-  border-radius: var(--radius-sm);
-  text-align: left;
-  color: var(--text);
-  font-size: var(--text-sm);
-}
-
-.models button:hover {
-  background: var(--hover);
-}
-
-.check-icon {
-  flex: none;
-  color: var(--accent);
-}
-
-.model-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.models small {
-  color: var(--text-faint);
-  font-size: var(--text-xs);
-}
-
-.models .group {
-  padding: 8px 9px 3px;
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--text-faint);
-}
 
 .status {
   flex: none;

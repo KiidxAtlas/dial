@@ -4,8 +4,7 @@ import { ask } from "../confirmation";
 import { engineCall, readable } from '../engineTools';
 import { diffHunks } from '../diff';
 import { showToast } from '../bridge';
-import { ui } from '../ui';
-import { showPanel } from '../workspace';
+import { showDiff } from '../workspace';
 import CodeBlock from './CodeBlock.vue';
 import Icon from './Icon.vue';
 
@@ -101,7 +100,6 @@ async function restoreHunk(hunkIndex: number) {
   } catch (e) { if (request === revision) { error.value = readable(e); } }
   finally { pending.value = false; }
 }
-function workingTree(path: string) { ui.diffPath = path; showPanel('changes'); }
 </script>
 <template>
   <details v-if="shown" ref="panel" class="recorded">
@@ -135,7 +133,7 @@ function workingTree(path: string) { ui.diffPath = path; showPanel('changes'); }
         <p v-else>No text differences.</p>
         <p v-if="!diff.safe_restore">Restore unavailable: {{ diff.conflict || 'Final edit could not be verified.' }}</p>
         <button v-if="diff.safe_restore && diff.diff" class="btn btn-secondary" :disabled="pending" @click="restore">Restore this file to before the turn…</button>
-        <button class="btn btn-secondary" @click="workingTree(diff.path)">Open Git working-tree diff</button>
+        <button class="btn btn-secondary" @click="showDiff(diff.path)">Open Git working-tree diff</button>
       </template>
     </template>
   </details>

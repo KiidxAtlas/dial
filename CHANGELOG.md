@@ -17,6 +17,12 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Desktop chats use the selected Identity as their persona without changing Dial’s approval rules. Switching Identities applies to the next turn, even while live voice is listening. Companion keeps its workflow, and transcript replies show the Identity that handled the turn. [Identities](apps/desktop/docs/identities.md)
+- The Desktop model picker has a Voice tab for switching speech programs and choosing a Piper voice. [Voice](docs/voice.md)
+- The Companion widget uses the chat composer’s searchable model picker, including provider and on-device filters.
+- Turn-summary file pills open their checkpoint diffs in the Changes sidebar, including files that Git doesn’t track.
+- Dial defaults to Desktop’s built-in Browser panel for browsing and local previews when its tools are available, even when they have to be loaded first. [Browser panel](apps/desktop/docs/browser-agent.md)
+
 ## [0.4.6] - 2026-12-07
 
 - The integrated Chromium browser accepts script bundles up to 8 MiB, without raising the 4 MiB limit for other responses. Navigation warns when blocked scripts may have left the page incomplete. [Browser](docs/execution-and-web.md)

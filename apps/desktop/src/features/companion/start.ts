@@ -190,14 +190,15 @@ function preview(): Transport {
         : [{ id: 'kokoro', label: 'Set up Kokoro (English)' }, ...previewPiperVoices] };
     },
     async models() {
+      const defaults = { contextWindow: null, reasoning: false, vision: false, configured: false, local: false, listed: true };
       return { current: currentModel, choices: [
-        { provider: 'anthropic', modelId: 'claude-sonnet', label: 'Claude Sonnet', featured: true },
-        { provider: 'openai', modelId: 'gpt-5', label: 'GPT-5', featured: true },
-        { provider: 'mlx', modelId: '/Users/me/.cache/huggingface/hub/models--mlx-community--Qwen3-8B-4bit/snapshots/0f1e2d', label: 'mlx-community/Qwen3-8B-4bit', featured: true },
+        { ...defaults, provider: 'anthropic', modelId: 'claude-sonnet', label: 'Claude Sonnet', configured: true },
+        { ...defaults, provider: 'openai', modelId: 'gpt-5', label: 'GPT-5', reasoning: true },
+        { ...defaults, provider: 'mlx', modelId: '/Users/me/.cache/huggingface/hub/models--mlx-community--Qwen3-8B-4bit/snapshots/0f1e2d', label: 'mlx-community/Qwen3-8B-4bit', local: true },
       ] };
     },
     async chooseModel(_generation, provider, modelId) {
-      const choice = (await this.models!(1)).choices.find((c) => c.provider === provider && c.modelId === modelId);
+      const choice = (await this.models(1)).choices.find((c) => c.provider === provider && c.modelId === modelId);
       currentModel = [provider, modelId];
       publish({ model: choice?.label ?? modelId });
     },

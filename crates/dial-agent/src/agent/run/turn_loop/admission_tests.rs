@@ -80,3 +80,73 @@ fn type_context_is_stored_separately_from_the_admitted_words() {
         );
     });
 }
+
+#[test]
+fn switching_identity_changes_the_provider_prompt_and_snapshots_the_turn_name() {
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
+        reply("Hello."),
+        reply("Hello again."),
+        reply("Hi."),
+    ]);
+    with_agent("", |agent| {
+        agent.backend = Some(backend(&server.url));
+        for (name, rule) in [
+            ("Atlas", "Use nautical metaphors."),
+            ("Orion", "Use short sentences."),
+        ] {
+            agent.set_identity_context(Some(IdentityContext {
+                id: name.to_lowercase(),
+                name: name.into(),
+                description: None,
+                agents_md: Some(rule.into()),
+                resources_dir: None,
+                files: vec![],
+                links: vec![],
+                docs: vec![],
+            }));
+            agent.turn("Introduce yourself.", &mut NullUi).unwrap();
+        }
+        agent.set_identity_context(None);
+        agent.turn("Introduce yourself.", &mut NullUi).unwrap();
+
+        let messages = agent.session.client_messages();
+        let names: Vec<_> = messages
+            .iter()
+            .filter(|m| m["content"] == "Introduce yourself.")
+            .map(|m| m["dial_identity_name"].as_str())
+            .collect();
+        assert_eq!(names, [Some("Atlas"), Some("Orion"), Some("Dial")]);
+    });
+    let requests = server
+        .requests()
+        .iter()
+        .filter_map(|request| {
+            let boundary = request.windows(4).position(|bytes| bytes == b"\r\n\r\n")?;
+            serde_json::from_slice::<Value>(&request[boundary + 4..]).ok()
+        })
+        .filter(|request| request["messages"].is_array())
+        .collect::<Vec<_>>();
+    assert_eq!(requests.len(), 3);
+    for (request, expected, absent) in [
+        (
+            &requests[0],
+            "Use nautical metaphors.",
+            "Use short sentences.",
+        ),
+        (
+            &requests[1],
+            "Use short sentences.",
+            "Use nautical metaphors.",
+        ),
+    ] {
+        let prompt = request["messages"].to_string();
+        assert!(prompt.contains(expected));
+        assert!(!prompt.contains(absent));
+        assert!(!prompt.contains("dial_identity_name"));
+    }
+    assert!(
+        !requests[2]["messages"]
+            .to_string()
+            .contains("<dial-identity")
+    );
+}

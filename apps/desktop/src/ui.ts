@@ -71,6 +71,7 @@ export const ui = reactive({
   inspectorParked: false,
   /** The changed file whose diff the Changes panel shows, or `null` for the list. */
   diffPath: null as string | null,
+  diffTurn: null as number | null,
   diffExpanded: false,
   /** The file open in the Files panel's viewer. */
   filePath: null as string | null,
