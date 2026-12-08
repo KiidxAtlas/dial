@@ -4,10 +4,10 @@
 //! `PaceGuard`, `NarrationGuard` output, `OutcomeGradient`, and contract-failure reliability)
 //! into one ordered decision surface instead of scattering guard checks across `prepare.rs` and
 //! `settle.rs`.
+use crate::agent::outcome::completion::TurnOutcome;
 use crate::agent::run::engine::RoundProgress;
 use crate::agent::run::guidance::{self, Priority};
 use crate::agent::safety::{guard, stream_guards};
-use crate::agent::verify::completion::TurnOutcome;
 use crate::llm::ToolCall;
 use serde_json::{Value, json};
 
@@ -51,6 +51,12 @@ pub(in crate::agent::run::turn) fn evaluate_request_advisories(
     if !recovery_cue
         && !names.is_empty()
         && let Some(advice) = pace.split_advice(single_call)
+    {
+        notes.push(guidance::note(Priority::Loop, advice));
+    }
+    if !recovery_cue
+        && !names.is_empty()
+        && let Some(advice) = pace.shell_advice(single_call)
     {
         notes.push(guidance::note(Priority::Loop, advice));
     }

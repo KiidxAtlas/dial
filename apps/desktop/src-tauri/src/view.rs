@@ -167,6 +167,7 @@ pub enum EntryView {
         reasoning: String,
         streaming: bool,
         abandoned: bool,
+        speech_queued: bool,
     },
     Tool(Box<ToolView>),
     Received {
@@ -178,6 +179,7 @@ pub enum EntryView {
         message: String,
         lane: Option<String>,
         notice_kind: Option<String>,
+        speech_queued: bool,
     },
     Error {
         message: String,
@@ -428,6 +430,8 @@ pub struct ToolView {
     pub output: Option<Block>,
     /// Changed files, relative to the workspace.
     pub changed_paths: Vec<String>,
+    /// Lines each changed file gained and lost, when the call reported them (relative paths).
+    pub line_counts: Vec<LineCount>,
     /// Absolute paths of images the call produced or viewed, shown inline in the row.
     pub images: Vec<String>,
     /// Warnings about the outcome ("status: timeout", "side effects unknown").
@@ -435,6 +439,16 @@ pub struct ToolView {
     /// What a `speech` (`action: speak`) or `tts` call says aloud, while it plays and once it
     /// played. The transcript shows it as Dial's own words; a failed call has none.
     pub spoken: Option<String>,
+    /// The model response that requested the call; calls with the same number were batched.
+    pub batch: u32,
+}
+
+/// One changed file's line totals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LineCount {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
 }
 
 impl ToolView {
@@ -513,6 +527,11 @@ impl ToolView {
                 facts.push("side effects unknown".to_owned());
             }
         }
+        let line_counts = tool
+            .result
+            .as_ref()
+            .map(|result| line_counts(result, workspace))
+            .unwrap_or_default();
         let (outcome, retry_key) = transcript_outcome(tool, &args, activity);
         let state = ToolState::of(tool);
         let spoken = matches!(state, ToolState::Running | ToolState::Succeeded)
@@ -537,8 +556,10 @@ impl ToolView {
             output,
             images: shown_images(tool, workspace, activity, &args),
             changed_paths,
+            line_counts,
             facts,
             spoken,
+            batch: tool.batch,
         }
     }
 }
@@ -552,6 +573,52 @@ fn spoken_text(name: &str, args: &Value) -> Option<String> {
     };
     let text = args["text"].as_str()?.trim();
     (speaks && !text.is_empty()).then(|| text.to_owned())
+}
+
+/// The line totals an edit or write reported: its `line_counts` data, or for older results the
+/// `change preview (+A -R lines)` header of a single-file change (the header counts the whole
+/// change even when its hunks were cut short).
+fn line_counts(result: &dial_client::ToolOutcome, workspace: &Workspace) -> Vec<LineCount> {
+    let reported = result
+        .data
+        .as_ref()
+        .and_then(|data| data["line_counts"].as_array())
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    Some(LineCount {
+                        path: workspace.relative(entry["path"].as_str()?).to_owned(),
+                        added: entry["added"].as_u64()?,
+                        removed: entry["removed"].as_u64()?,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !reported.is_empty() || result.changed_paths.len() != 1 {
+        return reported;
+    }
+    const HEADER: &str = "\nchange preview (+";
+    let Some((_, rest)) = result.text.split_once(HEADER) else {
+        return reported;
+    };
+    if rest.contains(HEADER) {
+        return reported;
+    }
+    let counts = rest.split_once(" -").and_then(|(added, rest)| {
+        let (removed, _) = rest.split_once(" lines)")?;
+        Some((added.parse().ok()?, removed.parse().ok()?))
+    });
+    counts
+        .map(|(added, removed)| {
+            vec![LineCount {
+                path: workspace.relative(&result.changed_paths[0]).to_owned(),
+                added,
+                removed,
+            }]
+        })
+        .unwrap_or_default()
 }
 
 /// The unified hunks the engine appends to an `edit` or `write` result after its
@@ -882,6 +949,7 @@ pub struct Snapshot {
     pub plan: Vec<TaskView>,
     pub changes: Vec<ChangeView>,
     pub stats: StatsView,
+    pub session_review: Option<Value>,
     /// How full the model's context is, once the engine reported it.
     pub context: Option<ContextView>,
     pub voice: VoiceView,
@@ -1093,6 +1161,7 @@ impl Snapshot {
                 succeeded: stats.succeeded,
                 failed: stats.failed,
             },
+            session_review: model.session_review.clone(),
             context: model.context.map(|usage| ContextView {
                 tokens: usage.tokens,
                 window: model.context_window(),
@@ -1171,8 +1240,9 @@ pub struct SnapshotEvent {
     pub base: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full: Option<Snapshot>,
-    /// Changed top-level fields under their camelCase names. A changed transcript comes as
-    /// `entriesFrom` (the entries before it are unchanged) and `entriesTail` (the new rest).
+    /// Changed top-level fields under their camelCase names. For entries, `entriesFrom` and
+    /// `entriesTail` replace a suffix; `entriesUpdates` replaces individual `[index, entry]`
+    /// pairs in the retained prefix, so changing an old row needn't resend everything after it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub patch: Option<serde_json::Map<String, Value>>,
 }
@@ -1301,6 +1371,7 @@ fn entry_view(
             reasoning: answer.reasoning.trim().to_owned(),
             streaming: answer.streaming,
             abandoned: answer.abandoned,
+            speech_queued: answer.speech_queued,
         },
         Entry::Tool(tool) => EntryView::Tool(Box::new(ToolView::new(index, tool, workspace))),
         Entry::Notice(notice) if let Some((sender, from_journal)) = sender => EntryView::Received {
@@ -1327,6 +1398,7 @@ fn entry_view(
             message: notice.message.clone(),
             lane: notice.lane.clone(),
             notice_kind: notice.kind.clone(),
+            speech_queued: notice.speech_queued,
         },
         Entry::Error(message) => EntryView::Error {
             message: message.clone(),
@@ -1394,6 +1466,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
         plan,
         changes,
         stats,
+        session_review,
         context,
         voice,
     } = next;
@@ -1441,19 +1514,35 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     field!(plan, "plan");
     field!(changes, "changes");
     field!(stats, "stats");
+    field!(session_review, "sessionReview");
     field!(context, "context");
     field!(voice, "voice");
-    let same = prev
-        .entries
+    let shared = prev.entries.len().min(entries.len());
+    let same = prev.entries[..shared]
         .iter()
-        .zip(entries)
+        .zip(&entries[..shared])
         .take_while(|(a, b)| a == b)
         .count();
-    if same < prev.entries.len() || same < entries.len() {
-        put("entriesFrom", same.into());
+    // Keep suffix patches for appends, truncations and dense changes. For sparse edits, send
+    // only the changed rows in the overlap, plus the usual suffix patch if the length changes.
+    let mut tail = same;
+    if same < shared && prev.session_id == next.session_id {
+        let limit = (shared - same) / 2;
+        let updates: Vec<_> = (same..shared)
+            .filter(|&i| prev.entries[i] != entries[i])
+            .take(limit + 1)
+            .map(|i| (i, &entries[i]))
+            .collect();
+        if updates.len() <= limit {
+            put("entriesUpdates", serde_json::to_value(updates).unwrap());
+            tail = shared;
+        }
+    }
+    if tail < prev.entries.len() || tail < entries.len() {
+        put("entriesFrom", tail.into());
         put(
             "entriesTail",
-            serde_json::to_value(&entries[same..]).unwrap_or(Value::Null),
+            serde_json::to_value(&entries[tail..]).unwrap_or(Value::Null),
         );
     }
     out

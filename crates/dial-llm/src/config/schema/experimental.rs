@@ -216,6 +216,15 @@ pub(super) static EXPERIMENTS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
+        "experimental.local_recovery_advisor",
+        experimental.local_recovery_advisor,
+        EX,
+        "Agent loop",
+        "Local recovery advisor",
+        "After Dial detects a reasoning loop, ask the active local model to select one next action from the full visible trace and pass it back to the original model. Normal tool approvals still apply. On by default; does not use a hosted model.",
+        Kind::Bool,
+    ),
+    field!(
         "goal.progress_file",
         goal.progress_file,
         EX,

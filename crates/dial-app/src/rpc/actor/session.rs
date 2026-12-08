@@ -111,6 +111,7 @@ impl ActorRuntime<'_> {
             "model": self.agent.effective_config().model,
             "image_input": self.agent.accepts_image_input(),
             "media_input": media_input_json(self.agent.accepts_media_input()),
+            "session_review": self.agent.session_review_report(),
         }));
         self.ui.todo(self.agent.todo());
     }

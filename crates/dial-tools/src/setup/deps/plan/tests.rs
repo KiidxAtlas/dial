@@ -233,6 +233,37 @@ fn preview_accounts_for_uv_installed_first() {
 }
 
 #[test]
+fn fresh_piper_plan_bootstraps_private_uv_and_python() {
+    if piper_install_blocker().is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let env = fake_tools(tmp.path(), &["brew"]);
+    let piper = recipe("piper").unwrap();
+    assert!(plan(piper, &env).is_err());
+    assert_eq!(setup_blocker(piper, &env), None);
+    let preview = preview_plan(piper, &env).unwrap();
+    let step = &preview.steps[0];
+    assert_eq!(
+        Path::new(&step.program),
+        install_dir(&env.user_dir, "uv").join(prebuilt::UV.binary)
+    );
+    assert!(
+        step.args
+            .windows(2)
+            .any(|pair| pair == ["--python", "3.12"])
+    );
+    assert!(step.args.iter().any(|arg| arg == "--managed-python"));
+    assert!(step.args.iter().any(|arg| arg == "--no-build"));
+    assert!(
+        step.env
+            .iter()
+            .any(|(key, path)| key == "UV_PYTHON_INSTALL_DIR"
+                && Path::new(path).starts_with(&preview.destination))
+    );
+}
+
+#[test]
 fn uv_tools_install_under_dial_dir() {
     let tmp = tempfile::tempdir().unwrap();
     let env = fake_tools(tmp.path(), &["uv"]);

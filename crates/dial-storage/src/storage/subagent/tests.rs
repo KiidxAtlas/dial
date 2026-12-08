@@ -47,16 +47,17 @@ fn missing_directory_is_no_workers() {
 fn reads_header_title_and_message_records_only() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("job-1.jsonl");
-    fs::write(
-        &path,
-        concat!(
-            "{\"type\":\"header\",\"id\":\"task-7\"}\n",
-            "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
-            "not json\n",
-            "{\"type\":\"status\",\"state\":\"done\"}\n",
-        ),
+    let mut records = concat!(
+        "{\"type\":\"header\",\"id\":\"task-7\"}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        "not json\n",
+        "{\"type\":\"status\",\"state\":\"done\"}\n",
     )
-    .unwrap();
+    .as_bytes()
+    .to_vec();
+    // A concurrent record can end mid-codepoint. Keep the preceding complete records.
+    records.extend_from_slice(b"{\"type\":\"message\",\"message\":{\"content\":\"\xf0\x9f");
+    fs::write(&path, records).unwrap();
     let worker = read_worker(&path).unwrap();
     assert_eq!(worker.title, "task-7");
     assert_eq!(worker.messages.len(), 1);

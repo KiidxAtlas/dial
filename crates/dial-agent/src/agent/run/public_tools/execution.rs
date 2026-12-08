@@ -180,6 +180,8 @@ pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
         }
         ("git", "native") => properties.retain(|key, _| !matches!(key.as_str(), "forge" | "op")),
         ("jobs", "start") => {
+            properties.remove("cursor");
+            properties.remove("until_exit");
             // A tool launch only accepts `call` and its optional job name. This advertises the
             // same split enforced by `background::tool_call_request` at controller admission.
             let launch_only = properties
@@ -199,6 +201,12 @@ pub(super) fn public_parameters(route: &Route, parameters: &mut Value) {
         ("jobs", "watches" | "saved") => properties.clear(),
         ("jobs", action) if action != "start" => {
             properties.remove("call");
+            if action != "output" {
+                properties.remove("cursor");
+            }
+            if action != "wait" {
+                properties.remove("until_exit");
+            }
         }
         ("tools", "discover") => {
             properties.retain(|key, _| matches!(key.as_str(), "query" | "load"));

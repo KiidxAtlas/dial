@@ -97,7 +97,6 @@ impl CredentialSource {
 pub struct RequestControls {
     profile: Option<llm::profiles::ModelProfile>,
     local_hints: Option<llm::local_hints::LocalHints>,
-    reasoning_guard: Option<crate::config::types::ReasoningGuardConfig>,
     failover: Option<crate::config::types::FallbackOn>,
 }
 
@@ -122,7 +121,6 @@ pub struct Backend {
     next_profile: Option<llm::profiles::ModelProfile>,
     protocol: Option<ApiProtocol>,
     headers: llm::model_config::RequestHeaders,
-    next_reasoning_guard: Option<crate::config::types::ReasoningGuardConfig>,
     /// A fallback model is ready for the next request; see [`Backend::next_request_failover`].
     next_failover: Option<crate::config::types::FallbackOn>,
     steering_config: Option<crate::config::types::Config>,
@@ -235,7 +233,6 @@ impl Backend {
             last_local_hints: Default::default(),
             loop_penalty: None,
             loop_penalty_retries: 0,
-            next_reasoning_guard: None,
             next_failover: None,
             steering_config: None,
             local_engine: Default::default(),
@@ -768,7 +765,6 @@ impl Backend {
         RequestControls {
             profile: self.next_profile.clone(),
             local_hints: self.next_local_hints.clone(),
-            reasoning_guard: self.next_reasoning_guard.clone(),
             failover: self.next_failover,
         }
     }
@@ -776,8 +772,22 @@ impl Backend {
     pub fn restore_request_controls(&mut self, controls: &RequestControls) {
         self.next_profile = controls.profile.clone();
         self.next_local_hints = controls.local_hints.clone();
-        self.next_reasoning_guard = controls.reasoning_guard.clone();
         self.next_failover = controls.failover;
+    }
+
+    /// Keep auxiliary requests from inheriting or consuming controls for the main inference.
+    pub fn with_isolated_request_controls<T>(&mut self, call: impl FnOnce(&mut Self) -> T) -> T {
+        let controls = self.request_controls();
+        self.next_profile = None;
+        self.next_local_hints = None;
+        self.next_failover = None;
+        let model_loading = std::mem::take(&mut self.next_model_loading);
+        let last_local_hints = std::mem::take(&mut self.last_local_hints);
+        let result = call(self);
+        self.restore_request_controls(&controls);
+        self.next_model_loading = model_loading;
+        self.last_local_hints = last_local_hints;
+        result
     }
 
     /// Consumed once at the request boundary; transport retries keep the same profile.
@@ -962,11 +972,6 @@ impl Backend {
         profile: Option<llm::profiles::ModelProfile>,
     ) -> Option<llm::profiles::ModelProfile> {
         std::mem::replace(&mut self.next_profile, profile)
-    }
-    /// Only Dial-owned MLX receives decoder controls; external providers retain their protocol.
-    pub fn next_reasoning_guard(&mut self, config: &crate::config::types::ReasoningGuardConfig) {
-        self.next_reasoning_guard =
-            matches!(self.kind, ProviderKind::Local { .. }).then(|| config.clone());
     }
     /// Forgets the bound Codex WebSocket chain so the next request is sent unchained.
     pub fn reset_provider_stream(&mut self) {
@@ -1159,6 +1164,21 @@ impl Backend {
         matches!(self.kind, ProviderKind::Local { .. })
     }
 
+    /// An independent inference can be reissued with revised context. Provider-owned agents
+    /// may already have acted or retained the original prompt in their own session.
+    pub fn allows_inference_restart(&self) -> bool {
+        !matches!(
+            self.protocol,
+            Some(
+                ApiProtocol::AgyAcp
+                    | ApiProtocol::DevinAgent
+                    | ApiProtocol::Cursor
+                    | ApiProtocol::GitlabDuoAgent
+                    | ApiProtocol::FactoryDroid
+            )
+        )
+    }
+
     pub fn local_inference(&self) -> bool {
         match &self.kind {
             ProviderKind::Local { .. } | ProviderKind::Apple => true,
@@ -1168,6 +1188,12 @@ impl Backend {
             }
             _ => false,
         }
+    }
+
+    /// OAuth endpoint grants can replace the configured URL at dispatch; a loopback URL
+    /// alone is not enough to promise that an auxiliary request stays on-device.
+    pub fn allows_local_recovery_advisor(&self) -> bool {
+        self.local_inference() && self.oauth.is_none()
     }
 
     /// How this route carries a cache-stable tool surface ([`llm::tool_offer`]): deferred tools on
@@ -1696,7 +1722,6 @@ impl Backend {
             self.resolved_model(profile.as_ref()).tools != Some(false) || req.tools.is_empty(),
             "the resolved model declares tool calls unsupported; choose a tool-capable model"
         );
-        let reasoning_guard = self.next_reasoning_guard.take();
         let failover = self.next_failover.take();
         let interrupted = || interrupt.load(Ordering::SeqCst);
         let timeout_secs = self.response_timeout(timeout_secs);
@@ -1885,7 +1910,6 @@ impl Backend {
                         llm::Control {
                             interrupt: Some(request_interrupt),
                             profile: profile.as_ref(),
-                            reasoning_guard: reasoning_guard.as_ref(),
                             on_event,
                         },
                     )
@@ -1979,6 +2003,10 @@ impl Backend {
             ensure!(
                 profile.tool_dialect.is_none() || wire == Wire::ChatCompletions,
                 "tool_dialect requires a local Chat Completions route"
+            );
+            ensure!(
+                !profile.thinking_tool_calls || wire == Wire::ChatCompletions,
+                "thinking_tool_calls requires a private Chat Completions route"
             );
             ensure!(
                 profile.openrouter_routing.is_none()
@@ -2264,7 +2292,6 @@ impl Backend {
                         llm::Control {
                             interrupt: Some(Arc::clone(&interrupt)),
                             profile: state.profile.as_ref(),
-                            reasoning_guard: None,
                             on_event,
                         },
                     )

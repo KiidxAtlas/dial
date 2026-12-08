@@ -50,7 +50,17 @@
     allowed.click();
     await wait('approved turn settled', () => contains('Approved turn finished.') && approvalSettled(allowedCard));
     await phase('after-allow');
-    await click('.recorded summary', 'Turn results');
+    const summary = await wait('turn summary for one changed file', () =>
+      [...document.querySelectorAll('.turn-summary button.what .headline strong')]
+        .find(label => visible(label) && label.textContent.trim() === '1 file changed')
+        ?.closest('button'));
+    if (summary.getAttribute('aria-expanded') !== 'true') summary.click();
+    const receipts = document.getElementById(summary.getAttribute('aria-controls'));
+    const results = await wait('Recorded results & checkpoints', () => {
+      const button = receipts?.querySelector('button.results');
+      return visible(button) && !button.disabled && button;
+    });
+    results.click();
     await click('.recorded button', file);
     await wait('checkpoint patch', () => {
       const patch = document.querySelector('.recorded .hunk-body');

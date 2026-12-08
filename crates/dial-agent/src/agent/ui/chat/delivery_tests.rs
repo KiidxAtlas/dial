@@ -71,7 +71,6 @@ fn fast_provider_preserves_live_text_and_drops_all_deltas_after_cancel() {
                 timeout: 5,
                 render_text: true,
                 context_tokens: None,
-                policy: None,
                 recovery: None,
             },
             interrupt,
@@ -83,6 +82,7 @@ fn fast_provider_preserves_live_text_and_drops_all_deltas_after_cancel() {
                 rules: None,
                 stream: None,
                 wrap_up: None,
+                review: None,
             },
         );
         if cancel {

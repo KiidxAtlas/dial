@@ -82,7 +82,6 @@ fn run(rule: &str, arguments: &str, prefix: Option<&str>, external_cancel: bool)
             timeout: 5,
             render_text: true,
             context_tokens: None,
-            policy: None,
             recovery: None,
         },
         interrupt,
@@ -94,6 +93,7 @@ fn run(rule: &str, arguments: &str, prefix: Option<&str>, external_cancel: bool)
             rules: Some(&mut monitor),
             stream: Some(&mut observed),
             wrap_up: None,
+            review: None,
         },
     );
     server.requests();
@@ -238,7 +238,6 @@ fn local_tool_turn_preserves_reasoning_and_prose_through_state_ui() {
                     timeout: 5,
                     render_text: true,
                     context_tokens: None,
-                    policy: None,
                     recovery: None,
                 },
                 Arc::new(AtomicBool::new(false)),
@@ -325,7 +324,6 @@ fn arguments_only_provider_retry_delivers_one_boundary_to_raw_and_reduced_surfac
                     timeout: 5,
                     render_text: true,
                     context_tokens: None,
-                    policy: None,
                     recovery: None,
                 },
                 Arc::new(AtomicBool::new(false)),
@@ -349,5 +347,72 @@ fn arguments_only_provider_retry_delivers_one_boundary_to_raw_and_reduced_surfac
         assert!(view.arguments > 0);
         assert_eq!(view.retries, 1, "reduced={reduced}");
         assert_eq!(server.requests().len(), 2);
+    }
+}
+
+#[test]
+fn shared_delivery_records_content_when_rendering_is_disabled() {
+    use crate::agent::ui::state_ui::StateUi;
+    use crate::runtime::Tree;
+
+    for (delta, has_content) in [
+        (json!({"role":"assistant","content":""}), false),
+        (json!({"reasoning_content":"hidden from surface"}), true),
+        (json!({"content":"not rendered"}), true),
+    ] {
+        let chunks = [
+            json!({"choices":[{"delta":delta}]}),
+            json!({"choices":[{"delta":{},"finish_reason":"stop"}]}),
+            json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":1}}),
+        ];
+        let mut stream: String = chunks
+            .iter()
+            .map(|chunk| format!("data: {chunk}\n\n"))
+            .collect();
+        stream.push_str("data: [DONE]\n\n");
+        let server = llm::fake::serve(vec![llm::fake::Script::Sse(stream)]);
+        let mut backend = Backend::new(
+            ProviderKind::Endpoint {
+                base_url: format!("{}/v1", server.url),
+                model: "test".into(),
+                api_key: None,
+            },
+            PathBuf::new(),
+            5,
+        );
+        let request = Chat {
+            messages: vec![json!({"role":"user","content":"reply"})],
+            tools: vec![],
+            temperature: 0.0,
+            max_tokens: 128,
+            seed: None,
+        };
+        let tree = Tree::default();
+        let mut quiet = crate::agent::NullUi;
+        let mut ui = StateUi::new(&mut quiet, tree.clone(), None);
+        let result = chat_with_ui(
+            &mut backend,
+            None,
+            &request,
+            ChatOptions {
+                timeout: 5,
+                render_text: false,
+                context_tokens: None,
+                recovery: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+            &mut ui,
+            &mut |_| {},
+        );
+        // The backend may reject an empty answer: neither that nor positive usage is content.
+        if has_content {
+            result.unwrap();
+        }
+        let [node] = tree.snapshots().try_into().unwrap();
+        let node: crate::runtime::Node = node;
+        assert_eq!(node.kind, "inference");
+        let time = node.result.timeline.unwrap();
+        assert_eq!(time.first_content_ms.is_some(), has_content);
+        assert!(time.ended_ms.is_some());
     }
 }

@@ -458,11 +458,11 @@ fn side_replies_are_short_and_built_from_a_compact_turn_summary() {
 fn typed_companion_reply_plays_when_speaker_is_enabled_with_mic_off() {
     let config = Config::default();
     let live = Arc::new(Mutex::new(LiveState::default()));
-    let stream = Stream::start(&live, &sender(), Some((Some("typed question"), &config))).unwrap();
+    let stream = Stream::start(&live, &sender(), Some((true, &config))).unwrap();
     assert!(!stream.audible());
     assert!(live_state(&live).mic.is_none());
     let (send, receive) = mpsc::channel();
-    *live_state(&stream.lane.queue) = Some(send);
+    live_state(&stream.lane.queue).sender = Some(send);
     set_spoken_replies(&mut live_state(&live), true);
     assert!(stream.finish("Typed reply", &AtomicBool::new(false)));
     assert_eq!(receive.try_recv().unwrap().text, "Typed reply");
@@ -474,9 +474,9 @@ fn typed_companion_reply_queues_audio_without_a_microphone() {
     let config = Config::default();
     let live = Arc::new(Mutex::new(LiveState::default()));
     set_spoken_replies(&mut live_state(&live), true);
-    let stream = Stream::start(&live, &sender(), Some((Some("typed question"), &config))).unwrap();
+    let stream = Stream::start(&live, &sender(), Some((true, &config))).unwrap();
     let (send, receive) = mpsc::channel();
-    *live_state(&stream.lane.queue) = Some(send);
+    live_state(&stream.lane.queue).sender = Some(send);
     assert!(stream.finish("Typed reply", &AtomicBool::new(false)));
     assert_eq!(receive.try_recv().unwrap().text, "Typed reply");
     assert!(live_state(&live).mic.is_none());
@@ -490,9 +490,9 @@ fn companion_with_speaker_off_and_mic_open_queues_no_reply_audio() {
     open_mic(&live, &mut live_state(&live), &out, &Arc::default()).unwrap();
     let config = Config::default();
     set_spoken_replies(&mut live_state(&live), true);
-    let stream = Stream::start(&live, &out, Some((Some("spoken question"), &config))).unwrap();
+    let stream = Stream::start(&live, &out, Some((true, &config))).unwrap();
     let (send, receive) = mpsc::channel();
-    *live_state(&stream.lane.queue) = Some(send);
+    live_state(&stream.lane.queue).sender = Some(send);
     set_spoken_replies(&mut live_state(&live), false);
     assert!(!stream.finish("Text only", &AtomicBool::new(false)));
     assert!(receive.try_recv().is_err());
@@ -508,11 +508,190 @@ fn closing_companion_mic_preserves_the_turns_reply_audio() {
     open_mic(&live, &mut live_state(&live), &out, &Arc::default()).unwrap();
     let config = Config::default();
     set_spoken_replies(&mut live_state(&live), true);
-    let stream = Stream::start(&live, &out, Some((Some("spoken question"), &config))).unwrap();
+    let stream = Stream::start(&live, &out, Some((true, &config))).unwrap();
     let (send, receive) = mpsc::channel();
-    *live_state(&stream.lane.queue) = Some(send);
+    live_state(&stream.lane.queue).sender = Some(send);
     end_listening(&mut live_state(&live), &out, "stopped");
     assert!(live_state(&live).mic.is_none());
     assert!(stream.finish("Finish the reply", &AtomicBool::new(false)));
     assert_eq!(receive.try_recv().unwrap().text, "Finish the reply");
+}
+
+#[test]
+fn companion_reply_speech_never_reads_the_handoff_envelope_aloud() {
+    let config = Config::default();
+    for reply in [
+        "Typed reply\n```collab\n{\"action\":\"answer\"}\n```",
+        "Typed reply collab{\u{201c}action\u{201d} : \u{201c}\u{201d}}",
+        "Typed reply\ncollab{\"action\": \"\"}",
+        "Typed reply `collab{\"action\":\"answer\"}`",
+    ] {
+        let live = Arc::new(Mutex::new(LiveState::default()));
+        set_spoken_replies(&mut live_state(&live), true);
+        let stream = Stream::start(&live, &sender(), Some((true, &config))).unwrap();
+        let (send, receive) = mpsc::channel();
+        live_state(&stream.lane.queue).sender = Some(send);
+        assert!(stream.finish(reply, &AtomicBool::new(false)), "{reply}");
+        assert_eq!(receive.try_recv().unwrap().text, "Typed reply", "{reply}");
+    }
+}
+
+const FAILED_CHECK_REPORT: &str = "Incomplete: focused checks failed and have not passed since. Blocking checks: cargo check. First error: error[E0433]: cannot find type `DataType`.\n\n## Read tool\n\n- Updated **the description**.";
+
+#[test]
+fn desktop_read_aloud_sends_only_the_reply_to_synthesis() {
+    use crate::config::voice::TtsBackendChoice;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let synth = dir.path().join("say");
+    // Capture the speech input without playing audio during a test.
+    std::fs::write(&synth, "#!/bin/sh\ncat > \"$0.input\"\nexit 1\n").unwrap();
+    std::fs::set_permissions(&synth, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut env = env(dir.path(), false);
+    env.voice.tts.backend = TtsBackendChoice::Say;
+    env.voice.tts.say_program = synth;
+    let session = crate::voice::live::start(&env, None, None).unwrap();
+    let control = Control::default();
+    read_aloud(
+        &Mutex::new(LiveState::default()),
+        &control,
+        &session,
+        FAILED_CHECK_REPORT,
+        &control.attempt(),
+        |_| {},
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("say.input"))
+            .unwrap()
+            .trim_end(),
+        "Read tool Updated the description."
+    );
+}
+
+#[test]
+fn desktop_queues_only_the_reply_from_a_verification_rejection() {
+    let config = Config::default();
+    let live = Arc::new(Mutex::new(LiveState::default()));
+    set_spoken_replies(&mut live_state(&live), true);
+    let stream = Stream::start(&live, &sender(), Some((false, &config))).unwrap();
+    let (send, receive) = mpsc::channel();
+    live_state(&stream.lane.queue).sender = Some(send);
+    assert!(stream.finish(FAILED_CHECK_REPORT, &AtomicBool::new(false)));
+    assert_eq!(
+        receive.try_recv().unwrap().text,
+        "Read tool Updated the description."
+    );
+    assert!(receive.try_recv().is_err(), "only one final clip is queued");
+}
+
+#[test]
+fn companion_does_not_repeat_the_prompt_when_no_opening_was_written() {
+    let config = Config::default();
+    let live = Arc::new(Mutex::new(LiveState::default()));
+    set_spoken_replies(&mut live_state(&live), true);
+    let mut stream = Stream::start(&live, &sender(), Some((true, &config))).unwrap();
+    let (send, sink) = mpsc::channel();
+    live_state(&stream.lane.queue).sender = Some(send);
+    let interrupt = AtomicBool::new(false);
+
+    stream.before_tool_batch("", None, &interrupt);
+    assert!(
+        sink.try_recv().is_err(),
+        "no scripted opening should be queued"
+    );
+    assert!(stream.finish("Here’s the link.", &interrupt));
+    assert_eq!(sink.try_recv().unwrap().text, "Here’s the link.");
+}
+
+#[test]
+fn model_speech_finishes_in_order_before_the_final_reply() {
+    let config = Config::default();
+    let live = Arc::new(Mutex::new(LiveState::default()));
+    set_spoken_replies(&mut live_state(&live), true);
+    let mut stream = Stream::start(&live, &sender(), Some((true, &config))).unwrap();
+    let (send, sink) = mpsc::channel();
+    live_state(&stream.lane.queue).sender = Some(send);
+    let interrupt = AtomicBool::new(false);
+
+    stream.before_tool_batch("", Some("Starting the build."), &interrupt);
+    assert_eq!(
+        stream.progress("Starting the build.", &interrupt),
+        "Queued for speech."
+    );
+    // The fake sink has started playing the first line, but hasn't finished it yet.
+    let first = sink.try_recv().unwrap();
+    assert!(!first.cancel.load(Ordering::SeqCst));
+    stream.before_tool_batch("", Some("The build is still running."), &interrupt);
+    assert!(
+        stream
+            .progress("The build is still running.", &interrupt)
+            .contains("5 seconds")
+    );
+    assert!(!first.cancel.load(Ordering::SeqCst));
+
+    // Advance the rate limiter without sleeping. The previous line can still be playing.
+    live_state(&live).last_progress = Some(Instant::now() - PROGRESS_INTERVAL);
+    assert_eq!(
+        stream.progress("The build is still running.", &interrupt),
+        "Queued for speech."
+    );
+    assert!(!first.cancel.load(Ordering::SeqCst));
+    assert!(stream.finish("The build passed.", &interrupt));
+
+    // Simulate playback lasting longer than the old three-second final reply grace period.
+    let mut played = Vec::new();
+    let deadline = Instant::now() + Duration::from_millis(3500);
+    while Instant::now() < deadline && !first.cancel.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    for clip in std::iter::once(first).chain(sink) {
+        if !clip.cancel.load(Ordering::SeqCst) {
+            played.push(clip.text);
+        }
+    }
+    assert_eq!(
+        played,
+        [
+            "Starting the build.",
+            "The build is still running.",
+            "The build passed."
+        ]
+    );
+}
+
+#[test]
+fn only_consecutive_duplicate_lines_are_dropped_and_do_not_use_the_rate_limit() {
+    let config = Config::default();
+    let live = Arc::new(Mutex::new(LiveState::default()));
+    set_spoken_replies(&mut live_state(&live), true);
+    let mut stream = Stream::start(&live, &sender(), Some((false, &config))).unwrap();
+    let (send, sink) = mpsc::channel();
+    live_state(&stream.lane.queue).sender = Some(send);
+    let interrupt = AtomicBool::new(false);
+    let elapse = || live_state(&live).last_progress = Some(Instant::now() - PROGRESS_INTERVAL);
+
+    assert_eq!(
+        stream.progress("First line.", &interrupt),
+        "Queued for speech."
+    );
+    elapse();
+    assert_eq!(
+        stream.progress("First line.", &interrupt),
+        "Speech dropped: identical to the previous line."
+    );
+    assert_eq!(
+        stream.progress("Second line.", &interrupt),
+        "Queued for speech."
+    );
+    elapse();
+    assert_eq!(
+        stream.progress("First line.", &interrupt),
+        "Queued for speech."
+    );
+    assert!(!stream.finish("First line.", &interrupt));
+    assert_eq!(
+        sink.into_iter().map(|clip| clip.text).collect::<Vec<_>>(),
+        ["First line.", "Second line.", "First line."]
+    );
 }

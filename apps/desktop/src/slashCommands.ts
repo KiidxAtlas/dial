@@ -120,13 +120,13 @@ function localCommands(c: SlashContext): SlashCommand[] {
   const list: SlashCommand[] = [
     { name: "/clear", detail: "Move this chat to Recently Deleted and start fresh", kind: "desktop", run: live ? () => {
       const id = snap.sessionId;
-      if (id && id !== snap.collabSessionId) void engine.deleteSessions([{ id, title: snap.title }]);
+      if (id && id !== snap.collabSessionId) void engine.deleteSessions([{ id, title: snap.title }], true);
       else void engine.newSession();
     } : undefined },
     { name: "/open", detail: "Open another project folder", kind: "desktop", run: () => void folders.choose() },
     { name: "/watch", detail: "Open Activity, with links to Workers and Peers", kind: "desktop", run: () => showPanel("activity") },
     { name: "/think", detail: "Model and reasoning level", kind: "desktop", run: () => (ui.modelPickerOpen = true) },
-    { name: "/voice", detail: "Talk to Dial using the microphone (⇧⌘V)", kind: "desktop", run: live && !c.snap.turnRunning && c.snap.voice.phase === "off" ? () => void engine.voiceStart() : undefined },
+    { name: "/voice", detail: "Talk to Dial using the microphone (⇧⌘V)", kind: "desktop", run: live && snap.voice.phase === "off" ? () => void engine.voiceStart() : undefined },
   ];
   return list.filter((x) => x.run);
 }

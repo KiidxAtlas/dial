@@ -1672,6 +1672,46 @@ fn diagnostics_answer_reads_for_a_session_without_recorded_checks() {
 }
 
 #[test]
+fn session_review_threshold_is_saved_and_scoped_to_its_chat() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let id = runtime.agent.session().id().to_owned();
+            let set = |session: &str, value| {
+                json!({
+                    "method": "set_session_review_threshold",
+                    "params": {"session_id": session, "signal": "repeats", "value": value}
+                })
+            };
+            assert!(runtime.handle_request(&set("other-session", 0)).is_err());
+            assert!(runtime.handle_request(&set(&id, 10)).is_err());
+            assert_eq!(
+                runtime.agent.session_review_report()["thresholds"]["repeats"],
+                3
+            );
+            let updated = runtime.handle_request(&set(&id, 0)).unwrap();
+            assert_eq!(updated["thresholds"]["repeats"], 0);
+            runtime
+                .handle_request(&json!({"method":"new_session","params":{}}))
+                .unwrap();
+            assert!(runtime.handle_request(&set(&id, 1)).is_err());
+            assert_eq!(
+                runtime.agent.session_review_report()["thresholds"]["repeats"],
+                3
+            );
+            runtime
+                .handle_request(&json!({"method":"resume","params":{"session_id":id}}))
+                .unwrap();
+            assert_eq!(
+                runtime.agent.session_review_report()["thresholds"]["repeats"],
+                0
+            );
+        },
+    );
+}
+
+#[test]
 fn actor_settlement_rebinds_side_threads_after_session_switch() {
     with_runtime(
         |_| {},

@@ -56,6 +56,45 @@ fn background_wait_lives_with_the_running_turn_not_the_transcript() {
 }
 
 #[test]
+fn queued_speech_marks_only_the_answer_and_notices_that_will_be_read() {
+    let mut view = Conversation::new();
+    view.push_user("Check the build", 0);
+    feed(
+        &mut view,
+        vec![
+            json!({"event":"text", "delta":"Working on it."}),
+            json!({"event":"notice", "kind":"companion_ack", "message":"Checking.", "spoken":true}),
+            json!({"event":"notice", "kind":"side_reply", "message":"Still working.", "spoken":false}),
+            json!({"event":"text", "delta":"Build passed."}),
+        ],
+    );
+    view.apply(&response(
+        "send",
+        json!({"text":"Build passed.", "playback_started":true}),
+    ));
+    view.push_user("What else?", 0);
+    view.apply(&response(
+        "send",
+        json!({"text":"Nothing else.", "playback_started":false}),
+    ));
+    view.push_user("Summarize", 0);
+    view.apply(&response(
+        "live_listen",
+        json!({"text":"All clear.", "playback_started":true}),
+    ));
+    let marked: Vec<_> = view
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Assistant(answer) if answer.speech_queued => Some(answer.text.as_str()),
+            Entry::Notice(notice) if notice.speech_queued => Some(notice.message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(marked, ["Checking.", "Build passed.", "All clear."]);
+}
+
+#[test]
 fn a_streamed_turn_becomes_user_assistant_and_tool_rows() {
     let mut view = Conversation::new();
     view.push_user("fix it", 1);
@@ -92,6 +131,7 @@ fn a_streamed_turn_becomes_user_assistant_and_tool_rows() {
             reasoning: "think".into(),
             streaming: false,
             abandoned: false,
+            speech_queued: false,
         })
     );
     let Entry::Tool(tool) = &entries[2] else {
@@ -891,6 +931,117 @@ fn completed_inference_keeps_earlier_rounds_out_of_later_retry_discard() {
             "{boundary}"
         );
     }
+}
+
+#[test]
+fn anchored_model_requests_end_a_batch_but_a_workers_do_not() {
+    let call = |id: &str| json!({"event":"tool_call","call_id":id,"name":"read","summary":""});
+    let node = |id: &str, kind: &str, parent: &str| json!({"event":"state_node","node":{"id":id,"kind":kind,"parent":parent,"result":{"phase":"completed"}}});
+    let mut view = Conversation::new();
+    feed(
+        &mut view,
+        vec![
+            // Session nodes hang off the journal entry they follow, not off another node.
+            call("a"),
+            node("runtime-1", "inference", "entry-1"),
+            call("b"),
+            node("runtime-2", "worker", "entry-2"),
+            node("runtime-3", "inference", "runtime-2"),
+            call("c"),
+            node("runtime-4", "inference", "entry-2"),
+            call("d"),
+        ],
+    );
+    let batches = batches(&view);
+    assert_ne!(batches[0], batches[1], "a completed request ends its batch");
+    assert_eq!(batches[1], batches[2], "a worker's request does not");
+    assert_ne!(batches[2], batches[3]);
+}
+
+/// Batch numbers of the tool rows, in order.
+fn batches(view: &Conversation) -> Vec<u32> {
+    view.entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Tool(tool) => Some(tool.batch),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn calls_from_one_model_response_share_a_batch() {
+    let call = |id: &str| json!({"event":"tool_call","call_id":id,"name":"read","summary":""});
+    let args = |id: &str| json!({"event":"tool_arguments","id":id,"name":"read","delta":"{}"});
+    let result =
+        |id: &str| json!({"event":"tool_result","call_id":id,"text":"ok","is_error":false});
+    let done = json!({"event":"inference_done","id":"i"});
+    // Calls reported before their response's boundary, with streamed arguments.
+    let mut view = Conversation::new();
+    feed(
+        &mut view,
+        vec![
+            args("a"),
+            args("b"),
+            call("a"),
+            call("b"),
+            done.clone(),
+            result("a"),
+            result("b"),
+            args("c"),
+            call("c"),
+            done.clone(),
+            result("c"),
+            args("d"),
+            args("e"),
+            call("d"),
+            call("e"),
+            done.clone(),
+        ],
+    );
+    let live = batches(&view);
+    assert_eq!(live[0], live[1]);
+    assert_ne!(live[1], live[2]);
+    assert_ne!(live[2], live[3]);
+    assert_eq!(live[3], live[4]);
+    // Calls reported after their response's boundary, without streamed arguments.
+    let mut view = Conversation::new();
+    feed(
+        &mut view,
+        vec![
+            done.clone(),
+            call("a"),
+            call("b"),
+            result("a"),
+            result("b"),
+            done.clone(),
+            call("c"),
+            result("c"),
+            done.clone(),
+            call("d"),
+            call("e"),
+        ],
+    );
+    let after = batches(&view);
+    assert_eq!(after[0], after[1]);
+    assert_ne!(after[1], after[2]);
+    assert_ne!(after[2], after[3]);
+    assert_eq!(after[3], after[4]);
+    // History: each assistant message's calls are one batch, even back to back.
+    let message = |ids: &[&str]| {
+        json!({"role":"assistant","content":"","tool_calls":
+        ids.iter().map(|id| json!({"id":id,"function":{"name":"read","arguments":"{}"}})).collect::<Vec<_>>()})
+    };
+    let mut view = Conversation::new();
+    view.load_history(
+        Some("s1"),
+        &[message(&["a", "b"]), message(&["c"]), message(&["d", "e"])],
+    );
+    let history = batches(&view);
+    assert_eq!(history[0], history[1]);
+    assert_ne!(history[1], history[2]);
+    assert_ne!(history[2], history[3]);
+    assert_eq!(history[3], history[4]);
 }
 
 #[test]

@@ -481,7 +481,10 @@ fn unattended_launch_defers_session_helpers_but_lists_them_as_loadable() {
         assert!(!prompt.contains("Ask before destructive"), "{prompt}");
         assert!(!prompt.contains("Ask one question only"), "{prompt}");
         assert!(!prompt.contains("Give progress updates"), "{prompt}");
-        assert!(!prompt.contains("While jobs or tests run"), "{prompt}");
+        assert!(
+            !prompt.contains(crate::agent::prompts::system::LEAN_WAITING),
+            "{prompt}"
+        );
         assert!(
             !prompt.contains("Configured MCP servers are not connection evidence"),
             "{prompt}"
@@ -1324,38 +1327,6 @@ fn owned_local_missing_temperature_is_not_a_harness_override() {
             assert_eq!(body.get("top_p").is_some(), config != "{}");
         });
     }
-}
-
-/// The reasoning cap applies on lean local tiers only, scales with small windows, and caps at
-/// `LOCAL_REASONING_DEFAULT_MAX_BYTES` at or below the default share so large contexts do not
-/// unlock unbounded single-step thinking.
-#[test]
-fn local_reasoning_cap_follows_the_lean_tiers() {
-    let cap = |overlay: &str| with_agent(overlay, |agent| agent.local_reasoning_cap());
-    for (window, bytes) in [
-        (16384, 6553),
-        (32768, 13107),
-        (65536, 16384),
-        (128000, 16384),
-    ] {
-        assert_eq!(cap(&format!("context_window={window}")), Some(bytes));
-    }
-    assert_eq!(
-        cap("context_window=16384\n[assistance.local]\nreasoning_share=50"),
-        Some(32768)
-    );
-    assert_eq!(
-        cap("context_window=65536\n[assistance]\nlean_local='auto'"),
-        None
-    );
-    assert_eq!(
-        cap("context_window=16384\n[assistance.local]\nreasoning_share=0"),
-        None
-    );
-    assert_eq!(
-        cap("context_window=16384\n[endpoint]\nbase_url='https://api.example.com/v1'"),
-        None
-    );
 }
 
 #[test]

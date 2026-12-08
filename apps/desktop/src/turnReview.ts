@@ -1,27 +1,28 @@
 import type { Entry, ToolEntry, TurnFiles } from './types';
 
 type Receipt = { index: number; tool: ToolEntry };
-export interface Review { start: number; checks: Receipt[]; files: { path: string; calls: Receipt[] }[]; tracking?: TurnFiles }
+export interface Review { start: number; calls: Receipt[]; checks: Receipt[]; files: { path: string; calls: Receipt[] }[]; tracking?: TurnFiles }
 
 /** The settled filesystem receipt owns the file list; tool receipts supply supporting detail. */
 export function turnReviews(entries: Entry[], running: boolean, receipts: Record<number, TurnFiles> = {}, root = '') {
   const byEnd = new Map<number, Review[]>();
   const prefix = root ? `${root.replace(/\\/g, '/').replace(/\/$/, '')}/` : '';
-  let start = -1, checks: Receipt[] = [], files = new Map<string, Receipt[]>();
+  let start = -1, calls: Receipt[] = [], checks: Receipt[] = [], files = new Map<string, Receipt[]>();
   function finish(end: number) {
     const tracking = receipts[start];
     if (start >= 0 && end >= start && (tracking || checks.length || files.size)) {
       const paths = tracking ? [...new Set(tracking.paths)] : [...files.keys()];
       const recorded = paths.map(path => ({ path, calls: files.get(path) ?? [] }));
-      byEnd.set(end, [{ start, checks, files: recorded, tracking }]);
+      byEnd.set(end, [{ start, calls, checks, files: recorded, tracking }]);
     }
   }
   entries.forEach((entry, index) => {
     if (entry.kind === 'user') {
       finish(index - 1);
-      start = index; checks = []; files = new Map();
+      start = index; calls = []; checks = []; files = new Map();
     } else if (start >= 0 && entry.kind === 'tool') {
       const receipt = { index, tool: entry };
+      calls.push(receipt);
       if (entry.check) checks.push(receipt);
       for (const path of new Set(entry.changedPaths.map(path => {
         const normalized = path.replace(/\\/g, '/');
@@ -38,7 +39,7 @@ export function turnReviews(entries: Entry[], running: boolean, receipts: Record
 
 const sameReceipts = (a: Receipt[], b: Receipt[]) => a.length === b.length && a.every((r, i) => r.index === b[i].index && r.tool === b[i].tool);
 const sameReview = (a: Review, b: Review) =>
-  a.start === b.start && sameReceipts(a.checks, b.checks) && a.files.length === b.files.length
+  a.start === b.start && sameReceipts(a.calls, b.calls) && a.files.length === b.files.length
   && Boolean(a.tracking) === Boolean(b.tracking) && a.tracking?.incomplete === b.tracking?.incomplete
   && a.tracking?.changeset === b.tracking?.changeset
   && a.files.every((file, i) => file.path === b.files[i].path && sameReceipts(file.calls, b.files[i].calls));

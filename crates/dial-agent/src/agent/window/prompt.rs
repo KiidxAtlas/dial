@@ -416,6 +416,22 @@ fn environment_prompt(
     out.push_str(crate::agent::window::file_handles::GUIDANCE);
     out.push('\n');
     let offered = |name: &str| i.tools.iter().any(|tool| tool == name);
+    // Use the eligible tool inventory, not third-party MCP instructions or server configuration.
+    const PANEL_OPEN: &str = "mcp__dial_desktop__browser_open";
+    let panel_route = if offered(PANEL_OPEN) {
+        Some(format!("open pages with `{PANEL_OPEN}`"))
+    } else if (offered("tool_search") || offered("tool_load"))
+        && i.discoverable.iter().any(|(name, _)| name == PANEL_OPEN)
+    {
+        Some(format!(
+            "load it with `tools` action=load and names:[\"{PANEL_OPEN}\"], then call it"
+        ))
+    } else {
+        None
+    };
+    if let Some(route) = panel_route {
+        out.push_str(&format!("- Use Dial Desktop's Browser panel by default for web pages and local previews: {route}. Keep follow-up actions in that panel. Use standalone Chromium only if the user requests it or the task needs a capability the panel lacks. Never switch tools to bypass a refusal.\n"));
+    }
     // One statement of discovery, naming only the discovery tools actually offered.
     if offered("tool_search") {
         out.push_str("- Specialist and MCP tools: before using a broader substitute or declaring a capability unavailable, use `tools` action=discover by task or domain. A miss returns a catalog page with a next_query to follow.\n");

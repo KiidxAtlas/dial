@@ -352,6 +352,7 @@ fn call(
                         prompt,
                         on_load: false,
                         every_minutes: None,
+                        scheduled_at: None,
                     },
                 )?;
                 Ok(Effect::change(id, json!({"savedAction": action.id})))

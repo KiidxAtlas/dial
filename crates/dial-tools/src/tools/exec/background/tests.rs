@@ -33,6 +33,7 @@ fn tool() -> Background {
         table: Mutex::new(Table::default()),
         interrupt: AtomicBool::new(false),
         pty_allowed: true,
+        unattended: AtomicBool::new(false),
     }
 }
 
@@ -81,17 +82,169 @@ fn starting_work_a_running_job_already_does_is_flagged() {
 }
 
 #[test]
-fn default_wait_returns_control_while_the_job_keeps_running() {
+fn plain_wait_without_timeout_parks_until_the_job_exits() {
     let (_dir, ws) = open_workspace();
     let tool = tool();
-    assert!(!start(&tool, &ws, "bounded", "sleep 30").is_error);
-    let began = Instant::now();
-    let out = bg(&tool, &ws, json!({"action":"wait", "name":"bounded"}));
+    assert!(!start(&tool, &ws, "build", "sleep 6; echo built").is_error);
+    let out = bg(&tool, &ws, json!({"action":"wait", "name":"build"}));
     assert!(!out.is_error, "{}", out.text);
-    assert!(out.text.contains("still running"), "{}", out.text);
+    assert!(
+        out.text.contains("exited") && out.text.contains("built"),
+        "{}",
+        out.text
+    );
+}
+
+#[test]
+fn plain_wait_returns_on_the_first_failure_line_while_the_job_runs() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let script = "echo 'test ok_case ... ok'; echo 'test bad_case ... FAILED'; sleep 30";
+    assert!(!start(&tool, &ws, "suite", script).is_error);
+    let began = Instant::now();
+    let out = bg(&tool, &ws, json!({"action":"wait", "name":"suite"}));
     assert!(began.elapsed() < Duration::from_secs(15));
+    assert!(!out.is_error, "{}", out.text);
+    assert!(
+        out.text.starts_with("failure line: suite")
+            && out.text.contains("> test bad_case ... FAILED")
+            && out.text.contains("test ok_case ... ok"),
+        "{}",
+        out.text
+    );
     assert!(tool.has_live_work());
-    assert!(!bg(&tool, &ws, json!({"action":"kill", "name":"bounded"})).is_error);
+    // The failure was delivered; the next wait does not report it again.
+    let again = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":"suite", "timeout":1}),
+    );
+    assert!(
+        again.text.starts_with("not ready: timed out"),
+        "{}",
+        again.text
+    );
+    assert!(!bg(&tool, &ws, json!({"action":"kill", "name":"suite"})).is_error);
+}
+
+#[test]
+fn until_exit_wait_ignores_early_failure_without_ignoring_timeout() {
+    let (_dir, ws) = open_workspace();
+    let ws = ws.with_shell_backend(crate::config::types::ShellBackend::System);
+    let tool = tool();
+    let started = bg(
+        &tool,
+        &ws,
+        json!({
+            "action":"start", "name":"gated", "stdin":true,
+            "command":"printf 'error: gated fixture\\n'; read -r release; printf 'final summary\\n'; exit 3"
+        }),
+    );
+    assert!(!started.is_error, "{}", started.text);
+    let seen = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":"gated", "until":"^error:", "timeout":5}),
+    );
+    assert!(seen.execution.observation.as_ref().unwrap().satisfied);
+
+    let bounded = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":"gated", "until_exit":true, "timeout":1}),
+    );
+    assert!(
+        bounded.text.starts_with("not ready: timed out"),
+        "{}",
+        bounded.text
+    );
+    assert!(!bounded.execution.observation.as_ref().unwrap().satisfied);
+    assert!(bounded.text.contains("gated fixture"));
+    let closed = bg(&tool, &ws, json!({"action":"close_stdin", "name":"gated"}));
+    assert!(!closed.is_error, "{}", closed.text);
+
+    let done = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":"gated", "until_exit":true, "timeout":5}),
+    );
+    assert!(done.execution.observation.as_ref().unwrap().satisfied);
+    assert_eq!(done.execution.process.as_ref().unwrap().exit_code, Some(3));
+    assert!(done.text.contains("gated fixture") && done.text.contains("final summary"));
+}
+
+#[test]
+fn failure_lines_cover_common_runners_without_matching_ordinary_output() {
+    for line in [
+        "test a::b ... FAILED",
+        "FAILED tests/test_x.py::test_y - AssertionError",
+        "FAIL src/app.test.ts",
+        "error[E0308]: mismatched types",
+        "error: could not compile `dial`",
+        "thread 'main' panicked at src/main.rs:3:5:",
+        "Traceback (most recent call last):",
+        "npm ERR! code 1",
+        "make: *** [preflight] Error 2",
+    ] {
+        assert!(FAILURE_LINE.is_match(line), "{line}");
+    }
+    for line in [
+        "test a::b ... ok",
+        "Compiling dial v0.4.6",
+        "0 failed; 12 passed",
+        "warning: unused import",
+        "handles error: values in docs",
+    ] {
+        assert!(!FAILURE_LINE.is_match(line), "{line}");
+    }
+}
+
+#[test]
+fn timed_out_wait_summarizes_new_output_and_leaves_it_unread() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    assert!(!start(&tool, &ws, "chatty", "seq 1 40; sleep 30").is_error);
+    std::thread::sleep(Duration::from_millis(500));
+    let out = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":"chatty", "timeout":1}),
+    );
+    assert!(
+        out.text.starts_with("not ready: timed out after 1s"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("bytes of new output unread") && out.text.ends_with("\n40"),
+        "{}",
+        out.text
+    );
+    assert!(!out.text.contains("\n12\n"), "{}", out.text);
+    let read = bg(&tool, &ws, json!({"action":"output", "name":"chatty"}));
+    assert!(read.text.contains("1\n2\n3\n"), "{}", read.text);
+    assert!(!bg(&tool, &ws, json!({"action":"kill", "name":"chatty"})).is_error);
+}
+
+#[test]
+fn job_observations_join_native_waves_but_launches_stay_barriers() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    for args in [
+        json!({"action":"wait","name":"x"}),
+        json!({"action":"output","name":"x"}),
+        json!({"action":"list"}),
+    ] {
+        assert!(tool.resources(&ws, &args).is_some(), "{args}");
+    }
+    for args in [
+        json!({"action":"start","command":"true"}),
+        json!({"action":"kill","name":"x"}),
+        json!({"action":"wait","name":"x","persist":true}),
+        json!({"action":"wait","name":"x","ready":{"port":8080}}),
+    ] {
+        assert!(tool.resources(&ws, &args).is_none(), "{args}");
+    }
 }
 
 #[test]
@@ -222,6 +375,16 @@ fn pty_start_observes_initial_screen_and_keeps_the_running_job() {
             .iter()
             .any(|job| job.name == "initial-screen" && job.running)
     );
+    let cursor = bg(
+        &tool,
+        &ws,
+        json!({"action":"output", "name":"initial-screen", "cursor":"start"}),
+    );
+    assert!(
+        cursor.is_error && cursor.text.contains("session jobs with pipe output"),
+        "{}",
+        cursor.text
+    );
     assert!(
         !bg(
             &tool,
@@ -333,6 +496,7 @@ fn pty_start_is_refused_when_no_pty_is_configured() {
         table: Mutex::new(Table::default()),
         interrupt: AtomicBool::new(false),
         pty_allowed: false,
+        unattended: AtomicBool::new(false),
     };
     let out = bg(
         &tool,
@@ -583,6 +747,80 @@ fn wait_without_pattern_returns_at_exit_with_status() {
 }
 
 #[test]
+fn failed_completion_wait_keeps_the_diagnostic_and_saved_log() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, ws) = open_workspace();
+    let storage = tempfile::tempdir().unwrap();
+    let ws =
+        ws.with_artifacts(crate::storage::artifact::ArtifactStore::new(storage.path()).unwrap());
+    let cargo = dir.path().join("cargo");
+    let diagnostic = "error[E0425]: missing receipt_fixture";
+    fs::write(&cargo, "#!/bin/sh\ncat \"$2\"\nexit 101\n").unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let tool = tool();
+
+    for (name, repeats) in [("ring", 4000), ("artifact", 15000)] {
+        let log = format!(
+            "{diagnostic}\n  --> src/lib.rs:8:2\n{}last line\n",
+            "ordinary build output\n".repeat(repeats)
+        );
+        let file = format!("{name}.log");
+        fs::write(dir.path().join(&file), &log).unwrap();
+        let command = format!("{} build {file}", cargo.display());
+        assert!(!start(&tool, &ws, name, &command).is_error);
+
+        let wait = bg(
+            &tool,
+            &ws,
+            json!({"action":"wait", "name":name, "until_exit":true, "timeout":5}),
+        );
+        assert!(!wait.is_error, "{}", wait.text);
+        assert!(wait.execution.observation.as_ref().unwrap().satisfied);
+        assert_eq!(
+            wait.execution.process.as_ref().unwrap().exit_code,
+            Some(101)
+        );
+        assert_eq!(wait.data.as_ref().unwrap()["process"]["exit_code"], 101);
+        let integrity = wait.execution.output.as_ref().unwrap();
+        assert_eq!(integrity.capture, Completeness::Complete);
+        assert_eq!(integrity.retention, Completeness::Complete);
+        assert_eq!(integrity.presentation, Completeness::Partial);
+        let uri = integrity.artifact.as_ref().unwrap();
+        assert!(wait.text.contains(&format!("[complete output: {uri}]")));
+        let stored = storage
+            .path()
+            .join(uri.strip_prefix("artifact://").unwrap());
+        assert_eq!(fs::read_to_string(stored).unwrap(), log);
+        assert!(
+            wait.text.contains(diagnostic),
+            "{name}: wait dropped the actionable failure line"
+        );
+        if name == "ring" {
+            assert!(wait.text.contains("src/lib.rs:8:2"));
+        }
+        assert!(wait.text.contains("last line"));
+        assert!(wait.text.len() < 40 * 1024);
+
+        let output = bg(&tool, &ws, json!({"action":"output", "name":name}));
+        assert!(output.text.contains("(no new output)"));
+        let receipt = bg(
+            &tool,
+            &ws,
+            json!({"action":"wait", "name":name, "until_exit":true, "timeout":5}),
+        );
+        assert!(receipt.execution.observation.as_ref().unwrap().satisfied);
+        assert_eq!(receipt.data.as_ref().unwrap()["process"]["exit_code"], 101);
+        assert_eq!(
+            receipt.execution.output.as_ref().unwrap().artifact.as_ref(),
+            Some(uri)
+        );
+        assert!(receipt.text.contains(diagnostic));
+        assert!(receipt.text.contains("(no new output)"));
+    }
+}
+
+#[test]
 fn wait_after_output_returns_only_unread_output() {
     let (_dir, ws) = open_workspace();
     let tool = tool();
@@ -622,28 +860,42 @@ fn wait_reports_timeout_and_early_exit_as_not_ready() {
         "{}",
         timed.text
     );
-    assert!(timed.text.contains("waiting-for-input\n"), "{}", timed.text);
+    assert!(
+        timed.text.contains("bytes of new output unread")
+            && timed.text.ends_with("waiting-for-input"),
+        "{}",
+        timed.text
+    );
     assert!(!timed.execution.observation.as_ref().unwrap().satisfied);
     assert_eq!(timed.process_outcome().unwrap().exit_code, None);
+    // A timed-out wait only previews new output; `output` still returns it.
     let after = bg(&tool, &ws, json!({"action":"output", "name":"idle"}));
-    assert!(after.text.contains("(no new output)"), "{}", after.text);
+    assert!(after.text.contains("waiting-for-input\n"), "{}", after.text);
     // A short bounded wait gives no hint; only a wait that used the whole cap points at timeout 0.
     assert!(!timed.text.contains("timeout: 0"), "{}", timed.text);
     assert_eq!(
-        capped_wait_hint("ci", MAX_WAIT_SECS - 1, false, false),
+        capped_wait_hint("ci", MAX_WAIT_SECS - 1, false, false, false),
         None
     );
-    assert_eq!(capped_wait_hint("ci", MAX_WAIT_SECS, true, false), None);
-    let exits = capped_wait_hint("ci", MAX_WAIT_SECS, false, false).expect("capped wait hint");
+    assert_eq!(
+        capped_wait_hint("ci", MAX_WAIT_SECS, true, false, false),
+        None
+    );
+    let exits =
+        capped_wait_hint("ci", MAX_WAIT_SECS, false, false, false).expect("capped wait hint");
     assert!(
-        exits.contains("`timeout: 0`") && exits.contains("returns when ci exits"),
+        exits.contains("without `timeout`")
+            && exits.contains("returns when ci exits or prints a failure line"),
         "{exits}"
     );
-    let ready = capped_wait_hint("web", MAX_WAIT_SECS, false, true).expect("capped wait hint");
+    let ready =
+        capped_wait_hint("web", MAX_WAIT_SECS, false, true, false).expect("capped wait hint");
     assert!(
-        ready.contains("returns when web is ready or exits"),
+        ready.contains("`timeout: 0`") && ready.contains("returns when web is ready or exits"),
         "{ready}"
     );
+    let completion = capped_wait_hint("ci", MAX_WAIT_SECS, false, false, true).unwrap();
+    assert!(completion.contains("`until_exit: true`") && !completion.contains("failure line"));
 
     start(&tool, &ws, "dies", "echo nothing useful; exit 3");
     let early = bg(
@@ -684,6 +936,8 @@ fn bad_arguments_are_errors() {
     let tool = tool();
     for args in [
         json!({"action": "dance"}),
+        json!({"action":"start","command":"true","until_exit":true}),
+        json!({"action":"wait","name":"nope","persist":true,"until_exit":true}),
         json!({"action": "start"}),
         json!({"action": "start", "command": "  "}),
         json!({"action": "start", "command": "true", "name": "has space"}),
@@ -706,6 +960,17 @@ fn bad_arguments_are_errors() {
         "{}",
         bad.text
     );
+    for args in [
+        json!({"action":"wait","name":"p","until_exit":true,"until":"ready"}),
+        json!({"action":"wait","name":"p","until_exit":true,"ready":{"log":"ready"}}),
+    ] {
+        let out = bg(&tool, &ws, args);
+        assert!(
+            out.is_error && out.text.contains("cannot be combined"),
+            "{}",
+            out.text
+        );
+    }
 }
 
 #[test]
@@ -990,8 +1255,22 @@ fn process_cap_and_unique_names_are_enforced() {
 fn a_finished_name_can_be_reused_and_old_entries_are_pruned() {
     let (_dir, ws) = open_workspace();
     let tool = tool();
+    let mut old_cursor = None;
     for round in 1..=2 {
         start(&tool, &ws, "job", &format!("echo round {round}"));
+        if let Some(cursor) = old_cursor.take() {
+            let stale = bg(
+                &tool,
+                &ws,
+                json!({"action":"output", "name":"job", "cursor":cursor}),
+            );
+            assert!(
+                stale.is_error && stale.text.contains("different or replaced job"),
+                "{}",
+                stale.text
+            );
+            assert!(!stale.text.contains("round 2"));
+        }
         let wait = bg(
             &tool,
             &ws,
@@ -1002,6 +1281,22 @@ fn a_finished_name_can_be_reused_and_old_entries_are_pruned() {
                 && !wait.text.contains(&format!("round {}", 3 - round)),
             "{}",
             wait.text
+        );
+        let output = bg(
+            &tool,
+            &ws,
+            json!({"action":"output", "name":"job", "cursor":"start"}),
+        );
+        assert!(
+            !output.is_error && output.text.contains("(no new output)"),
+            "{}",
+            output.text
+        );
+        old_cursor = Some(
+            output.data.unwrap()["next_cursor"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
         );
     }
     for i in 0..20 {
@@ -1609,6 +1904,7 @@ fn minimizer_snapshot() -> Snapshot {
     ring.reached_eof = true;
     ring.artifact = Some("artifact://test-output".into());
     Snapshot {
+        instance: 1,
         name: "build".into(),
         command: "cargo build".into(),
         pid: 1,
@@ -1710,6 +2006,7 @@ fn background_wait_and_output_minimize_complete_saved_builds() {
     let ws = ws
         .with_artifacts(store)
         .with_shell_config(&crate::config::types::ShellConfig {
+            backend: crate::config::types::ShellBackend::System,
             minimize_output: true,
             ..Default::default()
         });
@@ -1742,7 +2039,12 @@ fn background_wait_and_output_minimize_complete_saved_builds() {
         let out = bg(
             &tool,
             &ws,
-            json!({"action": action, "name": action, "timeout":5}),
+            if action == "wait" {
+                // A failure line can arrive before the process exits and capture reaches EOF.
+                json!({"action": "wait", "name": action, "timeout":5, "until_exit":true})
+            } else {
+                json!({"action": "output", "name": action})
+            },
         );
         assert!(!out.is_error, "{}", out.text);
         assert!(

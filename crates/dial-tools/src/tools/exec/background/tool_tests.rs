@@ -7,6 +7,7 @@ fn owner() -> Background {
         table: Mutex::new(Table::default()),
         interrupt: AtomicBool::new(false),
         pty_allowed: true,
+        unattended: AtomicBool::new(false),
     }
 }
 
@@ -43,6 +44,152 @@ fn live_previews_are_bounded_independent_deltas_or_rendered_screens() {
     terminal.push(b"old\r\x1b[Knew");
     assert_eq!(terminal.take_preview().as_deref(), Some("new"));
     assert_eq!(terminal.take_preview(), None);
+}
+
+#[test]
+fn output_cursor_replays_bounded_pipe_deltas_without_consuming_the_shared_read() {
+    let (_dir, ws) = workspace();
+    let tool = owner();
+    let (finish, parked) = mpsc::channel();
+    let name = tool
+        .adopt_job(AdoptedJob::Cell(CellJob {
+            command: "controlled capture".into(),
+            network: false,
+            work: Box::new(move |_| parked.recv().unwrap_or_default()),
+        }))
+        .unwrap();
+    let ring = tool.table().snapshot(&name).unwrap().ring;
+    let observe = |cursor: &str| {
+        let output = run(
+            &tool,
+            &ws,
+            json!({"action":"output", "name":name, "cursor":cursor}),
+        );
+        assert!(!output.is_error, "{}", output.text);
+        let next = output.data.as_ref().unwrap()["next_cursor"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(output.text.contains(&format!("[next_cursor: {next}]")));
+        (output, next)
+    };
+    lock(&ring).push(b"first\n\xc3");
+    let (first, cursor) = observe("start");
+    assert!(first.text.contains("first\n") && !first.text.contains('�'));
+    let (unchanged, next) = observe(&cursor);
+    assert!(unchanged.text.contains("(no new output)") && next == cursor);
+
+    lock(&ring).push(b"\xa9\nsecond\n");
+    let legacy = run(&tool, &ws, json!({"action":"output", "name":name}));
+    let legacy_data = legacy.data.as_ref().unwrap();
+    assert!(legacy_data.get("next_cursor").is_none());
+    assert!(
+        legacy.text.contains("first\né\nsecond\n"),
+        "{}",
+        legacy.text
+    );
+    let (delta, next) = observe(&cursor);
+    assert!(delta.text.contains("é\nsecond\n") && !delta.text.contains("first\n"));
+    assert_eq!(
+        delta.data.as_ref().unwrap()["process"],
+        legacy_data["process"]
+    );
+    assert_eq!(observe(&cursor).0.text, delta.text);
+    assert!(observe("start").0.text.contains("(no new output)"));
+
+    let mut burst = vec![b'x'; table::MAX_BUFFER];
+    burst.extend_from_slice(b"marker\n");
+    lock(&ring).push(&burst);
+    let (clipped, next) = observe(&next);
+    assert!(
+        clipped.text.contains("marker\n")
+            && clipped
+                .text
+                .contains("bytes of earlier output were discarded")
+    );
+    assert_eq!(clipped.data.unwrap()["ring_lost_bytes"], 7);
+    assert!(clipped.text.len() < MAX_OUTPUT + 1024);
+
+    finish.send("finished\n".into()).unwrap();
+    let wait = run(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":name, "timeout":5}),
+    );
+    assert!(
+        !wait.is_error && wait.text.contains("finished\n"),
+        "{}",
+        wait.text
+    );
+    let (final_output, next) = observe(&next);
+    assert!(final_output.text.contains("finished\n") && final_output.text.contains("exited"));
+    assert!(observe(&next).0.text.contains("(no new output)"));
+    assert_eq!(
+        tool.drain_notifications()
+            .iter()
+            .filter(|event| event.kind == "complete")
+            .count(),
+        1
+    );
+    assert!(tool.drain_notifications().is_empty());
+}
+
+#[test]
+fn output_cursor_rejects_malformed_and_unsupported_requests() {
+    let (_dir, ws) = workspace();
+    let tool = owner();
+    let pipe = tool
+        .adopt_job(AdoptedJob::Cell(CellJob {
+            command: "pipe".into(),
+            network: false,
+            work: Box::new(|_| String::new()),
+        }))
+        .unwrap();
+    let initial = run(
+        &tool,
+        &ws,
+        json!({"action":"output", "name":pipe, "cursor":"start"}),
+    );
+    let (job, _) = initial.data.as_ref().unwrap()["next_cursor"]
+        .as_str()
+        .unwrap()
+        .rsplit_once(':')
+        .unwrap();
+    tool.adopt_job(AdoptedJob::Tool(ToolJob {
+        name: Some("typed".into()),
+        command: "typed".into(),
+        work: Box::new(|_| ToolOutput::ok("done".into())),
+    }))
+    .unwrap();
+    for (args, error) in [
+        (
+            json!({"action":"output", "name":pipe, "cursor":"malformed"}),
+            "invalid output cursor",
+        ),
+        (
+            json!({"action":"output", "name":pipe, "cursor":format!("{job}:1")}),
+            "beyond the end",
+        ),
+        (
+            json!({"action":"output", "name":"typed", "cursor":"start"}),
+            "session jobs with pipe output",
+        ),
+        (
+            json!({"action":"output", "name":"durable", "cursor":"start", "persist":true}),
+            "not supported for durable jobs",
+        ),
+        (
+            json!({"action":"list", "cursor":"start"}),
+            "accepted only by output",
+        ),
+    ] {
+        let result = run(&tool, &ws, args);
+        assert!(
+            result.is_error && result.text.contains(error),
+            "{}",
+            result.text
+        );
+    }
 }
 
 #[test]

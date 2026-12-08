@@ -51,6 +51,7 @@ impl Agent<'_> {
             observed_check_failure,
             !form_kinds.is_empty(),
         );
+        turn.review_stalled_round = progress == crate::agent::run::engine::RoundProgress::Stalled;
         if let Some(reason) = engine.pending_refusal() {
             self.accept_steering(round_steering, ui)?;
             return self
@@ -238,9 +239,6 @@ impl Agent<'_> {
         let schema_contract_failed = eval.schema_contract_failed;
         self.observe_local_round(schema_contract_failed || edit_failed, ui);
         let tool_round_failed = eval.tool_round_failed;
-        if !tool_round_failed && !schema_contract_failed && !edit_failed {
-            self.reasoning_recovery.note_progress();
-        }
         if !self.hermetic {
             let mut control = self.session.control_state();
             settle_reliability(
@@ -500,7 +498,11 @@ impl Agent<'_> {
         if self.take_steering(ui)? {
             turn.steering_pending = true;
         }
-        if form_kinds.is_empty() && !execution_failed && self.capture_training_requests() {
+        if form_kinds.is_empty()
+            && !execution_failed
+            && self.capture_training_requests()
+            && !crate::agent::behavior::session_review::carried(&context_before)
+        {
             let target = self.training_target(&reply);
             self.training_capture
                 .record(&context_before, &request_tools, target, reply.wire_form);

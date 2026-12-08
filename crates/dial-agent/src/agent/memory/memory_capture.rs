@@ -235,7 +235,6 @@ impl Agent<'_> {
                                 timeout: config.worker_timeout_secs,
                                 render_text: false,
                                 context_tokens: None,
-                                policy: None,
                                 recovery: Some(&config.request_recovery),
                             },
                             capture.cancel.clone(),

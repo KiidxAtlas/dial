@@ -6,6 +6,25 @@ use crate::config::compaction::{CompactionMethod, CompactionOptions};
 use crate::storage::session::Session;
 use serde_json::{Value, json};
 
+#[test]
+fn historical_evidence_uses_latest_supported_receipts_and_stays_bounded() {
+    let artifact = format!("artifact://{}", "b".repeat(64));
+    let messages = [
+        json!({"role":"tool","dial_verify":{"results":[{"command":"cargo test","status":"passed","revision":[1,0,0],"evidence_ref":artifact}]}}),
+        json!({"role":"tool","dial_verify":{"results":[{"command":"cargo test","status":"code_failed","revision":[2,0,0],"evidence_ref":artifact}]}}),
+        json!({"role":"tool","dial_evidence":{"is_error":false,"artifact":artifact,"source":{"path":"src/lib.rs","sha":"a".repeat(64)}}}),
+        json!({"role":"tool","dial_evidence":{"is_error":true,"artifact":artifact,"source":{"path":"other.rs","sha":"a".repeat(64)}}}),
+    ];
+    let checks = super::recent_check_evidence(&messages);
+    assert!(checks.contains("freshness not asserted"));
+    assert!(checks.contains("code_failed at revision 2.0.0"));
+    assert!(!checks.contains("revision 1"));
+    assert!(checks.len() <= 445);
+    let read = super::recent_read_evidence(&messages);
+    assert!(read.starts_with("Historical read: \"src/lib.rs\" SHA256 "));
+    assert!(read.len() <= 260);
+}
+
 fn thinking(message: &Value) -> bool {
     message["dial_provider_content"]
         .as_array()

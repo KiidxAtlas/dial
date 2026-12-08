@@ -886,7 +886,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Pack the active actor-owned journal. Path defaults to session-<id>.dialpack relative to the project root; existing outputs are not overwritten. Returns {session_id, path, members, artifacts, subagents, bytes}.",
+          "description": "Native RPC only. Pack a snapshot of the active actor-owned journal, including during a turn. Path defaults to session-<id>.dialpack relative to the project root; existing outputs are not overwritten. If session_id is provided, it must match the attached session. Returns {session_id, path, members, artifacts, subagents, bytes}.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -901,6 +901,12 @@
               ],
               "properties": {
                 "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "session_id": {
                   "type": [
                     "string",
                     "null"
@@ -953,7 +959,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Label the active leaf; whitespace is normalized and an empty label clears it. Returns {session_id, entry_id, label}.",
+          "description": "Native RPC only. Bookmark an exact entry, or the latest bookmarkable entry when entry_id is omitted. Whitespace is normalized and an empty label clears it. With action=target, return the latest persisted bookmark target without writing. Available during turns. Returns {session_id, entry_id, label?}.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -964,13 +970,15 @@
             "params": {
               "type": "object",
               "properties": {
-                "label": {
-                  "type": "string"
-                }
+                "action": {"const": "target"},
+                "session_id": {"type": "string", "minLength": 1},
+                "entry_id": {"type": "string", "minLength": 1},
+                "label": {"type": "string"}
               },
               "additionalProperties": false,
-              "required": [
-                "label"
+              "oneOf": [
+                {"required": ["label"], "not": {"required": ["action"]}, "dependentRequired": {"entry_id": ["session_id"]}},
+                {"required": ["action", "session_id"], "not": {"anyOf": [{"required": ["label"]}, {"required": ["entry_id"]}]}}
               ]
             }
           },
@@ -2661,6 +2669,7 @@
         },
         {
           "type": "object",
+          "description": "Write an active-branch transcript snapshot without waiting for a running turn. Export includes complete journaled messages, not live streaming text, and never overwrites a file.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "export"},
@@ -2669,7 +2678,7 @@
               "properties": {
                 "format": {"enum": ["html", "markdown"]},
                 "path": {"type": "string", "minLength": 1},
-                "session_id": {"type": "string", "minLength": 1, "description": "Optional active-session binding on the shared service."}
+                "session_id": {"type": "string", "minLength": 1, "description": "Optional exact binding to the active session; refused if it changed."}
               },
               "additionalProperties": false
             }
@@ -2967,6 +2976,17 @@
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "pin_session"},
             "params": {"type": "object", "properties": {"session_id": {"type": "string", "minLength": 1}, "pinned": {"type": "boolean"}}, "additionalProperties": false, "required": ["session_id", "pinned"]}
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Rename an exact project session without changing the active conversation. Native RPC only.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "rename_session"},
+            "params": {"type": "object", "properties": {"session_id": {"type": "string", "minLength": 1}, "title": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["session_id", "title"]}
           },
           "required": ["method", "params"],
           "additionalProperties": false
@@ -3730,6 +3750,26 @@
           "required": [
             "method"
           ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Save this idle session's automatic Behavior nudge threshold and return its report. Zero disables the signal. Reasoning uses seconds (0–120, in steps of 5); reads (0–10), repeats and wandering (0–9) use counts in the recent tool window.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "set_session_review_threshold" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": { "type": "string", "minLength": 1 },
+                "signal": { "enum": ["reasoning", "reads", "repeats", "wandering"] },
+                "value": { "type": "integer", "minimum": 0, "maximum": 120 }
+              },
+              "required": ["session_id", "signal", "value"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
           "additionalProperties": false
         },
         {
@@ -6012,6 +6052,18 @@
         {
           "type": "object",
           "properties": {
+            "event": {"const": "session_review"},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer", "null"]},
+            "report": {"type": "object"}
+          },
+          "required": ["event", "session_id", "report"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
             "event": {
               "const": "inference_done"
             },
@@ -6074,7 +6126,7 @@
         },
         {
           "type": "object",
-          "description": "Live voice: playback starts with speaking=true and ends with speaking=false, even if cancelled or failed. A streamed final reply has one pair for its entire sentence queue.",
+          "description": "Live voice: each read-out starts with speaking=true and ends with speaking=false, even if cancelled or failed.",
           "properties": {
             "event": {
               "const": "live_speech"
@@ -6096,6 +6148,19 @@
             "event",
             "speaking"
           ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "Live voice: a model playback lane became occupied or drained. It stays occupied between clips, allowing clients to defer automatic announcements.",
+          "properties": {
+            "event": {"const": "live_speech_queue"},
+            "delta": {"enum": [1, -1], "description": "Add one when the first clip is queued; subtract one when the lane drains or is stopped."},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer", "null"]}
+          },
+          "required": ["event", "delta"],
           "additionalProperties": true
         },
         {
@@ -6139,7 +6204,7 @@
             },
             "speech": {
               "type": "boolean",
-              "description": "An utterance is being heard (speech was detected and has not ended)."
+              "description": "Recent voiced audio in a confirmed continuous-mic utterance. For one-shot live_listen, the endpointer is inside an utterance."
             }
           },
           "required": [

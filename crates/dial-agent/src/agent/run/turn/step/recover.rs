@@ -92,63 +92,36 @@ impl Agent<'_> {
             }
             Err(error)
                 if error
-                    .downcast_ref::<crate::agent::workflow::reasoning::GateHit>()
+                    .downcast_ref::<crate::agent::workflow::reasoning::WrapUp>()
                     .is_some()
                     && !self.interrupt.load(Ordering::SeqCst) =>
             {
                 turn.reasoning_budget = Some(sent.requested_tokens);
                 self.request_phase
-                    .recover("reasoning gate intercepted the previous request");
+                    .recover("the user wrapped up thinking on the previous request");
                 self.save_request_policy(
                     None,
-                    json!({"state":"reasoning gate","elapsed_ms":sent.started.elapsed().as_millis()}),
+                    json!({"state":"wrapped up","elapsed_ms":sent.started.elapsed().as_millis()}),
                     ui,
                 )?;
-                self.metrics.reasoning_interceptions += 1;
                 self.record(
                     sent.step,
-                    "reasoning_gate",
+                    "wrap_up",
                     json!({"reason":error.to_string(),"elapsed_ms":sent.started.elapsed().as_millis()}),
                 )?;
-                let hit = error.downcast_ref::<crate::agent::workflow::reasoning::GateHit>();
-                let digest = hit.and_then(|hit| hit.digest());
-                if hit.is_some_and(|hit| hit.is_user_wrap_up()) {
-                    let carry = digest
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| format!("\nEarlier reasoning summary (do not re-derive): {s}"))
-                        .unwrap_or_default();
-                    let nudge = format!(
-                        "The user asked you to wrap up thinking and act immediately. Emit the next tool call or direct answer now without further deliberation.{carry}"
-                    );
-                    ui.notice("Wrapping up thinking and acting now…");
-                    turn.wrap_up_next_step = true;
-                    self.push(json!({"role":"user","content":nudge}))?;
-                } else {
-                    let plan_gate = self.config.reasoning_guard.require_plan
-                        && !self.todo.has_open()
-                        && !hit.is_some_and(|hit| hit.is_repetition());
-                    let recovered = if plan_gate {
-                        self.reasoning_recovery
-                            .intercept_planned_with_digest(&error.to_string(), digest)
-                    } else {
-                        self.reasoning_recovery
-                            .intercept_with_digest(&error.to_string(), digest)
-                    };
-                    turn.plan_after_gate = plan_gate && recovered.is_ok();
-                    match recovered {
-                        Ok(message) => {
-                            ui.notice(&message);
-                            self.push(json!({"role":"user","content":message}))?;
-                        }
-                        Err(message) => {
-                            return self
-                                .stop_turn(ui, message, sent.step + 1)
-                                .map(crate::agent::run::engine::Tick::Finished)
-                                .map(ControlFlow::Break);
-                        }
-                    }
-                }
+                let carry = error
+                    .downcast_ref::<crate::agent::workflow::reasoning::WrapUp>()
+                    .and_then(|hit| hit.digest())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!("\nEarlier reasoning summary (do not re-derive): {s}"))
+                    .unwrap_or_default();
+                let nudge = format!(
+                    "The user asked you to wrap up thinking and act immediately. Emit the next tool call or direct answer now without further deliberation.{carry}"
+                );
+                ui.notice("Wrapping up thinking and acting now…");
+                turn.wrap_up_next_step = true;
+                self.push(json!({"role":"user","content":nudge}))?;
                 return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
             }
             Err(error)
@@ -392,9 +365,11 @@ impl Agent<'_> {
                     sent.started.elapsed(),
                     &error,
                 );
-                return Err(error.context(crate::agent::run::failure_guidance::PROVIDER_RECOVERY))
-                    .map(crate::agent::run::engine::Tick::Finished)
-                    .map(ControlFlow::Break);
+                return Err(
+                    error.context(crate::agent::behavior::failure_guidance::PROVIDER_RECOVERY)
+                )
+                .map(crate::agent::run::engine::Tick::Finished)
+                .map(ControlFlow::Break);
             }
         };
         Ok(ControlFlow::Continue(ReceivedReply { reply, sent }))

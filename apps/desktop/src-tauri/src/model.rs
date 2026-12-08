@@ -5,6 +5,7 @@
 //! [`dial_client::Conversation`], the shared view model every Dial frontend uses.
 
 use crate::engine::{Command, Purpose, QuestionRef, Update};
+use crate::session_preview::recent_messages;
 use crate::settings::{self, SettingsView};
 use crate::voice::{self, Voice};
 use dial_client::{Conversation, Entry, Message, Ready, RequestId};
@@ -591,16 +592,13 @@ pub struct Model {
     history_page_live: Option<Value>,
     /// Sessions to delete once the engine has moved off them (it refuses the active one).
     delete_after_switch: Vec<String>,
-    /// A rename waiting for the engine to open its session (it only renames the active one).
-    rename_after_switch: Option<(String, String)>,
-    /// Recovery uses the same RPC slot as rename, so wait for its reply after switching.
-    rename_after_recovery: Option<(String, String)>,
     /// Saved settings wait for the running turn to end before they are applied.
     apply_pending: bool,
     /// `apply_settings` has been queued or sent to the engine and has not settled yet.
     applying_settings: bool,
     /// The conversation's size in tokens as the engine last reported it (`context_usage`).
     pub context: Option<ContextUsage>,
+    pub session_review: Option<Value>,
     /// Latest telemetry for the active inference request, never conversation history.
     pub model_progress: Option<ModelProgress>,
     /// Merged telemetry from the latest turn/step (decode tok/s, prompt cache hits), retained
@@ -610,7 +608,8 @@ pub struct Model {
     pub voice: Voice,
     /// Whether the engine reads saved sessions without opening them (`session_messages`).
     pub session_messages_supported: bool,
-    /// Saved conversations read for previews: `(session id, messages)`; the app takes them.
+    pub rename_session_supported: bool,
+    /// Budgeted recent records from saved conversations, drained by the preview cache.
     pub read_sessions: Vec<(String, Vec<Value>)>,
 }
 
@@ -788,9 +787,8 @@ impl Model {
         if !matches!(self.connection(), Connection::Live { .. }) {
             return Err("Dial is not connected".into());
         }
-        if self.conversation.turn_running() && !self.voice.active() {
-            return Err("Wait for Dial to finish, then talk".into());
-        }
+        // The session microphone is independent of the running turn; unlike one-shot
+        // live_listen, starting it does not submit a turn.
         let custom = self
             .settings
             .as_ref()
@@ -839,9 +837,8 @@ impl Model {
         Ok(commands)
     }
 
-    /// The requests that rename session `id` to `title`. The engine renames only its active
-    /// session, so another one is opened first and renamed once it is on screen.
-    pub fn rename_session(&mut self, id: &str, title: &str) -> Result<Vec<Command>, String> {
+    /// Legacy engines can rename only the conversation they already have open.
+    pub fn rename_session(&self, id: &str, title: &str) -> Result<Vec<Command>, String> {
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         if title.is_empty() {
             return Err("A session needs a name".into());
@@ -853,14 +850,10 @@ impl Model {
         {
             return Ok(Vec::new());
         }
-        if self.conversation.session_id() == Some(id) {
-            return Ok(vec![Command::Rename(title)]);
+        if self.conversation.session_id() != Some(id) || self.conversation.turn_running() {
+            return Err("Update Dial Engine to rename saved chats or rename during a turn.".into());
         }
-        if self.conversation.turn_running() {
-            return Err("Dial is working here; rename that session after this turn".into());
-        }
-        self.rename_after_switch = Some((id.to_owned(), title));
-        Ok(vec![Command::Resume(id.to_owned())])
+        Ok(vec![Command::Rename(title)])
     }
 
     /// The request that undoes the last turn; refused while one runs or before any prompt.
@@ -1087,6 +1080,7 @@ impl Model {
         match update {
             Update::Connected(ready) => {
                 self.connect(&ready);
+                self.session_review = None;
                 if self.spoken_replies_supported && self.spoken_replies() {
                     follow.push(Command::LiveMute(false));
                 }
@@ -1191,7 +1185,6 @@ impl Model {
                 }
                 if matches!(command, Command::Recover) {
                     self.recovery_failed();
-                    follow.extend(self.take_recovered_rename());
                 }
                 if matches!(command, Command::MessagesPage { .. }) {
                     let from_truncation = self.history_page_from_truncation;
@@ -1311,11 +1304,6 @@ impl Model {
         self.recovery_failed = true;
     }
 
-    fn take_recovered_rename(&mut self) -> Option<Command> {
-        let (id, title) = self.rename_after_recovery.take()?;
-        (self.conversation.session_id() == Some(id.as_str())).then_some(Command::Rename(title))
-    }
-
     fn connect(&mut self, ready: &Ready) {
         self.voice.reset();
         self.conversation.new_connection(ready);
@@ -1326,7 +1314,6 @@ impl Model {
         }
         self.pending.clear();
         self.pending_notes.clear();
-        self.rename_after_recovery = None;
         self.recovering = false;
         self.recovery_failed = false;
         self.reset_history_pages();
@@ -1344,9 +1331,13 @@ impl Model {
         self.live_images_supported =
             ready.raw["features"]["live_listen_images"].as_bool() == Some(true);
         self.prepare_local_model_supported = crate::engine::supports_local_preparation(ready);
-        self.session_messages_supported = ready.raw["methods"]
-            .as_array()
-            .is_some_and(|methods| methods.iter().any(|m| m == "session_messages"));
+        let supports = |method| {
+            ready.raw["methods"]
+                .as_array()
+                .is_some_and(|methods| methods.iter().any(|m| m == method))
+        };
+        self.session_messages_supported = supports("session_messages");
+        self.rename_session_supported = supports("rename_session");
         self.connection = Some(Connection::Live {
             model: ready.model.clone(),
             engine_version: ready.engine_version.clone(),
@@ -1360,7 +1351,6 @@ impl Model {
             self.received_from.clear();
             self.turn_files.clear();
             self.pending_notes.clear();
-            self.rename_after_recovery = None;
             self.recovering = false;
             self.recovery_failed = false;
             self.pending
@@ -1387,9 +1377,6 @@ impl Model {
                 let Some(purpose) = self.pending.remove(id) else {
                     return;
                 };
-                if purpose == Purpose::Recover {
-                    follow.extend(self.take_recovered_rename());
-                }
                 if result.is_err() {
                     self.pending_notes.remove(id);
                 }
@@ -1476,7 +1463,10 @@ impl Model {
                                     self.conversation.session_id().map(str::to_owned)
                                 {
                                     self.reset_history_pages();
-                                    self.read_sessions.push((id, messages.clone()));
+                                    self.read_sessions.push((
+                                        id,
+                                        recent_messages(messages).into_iter().cloned().collect(),
+                                    ));
                                 }
                             }
                         }
@@ -1520,7 +1510,7 @@ impl Model {
                                         after: Some(*id),
                                     });
                                 } else {
-                                    let messages = std::mem::take(&mut self.history_pages);
+                                    let mut messages = std::mem::take(&mut self.history_pages);
                                     let from_truncation = self.history_page_from_truncation;
                                     let target_session = self.history_page_session.take();
                                     let live = self.history_page_live.take();
@@ -1544,11 +1534,18 @@ impl Model {
                                         {
                                             live_map.insert(
                                                 "messages".into(),
-                                                Value::Array(messages.clone()),
+                                                Value::Array(std::mem::take(&mut messages)),
                                             );
-                                            loaded_snapshot = self
-                                                .conversation
-                                                .load_snapshot(&Value::Object(live_map));
+                                            let mut snapshot = Value::Object(live_map);
+                                            loaded_snapshot =
+                                                self.conversation.load_snapshot(&snapshot);
+                                            let Value::Array(rows) = snapshot["messages"].take()
+                                            else {
+                                                unreachable!(
+                                                    "paged messages were inserted as an array"
+                                                );
+                                            };
+                                            messages = rows;
                                         }
                                         if !loaded_snapshot {
                                             let sid = target_session.or_else(|| {
@@ -1562,7 +1559,13 @@ impl Model {
                                         if !has_compaction_truncation(&messages)
                                             && let Some(id) = self.conversation.session_id()
                                         {
-                                            self.read_sessions.push((id.to_owned(), messages));
+                                            self.read_sessions.push((
+                                                id.to_owned(),
+                                                recent_messages(&messages)
+                                                    .into_iter()
+                                                    .cloned()
+                                                    .collect(),
+                                            ));
                                         }
                                     }
                                 }
@@ -1603,7 +1606,10 @@ impl Model {
                             (read["session_id"].as_str(), read["messages"].as_array())
                             && !has_compaction_truncation(messages)
                         {
-                            self.read_sessions.push((id.to_owned(), messages.clone()));
+                            self.read_sessions.push((
+                                id.to_owned(),
+                                recent_messages(messages).into_iter().cloned().collect(),
+                            ));
                         }
                     }
                     (Purpose::SessionMessages, Err(_)) => {}
@@ -1615,6 +1621,16 @@ impl Model {
                             .is_some_and(|id| Some(id) != self.conversation.session_id())
                         {
                             return;
+                        }
+                        if self.session_review.is_none()
+                            && state["session_id"]
+                                .as_str()
+                                .is_some_and(|id| Some(id) == self.conversation.session_id())
+                        {
+                            self.session_review = state
+                                .get("session_review")
+                                .filter(|report| report.is_object())
+                                .cloned();
                         }
                         if let Some(current) = CurrentModel::from_wire(&state["current_model"]) {
                             self.current_model = Some(current);
@@ -1690,14 +1706,6 @@ impl Model {
                                 self.toast = Some(
                                     "That session is open in another Dial process, so Dial opened a copy of it".into(),
                                 );
-                            }
-                            if let Some((id, title)) = self.rename_after_switch.take() {
-                                if self.conversation.session_id() == Some(id.as_str()) {
-                                    self.rename_after_recovery = Some((id, title));
-                                } else {
-                                    self.toast =
-                                        Some("Could not rename: the session did not open".into());
-                                }
                             }
                         }
                         follow.extend(
@@ -1853,9 +1861,6 @@ impl Model {
                         if purpose == Purpose::NewSession {
                             self.delete_after_switch.clear();
                         }
-                        if purpose == Purpose::Resume {
-                            self.rename_after_switch = None;
-                        }
                         let reason = if error.code.as_deref() == Some("busy") {
                             if error.message.starts_with("agent busy;") {
                                 "Dial is still working; stop the turn first".to_owned()
@@ -1872,8 +1877,6 @@ impl Model {
             Message::Disconnected { .. } => {
                 self.pending.clear();
                 self.pending_notes.clear();
-                self.rename_after_switch = None;
-                self.rename_after_recovery = None;
                 self.recovering = false;
                 self.reset_history_pages();
                 self.applying_settings = false;
@@ -2026,6 +2029,17 @@ impl Model {
                 }
                 "tool_call" | "retry" | "inference_done" => self.model_progress = None,
                 "notice" if event.body["kind"] == "retry" => self.model_progress = None,
+                "session_review"
+                    if event.body["session_id"]
+                        .as_str()
+                        .is_some_and(|id| Some(id) == self.conversation.session_id()) =>
+                {
+                    self.session_review = event
+                        .body
+                        .get("report")
+                        .filter(|report| report.is_object())
+                        .cloned();
+                }
                 "context_usage" => {
                     self.context = event.body["tokens"].as_u64().map(|tokens| ContextUsage {
                         tokens,
@@ -2035,6 +2049,11 @@ impl Model {
                 // Another session's size is unknown until the engine reports it.
                 "active_session" => {
                     self.context = None;
+                    self.session_review = event
+                        .body
+                        .get("session_review")
+                        .filter(|report| report.is_object())
+                        .cloned();
                     self.current_model = None;
                     self.model_progress = None;
                     self.last_inference = None;
@@ -2105,16 +2124,19 @@ impl Model {
                     if !text.is_empty() && self.live_event_here(&event.body) {
                         self.conversation.apply_event(&dial_client::Event {
                             kind: "notice".into(),
-                            body: json!({"kind":"side_reply", "lane":"assistant", "message":text}),
+                            body: json!({"kind":"side_reply", "lane":"assistant", "message":text,
+                                "spoken":event.body["spoken"]}),
                         });
                     }
                 }
                 "live_hearing" => {
                     let hearing = event.body["hearing"].as_bool().unwrap_or_default();
-                    if hearing && let Some(id) = event.body["utterance_id"].as_u64() {
-                        self.voice.hearing_utterance(id);
+                    if let Some(id) = event.body["utterance_id"].as_u64() {
+                        if hearing {
+                            self.voice.hearing_utterance(id);
+                        }
+                        self.voice.hearing_changed(id, hearing);
                     }
-                    self.voice.hearing_changed(hearing);
                 }
                 "live_queue" => {
                     let queued = event.body["queued"]
@@ -2129,6 +2151,11 @@ impl Model {
                     let level = event.body["level"].as_f64().unwrap_or_default();
                     let speech = event.body["speech"].as_bool().unwrap_or_default();
                     self.voice.heard_level(level, speech);
+                }
+                "live_speech_queue" => {
+                    if let Some(delta) = event.body["delta"].as_i64() {
+                        self.voice.speech_queue_changed(delta);
+                    }
                 }
                 "live_speech" => {
                     let speaking = event.body["speaking"].as_bool().unwrap_or_default();
@@ -2341,7 +2368,7 @@ fn describe(command: &Command) -> &'static str {
         Command::Rename(_) => "rename the session",
         Command::PinSession { .. } => "pin the session",
         Command::ForkSession(_) => "duplicate the session",
-        Command::Export(_) => "export the session",
+        Command::Export { .. } => "export the session",
         Command::Undo => "undo the last turn",
         Command::Steer { .. } => "add to the running turn",
         Command::Retry { .. } => "retry the prompt",

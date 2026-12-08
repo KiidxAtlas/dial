@@ -263,6 +263,23 @@ fn role_thinking_level_applies_to_the_role_and_is_validated() {
 }
 
 #[test]
+fn removed_reasoning_guard_settings_migrate_and_keep_neighbors() {
+    let mut table: toml::Table = toml::from_str(
+        "[reasoning_guard]\nenabled=false\nmax_pre_action_secs=120\nmax_reasoning_bytes=4096\nrequire_plan=true\n\
+         [assistance.local]\nreasoning_share=50\ntime_budget=false\nescalate_after=3\n",
+    )
+    .unwrap();
+    assert!(migrate_removed_settings(&mut table));
+    assert!(!migrate_removed_settings(&mut table), "idempotent");
+    assert!(!table.contains_key("reasoning_guard"));
+    let local = table["assistance"]["local"].as_table().unwrap();
+    assert!(!local.contains_key("reasoning_share") && !local.contains_key("time_budget"));
+    assert_eq!(local["escalate_after"].as_integer(), Some(3));
+    let config: crate::config::types::Config = toml::Value::Table(table).try_into().unwrap();
+    assert_eq!(config.assistance.local.escalate_after, 3);
+}
+
+#[test]
 fn removed_settings_migrate_and_the_rest_still_loads() {
     let mut table: toml::Table = toml::from_str(
         "[memory]\nenabled=true\nbackend='mnemopi'\n[memory.mnemopi]\nendpoint='x'\n\

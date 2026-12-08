@@ -10,6 +10,7 @@ impl Tool for Probe {
     fn schema(&self) -> Value {
         json!({"type":"function","function":{"name":self.0,"description":"Perform an operation.","parameters":{
             "type":"object", "title":"metadataonlyquux", "default":{"sample":"defaultonlyquux"},
+            "required":["settings"],
             "properties":{
                 "action":{"type":"string","enum":["spectrographyquux"]},
                 "settings":{"type":"array","items":{"type":"object","properties":{
@@ -38,6 +39,20 @@ fn dispatch_query_with_load(agent: &mut Agent<'_>, query: &str, load: bool) -> T
         json!({"query":query})
     };
     dispatch_discovery(agent, arguments)
+}
+
+fn discover_on_wire(agent: &mut Agent<'_>, schemas: &[Value], arguments: Value) -> Value {
+    use crate::agent::run::public_tools::{decode, with_callback_offer};
+    let mut call = ToolCall {
+        id: "public-discover".into(),
+        name: "tools".into(),
+        arguments,
+        malformed_arguments: false,
+    };
+    decode(&mut call, schemas).unwrap();
+    let output = with_callback_offer(schemas, || dispatch_discovery(agent, call.arguments));
+    assert!(!output.is_error, "{}", output.text);
+    serde_json::from_str(&output.text).unwrap()
 }
 
 fn dispatch_discovery(agent: &mut Agent<'_>, arguments: Value) -> ToolOutput {
@@ -554,7 +569,7 @@ fn qualified_discovery_and_selection_refuse_shared_owner_changes_atomically() {
 
 #[test]
 fn grouped_discovery_is_passive_unless_load_is_explicit() {
-    use crate::agent::run::public_tools::{decode, project};
+    use crate::agent::run::public_tools::project;
 
     with_agent("[assistance]\nlean_local=true", |agent| {
         let mut schemas = agent.schemas(&["tool_search".to_owned()]).unwrap();
@@ -569,19 +584,72 @@ fn grouped_discovery_is_passive_unless_load_is_explicit() {
             if explicit {
                 arguments["load"] = json!(true);
             }
-            let mut call = ToolCall {
-                id: "public-discover".into(),
-                name: "tools".into(),
-                arguments,
-                malformed_arguments: false,
-            };
-            decode(&mut call, &schemas).unwrap();
-            let output = dispatch_discovery(agent, call.arguments);
-            assert!(!output.is_error, "{}", output.text);
-            let matched: Value = serde_json::from_str(&output.text).unwrap();
+            let matched = discover_on_wire(agent, &schemas, arguments);
+            assert!(matched[0].get("call").is_none(), "{matched}");
             assert_eq!(matched[0]["enabled_next_round"], explicit);
             assert_eq!(agent.offered().contains(&"passive_probe".into()), explicit);
         }
+        // Loading earlier in this request does not make the new tool callable on its wire.
+        let query = json!({"action":"discover","query":"passive_probe"});
+        let same_request = discover_on_wire(agent, &schemas, query.clone());
+        assert!(same_request[0].get("call").is_none(), "{same_request}");
+        let mut next_schemas = agent.schemas(&agent.offered()).unwrap();
+        project(&mut next_schemas);
+        let next_request = discover_on_wire(agent, &next_schemas, query);
+        assert_eq!(
+            next_request[0]["call"],
+            json!({
+                "tool":"passive_probe", "arguments":{}, "required_arguments":["settings"]
+            })
+        );
+    });
+}
+
+#[test]
+fn exact_discovery_hints_use_only_the_callable_public_action() {
+    use crate::agent::run::public_tools::{offers_action, project_with};
+    use crate::agent::run::tool_exposure::default_offer_tests::{load_tools, with_default_agent};
+    with_default_agent("", |agent| {
+        let loaded = load_tools(agent, json!({"names":["search.paths"]}));
+        assert!(!loaded.is_error, "{}", loaded.text);
+        let before = agent.offered();
+        let mut schemas = agent.schemas(&before).unwrap();
+        // Discover is offered, but load was withheld from this request despite sharing its owner.
+        project_with(
+            &mut schemas,
+            |route| route.action != "load",
+            Some(&agent.ext),
+        );
+        assert!(
+            offers_action(&schemas, "search", "paths", "glob"),
+            "{before:?}"
+        );
+        for (query, tool, action, required) in [
+            ("  SEARCH.PATHS  ", "search", "paths", "pattern"),
+            ("tools.discover", "tools", "discover", "query"),
+        ] {
+            let matched =
+                discover_on_wire(agent, &schemas, json!({"action":"discover","query":query}));
+            assert_eq!(matched.as_array().unwrap().len(), 1, "{query}: {matched}");
+            assert_eq!(
+                matched[0]["call"],
+                json!({
+                    "tool":tool, "arguments":{"action":action}, "required_arguments":[required]
+                }),
+                "{query}"
+            );
+        }
+        for query in ["tools.load", "search", "basename", "select:search.paths"] {
+            let matched =
+                discover_on_wire(agent, &schemas, json!({"action":"discover","query":query}));
+            let entries = matched.as_array().unwrap();
+            assert!(!entries.is_empty(), "{query}");
+            assert!(
+                entries.iter().all(|entry| entry.get("call").is_none()),
+                "{query}: {matched}"
+            );
+        }
+        assert_eq!(agent.offered(), before);
     });
 }
 

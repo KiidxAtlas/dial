@@ -1537,9 +1537,10 @@ impl Workspace {
     }
 }
 
-const HASHLINE_READ_DESC: &str = "read: view any file or directory without changing it; prefer it to shell viewers. Decodes text, \
-documents, data, databases (read-only), archives, media, executables; other binaries as hex. Suffixes: `:50-100`, \
-`:50+20`, `:-30`, `:80~10` (context), `:sym=NAME`, `:outline`, `:bytes=O+N`, `:raw` (non-editable); \
+const HASHLINE_READ_DESC: &str = "read: inspect files and directories without changes; prefer to shell viewers or custom parsing. \
+Decodes text, documents, data, read-only databases, archives, media and executables; other binaries use hex. \
+Shows structure and integrity when supported. Suffixes: `:50-100`, \
+`:50+20`, `:-30`, `:80~10`, `:sym=NAME`, `:outline`, `:bytes=O+N`, `:raw` (non-editable); \
 format parts `:member`, `:table`, `:sheet=N`. `paths` reads up to 16 targets. Also `ssh://host/path`, `http(s)://`, \
 `pr://N`, `issue://N`, `conflict://`, `artifact://H`. Output: a `[PATH#TAG]` header, then `LINE:TEXT` rows; edit needs \
 that TAG and may touch only shown lines. Stops at 48 KiB; the footer names the next range. Large files: `grep`, \
@@ -1561,8 +1562,9 @@ Move code: `CUT 3.=5 @tmp` then `PUT >9 @tmp` (across files too; `PUT N.=M @tmp`
 Example: `[src/main.rs#3FA9]` then `PUT 4.=4:` and `+    let total = a + b;` on separate lines.
 One section per file. Success returns a fresh header and changed lines. Unchanged witnessed lines survive version changes; conflicting anchors return current context. Read only missing target ranges, then retry with their header; complete numbered rows in the diagnostic already count."#;
 
-const REPLACE_READ_DESC: &str = "read: view any file or directory without changing it; use it over shell viewers, once per file. Decodes text, \
-documents, data, databases (read-only), archives, media, executables; other binaries as hex. Suffixes: `:50-100`, \
+const REPLACE_READ_DESC: &str = "read: inspect files and directories without changes; prefer to shell viewers or custom parsing. \
+Decodes text, documents, data, read-only databases, archives, media and executables; other binaries use hex. \
+Shows structure and integrity when supported. Suffixes: `:50-100`, \
 `:50+150`, `:80~10` (context), `:sym=NAME`, `:bytes=O+N`, `:outline` (file or dir); format parts `:member`, `:table`, \
 `:sheet=N`. `paths` reads up to 16 targets. Also `artifact://H`. Lines are numbered. Stops at 48 KiB; the footer \
 names the next range. Large or unfamiliar files: `grep`, `:outline` or `:sym=` first, then read only the needed \
@@ -1592,6 +1594,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                     "budget": {"type":"integer","minimum":1024,"maximum":49152,"description":"Smaller output byte cap."},
                     "fresh": {"type":"boolean","description":"Resend rows already visible."},
                     "structural_context": {"type":"boolean","description":"After anchored source rows, add bounded syntax context for enclosing declarations. Context is not editable evidence."},
+                    "widen": {"type":"boolean","description":"Line ranges that cut a small declaration are widened to it by default; false keeps the exact range."},
                 }),
                 &[],
             );
@@ -1639,6 +1642,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 "ignore_case": {"type": "boolean", "description": "Case-insensitive (default false)."},
                 "context": {"type": "integer", "minimum": 0, "description": "Lines before and after each match (default: 2 when at most 8 lines match, otherwise 0; max 10)."},
                 "preview": {"type": "boolean", "description": "Bounded enclosing-source previews for first matching code files (default false)."},
+                "focus_line": {"type": "integer", "minimum": 1, "description": "Editable excerpt for this matching line on the page; set path to one local code file."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Most matching lines (default 400; otherwise at most 20 per file)."},
                 "output": {"type": "string", "enum": ["lines", "files", "count"], "description": "lines (default); files lists matching files with counts; count gives totals."},
                 "multiline": {"type": "boolean", "description": "Match across lines (automatic when pattern has \\n); use (?s) for dotall."},
@@ -1651,22 +1655,29 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
         "bash" => tool_schema(
             "bash",
             if cfg!(windows) {
-                "bash: execute `command` with the configured shell (default embedded Bash; bundled utilities precede PATH). `cwd` selects the directory. Captures merged stdout/stderr with head/tail and raw exit status. Default foreground: wait until exit or timeout; use background only for services or work you will run beside, pty for terminal input. On Windows sandbox.mode=dev uses Low integrity (project-confined writes); strict or allow_network=false uses an AppContainer (confined reads; no network); off uses your privileges."
+                "Run a shell command (default embedded Bash; bundled utilities first). Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Windows dev sandbox uses Low integrity; strict or no network uses an AppContainer. Off uses your privileges."
             } else {
-                "bash: execute `command` with the configured shell (default embedded Bash; bundled utilities precede PATH). `cwd` selects the directory. Captures merged stdout/stderr with head/tail and raw exit status. Default foreground: wait until exit or timeout; use background only for services or work you will run beside, pty for terminal input. Sandbox may confine writes and network; use $TMPDIR for temporary files."
+                "Run a shell command (default embedded Bash; bundled utilities first). Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Sandbox may restrict writes and network; use $TMPDIR for temporary files."
             },
             json!({
-                "command": {"type": "string", "description": "Shell command to run."},
-                "check": {"type":"boolean", "description":"This foreground command is an acceptance check: record its actual exit status as verification. Preserve failures (no || echo or trailing successful command); use assertions or cmp -s for generated artifacts. Omit for ordinary commands."},
-                "check_paths": {"type":"array","items":{"type":"string"},"maxItems":32,"description":"Files this check exercises. A passing foreground check releases rewrite pressure only for these paths."},
-                "expected_exit_codes": {"type":"array", "items":{"type":"integer", "minimum":0, "maximum":255}, "minItems":1, "maxItems":8, "description":"Foreground inspection only: accepted exit codes (default [0]); e.g. [0,1] for grep match/no-match. Raw exit stays visible. Not with check, background, pty or trace; stays foreground."},
-                "cwd": {"type": "string", "description": "Working directory: relative to the workspace root, or absolute in an added root. Defaults to the root; do not prefix `cd <root> &&`."},
-                "session": {"type":"string", "description":"Embedded backend only: keep cwd and exported variables across commands with the same session name."},
-                "pty": {"type": "boolean", "description": "Start as a terminal `bg` job (default false). Incompatible with session and timeout."},
+                "command": {"type": "string"},
+                "check": {"type":"boolean", "description":"Record foreground acceptance; preserve failures and assert expected results."},
+                "check_paths": {"type":"array","items":{"type":"string"},"maxItems":32,"description":"Limit passing check credit to these files."},
+                "expected_exit_codes": {"type":"array", "items":{"type":"integer", "minimum":0, "maximum":255}, "minItems":1, "maxItems":8, "description":"Accept these raw exits for foreground inspection only (default [0]). Not with check, background, pty or trace."},
+                "output": {"type":"object", "description":"Select head, tail or pattern from the retained log, preserving status. Requires exit 0 and a complete raw artifact up to 4 MiB. Foreground only; not with check, background, pty or trace.", "additionalProperties":false, "properties":{
+                    "head":{"type":"integer","minimum":1,"maximum":200,"description":"First N lines."},
+                    "tail":{"type":"integer","minimum":1,"maximum":200,"description":"Last N lines."},
+                    "pattern":{"type":"string","minLength":1,"maxLength":512,"description":"Rust regex matched against individual lines."},
+                    "context":{"type":"integer","minimum":0,"maximum":10,"description":"Lines on either side of a pattern match (default 0)."},
+                    "limit":{"type":"integer","minimum":1,"maximum":100,"description":"Maximum pattern matches (default 40)."}
+                }},
+                "cwd": {"type": "string", "description": "Directory relative to workspace root or absolute in an added root; defaults to root."},
+                "session": {"type":"string", "description":"Embedded only: share cwd and exports by session name."},
+                "pty": {"type": "boolean", "description": "Start a terminal job; not with session or timeout."},
                 "timeout": {"type": "integer", "minimum": 1, "description": "Seconds to wait before the command is killed (or moved to `bg` when `shell.auto_background_secs` is enabled and shorter)."},
-                "idle_timeout": {"type": "integer", "minimum": 1, "description": "Opt-in: kill after this many seconds with no output (at most timeout). Not with background, pty or session."},
-                "background": {"type": "boolean", "description": "Start as a `bg` job immediately (servers, watchers)."},
-                "trace": {"type": "boolean", "description": "Run this foreground command under strace -f on Linux and append a summary of programs executed, failed exits, missing paths, permission denials, network activity and files written."},
+                "idle_timeout": {"type": "integer", "minimum": 1, "description": "Kill after N quiet seconds; not with background, pty or session."},
+                "background": {"type": "boolean", "description": "Start a managed job immediately."},
+                "trace": {"type": "boolean", "description": "Linux foreground strace: summarize programs, failed exits, paths, denials, network and writes."},
             }),
             &["command"],
         ),

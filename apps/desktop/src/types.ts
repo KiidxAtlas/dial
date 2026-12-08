@@ -78,19 +78,23 @@ export interface ToolEntry {
   input: Block | null;
   output: Block | null;
   changedPaths: string[];
+  /** Lines each changed file gained and lost, as the call reported them (workspace-relative). */
+  lineCounts?: { path: string; added: number; removed: number }[];
   /** Absolute paths of images the call wrote or viewed (an `image_gen`, a written image, a `read`); shown in the row. */
   images: string[];
   facts: string[];
   /** What a successful (or still playing) `speech`/`tts` call says aloud; shown as Dial's message. */
   spoken?: string | null;
+  /** The model response that requested the call; adjacent calls with the same number were batched. */
+  batch?: number;
 }
 
 export type Entry =
   | { kind: "user"; text: string; images: number }
-  | { kind: "assistant"; text: string; reasoning: string; streaming: boolean; abandoned: boolean }
+  | { kind: "assistant"; text: string; reasoning: string; streaming: boolean; abandoned: boolean; speechQueued?: boolean }
   | ToolEntry
   | { kind: "received"; sender: string; text: string; source: "live" | "workerNotice" | "peerNotice" | "journal" }
-  | { kind: "notice"; message: string; lane: string | null; noticeKind: string | null }
+  | { kind: "notice"; message: string; lane: string | null; noticeKind: string | null; speechQueued?: boolean }
   | { kind: "error"; message: string };
 
 export interface Approval {
@@ -375,9 +379,17 @@ export interface Snapshot {
   plan: Task[];
   changes: Change[];
   stats: Stats;
+  sessionReview?: SessionReview | null;
   /** How full the conversation is; `null` until the engine reports it. */
   context: ContextView | null;
   voice: VoiceView;
+}
+
+export interface SessionReview {
+  critical: boolean;
+  live_reasoning_ms?: number | null;
+  thresholds?: Record<'reasoning' | 'reads' | 'repeats' | 'wandering', number>;
+  metrics: { label: string; score: number | null; prior: number | null; detail: string }[];
 }
 
 export type ProofState = "passed" | "regression" | "pre_existing_failure" | "new_failure" | "stale" | "not_run";

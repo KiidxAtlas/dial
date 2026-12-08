@@ -123,6 +123,23 @@ fn jobs_routes_keep_nested_launches_under_bg_and_watches_under_monitor_policy() 
     );
     assert!(!is_read_only(&registry, &launch.name, &launch.arguments));
 
+    let public = json!({"action":"output","name":"probe","cursor":"start"});
+    let mut output = call("jobs", public.clone());
+    decode(&mut output, &tools).unwrap();
+    assert_eq!(output.name, "bg");
+    assert!(is_read_only(&registry, &output.name, &output.arguments));
+    encode(&mut output);
+    assert_eq!(output.arguments, public);
+
+    let public = json!({"action":"wait","name":"probe","until_exit":true});
+    let mut wait = call("jobs", public.clone());
+    decode(&mut wait, &tools).unwrap();
+    assert_eq!(wait.name, "bg");
+    assert_eq!(wait.arguments["until_exit"], true);
+    assert!(is_read_only(&registry, &wait.name, &wait.arguments));
+    encode(&mut wait);
+    assert_eq!(wait.arguments, public);
+
     for invalid in [
         json!({"action":"start","call":nested_call,"command":"echo test"}),
         json!({"action":"start","call":nested_call,"persist":true}),
@@ -130,6 +147,10 @@ fn jobs_routes_keep_nested_launches_under_bg_and_watches_under_monitor_policy() 
         json!({"action":"watch","call":nested_call,"after_secs":1}),
         json!({"action":"start"}),
         json!({"action":"start","command":"echo test","after_secs":1}),
+        json!({"action":"start","command":"echo test","cursor":"start"}),
+        json!({"action":"wait","name":"probe","cursor":"start"}),
+        json!({"action":"start","command":"echo test","until_exit":true}),
+        json!({"action":"output","name":"probe","until_exit":true}),
         json!({"action":"watch","command":"echo test","after_secs":1}),
         json!({"action":"watch","duration_secs":0}),
         json!({"action":"restore"}),

@@ -567,6 +567,12 @@ export async function checkpointScenarios() {
   const contains = text => until(() => panel()?.innerText.includes(text), text);
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
   const open = async () => {
+    // Completed turns keep their results behind the summary card's "Recorded results" action.
+    if (!panel()) {
+      const what = await until(() => [...document.querySelectorAll('.turn-summary .what')].at(-1), 'turn summary');
+      if (what.getAttribute('aria-expanded') !== 'true') what.click();
+      (await until(() => button(what.closest('.turn-summary'), 'Recorded results & checkpoints…'), 'Recorded results')).click();
+    }
     const summary = await until(() => panel()?.querySelector('summary'), 'Turn results');
     if (!panel().open) summary.click();
   };
@@ -627,8 +633,10 @@ export async function checkpointScenarios() {
     await click(panel(), restore);
     const old = await confirmation();
     assert(old.textContent.includes(other), 'Confirmation targeted a stale file');
+    const reviewed = panel();
     state.patch({ sessionId: 'replacement-review-session' });
-    await until(() => panel() && !panel().open, 'replacement session mounted');
+    // A fresh review mounts closed, or stays tucked behind the summary card for a completed turn.
+    await until(() => panel() !== reviewed && !panel()?.open, 'replacement session mounted');
     accept(old);
     await frame();
     assert(operations.length === 3, 'An old confirmation wrote into a replacement session');
@@ -637,8 +645,9 @@ export async function checkpointScenarios() {
     await click(panel(), other);
     await click(panel(), restore);
     const staleWorker = await confirmation();
+    const workerReview = panel();
     state.patch({ engineId: state.snap.engineId + 1 }); // Same journal, different worker.
-    await until(() => panel() && !panel().open, 'replacement worker mounted a fresh review');
+    await until(() => panel() !== workerReview && !panel()?.open, 'replacement worker mounted a fresh review');
     accept(staleWorker);
     await frame();
     assert(operations.length === 3, 'An old confirmation wrote into a replacement worker for the same session');

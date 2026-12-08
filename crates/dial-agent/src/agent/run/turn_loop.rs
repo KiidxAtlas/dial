@@ -633,7 +633,7 @@ const FAILURE_CAUSE_CHARS: usize = 600;
 /// failure carries, bounded so the saved summary stays small.
 fn failure_cause(error: &anyhow::Error) -> String {
     crate::agent::window::prompt::truncate_chars(
-        &crate::agent::run::failure_guidance::user_failure_text(error),
+        &crate::agent::behavior::failure_guidance::user_failure_text(error),
         FAILURE_CAUSE_CHARS,
     )
 }

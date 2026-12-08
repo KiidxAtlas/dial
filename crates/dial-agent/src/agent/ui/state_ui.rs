@@ -3,7 +3,7 @@ use crate::agent::{Decision, Ui, workflow::todo::TodoList};
 use crate::{
     llm::ModelProgress,
     runtime::tool_output::ToolOutput,
-    runtime::{Body, Phase, Tree},
+    runtime::{Body, Milestone, Phase, Tree},
 };
 use serde_json::{Value, json};
 use std::{
@@ -35,6 +35,7 @@ pub(in crate::agent) struct StateUi<'a> {
     // Keep the request identity through discard/cancellation until its worker actually finishes.
     timing_body: Option<Body>,
     request_clock: Option<super::request_timing::RequestClock>,
+    first_content_observed: bool,
     request_timing: super::request_timing::Timing,
     tools: Vec<PendingTool>,
     registry: crate::tools::integrations::ext::Registry,
@@ -81,6 +82,7 @@ impl<'a> StateUi<'a> {
             inference: None,
             timing_body: None,
             request_clock: None,
+            first_content_observed: false,
             request_timing: Default::default(),
             prose: None,
             reasoning: None,
@@ -114,7 +116,7 @@ impl<'a> StateUi<'a> {
     fn start_tool(&mut self, name: &str, call_id: Option<&str>) {
         self.settle_inference(Phase::Completed);
         self.close_prose();
-        let body = self.tree.start("tool", name, self.parent.clone());
+        let body = self.tree.start_timed("tool", name, self.parent.clone());
         if let Some(id) = call_id {
             body.correlate(id);
         }
@@ -161,10 +163,11 @@ impl<'a> StateUi<'a> {
                 (tool.body, tool.args)
             })
             .unwrap_or_else(|| {
-                (
-                    self.tree.start("tool", name, self.parent.clone()),
-                    Value::Null,
-                )
+                let body = self.tree.start("tool", name, self.parent.clone());
+                if let Some(id) = call_id {
+                    body.correlate(id);
+                }
+                (body, Value::Null)
             });
         let mut view = if args.is_null() {
             crate::tools::surface::presentation::render_result(name, &args, output)
@@ -177,14 +180,14 @@ impl<'a> StateUi<'a> {
             view.target = call_view.target;
         }
         body.present(view.clone());
-        body.settle(
+        let mut execution = output.execution.clone();
+        execution.status = Some(crate::tools::ToolStatus::from_output(output));
+        body.settle_timed(
             output.text.clone(),
             output.data.clone(),
             self.registry.outcome(name, &args, output),
+            Some(execution),
         );
-        let mut execution = output.execution.clone();
-        execution.status = Some(crate::tools::ToolStatus::from_output(output));
-        body.execution(execution);
         self.publish(|ui| {
             if let Some(id) = call_id {
                 ui.tool_presentation(id, &view);
@@ -225,6 +228,7 @@ impl<'a> StateUi<'a> {
         had_output
     }
     pub fn finish(&mut self, interrupted: bool) {
+        self.finish_request_timing(false);
         self.settle_inference(if interrupted {
             Phase::Interrupted
         } else {
@@ -247,6 +251,20 @@ impl<'a> StateUi<'a> {
                 },
             );
             self.publish(|ui| ui.result_node(&body));
+        }
+    }
+
+    fn finish_request_timing(&mut self, succeeded: bool) {
+        if let Some(clock) = self.request_clock.take() {
+            let (timing, report) = clock.finish(succeeded, Instant::now());
+            self.request_timing.add(&timing);
+            if let Some(body) = self.timing_body.take() {
+                let state = body.snapshot();
+                let mut data = state.result.data.unwrap_or_else(|| json!({}));
+                data["latency"] = report;
+                body.settle_timed(state.result.text, Some(data), state.result.phase, None);
+                self.publish(|ui| ui.result_node(&body));
+            }
         }
     }
 }
@@ -434,6 +452,9 @@ impl Ui for StateUi<'_> {
     fn efficiency(&mut self, report: &Value) {
         self.inner.efficiency(report)
     }
+    fn session_review(&mut self, session_id: &str, report: &Value) {
+        self.inner.session_review(session_id, report)
+    }
     fn check_passed(&mut self) {
         self.inner.check_passed();
     }
@@ -518,6 +539,9 @@ impl Ui for StateUi<'_> {
         self.inner.ask_questions(request, cancel)
     }
     fn inference_discarded(&mut self, reason: &str) {
+        if let Some(body) = self.inference.as_ref().or(self.timing_body.as_ref()) {
+            body.milestone(Milestone::Discarded);
+        }
         self.discard_inference();
         self.inner.inference_discarded(reason);
     }
@@ -535,21 +559,21 @@ impl Ui for StateUi<'_> {
         self.inner.model_wait(s)
     }
     fn request_finished(&mut self, succeeded: bool) {
-        if let Some(clock) = self.request_clock.take() {
-            let (timing, report) = clock.finish(succeeded, Instant::now());
-            self.request_timing.add(&timing);
-            if let Some(body) = self.timing_body.take() {
-                let state = body.snapshot();
-                let mut data = state.result.data.unwrap_or_else(|| json!({}));
-                data["latency"] = report;
-                body.settle(state.result.text, Some(data), state.result.phase);
-                self.publish(|ui| ui.result_node(&body));
-            }
-        }
+        self.finish_request_timing(succeeded);
         self.inner.request_finished(succeeded);
     }
     fn request_latency(&self) -> Value {
         self.request_timing.snapshot()
+    }
+    fn request_content(&mut self) {
+        if !self.first_content_observed
+            && let Some(body) = &self.timing_body
+        {
+            self.first_content_observed = true;
+            body.milestone(Milestone::FirstContent);
+            let body = body.clone();
+            self.publish(|ui| ui.result_node(&body));
+        }
     }
     fn provider_retry_control(&mut self, control: Option<crate::llm::provider::RetryControl>) {
         self.inner.provider_retry_control(control);
@@ -557,16 +581,18 @@ impl Ui for StateUi<'_> {
     fn request_started(&mut self) {
         self.request_finished(false);
         self.request_clock = Some(super::request_timing::RequestClock::new(Instant::now()));
+        self.first_content_observed = false;
         // Each model request answers on its own: the previous reply is a finished message,
         // so the next one must not continue it mid-sentence.
         self.close_prose();
         self.attempt_bodies.clear();
         self.attempt_arguments = false;
         self.settle_inference(Phase::Completed);
-        self.inference = Some(
-            self.tree
-                .start("inference", "Model request", self.parent.clone()),
-        );
+        self.inference = Some(self.tree.start_timed(
+            "inference",
+            "Model request",
+            self.parent.clone(),
+        ));
         self.timing_body = self.inference.clone();
         self.request_phase(crate::agent::RequestPhase::Waiting);
     }
@@ -588,19 +614,31 @@ impl Ui for StateUi<'_> {
         if let Some(clock) = &mut self.request_clock {
             clock.phase(phase, Instant::now());
         }
+        if let Some(body) = &self.timing_body {
+            match phase {
+                RequestPhase::Retrying => body.milestone(Milestone::Restart),
+                RequestPhase::Cancelling => body.milestone(Milestone::CancelRequested),
+                _ => {}
+            }
+        }
         if let Some(body) = &self.inference {
             let state = if phase == RequestPhase::Cancelling {
                 Phase::Interrupted
             } else {
                 Phase::Running
             };
-            body.settle(
-                phase.label().to_string(),
-                Some(serde_json::json!({"phase":phase.label(),"scope":"inference attempt"})),
-                state,
-            );
-            let body = body.clone();
-            self.publish(|ui| ui.result_node(&body));
+            if body.read(|node| node.result.phase != state || node.result.text != phase.label()) {
+                body.settle(
+                    phase.label().to_string(),
+                    Some(serde_json::json!({"phase":phase.label(),"scope":"inference attempt"})),
+                    state,
+                );
+                let body = body.clone();
+                self.publish(|ui| ui.result_node(&body));
+            } else if phase == RequestPhase::Retrying {
+                let body = body.clone();
+                self.publish(|ui| ui.result_node(&body));
+            }
         }
         self.inner.request_phase(phase)
     }

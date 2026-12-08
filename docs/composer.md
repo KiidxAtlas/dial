@@ -22,6 +22,14 @@ Image file paths explicitly pasted into a prompt are recognized during user-mess
 
 Word completion offers the rest of the word under the cursor as dim ghost text when no history or command-argument suggestion applies. Candidates come from two sources. The first is a learned model in `learned-words.json` under the Dial home directory. Prompts are learned when submitted, including queued follow-ups, and older words decay as newer prompts arrive. The second is a project index of identifiers and file stems, built on a worker thread from the workspace file list and cancelled when the list is refreshed. Prefixes shorter than two characters get no suggestion. Text that looks like a credential is never learned. The file is stored with owner-only permissions, and it is capped at 20,000 words. `Tab` or `Right` accepts the suggestion. The setting is `ui.word_completion` (default `true`), which is also the "Word completion" row in Settings. Turning it off stops both suggestions and learning.
 
+## Video attachments in Desktop
+
+Paste, drop, or choose a local video, then send it with or without a caption. The chat and reopened transcript show the recording separately from the caption. Use **Load video** to play the project's saved copy. Keep that copy with the project to play it later. Inline playback supports MP4, M4V, MOV, and WebM up to 32 MiB, subject to the webview's codecs.
+
+**Prepared model input** describes what Dial prepared, not what a provider received. It can show native video, sampled frames, or a file reference, plus a timestamped speech transcript reference when one was prepared. Older journals may not distinguish original native video from a file reference. Expand the details to see preparation notes and copy an example for a narrower time range (for example, `read clip.mp4:9s-12s@4fps`). Sampled frames do not cover what happened between samples.
+
+The range example uses the regular `read` tool, not the separate `experimental.video_analysis` investigation tool (off by default). Range reads require installed FFmpeg and FFprobe, explicit confirmation, and authorization to run the local converter. Copying the example does not run it.
+
 ## Commands during a turn
 
 While Dial is working, Enter on a non-empty message opens four selectable intent actions.

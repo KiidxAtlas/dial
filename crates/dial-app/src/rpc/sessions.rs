@@ -2,6 +2,8 @@
 //! `delete_session` and `pin_session`. They read or remove journals of the launched project only
 //! and never touch the active session, so they stay available while a turn runs. Opening and
 //! resuming sessions remain actor work (`resume`, `new_session`, `fork_session`).
+pub(super) mod transcript_export;
+
 use super::coded;
 use crate::config::paths::Layout;
 use crate::storage::{session::Session, session_pins};
@@ -196,7 +198,11 @@ pub(super) fn find(layout: &Layout, wanted: &str) -> Result<crate::storage::sess
     if wanted.is_empty() {
         return Err(invalid("session_id must not be empty"));
     }
-    Session::find_exact(layout, wanted)
+    exact_match(Session::find_exact(layout, wanted))
+}
+
+fn exact_match<T>(found: Result<Option<T>>) -> Result<T> {
+    found
         .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?
         .ok_or_else(|| {
             coded(
@@ -243,9 +249,10 @@ pub(super) fn messages(layout: &Layout, params: &Value) -> Result<Value> {
     let wanted = params["session_id"]
         .as_str()
         .ok_or_else(|| invalid("session_messages requires params.session_id"))?;
-    let info = find(layout, wanted)?;
-    let session = Session::read(&info.path)
-        .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
+    if wanted.is_empty() {
+        return Err(invalid("session_id must not be empty"));
+    }
+    let session = exact_match(Session::read_exact(layout, wanted))?;
     if params["recent"] == true {
         return Ok(recent_preview(wanted, session.recent_client_messages(80)));
     }
@@ -373,6 +380,63 @@ fn is_not_found(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<super::RequestError>()
         .is_some_and(|error| error.code == ErrorCode::NotFound)
+}
+
+/// Rename the exact project session without selecting it or running switch hooks.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RenameParams {
+    pub(super) session_id: String,
+    title: String,
+}
+
+impl RenameParams {
+    pub(super) fn parse(params: &Value) -> Result<Self> {
+        let mut request: Self = serde_json::from_value(params.clone()).map_err(invalid)?;
+        request.title = request
+            .title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if request.session_id.is_empty() || request.title.is_empty() {
+            return Err(invalid(
+                "rename_session requires an exact session id and a nonempty title",
+            ));
+        }
+        Ok(request)
+    }
+
+    pub(super) fn rename_live(self, title: &crate::storage::session::LiveTitle) -> Result<Value> {
+        let title = title
+            .rename(&self.title)
+            .map_err(|error| coded(ErrorCode::Failed, error))?;
+        Ok(json!({"session_id": self.session_id, "title": title}))
+    }
+
+    pub(super) fn rename_saved(self, layout: &Layout) -> Result<Value> {
+        let info = find(layout, &self.session_id)?;
+        let busy = || {
+            coded(
+                ErrorCode::Busy,
+                "session is open in another process; rename it there",
+            )
+        };
+        let session = Session::open_exact_for_rename(layout, &info.path, &self.session_id)
+            .map_err(|error| {
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+                {
+                    busy()
+                } else {
+                    coded(ErrorCode::Failed, error)
+                }
+            })?;
+        let writer = session
+            .live_title()
+            .ok_or_else(|| coded(ErrorCode::Failed, "session writer is unavailable"))?;
+        self.rename_live(&writer)
+    }
 }
 
 /// Pins or unpins a session of this project. Idempotent.

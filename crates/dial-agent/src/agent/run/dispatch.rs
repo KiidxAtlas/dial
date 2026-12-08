@@ -1154,6 +1154,27 @@ impl<'a> Agent<'a> {
         }
     }
 
+    pub(in crate::agent) fn command_failure_source(&self, output: &ToolOutput) -> Option<String> {
+        use crate::agent::safety::{approval, hooks};
+        if !self.tool_eligible("read")
+            || ["pre_tool_use", "post_tool_use"]
+                .into_iter()
+                .any(|event| hooks::wanted_for_tool(self.tool_hooks(), event, "read"))
+        {
+            return None;
+        }
+        tools::code::diagnostics::failure_source(&self.workspace, output, |path| {
+            let read = ToolCall {
+                id: String::new(),
+                name: "read".into(),
+                arguments: json!({"path":path}),
+                malformed_arguments: false,
+            };
+            !approval::denied_by_rule(&self.always, &read, self.workspace.root())
+                && approval::asked_by_rule(&self.always, &read, self.workspace.root()).is_none()
+        })
+    }
+
     /// `before_provider_request` for one model call made by this agent. Hook notices reach `ui`;
     /// `None` means send the borrowed request unchanged.
     pub(in crate::agent) fn provider_request_with(
@@ -1775,14 +1796,14 @@ impl<'a> Agent<'a> {
             };
             match self.completion_decision(
                 TurnOutcome::NeedsInput,
-                crate::agent::verify::completion::ReplyChannel::Explicit,
+                crate::agent::outcome::completion::ReplyChannel::Explicit,
                 ui,
             ) {
-                crate::agent::verify::completion::Decision::Continue(note)
-                | crate::agent::verify::completion::Decision::Incomplete(note) => {
+                crate::agent::outcome::completion::Decision::Continue(note)
+                | crate::agent::outcome::completion::Decision::Incomplete(note) => {
                     return ToolOutput::err(note);
                 }
-                crate::agent::verify::completion::Decision::Accept(_) => {}
+                crate::agent::outcome::completion::Decision::Accept(_) => {}
             }
             let outcome = ui.ask_questions(&request, self.interrupt.as_ref());
             return crate::agent::workflow::questions::output(
@@ -2062,7 +2083,7 @@ impl<'a> Agent<'a> {
             crate::agent::verify::verify_tool::NAME => self.verify_tool(args, ui),
             "revert_edit" => self.revert_edit_tool(call),
             "finish" => {
-                let finish = match crate::agent::verify::completion::Finish::parse(args) {
+                let finish = match crate::agent::outcome::completion::Finish::parse(args) {
                     Ok(finish) => finish,
                     Err(error) => return denied(&error),
                 };
@@ -2082,21 +2103,21 @@ impl<'a> Agent<'a> {
 
                 match self.completion_decision(
                     finish.outcome,
-                    crate::agent::verify::completion::ReplyChannel::Explicit,
+                    crate::agent::outcome::completion::ReplyChannel::Explicit,
                     ui,
                 ) {
-                    crate::agent::verify::completion::Decision::Continue(note) => {
+                    crate::agent::outcome::completion::Decision::Continue(note) => {
                         return ToolOutput::ok(note)
                             .with_effects(crate::tools::surface::outcome::Effects::None);
                     }
-                    crate::agent::verify::completion::Decision::Incomplete(reason) => {
+                    crate::agent::outcome::completion::Decision::Incomplete(reason) => {
                         self.step_checks.finish_accepted = true;
                         return ToolOutput::structured(json!({
                             "accepted_outcome": "incomplete", "candidate_summary":finish.summary,
                             "reason":reason,
                         }));
                     }
-                    crate::agent::verify::completion::Decision::Accept(_) => {}
+                    crate::agent::outcome::completion::Decision::Accept(_) => {}
                 }
                 if finish.outcome == TurnOutcome::NeedsInput {
                     let question = finish.question.as_deref().unwrap_or_default();
@@ -2342,6 +2363,14 @@ impl<'a> Agent<'a> {
                             Some(offered_before.contains(&item.owner)),
                         );
                         entry["parameters"] = item.parameters.clone().into();
+                        if !load
+                            && selected.is_none()
+                            && name.eq_ignore_ascii_case(query.trim())
+                            && offered_before.contains(&item.owner)
+                            && let Some(call) = item.call_hint()
+                        {
+                            entry["call"] = call;
+                        }
                         entry
                     })
                     .collect();
@@ -3150,14 +3179,14 @@ impl<'a> Agent<'a> {
         if !self.interrupt.load(Ordering::Relaxed) {
             if !jobs.is_empty() {
                 self.background_notices.push(format!(
-                    "[Background work is still running]\n{}\nDo independent work first. When blocked, use `jobs` action=wait with a bounded timeout; check the result before claiming success.",
+                    "[Background work is still running]\n{}\nDo independent work first. For a finite build or test you need to finish, use `jobs` action=wait with `until_exit: true`; check its exit and output before claiming success.",
                     jobs.join("\n")
                 ));
             }
             // Live workers are awaited like background jobs: the turn waits for their results rather than ending.
             if !workers.is_empty() {
                 self.background_notices.push(format!(
-                    "[Live workers are still running]\n{}\nDo independent work first. When blocked on a worker, use `agent` action=wait if offered.",
+                    "[Live workers are still running]\n{}\nDo independent work first. If blocked, use `agent` action=wait if offered, selecting the worker that unblocks you without a status preflight.",
                     workers.join("\n")
                 ));
             }

@@ -18,6 +18,8 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
         Some(path) => PathBuf::from(path),
         None => {
             let dir = tempfile::tempdir().unwrap();
+            let auth = dir.path().join("subscription auth");
+            fs::create_dir(&auth).unwrap();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -26,7 +28,7 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
                     "--nocapture",
                 ])
                 .env(FIXTURE, dir.path())
-                .env("DIAL_SUBSCRIPTION_AUTH_HOME", dir.path())
+                .env("DIAL_SUBSCRIPTION_AUTH_HOME", auth)
                 .env("DIAL_NO_BROWSER", "1")
                 .env("NO_PROXY", "127.0.0.1")
                 .status()
@@ -49,6 +51,14 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
     }
     let project = project.canonicalize().unwrap();
     let root = project.to_str().unwrap();
+    fs::write(
+        project.join("notes.txt"),
+        "Fixture context for the first chat.\n",
+    )
+    .unwrap();
+    let video = include_bytes!("../../../scripts/fixtures/transcript.mp4");
+    let encoded_video = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, video);
+    let data_url = format!("data:video/mp4;base64,{encoded_video}");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     fs::write(home.join("config.toml"), format!(
         "model = 'scripted'\napproval = 'ask'\nintegrations = []\n[assistance]\ncompact_tools = false\n[improve]\nenabled = false\n[verification]\nenabled = false\n[endpoint]\nbase_url = 'http://{}/v1'\n\
@@ -56,16 +66,31 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
          [model_profiles.scripted.capabilities]\nreasoning = 'openai-effort'\nreasoning_efforts = ['low','high']\n",
         listener.local_addr().unwrap(),
     )).unwrap();
+    // The engine reads native-media capability from the discovered model catalog.
+    let cache = home.join("cache");
+    fs::create_dir(&cache).unwrap();
+    fs::write(cache.join("model-catalog.json"), json!({"fixture": [{
+        "selection": {"provider":"endpoint", "model":"scripted", "base_url":format!("http://{}/v1", listener.local_addr().unwrap())},
+        "label":"scripted", "source":"endpoint", "available":true, "metadata":{"video":true},
+    }]}).to_string()).unwrap();
+    let (stalled, reached_provider) = mpsc::channel();
+    let (release_provider, released) = mpsc::channel();
+    let (observed, requests) = mpsc::channel();
     let provider = thread::spawn(move || {
         provider::scripted_provider(
             listener,
             [
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"read-fixture-context","type":"function","function":{
+                    "name":"read","arguments":json!({"path":"notes.txt"}).to_string()
+                }}]}),
                 json!({"role":"assistant","content":"Answer belonging to first chat"}),
                 json!({"role":"assistant","content":"Answer belonging to second chat"}),
             ],
+            Some((stalled, released)),
             None,
-            Some("First chat prompt"),
-            |_| {},
+            move |request| {
+                observed.send(request.clone()).unwrap();
+            },
         )
     });
     let descriptor = home.join("rpc-service.json");
@@ -82,10 +107,19 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
     });
     let (wake, events) = mpsc::channel();
     *shared.wake.lock().unwrap() = wake;
+    shared.open(&project).unwrap();
     let app = test::mock_builder()
+        .manage(shared)
+        .manage(crate::types::Store::new(None))
+        .manage(crate::identities::Store::new(None))
+        .manage(crate::browser::Browser::default())
+        .invoke_handler(tauri::generate_handler![send_prompt])
         .build(test::mock_context(test::noop_assets()))
         .unwrap();
-    shared.open(&project).unwrap();
+    let shared = app.state::<Shared>();
+    let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
 
     let until = |check: &mut dyn FnMut(&Inner) -> bool| {
         let deadline = Instant::now() + WAIT;
@@ -106,8 +140,9 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
                 || Instant::now() >= deadline
             {
                 panic!(
-                    "Desktop tab did not reach expected state: {:?}",
-                    shared.lock().sessions.tabs().active().model.connection()
+                    "Desktop tab did not reach expected state: {:?}\n{}",
+                    shared.lock().sessions.tabs().active().model.connection(),
+                    std::backtrace::Backtrace::force_capture(),
                 );
             }
         }
@@ -146,27 +181,216 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
         .session()
         .unwrap()
         .to_owned();
-    send("First chat prompt");
+    let engine_id = shared.lock().sessions.tabs().active().id;
+    let displayed: Option<String> = test::get_ipc_response(
+        &webview,
+        InvokeRequest {
+            cmd: "send_prompt".into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: if cfg!(windows) {
+                "http://tauri.localhost"
+            } else {
+                "tauri://localhost"
+            }
+            .parse()
+            .unwrap(),
+            body: InvokeBody::Json(json!({
+                "workspaceRoot": root,
+                "expectSession": {"sessionId": first, "engineId": engine_id},
+                "text": "First chat prompt",
+                "images": [], "inlineImages": [],
+                "documents": [{"name": "demo.mp4", "data": encoded_video, "prepare": "native"}],
+            })),
+            headers: Default::default(),
+            invoke_key: test::INVOKE_KEY.into(),
+        },
+    )
+    .unwrap()
+    .deserialize()
+    .unwrap();
+    let displayed = displayed.unwrap();
+    assert!(displayed.starts_with("First chat prompt\n\nAttached files"));
+    assert!(displayed.contains("Sent to the model as video input: original recording."));
+    let saved_video = displayed
+        .lines()
+        .find_map(|s| s.strip_prefix("- `")?.strip_suffix('`'))
+        .unwrap();
+    assert_eq!(fs::read(project.join(saved_video)).unwrap(), video);
+    let request = requests.recv_timeout(WAIT).unwrap();
+    let parts = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
+        .collect::<Vec<_>>();
+    assert!(parts.iter().any(|part| part["text"] == displayed));
+    assert!(
+        parts
+            .iter()
+            .any(|part| part["type"] == "video_url" && part["video_url"]["url"] == data_url)
+    );
+    let follow_up = requests.recv_timeout(WAIT).unwrap();
+    let messages = follow_up["messages"].as_array().unwrap();
+    assert!(
+        messages.iter().any(|message| message["role"] == "tool"
+            && message["content"]
+                .to_string()
+                .contains("Fixture context for the first chat.")),
+        "unexpected scripted follow-up: {:?}",
+        messages
+            .iter()
+            .rev()
+            .take(3)
+            .map(|m| (m["role"].as_str(), m["content"].as_str()))
+            .collect::<Vec<_>>()
+    );
     until(&mut |inner| {
         let tab = inner.sessions.tabs().active();
         tab.model.can_send() && answer(tab, "Answer belonging to first chat")
     });
-    start_session(&shared, root, Some(&first), false).unwrap();
+    let (created, receipt) = mpsc::channel();
+    start_session(&shared, root, Some(&first), false, Some(created)).unwrap();
     until(&mut |inner| {
         let tab = inner.sessions.tabs().active();
         ready(inner) && tab.session().is_some_and(|id| id != first)
     });
+    let second = receipt.try_recv().unwrap().unwrap();
+    assert_ne!(second, first);
+    assert_eq!(
+        shared.lock().sessions.tabs().active().session(),
+        Some(second.as_str())
+    );
     send("Second chat prompt");
     until(&mut |inner| {
         let tab = inner.sessions.tabs().active();
         tab.model.can_send() && answer(tab, "Answer belonging to second chat")
     });
+
+    // A live provider stream keeps the selected worker occupied until the cold worker is Ready.
+    let original_worker = shared.lock().sessions.tabs().active().id;
+    send("Hold the second chat open");
+    // Even before the model sees a turn-running event, a queued send makes the source unsafe.
+    assert_eq!(
+        start_duplicate(&shared, root, second.clone()).unwrap_err(),
+        "Wait for that chat to finish before duplicating"
+    );
+    reached_provider
+        .recv_timeout(WAIT)
+        .expect("second worker never reached the held provider stream");
+    let held = requests.try_iter().last().expect("missing held request");
+    assert!(
+        held["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["role"] == "user"
+                && message["content"] == "Hold the second chat open")
+    );
+    until(&mut |inner| {
+        let tab = inner.sessions.tabs().active();
+        tab.model.conversation.turn_running()
+    });
+
+    start_duplicate(&shared, root, first.clone()).unwrap();
+    until(&mut |inner| {
+        let tab = inner.sessions.tabs().active();
+        ready(inner) && answer(tab, "Answer belonging to first chat")
+    });
+    {
+        let inner = shared.lock();
+        let tabs = inner.sessions.tabs();
+        let copy = tabs.active();
+        assert_ne!(copy.id, original_worker);
+        assert!(copy.session().is_some_and(|id| id != first && id != second));
+        assert!(!answer(copy, "Answer belonging to second chat"));
+        assert!(
+            copy.model.conversation.entries().iter().any(
+                |entry| matches!(entry, dial_client::Entry::User(row) if row.text == displayed)
+            )
+        );
+        let original = tabs.iter().find(|tab| tab.id == original_worker).unwrap();
+        assert_eq!(original.session(), Some(second.as_str()));
+        assert!(original.model.conversation.turn_running());
+    }
+    assert!(matches!(
+        resume_once(app.handle(), &shared, &second, Some(root)).unwrap(),
+        Some(ResumePlacement::Local)
+    ));
+    assert_eq!(shared.lock().sessions.tabs().active().id, original_worker);
+
+    let (created, receipt) = mpsc::channel();
+    start_session(&shared, root, Some(&second), false, Some(created)).unwrap();
+    until(&mut ready.clone());
+    let third = receipt.try_recv().unwrap().unwrap();
+    let titles = [
+        (&first, "Renamed closed chat"),
+        (&second, "Renamed running chat"),
+    ];
+    {
+        let inner = shared.lock();
+        let tabs = inner.sessions.tabs();
+        assert_ne!(tabs.active().id, original_worker);
+        assert_eq!(tabs.active().session(), Some(third.as_str()));
+        assert_ne!(third, first);
+        assert_ne!(third, second);
+        let original = tabs.iter().find(|tab| tab.id == original_worker).unwrap();
+        assert_eq!(original.session(), Some(second.as_str()));
+        assert!(original.model.conversation.turn_running());
+        assert!(original.model.rename_session_supported);
+    }
+    for (id, title) in titles {
+        let reply = {
+            let inner = shared.lock();
+            let original = inner
+                .sessions
+                .tabs()
+                .iter()
+                .find(|tab| tab.id == original_worker)
+                .unwrap();
+            original
+                .engine
+                .as_ref()
+                .unwrap()
+                .rpc("rename_session", json!({"session_id": id, "title": title}))
+                .unwrap()
+        };
+        let renamed = reply
+            .recv_timeout(WAIT)
+            .expect("rename did not reply with the original turn held")
+            .unwrap();
+        assert_eq!(renamed["session_id"], json!(id));
+        assert_eq!(renamed["title"], title);
+    }
+    let state = {
+        let inner = shared.lock();
+        let original = inner
+            .sessions
+            .tabs()
+            .iter()
+            .find(|tab| tab.id == original_worker)
+            .unwrap();
+        original
+            .engine
+            .as_ref()
+            .unwrap()
+            .rpc("state", json!({}))
+            .unwrap()
+    }
+    .recv_timeout(WAIT)
+    .unwrap()
+    .unwrap();
+    assert_eq!(state["session_id"], second);
+    assert_eq!(state["title"], "Renamed running chat");
+    assert_eq!(state["busy"], true);
+    release_provider.send(()).unwrap();
     provider.join().unwrap();
 
     for tab in shared.lock().sessions.tabs_mut().iter_mut() {
         tab.engine.as_mut().unwrap().shutdown();
     }
-    drop(shared);
 
     let mut shared = project_tests::test_shared(Source::Engine {
         program: program.clone(),
@@ -217,6 +441,43 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("exact private reopen did not settle");
         assert!(Instant::now() < deadline);
+    }
+    assert!(
+        shared
+            .lock()
+            .sessions
+            .tabs()
+            .active()
+            .model
+            .conversation
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, dial_client::Entry::User(row) if row.text == displayed))
+    );
+    let resolved = files::resolve(&project, saved_video).unwrap();
+    assert_eq!(
+        attachments::read_transcript_video(&resolved).unwrap(),
+        data_url
+    );
+    let list_reply = shared
+        .lock()
+        .sessions
+        .tabs()
+        .active()
+        .engine
+        .as_ref()
+        .unwrap()
+        .rpc("list_sessions", json!({}))
+        .unwrap();
+    let listed = list_reply.recv_timeout(WAIT).unwrap().unwrap();
+    for (id, title) in titles {
+        let row = listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"].as_str() == Some(id))
+            .expect("renamed chat missing after reconnect");
+        assert_eq!(row["title"], title);
     }
     assert!(
         !descriptor.exists(),

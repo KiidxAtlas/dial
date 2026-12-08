@@ -56,7 +56,6 @@ fn choose(
             kind: Kind::Editing,
             temperature: 0.4,
             tokens: 8192,
-            pre_action_secs: 60,
             base_profile: p,
             recovering_output: recover,
             hermetic,
@@ -393,14 +392,12 @@ fn budgets_respect_operator_limits_and_length_recovery_escapes_phase_cap() {
             kind: Kind::Editing,
             temperature: 0.4,
             tokens: 512,
-            pre_action_secs: 3,
             base_profile: None,
             recovering_output: false,
             hermetic: false,
         },
     );
     assert_eq!(smaller.max_tokens, 512);
-    assert_eq!(smaller.pre_action_secs, 3);
     s.recover("truncated");
     assert_eq!(choose(&c, &s, None, true, false).max_tokens, 8192);
     assert_eq!(choose(&c, &s, None, false, true).max_tokens, 8192);

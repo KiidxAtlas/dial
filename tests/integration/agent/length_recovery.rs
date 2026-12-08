@@ -27,7 +27,6 @@ fn unlimited_length_env(url: &str) -> Env {
     e.config.harness.max_steps = 0;
     // Match the scripted model's configured output ceiling; recovery can grow it on retries.
     e.config.harness.max_tokens = 8192;
-    e.config.reasoning_guard.enabled = false;
     e
 }
 

@@ -427,9 +427,16 @@ fn commands_map_to_documented_wire_requests() {
         ("out/S1.HTM", "html"),
         ("s1", "markdown"),
     ] {
-        let (purpose, method, params) = Command::Export(path.into()).request();
+        let (purpose, method, params) = Command::Export {
+            session_id: "s1".into(),
+            path: path.into(),
+        }
+        .request();
         assert_eq!((purpose, method), (Purpose::Export, "export"));
-        assert_eq!(params, json!({"format": format, "path": path}));
+        assert_eq!(
+            params,
+            json!({"format": format, "path": path, "session_id":"s1"})
+        );
     }
 }
 

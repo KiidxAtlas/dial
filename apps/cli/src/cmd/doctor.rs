@@ -42,10 +42,22 @@ pub(crate) fn run(
                 yes == choice.is_some(),
                 "Voice setup requires an explicit confirmed choice"
             );
-            let result = dial::setup::voice::desktop_setup(layout, kind, choice, &mut |line| {
+            match dial::setup::voice::desktop_setup(layout, kind, choice, &mut |line| {
                 eprintln!("{line}")
-            })?;
-            println!("{result}");
+            }) {
+                Ok(result) => println!("{result}"),
+                Err(error)
+                    if choice.is_some_and(|id| id == "piper" || id.starts_with("piper:")) =>
+                {
+                    // Keep the same Desktop JSON protocol on failure, and the CLI's exit status.
+                    println!(
+                        "{}",
+                        serde_json::json!({"ready": false, "options": [], "error": error.to_string()})
+                    );
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            }
         }
         Some(id) if id.starts_with("embeddings") => {
             let model = dial::setup::embeddings::model_from_id(id)

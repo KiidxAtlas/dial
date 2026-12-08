@@ -200,6 +200,11 @@ and invoke the write callback in the producing cell, then validate the delivered
 instead of printing data for the model to transcribe into a later write. Source/config changes
 still use the dedicated write/edit tools; callback syntax grants no additional access.
 
+Eval automatically summarizes workspace paths from successful exact or paged `read` callbacks
+and controller-recorded file changes, including in `tool.batch`. It shows at most three short
+paths per kind and caps tracking at 64 distinct paths per kind. This is not a full file access
+log: native interpreter I/O (such as Python `open()`) is not tracked by this receipt.
+
 For many lookups whose results you only need to aggregate or filter, use one cell.
 `tool.batch([{name, args}, ...])` (JavaScript and Python) returns the results in entry order, each
 a `{is_error, text, data}` object (a failed entry does not throw). In Python the entries are
@@ -524,6 +529,9 @@ Up to 4,096 additional page requests wait for capacity, with an independent 8 Mi
 request data. The queue is cancelled at operation end. A single operation admits at most 16,384 HTTP jobs.
 Jobs are cancelled/joined before the operation returns. Their network waits do not block reading
 driver completion/error messages. They retain the guarded host, redirect and body-size policies.
+Guarded HTTP response bodies are limited to 4 MiB (8 MiB for Chromium script requests),
+including after decompression. Navigation with blocked scripts can return an HTTP success status
+and a `navigation_note`; inspect the page before reporting that it loaded.
 `events.network_failures` retains the latest 100 blocked-request causes separately from routine
 network traffic and honors the same `after` sequence cursor. Consult these causes before interpreting
 Chromium's generic `ERR_BLOCKED_BY_CLIENT`: a denied endpoint, resource limit, and unavailable server

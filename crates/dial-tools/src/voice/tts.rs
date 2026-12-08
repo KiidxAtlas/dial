@@ -1,4 +1,5 @@
 //! TTS backend resolution, safe command construction and audio playback.
+pub(crate) mod piper;
 pub mod tool;
 
 use super::barge_in::PlaybackEnvelope;
@@ -30,6 +31,69 @@ pub(crate) fn espeak_data_dir(program: &Path) -> Option<PathBuf> {
         .then_some(share)
 }
 
+pub(crate) const PIPER_NEEDS_VOICE: &str = "Piper needs a voice.";
+pub(crate) const PIPER_NEEDS_PROGRAM: &str = "Piper is not installed.";
+pub(crate) const PIPER_NEEDS_BOTH: &str = "Piper needs a program and voice.";
+pub(crate) const PIPER_CUSTOM_PROGRAM_MISSING: &str =
+    "Piper’s configured program is unavailable. Restore it or reset the program to Piper.";
+pub(crate) const PIPER_CUSTOM_VOICE_MISSING: &str = "Piper’s configured voice is missing or incomplete. Restore its model and matching .onnx.json file, or clear the custom voice path to choose a download.";
+
+// Recognize the old managed path for repair, but never offer or download Lessac.
+pub(crate) fn legacy_piper_model(home: &Path) -> PathBuf {
+    crate::config::paths::piper_models_dir(home).join("en_US-lessac-medium.onnx")
+}
+
+pub(crate) fn piper_model_ready(path: &Path) -> bool {
+    path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+        && std::fs::read(path.with_added_extension("json")).is_ok_and(|bytes| {
+            serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|v| {
+                v["audio"]["sample_rate"]
+                    .as_u64()
+                    .is_some_and(|rate| rate > 0)
+                    && v["phoneme_id_map"].is_object()
+            })
+        })
+}
+
+pub(crate) fn piper_voice_problem(home: &Path, model: Option<&Path>) -> Option<&'static str> {
+    match model {
+        Some(path) if piper_model_ready(path) => None,
+        Some(path)
+            if path != legacy_piper_model(home)
+                && !super::piper::PIPER_VOICES
+                    .iter()
+                    .any(|voice| path == voice.model(home)) =>
+        {
+            Some(PIPER_CUSTOM_VOICE_MISSING)
+        }
+        _ => Some(PIPER_NEEDS_VOICE),
+    }
+}
+
+pub(crate) fn piper_program(env: &VoiceEnv) -> Option<PathBuf> {
+    let program = &env.voice.tts.piper_program;
+    process::which(program).or_else(|| {
+        if program != Path::new("piper") {
+            return None;
+        }
+        let deps_env = crate::setup::deps::Env::current(&env.user_dir);
+        let recipe = crate::setup::deps::recipe("piper").expect("registered Piper");
+        crate::setup::deps::locate(recipe, &deps_env).and_then(|path| process::which(&path))
+    })
+}
+
+pub(crate) fn piper_setup_problem(env: &VoiceEnv, program_found: bool) -> Option<&'static str> {
+    let cfg = &env.voice.tts;
+    let model = piper_voice_problem(&env.user_dir, cfg.piper_model.as_deref());
+    match (program_found, model) {
+        (_, Some(PIPER_CUSTOM_VOICE_MISSING)) => model,
+        (true, _) => model,
+        (false, _) if cfg.piper_program != Path::new("piper") => Some(PIPER_CUSTOM_PROGRAM_MISSING),
+        (false, None) => Some(PIPER_NEEDS_PROGRAM),
+        (false, Some(_)) => Some(PIPER_NEEDS_BOTH),
+    }
+}
+
 pub fn resolve_backend(env: &VoiceEnv) -> Result<TtsBackend> {
     let tts = &env.voice.tts;
     let say = || {
@@ -38,13 +102,11 @@ pub fn resolve_backend(env: &VoiceEnv) -> Result<TtsBackend> {
             .context("macOS say is unavailable")
     };
     let piper = || {
-        ensure!(
-            tts.piper_model.as_ref().is_some_and(|p| p.is_file()),
-            "Piper needs voice.tts.piper_model pointing to an ONNX model"
-        );
-        process::which(&tts.piper_program)
-            .map(TtsBackend::Piper)
-            .context("Piper is not installed")
+        let program = piper_program(env);
+        if let Some(problem) = piper_setup_problem(env, program.is_some()) {
+            bail!(problem);
+        }
+        Ok(TtsBackend::Piper(program.expect("Piper program ready")))
     };
     let espeak = || {
         process::which(&tts.espeak_program)
@@ -135,7 +197,12 @@ fn piper_command(program: &Path, env: &VoiceEnv) -> Result<CommandSpec> {
     let cfg = &env.voice.tts;
     let model = cfg.piper_model.as_ref().context("Piper requires a model")?;
     let mut spec = CommandSpec::new(program).arg("--model").arg(model);
-    if !cfg.voice.is_empty() {
+    // Curated voices are single-speaker and do not use a custom speaker ID.
+    if !cfg.voice.is_empty()
+        && !super::piper::PIPER_VOICES
+            .iter()
+            .any(|voice| model == &voice.model(&env.user_dir))
+    {
         ensure!(super::valid_voice(&cfg.voice), "invalid TTS voice name");
         spec = spec.arg("--speaker").arg(&cfg.voice);
     }
@@ -166,7 +233,7 @@ enum AudioSource {
         _temp: tempfile::TempDir,
         path: PathBuf,
         #[cfg(windows)]
-        kokoro_wav: bool,
+        native_wav: bool,
     },
     Stream(Box<OpenAiStream>),
 }
@@ -202,7 +269,7 @@ pub(super) fn synthesize(
         TtsBackend::Piper(_) | TtsBackend::Espeak(_) | TtsBackend::Kokoro(_) => "speech.wav",
     });
     #[cfg(windows)]
-    let kokoro_wav = matches!(backend, TtsBackend::Kokoro(_));
+    let native_wav = matches!(backend, TtsBackend::Kokoro(_) | TtsBackend::Piper(_));
     match (backend, live_piper) {
         (TtsBackend::Kokoro(root), _) => {
             // Existing voice names belong to other backends. Kokoro uses its bundled default.
@@ -258,7 +325,7 @@ pub(super) fn synthesize(
         _temp: temp,
         path: audio,
         #[cfg(windows)]
-        kokoro_wav,
+        native_wav,
     }))
 }
 
@@ -282,7 +349,7 @@ impl Audio {
                 _temp,
                 path,
                 #[cfg(windows)]
-                kokoro_wav,
+                native_wav,
             } => {
                 if let Some(envelope) = envelope {
                     envelope.start_reference(std::time::Instant::now());
@@ -291,7 +358,7 @@ impl Audio {
                     env,
                     &path,
                     #[cfg(windows)]
-                    kokoro_wav,
+                    native_wav,
                     cancel,
                 )
             }
@@ -308,12 +375,12 @@ impl Audio {
 fn play_file(
     env: &VoiceEnv,
     audio: &Path,
-    #[cfg(windows)] kokoro_wav: bool,
+    #[cfg(windows)] native_wav: bool,
     cancel: &Arc<AtomicBool>,
 ) -> Result<()> {
     let configured = &env.voice.tts.player;
     #[cfg(windows)]
-    if kokoro_wav && configured.is_empty() {
+    if native_wav && configured.is_empty() {
         // Windows ships a WAV player in .NET; keep playback cancellable through the same
         // worker and pass the path as data rather than interpolating PowerShell source.
         let playback = CommandSpec::new("powershell.exe")
@@ -326,7 +393,7 @@ fn play_file(
             Some(
                 audio
                     .to_str()
-                    .context("Kokoro requires a UTF-8 audio path")?
+                    .context("Speech playback requires a UTF-8 audio path")?
                     .as_bytes(),
             ),
             cancel,

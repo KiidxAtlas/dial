@@ -12,10 +12,8 @@ fn request_id(n: u64) -> RequestId {
     .unwrap()
 }
 
-/// A connected model on `session`; `busy` leaves a turn running (request id 1).
-fn model(session: &str, busy: bool) -> Model {
-    let mut model = Model::starting();
-    model.apply(Update::Connected(Box::new(Ready {
+fn ready(session: &str) -> Update {
+    Update::Connected(Box::new(Ready {
         session_id: session.into(),
         engine_version: None,
         model: "m".into(),
@@ -23,7 +21,13 @@ fn model(session: &str, busy: bool) -> Model {
         methods: vec![],
         capabilities: vec![],
         raw: json!({"event": "ready", "session_id": session, "seq": 1}),
-    })));
+    }))
+}
+
+/// A connected model on `session`; `busy` leaves a turn running (request id 1).
+fn model(session: &str, busy: bool) -> Model {
+    let mut model = Model::starting();
+    model.apply(ready(session));
     if busy {
         model.apply(Update::Requested {
             command: Command::Send {
@@ -51,6 +55,79 @@ fn finish(model: &mut Model) {
 
 fn tab(session: &str, busy: bool) -> Tab {
     Tab::new(model(session, busy), None)
+}
+
+fn speech_event(tab: &mut Tab, kind: &str, body: serde_json::Value) {
+    assert!(
+        tab.apply(Update::Message(Message::Event(Event {
+            kind: kind.into(),
+            body,
+        })))
+        .is_empty()
+    );
+}
+
+#[test]
+fn switching_chats_keeps_the_companion_playback_lane_until_it_drains() {
+    let mut tabs = Tabs::new(tab("companion", true));
+    let companion = tabs.active().id;
+    tabs.add_background(tab("other", false));
+
+    speech_event(tabs.active_mut(), "live_speech_queue", json!({"delta": 1}));
+    finish(&mut tabs.active_mut().model);
+    assert!(
+        !tabs.active().protects_work(),
+        "the model turn is already done"
+    );
+    assert_eq!(
+        tabs.route_resume("saved"),
+        Route::Spawn,
+        "resuming in place would cancel speech before playback starts"
+    );
+    speech_event(tabs.active_mut(), "live_speech", json!({"speaking": true}));
+
+    assert_eq!(tabs.route_resume("other"), Route::Switch(1));
+    tabs.switch(1);
+    assert!(
+        tabs.close_idle().is_empty(),
+        "switching must not retire the player mid-utterance"
+    );
+    assert!(tabs.tabs[0].model.voice.reading);
+    assert_eq!(tabs.route_resume("companion"), Route::Switch(0));
+    tabs.switch(0);
+    assert_eq!(tabs.active().id, companion, "return to the original player");
+    assert!(tabs.active().model.voice.reading);
+    tabs.switch(1);
+
+    speech_event(&mut tabs.tabs[0], "live_speech", json!({"speaking": false}));
+    assert!(
+        tabs.close_idle().is_empty(),
+        "the playback lane still owns queued audio"
+    );
+    speech_event(&mut tabs.tabs[0], "live_speech_queue", json!({"delta": -1}));
+    assert_eq!(tabs.close_idle().pop().unwrap().id, companion);
+    assert_eq!(tabs.route_resume("saved"), Route::Here);
+}
+
+#[test]
+fn switching_chats_keeps_an_explicit_readout_until_it_ends() {
+    let mut tabs = Tabs::new(tab("companion", false));
+    let companion = tabs.active().id;
+    speech_event(
+        tabs.active_mut(),
+        "live_speech",
+        json!({"speaking": true, "speech_request_id": 2}),
+    );
+    tabs.add_background(tab("saved", false));
+    assert_eq!(tabs.route_resume("saved"), Route::Switch(1));
+    tabs.switch(1);
+    assert!(tabs.close_idle().is_empty());
+    speech_event(
+        &mut tabs.tabs[0],
+        "live_speech",
+        json!({"speaking": false, "speech_request_id": 2, "cancelled": true}),
+    );
+    assert_eq!(tabs.close_idle().pop().unwrap().id, companion);
 }
 
 #[test]
@@ -242,12 +319,15 @@ fn session_creation_blocks_another_transition_until_settled() {
             outstanding: vec![],
         }),
     ] {
+        let (reply, receipt) = mpsc::channel();
+        tab.new_session_reply = Some(reply);
         tab.apply(Update::Requested {
             command: Command::NewSession,
             id,
         });
         tab.apply(end);
         assert!(!tab.transitioning());
+        assert!(receipt.try_recv().unwrap().is_err());
     }
 }
 
@@ -705,18 +785,41 @@ fn startup_draft_belongs_to_one_launch_and_its_initial_journal() {
     tab.apply(Update::ConnectFailed("test".into()));
     other.inherit_unbound_draft(&tab);
     assert_eq!(other.startup_draft_key(), Some(key.as_str()));
-    other.apply(Update::Connected(Box::new(Ready {
-        session_id: "first".into(),
-        engine_version: None,
-        model: "m".into(),
-        supported_protocol_versions: vec![1],
-        methods: vec![],
-        capabilities: vec![],
-        raw: json!({}),
-    })));
+    let (reply, receipt) = mpsc::channel();
+    other.new_session_reply = Some(reply);
+    other.apply(ready("first"));
+    assert_eq!(receipt.try_recv().unwrap(), Ok("first".to_owned()));
     assert_eq!(other.startup_draft_key(), Some(key.as_str()));
     other.model = model("different", false);
     assert_eq!(other.startup_draft_key(), None);
+}
+
+#[test]
+fn switching_away_does_not_retire_a_worker_before_new_chat_confirmation() {
+    for (update, expected) in [
+        (ready("first"), Ok("first".to_owned())),
+        (
+            Update::ConnectFailed("engine unavailable".into()),
+            Err("Dial disconnected before confirming the new chat".to_owned()),
+        ),
+    ] {
+        let mut tabs = Tabs::new(tab("working", true));
+        let mut new_chat = Tab::new(Model::starting(), None);
+        let (reply, receipt) = mpsc::channel();
+        new_chat.new_session_reply = Some(reply);
+        new_chat.new_session_attempt = Some(NewSessionAttempt::StartingWorker);
+        let worker = new_chat.id;
+        tabs.open(new_chat);
+        tabs.switch(0);
+
+        assert!(tabs.close_idle().is_empty());
+        assert_eq!(receipt.try_recv(), Err(mpsc::TryRecvError::Empty));
+        tabs.get_mut(1).unwrap().apply(update);
+        assert_eq!(receipt.try_recv(), Ok(expected));
+        let closed = tabs.close_idle();
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].id, worker);
+    }
 }
 
 #[test]
@@ -905,6 +1008,124 @@ fn other_refusals_to_open_a_session_still_explain_themselves() {
     }));
     assert!(tab.model.toast.is_some());
     assert_eq!(tab.take_busy_refusal(), None);
+}
+
+#[test]
+fn pending_duplicate_keeps_its_worker_when_switching_back_to_the_running_chat() {
+    let mut tabs = Tabs::new(tab("working", true));
+    let working_worker = tabs.active().id;
+    // Hold the new worker before launch so the fork stays queued with no real engine or provider.
+    let (release, blocked) = mpsc::channel::<()>();
+    tabs.duplicate_session(
+        "saved".into(),
+        || {
+            Some(Engine::spawn_checked(
+                move || {
+                    let _ = blocked.recv();
+                    Err("test worker does not launch a child".into())
+                },
+                Arc::new(|| {}),
+                None,
+                false,
+            ))
+        },
+        "unavailable",
+    )
+    .unwrap();
+    let copy_worker = tabs.active().id;
+    assert_ne!(copy_worker, working_worker);
+    let Route::Switch(index) = tabs.route_resume("working") else {
+        panic!("original session no longer has a worker");
+    };
+    tabs.switch(index);
+    assert_eq!(tabs.active().id, working_worker);
+    assert!(tabs.active().model.conversation.turn_running());
+    assert!(tabs.close_idle().is_empty());
+
+    let copy = tabs.iter_mut().find(|tab| tab.id == copy_worker).unwrap();
+    copy.apply(Update::RequestFailed {
+        command: Command::ForkSession("saved".into()),
+        error: "source disappeared".into(),
+    });
+    drop(release);
+    assert_eq!(tabs.close_idle().pop().unwrap().id, copy_worker);
+}
+
+#[test]
+fn normal_new_chat_retries_actor_busy_once_without_losing_its_receipt() {
+    for (only_if_idle, confirm, code, should_retry) in [
+        (false, false, "busy", true),
+        (false, true, "busy", true),
+        (true, true, "busy", false),
+        (false, true, "refused", false),
+    ] {
+        let mut tabs = Tabs::new(tab("source", false));
+        // Keep the source worker's command queue open without launching a process. Updates
+        // below model a worker that is busy on a request Desktop does not show as a turn.
+        let (stop_guard, stopped) = mpsc::channel::<()>();
+        tabs.active_mut().engine = Some(Engine::spawn_checked(
+            move || {
+                let _ = stopped.recv();
+                Err("test worker stopped".into())
+            },
+            Arc::new(|| {}),
+            None,
+            false,
+        ));
+        let id = request_id(2);
+        let (reply, receipt) = mpsc::channel();
+        let starts = std::cell::Cell::new(0);
+        let spawn = || {
+            starts.set(starts.get() + 1);
+            Some(Engine::spawn_checked(
+                || Err("test worker does not launch a child".into()),
+                Arc::new(|| {}),
+                None,
+                false,
+            ))
+        };
+        tabs.start_new_session(
+            only_if_idle,
+            &spawn,
+            "unavailable",
+            confirm.then_some(reply),
+        )
+        .unwrap();
+        drop(stop_guard);
+        assert_eq!(starts.get(), 0);
+        tabs.active_mut().apply(Update::Requested {
+            command: Command::NewSession,
+            id,
+        });
+        tabs.active_mut().apply(Update::Message(Message::Response {
+            id,
+            method: "new_session".into(),
+            result: Err(dial_client::RpcError {
+                code: Some(code.into()),
+                message: "actor unavailable".into(),
+            }),
+        }));
+        assert_eq!(tabs.active().model.toast.is_none(), should_retry);
+        assert_eq!(tabs.retry_busy_refusal(&spawn, true, "unavailable"), None);
+        assert_eq!(starts.get(), usize::from(should_retry));
+        if should_retry {
+            assert_eq!(tabs.get_mut(0).unwrap().session(), Some("source"));
+            assert!(tabs.active().session().is_none());
+            if confirm {
+                assert_eq!(receipt.try_recv(), Err(mpsc::TryRecvError::Empty));
+            }
+            tabs.active_mut().apply(ready("fresh"));
+            assert_eq!(tabs.active().session(), Some("fresh"));
+            if confirm {
+                assert_eq!(receipt.try_recv(), Ok(Ok("fresh".into())));
+            }
+            assert_eq!(tabs.retry_busy_refusal(&spawn, true, "unavailable"), None);
+            assert_eq!(starts.get(), 1);
+        } else {
+            assert_eq!(tabs.active().session(), Some("source"));
+            assert_eq!(receipt.try_recv(), Ok(Err("actor unavailable".into())));
+        }
+    }
 }
 
 #[test]

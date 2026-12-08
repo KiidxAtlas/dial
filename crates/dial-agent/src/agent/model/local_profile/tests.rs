@@ -97,17 +97,6 @@ fn workers_and_side_requests_avoid_the_main_slot() {
 }
 
 #[test]
-fn time_budget_follows_measured_speed_within_bounds() {
-    // 4000 prompt tokens at 400 t/s (10 s) and 1000 output tokens at 10 t/s (100 s).
-    assert_eq!(time_budget_secs(4000, 1000, Some(400.0), 10.0), 225);
-    // Unknown prefill speed counts generation only; a fast model still gets two minutes.
-    assert_eq!(time_budget_secs(4000, 1000, None, 10.0), 210);
-    assert_eq!(time_budget_secs(100, 100, Some(5000.0), 200.0), 120);
-    assert_eq!(time_budget_secs(0, 1_000_000, None, 1.0), 3600);
-    assert_eq!(time_budget_secs(4000, 1000, Some(f64::NAN), 0.0), 3600);
-}
-
-#[test]
 fn local_thinking_defaults_leave_model_settings_unchanged_across_rounds() {
     assert_eq!(LocalThinking::default(), LocalThinking::Model);
     for overlay in ["", "[assistance.local]\nthinking='model'"] {
@@ -1111,18 +1100,6 @@ fn effort_capable_local_model_drives_phase_effort_and_llama_dry_hints() {
             .prepare_local_request(&mut backend, &mut profile)
             .unwrap();
         assert_eq!(r3["reasoning_effort"], json!("medium"));
-
-        // After reasoning repetition gate hit -> minimal effort + DRY recovery penalty.
-        let hit: anyhow::Error = crate::agent::workflow::reasoning::GateHit::new(
-            "stream repeated reasoning".into(),
-            None,
-        )
-        .into();
-        agent.observe_local_failure(&hit, &mut backend);
-        let r4 = agent
-            .prepare_local_request(&mut backend, &mut profile)
-            .unwrap();
-        assert_eq!(r4["reasoning_effort"], json!("minimal"));
 
         // Explicit profile pin disables automatic phase effort hints.
         let mut pinned = Some(crate::llm::profiles::ModelProfile {

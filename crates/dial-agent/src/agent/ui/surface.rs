@@ -123,6 +123,7 @@ pub trait Ui {
     fn context_usage(&mut self, _tokens: u64, _estimated: bool) {}
     fn usage(&mut self, _prompt: Option<u64>, _output: Option<u64>, _seconds: f64) {}
     fn efficiency(&mut self, _report: &Value) {}
+    fn session_review(&mut self, _session_id: &str, _report: &Value) {}
     /// A check just executed and received a passing verification verdict (not cached evidence).
     fn check_passed(&mut self) {}
     /// Count model-declared deliverables still open at the instant of the verdict. Most UIs
@@ -262,6 +263,9 @@ pub trait Ui {
         self.request_phase(RequestPhase::Waiting);
     }
     fn request_phase(&mut self, _phase: RequestPhase) {}
+    /// The request delivered nonempty text, reasoning or tool content, even if not rendered.
+    /// Usage and model phase reports alone are not content.
+    fn request_content(&mut self) {}
     /// Bind the current model request's retry-wait control; `None` unbinds a finished request.
     fn provider_retry_control(&mut self, _control: Option<crate::llm::provider::RetryControl>) {}
     /// Ends an inference attempt, including errors and cancellations, before tool execution.

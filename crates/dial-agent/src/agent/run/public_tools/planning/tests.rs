@@ -1,8 +1,8 @@
 use super::super::{decode, decode_routed, encode, project, project_with};
 use crate::agent::run::calls::validate;
 use crate::agent::safety::approval::needs_approval;
-use crate::agent::verify::{completion, revert_edit};
 use crate::agent::workflow::{exploration, todo};
+use crate::agent::{outcome::completion, verify::revert_edit};
 use crate::config::types::{Config, EditMode};
 use crate::llm::ToolCall;
 use crate::tools::edit::{ast, editing};
@@ -31,6 +31,10 @@ fn todo_routes_have_one_canonical_public_action_per_operation() {
         ),
         (json!({"op":"view"}), "view"),
         (json!({"op":"done"}), "update"),
+        (
+            json!({"op":"record_finding","index":1,"finding":"New dependency","evidence":["pickup.py:4"],"tasks":[{"content":"Preserve pickup"}]}),
+            "update",
+        ),
         (
             json!({"op":"state_patch","expected_revision":0,"state":{"goal":"Review results"}}),
             "update",

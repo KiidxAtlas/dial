@@ -74,6 +74,17 @@ test("a later turn keeps the earlier turns' reviews; a changed receipt replaces 
   assert.equal(changed.get(5)[0].checks[0].tool, passed);
 });
 
+test("a changed non-edit tool receipt refreshes only its own turn summary", () => {
+  const read = tool('read', { label: 'Read', target: 'input.txt' });
+  const entries = [user, edit('a', 'a.txt', 'a.txt (+1)'), answer, user, read, check('b', 'succeeded'), answer];
+  const before = turnReviews(entries, false);
+  const updated = { ...read, output: { caption: 'result', text: 'contents' } };
+  entries[4] = updated;
+  const after = keepReviews(before, turnReviews(entries, false));
+  assert.equal(after.get(2), before.get(2));
+  assert.deepEqual(after.get(6)[0].calls.map(call => call.tool), [updated, entries[5]]);
+});
+
 test("settled filesystem receipts include shell-only changes and exclude reverted edits", () => {
   const entries = [user, edit("a", "/p/reverted", "reverted (+1)"), answer];
   const [review] = turnReviews(entries, false, { 0: { paths: ["nested/new"], incomplete: null } }, "/p").get(2);

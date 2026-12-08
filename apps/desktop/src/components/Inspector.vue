@@ -21,6 +21,8 @@ const BoardsPane = defineAsyncComponent(() => import("./workspace/BoardsPane.vue
 const AppPane = defineAsyncComponent(() => import("./workspace/AppPane.vue"));
 import JobDiscovery from './JobDiscovery.vue';
 import ActivityWatch from './ActivityWatch.vue';
+import ActivityOutcome from './ActivityOutcome.vue';
+import SessionReview from './SessionReview.vue';
 import { toolFiles } from "../toolFolds";
 
 const props = defineProps<{ snap: OpenSnapshot; open: boolean }>();
@@ -756,6 +758,8 @@ function resizeByKey(event: KeyboardEvent) {
       </template>
 
       <template v-else>
+        <ActivityOutcome :running="snap.turnRunning" :history-loading="snap.historyLoading" :turn-files="snap.turnFiles" />
+        <SessionReview :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :snap="snap" />
         <JobDiscovery v-if="shown('activity') && snap.connection.state === 'live' && snap.sessionId"
           :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])"
           :root="snap.workspace.root" :scope="{ sessionId: snap.sessionId, engineId: snap.engineId }" />

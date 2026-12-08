@@ -1,12 +1,16 @@
 //! Gives long observation runs a concrete next-step cue and bounds lean-route exploration.
 use crate::{llm::ToolCall, runtime::tool_output::ToolOutput};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 // Count model rounds, not individual calls. Lean routes get a cue at the old checkpoint,
 // then may use its three formerly reserved requests to make real progress instead.
 const LEAN_CUE_ROUNDS: u32 = 24;
 const LEAN_LIMIT_ROUNDS: u32 = LEAN_CUE_ROUNDS + 3;
 const ADVISORY_ROUNDS: u32 = 60;
+// A few expensive observation rounds can warrant the same advice as many fast ones.
+const SLOW_CUE_MIN_ROUNDS: u32 = 2;
+const SLOW_CUE_MODEL_TIME: Duration = Duration::from_secs(60);
 const CUE_MARKER: &str = "dial_research_cue";
 
 pub(in crate::agent) const LIMIT_REASON: &str = "Stopped with incomplete work: too many observation rounds without progress. Earlier results and effects are kept; provide a new direction to resume.";
@@ -25,6 +29,8 @@ pub(in crate::agent) fn worker_is_capped(
 #[derive(Default)]
 pub(in crate::agent) struct Research {
     rounds: u32,
+    model_time: Duration,
+    reply_time: Duration,
     observed: bool,
     progressed: bool,
     cued: bool,
@@ -52,17 +58,26 @@ impl Research {
     pub fn observe(&mut self, call: &ToolCall, output: &ToolOutput, progressed: bool) {
         if progressed {
             self.rounds = 0;
+            self.model_time = Duration::ZERO;
             self.cued = false;
             self.progressed = true;
         }
         self.observed |= !output.is_error && is_observation(call);
     }
 
-    /// Count rounds rather than calls. Bookkeeping, failures and unknown tools neither
-    /// advance nor erase the window.
+    /// Confirm delivery and hold timing until the tool round settles. A superseding reply
+    /// replaces the sample rather than charging a discarded attempt.
+    pub fn note_reply(&mut self, messages: &[Value], elapsed: Duration) {
+        self.confirm_cue(messages);
+        self.reply_time = elapsed;
+    }
+
+    /// Bookkeeping, failures and unknown tools neither advance nor erase the window.
     pub fn round(&mut self) {
+        let reply_time = std::mem::take(&mut self.reply_time);
         if self.observed && !self.progressed {
             self.rounds = self.rounds.saturating_add(1);
+            self.model_time = self.model_time.saturating_add(reply_time);
         }
         self.observed = false;
         self.progressed = false;
@@ -78,7 +93,8 @@ impl Research {
         } else {
             ADVISORY_ROUNDS
         };
-        (!self.cued && self.rounds >= threshold && !self.exhausted(capped)).then(|| {
+        let slow = self.rounds >= SLOW_CUE_MIN_ROUNDS && self.model_time >= SLOW_CUE_MODEL_TIME;
+        (!self.cued && (slow || self.rounds >= threshold) && !self.exhausted(capped)).then(|| {
             json!({"role":"user", "dial_transient":true, (CUE_MARKER):true,
                 "content":crate::agent::prompts::recovery::RESEARCH_CUE})
         })

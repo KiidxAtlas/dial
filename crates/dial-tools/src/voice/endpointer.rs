@@ -122,6 +122,11 @@ pub struct Endpointer {
     /// Partial frame carried to the next push; always shorter than one frame.
     leftover: Vec<f32>,
     in_speech: bool,
+    live: bool,
+    /// Once confirmed, stays set across internal STT segment boundaries until the endpoint.
+    confirmed: bool,
+    recent_voice: bool,
+    voice_run_ms: u32,
     noise_floor: f32,
     silence_ms: u32,
     /// Frames in the current segment that were above the threshold.
@@ -150,12 +155,16 @@ impl Endpointer {
             frame_samples,
             leftover: Vec::with_capacity(frame_samples),
             in_speech: false,
+            live: false,
+            confirmed: false,
+            recent_voice: false,
+            voice_run_ms: 0,
             voiced_ms: 0,
             barge_voiced_ms: 0,
             barge_span_ms: 0,
             barge_gap: false,
             barge_rms_sum: 0.0,
-            calibration: Some(Vec::new()),
+            calibration: (cfg.calibrate_ms > 0).then(Vec::new),
             noise_floor: cfg.min_threshold,
             silence_ms: 0,
             segment_ms: 0.0,
@@ -163,6 +172,28 @@ impl Endpointer {
             segment: Vec::new(),
             pre_roll: Ring::new(pre_roll_samples),
         }
+    }
+
+    pub(super) fn live(cfg: EndpointerConfig) -> Self {
+        Self {
+            live: true,
+            noise_floor: 0.0,
+            ..Self::new(cfg)
+        }
+    }
+
+    pub(super) fn confirmed_speech(&self) -> bool {
+        self.confirmed && self.voiced_ms > 0
+    }
+
+    pub(super) fn finish_at_limit(&mut self) -> Vec<EndpointerEvent> {
+        let mut events = Vec::new();
+        self.finalize_segment(&mut events);
+        events
+    }
+
+    pub(super) fn recently_voiced(&self) -> bool {
+        self.recent_voice
     }
 
     /// Whether a segment is in progress (speech was detected and has not yet ended).
@@ -259,10 +290,10 @@ impl Endpointer {
             .cfg
             .min_threshold
             .max(self.noise_floor * self.cfg.energy_ratio);
-        let voiced = energy > threshold;
-        // Track ambient noise on non-speech frames only, so loud speech never inflates the floor
-        // (which would make the tail of an utterance read as silence and clip it short).
-        if !voiced {
+        let above_floor = energy > threshold;
+        let voiced = above_floor && (!self.live || zero_crossing_rate(frame) <= MAX_SPEECH_ZCR);
+        // Learn the ambient floor from quiet frames, not loud clatter that failed the voice test.
+        if !above_floor {
             self.noise_floor =
                 self.noise_floor * (1.0 - self.cfg.floor_attack) + energy * self.cfg.floor_attack;
         }
@@ -282,11 +313,24 @@ impl Endpointer {
         } else {
             self.silence_ms += self.cfg.frame_ms;
         }
+        if self.live {
+            let first_confirmation = !self.confirmed && self.committable();
+            self.confirmed |= first_confirmation;
+            if voiced {
+                self.voice_run_ms += self.cfg.frame_ms;
+                // A single tap must not bring back the indicator after a quiet pause.
+                self.recent_voice |=
+                    first_confirmation || (self.confirmed && self.voice_run_ms >= 60);
+            } else {
+                self.voice_run_ms = 0;
+                self.recent_voice &= self.silence_ms < 150;
+            }
+        }
         if self.silence_ms >= self.cfg.end_silence_ms {
             self.finalize_segment(events);
             return;
         }
-        if self.segment_ms >= self.cfg.max_segment_ms as f64 {
+        if self.segment_ms >= self.cfg.max_segment_ms as f64 && (!self.live || voiced) {
             // Pause-free long speech: commit what we have and continue a fresh segment.
             events.push(EndpointerEvent::Segment(std::mem::take(&mut self.segment)));
             self.segment_ms = 0.0;
@@ -305,6 +349,7 @@ impl Endpointer {
         self.pre_roll.reset();
         self.silence_ms = 0;
         self.voiced_ms = self.cfg.frame_ms;
+        self.voice_run_ms = self.cfg.frame_ms;
         self.segment_ms = self.segment.len() as f64 * 1000.0 / self.cfg.sample_rate as f64;
     }
 
@@ -319,9 +364,14 @@ impl Endpointer {
             .map(|frame| super::wav::rms(frame))
             .fold(f32::INFINITY, f32::min);
         if quietest.is_finite() {
-            self.noise_floor = quietest
-                .min(self.cfg.max_calibrated_floor)
-                .max(self.cfg.min_threshold);
+            // The absolute threshold already protects quiet rooms. Multiplying it by the
+            // noise ratio again would reject quiet speech right after calibration.
+            let minimum = if self.live {
+                0.0
+            } else {
+                self.cfg.min_threshold
+            };
+            self.noise_floor = quietest.min(self.cfg.max_calibrated_floor).max(minimum);
         }
         for frame in &held {
             self.process_frame(frame, events);
@@ -342,12 +392,15 @@ impl Endpointer {
     }
 
     fn finalize_segment(&mut self, events: &mut Vec<EndpointerEvent>) {
-        if self.committable() {
+        if self.committable() || (self.live && self.confirmed && self.voiced_ms > 0) {
             let keep = self.endpoint_keep();
             self.segment.truncate(keep);
             events.push(EndpointerEvent::Segment(std::mem::take(&mut self.segment)));
         }
         self.in_speech = false;
+        self.confirmed = false;
+        self.recent_voice = false;
+        self.voice_run_ms = 0;
         self.segment.clear();
         self.silence_ms = 0;
         self.voiced_ms = 0;
@@ -366,14 +419,21 @@ impl Endpointer {
 
     fn reset(&mut self) {
         self.in_speech = false;
+        self.confirmed = false;
+        self.recent_voice = false;
+        self.voice_run_ms = 0;
         self.segment.clear();
         self.pre_roll.reset();
         self.silence_ms = 0;
         self.voiced_ms = 0;
-        self.calibration = Some(Vec::new());
+        self.calibration = (self.cfg.calibrate_ms > 0).then(Vec::new);
         self.segment_ms = 0.0;
         self.onset_ms = 0.0;
-        self.noise_floor = self.cfg.min_threshold;
+        self.noise_floor = if self.live {
+            0.0
+        } else {
+            self.cfg.min_threshold
+        };
     }
 }
 

@@ -3009,7 +3009,24 @@ pub(crate) fn edit_output_with(
             }
         }
     }
-    let output = crate::tools::surface::outcome::edit_projection(out, model);
+    let mut output = crate::tools::surface::outcome::edit_projection(out, model);
+    // Each file's totals, for clients: the diff's header counts the whole change even when its
+    // hunks were cut short.
+    let line_counts: Vec<_> = prepared
+        .iter()
+        .filter(|p| p.changed && !p.carrier_changed)
+        .filter_map(|p| {
+            let counts = super::diff::preview_counts(&p.diff)?;
+            Some(super::diff::line_count_entry(
+                p.mv.as_ref().map_or(&p.abs, |(abs, _)| abs),
+                counts,
+            ))
+        })
+        .collect();
+    if commit && !line_counts.is_empty() {
+        output.data.get_or_insert_with(|| serde_json::json!({}))["line_counts"] =
+            serde_json::json!(line_counts);
+    }
     Ok(if commit {
         super::editing::with_outcome(output, super::editing::EditOutcome::Applied)
     } else {
@@ -3089,6 +3106,7 @@ pub(crate) fn read(
 pub(in crate::tools) struct ReadInspection {
     pub requested_limit: Option<usize>,
     pub structural_context: bool,
+    pub whole: bool,
 }
 
 pub(in crate::tools) fn read_selection(
@@ -3111,9 +3129,14 @@ pub(in crate::tools) fn read_selection(
     )
 }
 
-enum ReadPurpose {
+enum ReadPurpose<'a> {
     Exact,
     Navigation,
+    FocusedNavigation {
+        path: &'a Path,
+        snapshot: &'a str,
+        line: usize,
+    },
     Inspect(ReadInspection),
 }
 
@@ -3137,6 +3160,32 @@ pub(crate) fn read_navigation(
     .map(|(text, _)| text)
 }
 
+/// Use search coordinates only if this very read opens the same path and revision.
+pub(crate) fn read_focused_navigation(
+    ws: &Workspace,
+    path_text: &str,
+    expected: (&Path, &str, usize),
+    offset: usize,
+    limit: usize,
+    budget: usize,
+) -> Result<String, String> {
+    let (path, snapshot, line) = expected;
+    read_impl(
+        ws,
+        path_text,
+        &Selector::default(),
+        offset,
+        limit,
+        budget,
+        ReadPurpose::FocusedNavigation {
+            path,
+            snapshot,
+            line,
+        },
+    )
+    .map(|(text, _)| text)
+}
+
 /// Smallest clipped first row worth showing when one line alone exceeds the read budget.
 const MIN_CLIPPED_ROW: usize = 80;
 
@@ -3147,10 +3196,16 @@ fn read_impl(
     offset: usize,
     limit: usize,
     budget: usize,
-    purpose: ReadPurpose,
+    purpose: ReadPurpose<'_>,
 ) -> Result<(String, Option<LineCoverage>), String> {
-    let screen = matches!(purpose, ReadPurpose::Navigation);
+    let screen = matches!(
+        purpose,
+        ReadPurpose::Navigation | ReadPurpose::FocusedNavigation { .. }
+    );
     let abs = ws.resolve_read(path_text)?;
+    if matches!(purpose, ReadPurpose::FocusedNavigation { path, .. } if path != abs) {
+        return Err("selected source path changed since search".into());
+    }
     let meta = fs::metadata(&abs).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("reading {path_text:?}: no such file or directory"),
         std::io::ErrorKind::PermissionDenied => format!("reading {path_text:?}: permission denied"),
@@ -3182,6 +3237,9 @@ fn read_impl(
     let raw_text = super::edit_transaction::read(ws, &abs)?
         .ok_or("read target disappeared")?
         .text;
+    if matches!(purpose, ReadPurpose::FocusedNavigation { snapshot, .. } if snapshot != raw_text) {
+        return Err("selected source revision changed since search".into());
+    }
     if screen && crate::storage::memory::screen(&raw_text).is_err() {
         return Err("automatic source excerpt withheld by secret screening".into());
     }
@@ -3193,9 +3251,31 @@ fn read_impl(
     let lf = &source.text;
     let lines = split_lines(lf);
     let len = lines.len();
+    let row_limit = select::row_budget(budget);
+    let (offset, limit) = if let ReadPurpose::FocusedNavigation { line, .. } = purpose {
+        let end = offset.saturating_add(limit.saturating_sub(1));
+        if line < offset || line > end.min(len) {
+            return Err("selected match is outside the source excerpt".into());
+        }
+        // Context before the selected row is optional. Budget it backwards so that large
+        // preceding rows cannot consume the entire excerpt before we reach the selected line.
+        let mut remaining = row_limit;
+        let mut start = line;
+        for (index, body) in lines[offset - 1..line].iter().enumerate().rev() {
+            let n = offset + index;
+            let cost = body.len() + n.ilog10() as usize + 3; // digits, colon, newline
+            let Some(left) = remaining.checked_sub(cost) else {
+                break;
+            };
+            remaining = left;
+            start = n;
+        }
+        (start, end - start + 1)
+    } else {
+        (offset, limit)
+    };
     let spans = plan_spans(sel, offset, limit, len);
 
-    let row_limit = select::row_budget(budget);
     let mut out = String::new();
     let mut shown: Vec<(usize, usize)> = Vec::new();
     let mut witnessed = Vec::new();
@@ -3254,6 +3334,11 @@ fn read_impl(
             shown.push((span.start, end));
         }
     }
+    if matches!(purpose, ReadPurpose::FocusedNavigation { line, .. }
+        if !witnessed.contains(&(line, line)))
+    {
+        return Err("selected match does not fit as a complete source row".into());
+    }
     let capped = stopped_at.is_some() || clipped;
 
     let next = stopped_at
@@ -3295,6 +3380,14 @@ fn read_impl(
             ""
         }
     );
+    if ws.edit_mode == crate::tools::EditMode::Hashline
+        && matches!(&purpose, ReadPurpose::Inspect(inspect) if inspect.whole)
+        && !out.is_empty()
+        && let Some(shape) = crate::tools::fs::summary::data_shape(&abs, lf)
+        && text.len() + shape.len() + out.len() + footer.len() <= budget
+    {
+        text.push_str(&shape);
+    }
     if shown.is_empty() {
         text.push_str(&empty);
         text.push('\n');

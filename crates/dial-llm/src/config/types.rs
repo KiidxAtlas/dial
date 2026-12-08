@@ -105,7 +105,6 @@ pub struct Config {
     /// wait for the first event and silence between events. `0` disables it explicitly; local model
     /// servers are never limited.
     pub remote_model_idle_timeout_secs: u64,
-    pub reasoning_guard: ReasoningGuardConfig,
     pub request_recovery: RequestRecoveryConfig,
     pub retry: RetryConfig,
     pub portable_rules: PortableRulesConfig,
@@ -280,7 +279,6 @@ impl Default for Config {
             cloud_context_window: ContextWindow::Auto,
             local_context_window: ContextWindow::Auto,
             remote_model_idle_timeout_secs: DEFAULT_REMOTE_IDLE_TIMEOUT_SECS,
-            reasoning_guard: ReasoningGuardConfig::default(),
             request_recovery: RequestRecoveryConfig::default(),
             retry: RetryConfig::default(),
             portable_rules: PortableRulesConfig::default(),

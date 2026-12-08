@@ -281,7 +281,6 @@ impl Agent<'_> {
         Ok(ControlFlow::Continue(Round {
             step: sent.step,
             single_call: sent.single_call,
-            planning_required: sent.planning_required,
             reply,
             context_before: sent.context_before,
             request_tools: sent.request_tools,

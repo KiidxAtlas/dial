@@ -10,7 +10,12 @@ After a command exits, output cleanup waits at most 300 ms for EOF and makes a f
 nonblocking read even if scheduling consumed that allowance. Already-ready output and EOF are
 retained; a pipe still held open is reported as incomplete capture, not silently accepted as success.
 
-The sandbox may deny network access or writes outside the project. Use the command's `$TMPDIR` for temporary files. Do not retry a denied command unchanged; adapt it to the sandbox or explain the limitation.
+The sandbox may deny network access or writes outside the project. On Unix, Dial sets `TMPDIR`
+to the workspace's `.tmp` directory when launching the shell. Use `"$TMPDIR"` for temporary files
+instead of hard-coding `/tmp`. A failed foreground command that reports a recognized permission or
+read-only write error at `/tmp` may get this suggestion. It does not identify the cause of the
+denial or change sandbox access, exit status, or the captured output. Do not retry a denied command
+unchanged; adapt it to the sandbox or explain the limitation.
 
 ## Exit status and inspection results
 
@@ -31,8 +36,18 @@ The list contains 1–8 integers in 0–255. It is refused with `check:true`, `b
 or steering. They retain their timeout and cancellation controls. Capture failures and uncertain
 cleanup remain failures.
 Acceptance checks still require the actual successful exit, not an accepted inspection result.
-For compound commands, the shell status belongs to the final executed step; split independent
-inspections and use `&&` for dependent work rather than masking errors with `|| true`.
+
+For foreground inspection, select the final output view without adding a shell pipeline:
+`output: {"head": 20}`, `output: {"tail": 20}`, or
+`output: {"pattern": "error|warning", "context": 2, "limit": 20}`. The view numbers lines
+from the complete retained log. It does not change the command's exit status or raw artifact.
+On failure or when Dial cannot safely select from a complete capture, the ordinary bounded
+output is shown instead. This option is not for check, background, PTY, or trace calls.
+
+For compound commands, the shell status belongs to the final executed step. Dial warns when
+recognized failure output (such as a Python traceback) appears despite exit 0, without changing
+the process status. Split independent inspections and use `&&` for dependent work rather than
+masking errors with `|| true`.
 For optional file discovery, use `search.paths` with a `pattern` and directory `path`; zero
 matches is a normal result. With shell hints enabled and path search offered, a failed inspection
 containing a simple wildcard `ls` can suggest this lookup without rerunning the command or

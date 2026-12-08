@@ -273,6 +273,40 @@ fn endpoint_structured_output_is_detected_on_local_llama_servers_only() {
     assert_eq!(hosted.endpoint_structured_output(), None);
 }
 
+#[test]
+fn local_recovery_advisor_isolates_one_shot_controls_and_excludes_hosted_routes() {
+    use crate::config::types::FallbackOn;
+    use llm::local_hints::LocalHints;
+
+    assert!(!backend(endpoint("https://api.example.invalid/v1")).allows_local_recovery_advisor());
+    let mut local = backend(endpoint("http://127.0.0.1:1234/v1"));
+    assert!(local.allows_local_recovery_advisor());
+    local.next_request_profile(Some(llm::profiles::ModelProfile::minimal(
+        "endpoint", "test",
+    )));
+    local.next_local_hints(LocalHints {
+        thinking: Some(false),
+        ..Default::default()
+    });
+    local.last_local_hints.thinking = Some(true);
+    local.next_request_failover(Some(FallbackOn::default()));
+    local.expect_model_load();
+    let result: Result<()> = local.with_isolated_request_controls(|side| {
+        assert!(side.next_profile.is_none());
+        assert!(side.next_local_hints.is_none());
+        assert!(side.next_failover.is_none());
+        assert!(!side.next_model_loading);
+        side.last_local_hints.thinking = Some(false);
+        Err(anyhow::anyhow!("side request failed"))
+    });
+    assert!(result.is_err());
+    assert!(local.next_profile.is_some());
+    assert_eq!(local.next_local_hints.unwrap().thinking, Some(false));
+    assert_eq!(local.last_local_hints.thinking, Some(true));
+    assert!(local.next_failover.is_some());
+    assert!(local.next_model_loading);
+}
+
 /// Local hints reach a detected local llama-server only: the request carries them, a hosted
 /// route is never probed or hinted, and a loop retry needs a penalty configured on a local route.
 #[test]
@@ -3881,16 +3915,13 @@ fn request_controls_rearm_only_one_shot_settings() {
     };
     remote.next_request_profile(Some(profile));
     remote.next_local_hints(hints.clone());
-    remote.next_reasoning_guard = Some(crate::config::types::ReasoningGuardConfig::default());
     let controls = remote.request_controls();
     // Dispatch consumes these; failed attempts must be explicitly re-armed by their caller.
     assert_eq!(remote.next_profile.take().unwrap().temperature, Some(0.17));
     assert_eq!(remote.next_local_hints.take(), Some(hints.clone()));
-    assert!(remote.next_reasoning_guard.take().is_some());
     remote.restore_request_controls(&controls);
     assert_eq!(remote.next_profile.take().unwrap().temperature, Some(0.17));
     assert_eq!(remote.next_local_hints.take(), Some(hints));
-    assert!(remote.next_reasoning_guard.take().is_some());
     assert!(remote.model_profile().is_none());
     let empty = remote.request_controls();
     remote.next_local_hints(llm::local_hints::LocalHints {
@@ -3899,52 +3930,6 @@ fn request_controls_rearm_only_one_shot_settings() {
     });
     remote.restore_request_controls(&empty);
     assert!(remote.next_local_hints.is_none());
-}
-
-#[cfg(unix)]
-#[test]
-fn thinking_controls_reach_only_the_owned_mlx_request_and_expire_after_use() {
-    let root = tempfile::tempdir().unwrap();
-    let model = root.path().join("text-model");
-    std::fs::create_dir(&model).unwrap();
-    let mut local = Backend::new(
-        ProviderKind::Local {
-            model_dir: model.to_string_lossy().into_owned(),
-        },
-        server::fixtures::fake_python(root.path()),
-        30,
-    );
-    let guard = crate::config::types::ReasoningGuardConfig {
-        enabled: false,
-        max_reasoning_bytes: 4096,
-        ..Default::default()
-    };
-    local.next_reasoning_guard(&guard);
-    local
-        .chat(None, &request(), 5, Some(&mut |_| true))
-        .unwrap();
-    local.chat(None, &request(), 5, None).unwrap();
-    let info: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(model.join("info.json")).unwrap()).unwrap();
-    let requests = info["requests"].as_array().unwrap();
-    // The first request is the supervisor's one-token warmup, outside the agent gate.
-    assert!(requests[0].get("dial_reasoning").is_none());
-    assert_eq!(
-        requests[1]["dial_reasoning"],
-        json!({"max_bytes":3072,"max_seconds":0.0})
-    );
-    assert!(requests[2].get("dial_reasoning").is_none());
-    local.release();
-
-    let server = fake::serve(vec![ok("remote")]);
-    let mut remote = backend(endpoint(&server.url));
-    remote.next_reasoning_guard(&guard);
-    remote.chat(None, &request(), 5, None).unwrap();
-    assert!(
-        fake::body(&server.requests()[0])
-            .get("dial_reasoning")
-            .is_none()
-    );
 }
 
 #[test]

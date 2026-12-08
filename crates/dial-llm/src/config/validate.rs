@@ -326,15 +326,6 @@ impl Config {
             "remote_model_idle_timeout_secs must be 0 (unlimited) or 1..86400"
         );
         ensure!(
-            self.reasoning_guard.max_pre_action_secs <= 86400,
-            "reasoning_guard.max_pre_action_secs must be 0 (unlimited) or 1..86400"
-        );
-        ensure!(
-            self.reasoning_guard.max_reasoning_bytes == 0
-                || (256..=1_048_576).contains(&self.reasoning_guard.max_reasoning_bytes),
-            "reasoning_guard.max_reasoning_bytes must be 0 (unlimited) or 256..1048576"
-        );
-        ensure!(
             (1..=50).contains(&self.retry.max_attempts)
                 && (1..=3600).contains(&self.retry.max_delay_secs)
                 && self.retry.max_elapsed_secs <= 3600,

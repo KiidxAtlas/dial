@@ -1,28 +1,5 @@
-//! Operator-owned request limits and recovery: the reasoning guard, silent-request recovery and retry.
+//! Operator-owned request recovery: silent-request recovery and retry.
 use super::*;
-
-/// Operator-owned limits; harness improvement cannot increase them.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReasoningGuardConfig {
-    pub enabled: bool,
-    pub max_pre_action_secs: u64,
-    /// Bytes of streamed reasoning, not an estimate of hidden reasoning tokens.
-    pub max_reasoning_bytes: usize,
-    /// Suggest a short todo plan after a reasoning stall with no open todo; tools stay available.
-    pub require_plan: bool,
-}
-
-impl Default for ReasoningGuardConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            max_pre_action_secs: 0,
-            max_reasoning_bytes: 0,
-            require_plan: false,
-        }
-    }
-}
 
 /// Operator-owned recovery for a silent local inference attempt, not a task/step limit.
 #[derive(Debug, Clone, Serialize, Deserialize)]

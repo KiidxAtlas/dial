@@ -53,6 +53,7 @@ fn environment(
     env
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     ws: &Workspace,
     command: &str,
@@ -61,6 +62,7 @@ pub(super) fn run(
     expected_codes: &[i32],
     on_output: &(dyn Fn(&[u8]) + Sync),
     cancel: &AtomicBool,
+    focus: Option<&output_focus::Focus>,
 ) -> Result<ToolOutput, String> {
     let scratch = ws.root.join(SCRATCH_DIR);
     fs::create_dir_all(&scratch).map_err(|e| format!("creating scratch directory: {e}"))?;
@@ -158,20 +160,57 @@ pub(super) fn run(
         text.push_str(&note);
     }
     let artifact = append_output_notes(&mut text, spool, &capture_error, &mut artifact_error);
-    let minimized = minimize_body(
-        ws,
-        command,
-        body_len,
-        &mut text,
-        eof && capture_error.is_none() && original == inline_retained,
-        None,
-    );
+    let complete_capture = eof && capture_error.is_none();
+    let successful_zero = success && code == Some(0) && !termination.uncertain();
+    let has_failure_source = !success && !cancelled && !timed_out && code.is_some();
+    let full = if complete_capture
+        && elided == Some(0)
+        && ((has_failure_source && original != inline_retained)
+            || (focus.is_some() && successful_zero))
+    {
+        read_full_output(ws, artifact.as_deref())
+    } else {
+        None
+    };
+    let failure_source = if has_failure_source {
+        super::failure_source_pointer(cwd, full.as_deref().unwrap_or(&text[..body_len]))
+    } else {
+        None
+    };
+    if has_failure_source
+        && code != Some(0)
+        && !termination.uncertain()
+        && complete_capture
+        && let Some(hint) =
+            scratch_write_hint(ws.root(), full.as_deref().unwrap_or(&text[..body_len]))
+    {
+        text.push_str(hint);
+        text.push('\n');
+    }
+    let minimized = if let Some(focus) = focus {
+        let source = if !successful_zero {
+            Err("the command did not settle successfully with exit 0")
+        } else {
+            full.as_deref()
+                .ok_or("no complete readable raw artifact within 4 MiB")
+        };
+        focus.apply(command, body_len, &mut text, source)
+    } else {
+        minimize_body(
+            ws,
+            command,
+            body_len,
+            &mut text,
+            complete_capture && original == inline_retained,
+            None,
+        )
+    };
     let integrity = output_integrity(
         original,
         inline_retained,
         elided,
         artifact,
-        eof && capture_error.is_none(),
+        complete_capture,
         minimized,
     );
     let output = ToolOutput {
@@ -200,6 +239,8 @@ pub(super) fn run(
         terminal_allocated: false,
         job: None,
     });
+    let mut output = output;
+    crate::tools::code::diagnostics::attach_failure_source(&mut output, failure_source);
     Ok(finish_stop(output, cancelled, timed_out, &termination))
 }
 

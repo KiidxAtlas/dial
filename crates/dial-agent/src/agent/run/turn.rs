@@ -22,7 +22,6 @@ mod lifecycle_tests;
 struct Round {
     step: u32,
     single_call: bool,
-    planning_required: bool,
     reply: llm::Reply,
     /// Exact history and tools sent, kept for tool-recovery and training capture.
     context_before: Vec<Value>,
@@ -62,7 +61,7 @@ struct ToolOutcome {
     succeeded: bool,
     last_tool_failure: Option<String>,
     edit_failed: bool,
-    finished: Option<crate::agent::verify::completion::Finish>,
+    finished: Option<crate::agent::outcome::completion::Finish>,
     steering: Vec<String>,
     portable_batch_intercepted: bool,
 }
@@ -115,6 +114,14 @@ pub(in crate::agent) struct TurnState<'a> {
     recovering_output: bool,
     repair: crate::agent::model::constrained_repair::Repair,
     stall_continues: u32,
+    /// A stalled tool round can enable the time-based Session Behavior redirect.
+    review_stalled_round: bool,
+    review_restarted: bool,
+    review_restart_evidence: Option<(
+        crate::agent::behavior::session_review::ReasoningNudge,
+        String,
+        Option<String>,
+    )>,
     rejected_edit_previews: u32,
     reasoning_budget: Option<u32>,
     turn_effort: Option<crate::llm::profiles::ReasoningEffort>,
@@ -135,7 +142,6 @@ pub(in crate::agent) struct TurnState<'a> {
     coach_turn: modes::advisor::CoachTurn,
     automatic_coach_pending: bool,
     auto_continues: u32,
-    plan_after_gate: bool,
     wrap_up_next_step: bool,
     // Tool-contract reliability and stall/pace guards.
     measured: Option<Value>,
@@ -148,7 +154,7 @@ pub(in crate::agent) struct TurnState<'a> {
     /// Automatic discovery is attempted once per observed gap, never on every failed round.
     capability_gaps: std::collections::BTreeSet<crate::agent::run::tool_exposure::CapabilityGap>,
     /// One catalog-search reminder before an answer that denies a capability.
-    capability_search: crate::agent::verify::completion::CapabilitySearch,
+    capability_search: crate::agent::behavior::capability_search::CapabilitySearch,
     // Completion acceptance.
     completion_candidate: Option<String>,
     // Background enrichment and steering.
@@ -457,6 +463,9 @@ impl Agent<'_> {
             recovering_output: false,
             repair: Default::default(),
             stall_continues: 0,
+            review_stalled_round: false,
+            review_restarted: false,
+            review_restart_evidence: None,
             rejected_edit_previews: 0,
             reasoning_budget: None,
             turn_effort: None,
@@ -470,7 +479,6 @@ impl Agent<'_> {
             coach_turn: Default::default(),
             automatic_coach_pending: false,
             auto_continues: 0,
-            plan_after_gate: false,
             wrap_up_next_step: false,
             measured,
             reliability,

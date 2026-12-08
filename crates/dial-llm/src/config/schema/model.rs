@@ -181,54 +181,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         true
     ),
     field!(
-        "reasoning_guard.enabled",
-        reasoning_guard.enabled,
-        MO,
-        "Roles & Sampling",
-        "Reasoning gate",
-        "Intercept long reasoning before answer text or tool arguments begin. Allow one action-focused recovery per turn, then stop incomplete. Turning this off removes only the time deadline; the reasoning byte cap always applies. Harness improvement cannot raise these limits.",
-        Kind::Bool,
-        true
-    ),
-    field!(
-        "reasoning_guard.max_pre_action_secs",
-        reasoning_guard.max_pre_action_secs,
-        MO,
-        "Roles & Sampling",
-        "Before first output (s)",
-        "Maximum pre-action wait; 0 means unlimited. Reasoning events do not reset a positive deadline.",
-        Kind::Int {
-            min: 0,
-            max: 86400,
-            step: 10
-        },
-        true
-    ),
-    field!(
-        "reasoning_guard.max_reasoning_bytes",
-        reasoning_guard.max_reasoning_bytes,
-        MO,
-        "Roles & Sampling",
-        "Before first output (bytes)",
-        "Maximum streamed reasoning bytes throughout a reply; 0 means unlimited. This is not a hidden-token estimate.",
-        Kind::Int {
-            min: 0,
-            max: 1048576,
-            step: 1024
-        },
-        true
-    ),
-    field!(
-        "reasoning_guard.require_plan",
-        reasoning_guard.require_plan,
-        MO,
-        "Roles & Sampling",
-        "Suggest todo plan after gate",
-        "Suggest a short todo plan when recovering from a reasoning stall and no todo is open. The retry keeps its normal tools and can act or answer directly.",
-        Kind::Bool,
-        true
-    ),
-    field!(
         "retry.max_attempts",
         retry.max_attempts,
         MO,

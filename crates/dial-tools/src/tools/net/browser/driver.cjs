@@ -251,7 +251,9 @@ function register(page) {
           const body=request.postDataEntries?.length
             ? Buffer.concat(request.postDataEntries.map(entry=>Buffer.from(entry.bytes || '','base64')))
             : request.postData === undefined ? null : Buffer.from(request.postData,'utf8');
-          const routing = tab.routes.length ? {routes:tab.routes.map(routeSummary), resource_type:String(event.resourceType || '').toLowerCase()} : undefined;
+          const resource = String(event.resourceType || '').toLowerCase();
+          const routing = {resource_type:resource};
+          if (tab.routes.length) routing.routes = tab.routes.map(routeSummary);
           const response=await http({postDataBuffer:()=>body,url:()=>request.url,method:()=>request.method,headers:()=>request.headers}, routing);
           if (response.route) {
             const route = tab.routes.find(entry => entry.id === response.route.id);
@@ -262,7 +264,7 @@ function register(page) {
           }
           await session.send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:response.status,responseHeaders:Object.entries(response.headers).flatMap(([name,value])=>(Array.isArray(value)?value:[value]).map(item=>({name,value:String(item)}))),body:response.body});
         } catch (error) {
-          record(tab,'network',{kind:'blocked',operation_id:owner,url:clip(event.request.url),error:clip(error.message)});
+          record(tab,'network',{kind:'blocked',operation_id:owner,url:clip(event.request.url),resource:String(event.resourceType || '').toLowerCase(),error:clip(error.message)});
           await session.send('Fetch.failRequest',{requestId:event.requestId,errorReason:'BlockedByClient'}).catch(()=>{});
         } finally {
           activeRoutes--;
@@ -828,6 +830,9 @@ readline.createInterface({input:process.stdin}).on('line', line => {
           result.title = clip(await scope.title());
           const failures = (tab.networkFailures || []).filter(event=>event.operation_id === request.id);
           if (failures.length) result.network_failures = failures.slice(-10);
+          if (failures.some(event=>event.resource === 'script')) {
+            result.navigation_note = 'Navigation returned, but one or more scripts were blocked. The page may not have rendered correctly; inspect network_failures and the page before reporting success.';
+          }
         }
       }
       await observeResult(request, result, cursors);

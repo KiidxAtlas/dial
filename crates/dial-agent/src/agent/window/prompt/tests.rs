@@ -238,45 +238,44 @@ fn standalone_artifact_acceptance_guidance_requires_verify_in_every_profile() {
 }
 
 #[test]
-fn generated_artifact_policy_reaches_all_builtin_message_profiles() {
+fn grounding_before_action_reaches_all_builtin_message_profiles() {
     let harness = Harness::default();
     let template = prompt_template::compile("CUSTOM TEMPLATE").unwrap();
     let tools = names(&["eval", "write", "read"]);
-    let marker = "then compute, write and validate in one run";
+    let grounding = "Ground key contracts and state";
+    let artifact = "compute, write and validate in one run";
     for (lean, one_call, concise) in [
         (false, false, false),
         (true, false, false),
         (false, true, false),
         (false, false, true),
     ] {
-        let build = |replacement| {
-            let mut inputs = template_inputs(&harness, &[], &template);
-            inputs.template = None;
-            inputs.tools = &tools;
-            inputs.lean = lean;
-            inputs.one_call = one_call;
-            inputs.concise_guidance = concise;
-            inputs.overrides.0 = replacement;
-            system_messages(inputs).unwrap()
-        };
-        let messages = build(None);
-        let policy = messages[0]["content"].as_str().unwrap();
-        assert_eq!(policy.matches(marker).count(), 1, "{policy}");
-        assert!(
-            policy.contains("Read before editing; reuse numbered lines"),
-            "{policy}"
-        );
-        assert!(
-            policy.contains("For new artifacts with clear inputs and outputs")
-                && policy.contains("sample real input and name the field"),
-            "{policy}"
-        );
-        assert!(
-            policy.contains("none of this guidance widens your permissions"),
-            "{policy}"
-        );
-        let replacement = build(Some("OPERATOR POLICY".into()));
-        assert!(!replacement[0]["content"].as_str().unwrap().contains(marker));
+        for unattended in [false, true] {
+            let build = |replacement, custom: bool| {
+                let mut inputs = template_inputs(&harness, &[], &template);
+                inputs.template = custom.then_some(&template);
+                inputs.tools = &tools;
+                inputs.lean = lean;
+                inputs.one_call = one_call;
+                inputs.concise_guidance = concise;
+                inputs.unattended = unattended;
+                inputs.overrides.0 = replacement;
+                system_messages(inputs).unwrap()
+            };
+            let messages = build(None, false);
+            let policy = messages[0]["content"].as_str().unwrap();
+            assert_eq!(policy.matches(grounding).count(), 1, "{policy}");
+            assert!(policy.contains("sample only as needed"), "{policy}");
+            assert!(policy.find(grounding).unwrap() < policy.find(artifact).unwrap());
+            assert!(policy.contains("Read before editing; reuse numbered lines"));
+            assert!(policy.contains("none of this guidance widens your permissions"));
+            for messages in [
+                build(Some("OPERATOR POLICY".into()), false),
+                build(None, true),
+            ] {
+                assert!(!messages[0]["content"].as_str().unwrap().contains(grounding));
+            }
+        }
     }
 }
 
@@ -292,8 +291,8 @@ fn advisory_research_economy_is_carried_by_every_focused_profile() {
     let grounding = "Ground project claims in current evidence; label inference";
     for (profile, guidance) in [("full", &full), ("lean", &lean)] {
         for phrase in [
-            "Answer questions directly when the evidence is sufficient",
-            "For comparisons, give the differences that matter",
+            "Answer directly when evidence suffices",
+            "Compare material differences",
             "Stop exploring once you can act",
             "most precise tool available",
         ] {
@@ -319,9 +318,10 @@ fn supported_target_guidance_is_carried_by_every_focused_profile() {
         for phrase in [
             "instead of asking",
             "narrowest useful check first",
-            "smallest check that distinguishes them",
+            "smallest discriminating check",
             "materially changes correctness, scope or authorization",
-            "change course if the result contradicts your assumption",
+            "change course on contradictory evidence",
+            "Test a plausible candidate with a cheap, reversible check before reconsidering",
         ] {
             assert!(guidance.contains(phrase), "lean={lean} lost {phrase:?}");
         }
@@ -354,7 +354,8 @@ fn planning_and_delivery_keep_optional_work_separate_in_every_profile() {
             "If asked only for a plan, stop at the plan",
             "preserve unfinished work and name the missing prerequisite",
             "not after each edit",
-            "Wait only when progress or completion needs the result",
+            "wait directly for the dependency that unblocks you",
+            "check status only if it changes what you do",
         ] {
             assert!(
                 guidance.contains(contract),
@@ -384,7 +385,7 @@ fn response_format_guidance_applies_to_all_prompt_profiles() {
             "for an exact reply send only that",
             "failed/unverified check or safety gap",
             "Lead with the answer or change",
-            "For routine work, a sentence or two",
+            "A sentence or two usually suffices",
         ] {
             assert!(
                 guidance.contains(phrase),
@@ -480,7 +481,9 @@ fn cross_tool_rules_require_every_named_tool() {
         (&["eval", "bash"], EVAL_SHELL_RULE),
     ] {
         for lean in [false, true] {
-            assert!(guidance_for(&names(tools), lean, false).contains(rule));
+            for one_call in [false, true] {
+                assert!(guidance_for(&names(tools), lean, one_call).contains(rule));
+            }
             for missing in tools {
                 let rest: Vec<&str> = tools.iter().copied().filter(|t| t != missing).collect();
                 assert!(
@@ -536,6 +539,7 @@ fn one_call_guidance_replaces_batching() {
     assert!(!one.contains("Batch independent calls"), "{one}");
     assert!(!one.contains("never alone"), "{one}");
     assert!(one.contains("execution steps with `plan`"));
+    assert!(one.contains(READ_BATCH_RULE));
     for (lean, concise) in [(false, false), (true, false), (false, true)] {
         let batching = scoped_guidance(
             &Offer {
@@ -1960,4 +1964,35 @@ fn lean_concise_mcp_inventory_uses_one_line_summary() {
         "{lean}"
     );
     assert!(lean.len() < hosted.len());
+}
+
+#[test]
+fn desktop_browser_is_the_default_when_offered_or_loadable() {
+    let harness = Harness::default();
+    let panel = "mcp__dial_desktop__browser_open";
+    let discoverable = vec![(panel.to_owned(), String::new())];
+    for (tools, deferred, preferred, load) in [
+        (names(&["browser", panel]), false, true, false),
+        (names(&[panel]), false, true, false),
+        (names(&["browser", "tool_search"]), true, true, true),
+        (names(&["tool_load"]), true, true, true),
+        (names(&["browser"]), true, false, false),
+        (names(&["browser", "tool_search"]), false, false, false),
+        (names(&["mcp__other__browser_open"]), false, false, false),
+    ] {
+        let mut inputs = template_inputs_without_template(&harness, &[]);
+        inputs.tools = &tools;
+        inputs.discoverable = if deferred { &discoverable } else { &[] };
+        for compact in [false, true] {
+            inputs.lean = compact;
+            inputs.concise_guidance = compact;
+            inputs.context_overflow = compact;
+            let prompt = system_prompt(&inputs, &[], None).unwrap();
+            assert_eq!(
+                prompt.contains("Use Dial Desktop's Browser panel by default"),
+                preferred
+            );
+            assert_eq!(prompt.contains(&format!("names:[\"{panel}\"]")), load);
+        }
+    }
 }

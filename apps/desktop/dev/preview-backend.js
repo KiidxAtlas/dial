@@ -1,4 +1,5 @@
 import { appearancePreference } from '../src/appearancePrefs.ts';
+import { previewPiperVoices } from './piper-voices.ts';
 import pkg from '../package.json' with { type: 'json' };
 const { version } = pkg;
 
@@ -138,9 +139,13 @@ export async function startPreview() {
   const publish = () => emit('snapshot', { seq: ++seq, base: seq - 1, full: JSON.parse(JSON.stringify(snap)) });
   /** Send only what changed, as the app does while text streams. */
   const patch = (change) => {
-    const { entriesFrom, entriesTail, ...fields } = change;
+    const { entriesFrom, entriesTail, entriesUpdates, ...fields } = change;
     Object.assign(snap, fields);
     if (entriesFrom !== undefined) snap.entries = snap.entries.slice(0, entriesFrom).concat(entriesTail ?? []);
+    if (entriesUpdates?.length) {
+      snap.entries = snap.entries.slice();
+      for (const [index, entry] of entriesUpdates) snap.entries[index] = entry;
+    }
     if ('turnRunning' in change || 'connection' in change) change.canSend = snap.canSend = canSend();
     emit('snapshot', { seq: ++seq, base: seq - 1, patch: JSON.parse(JSON.stringify(change)) });
   };
@@ -274,7 +279,7 @@ export async function startPreview() {
     const pick = (...values) => ({ type: 'select', options: values.map((value) => ({ value, label: value })) });
     return {
       savedRevision: ++settingsRevision,
-      tabs: ['Common', 'Appearance', 'Keys', 'Model', 'Connections', 'Safety', 'Tools', 'Memory', 'Learning', 'Experimental', 'Advanced'],
+      tabs: ['Common', 'Appearance', 'Keys', 'Model', 'Connections', 'Safety', 'Tools', 'Memory', 'Learning', 'Voice', 'Experimental', 'Advanced'],
       settings: [
         row('ui.show_turn_stats', 'Show turn stats', 'Common', 'Common', true, true),
         row('ui.show_thinking', 'Show reasoning', 'Appearance', 'Transcript', false, true),
@@ -306,6 +311,9 @@ export async function startPreview() {
         row('memory.enabled', 'Remember facts across sessions', 'Memory', 'Memory', true, true),
         row('memory.auto_recall', 'Recall facts automatically', 'Memory', 'Memory', false, true),
         row('learning.enabled', 'Learn from sessions', 'Learning', 'Learning', false, false),
+        row('voice.tts.backend', 'Speech program', 'Voice', 'Read-aloud', 'auto', 'auto', { type: 'select', options: [
+          { value: 'auto', label: 'Automatic' }, { value: 'piper', label: 'Piper' }, { value: 'kokoro', label: 'Kokoro' },
+        ] }),
         row('experimental.workers', 'Background workers', 'Experimental', 'Experimental', true, false),
         row('runtime.threads', 'Runtime threads', 'Advanced', 'Runtime', 'auto', 'auto', pick('auto', '4', '8')),
       ],
@@ -491,8 +499,43 @@ export async function startPreview() {
         publish();
         return 'local';
       }
+      if (cmd === 'rename_session') {
+        if (args.workspaceRoot !== snap.workspace?.root) throw new Error('The project changed');
+        const title = args.title.trim().replace(/\s+/g, ' ');
+        if (!title || !snap.sessions.some(s => s.id === args.sessionId)) throw new Error('Invalid session or title');
+        patch({
+          sessions: snap.sessions.map(s => s.id === args.sessionId ? { ...s, title } : s),
+          title: args.sessionId === snap.sessionId ? title : snap.title,
+        });
+        return;
+      }
+      if (cmd === 'new_session') {
+        if (args.workspaceRoot !== snap.workspace?.root || args.sessionId !== snap.sessionId) {
+          throw new Error('The active session changed');
+        }
+        if (args.onlyIfIdle && snap.turnRunning) throw new Error('Finish the chat’s current work before moving it');
+        saveCollab();
+        const sessionId = crypto.randomUUID();
+        const title = 'Untitled session';
+        const sessions = [{ id: sessionId, title, empty: true, selected: true },
+          ...snap.sessions.map(s => ({ ...s, selected: false }))];
+        patch({ sessionId, title, sessions, entriesFrom: 0, turnRunning: false, historyLoading: false,
+          startupDraftKey: null, approvals: [], question: null, plan: [] });
+        return args.confirmCreated ? sessionId : null;
+      }
       if (cmd === 'engine_call') {
         if (args.expectSession) checkDestination(args);
+        if (args.method === 'set_session_review_threshold') {
+          checkDestination(args);
+          if (snap.turnRunning) throw { code: 'busy', message: 'Agent busy' };
+          const { session_id, signal, value } = args.params;
+          if (session_id !== snap.sessionId) throw { code: 'scope_changed', message: 'The active session changed' };
+          const report = snap.sessionReview ?? { critical: false, metrics: [] };
+          const thresholds = report.thresholds ?? { reasoning: 30, reads: 5, repeats: 3, wandering: 0 };
+          const sessionReview = { ...report, thresholds: { ...thresholds, [signal]: value } };
+          patch({ sessionReview });
+          return sessionReview;
+        }
         if (args.method === 'set_setting' || args.method === 'reset_setting') {
           const { key, scope, value } = args.params;
           const layer = scope === 'project' ? projectLayer() : globalSettings;
@@ -642,6 +685,12 @@ export async function startPreview() {
       }
       if (cmd === 'voice_setup') {
         checkDestination(args);
+        const project = projectLayer();
+        if (args.kind === 'speaker' && (project.get('voice.tts.backend') ?? globalSettings.get('voice.tts.backend')) === 'piper') {
+          if (previewPiperVoices.some(voice => voice.id === args.choice)) project.set('voice.tts.piper_voice', args.choice);
+          return project.has('voice.tts.piper_voice') ? { ready: true, options: previewPiperVoices }
+            : { ready: false, problem: 'Piper needs a program and voice.', options: previewPiperVoices };
+        }
         return { ready: true, options: [] };
       }
       if (cmd === 'voice_mute') {
@@ -703,7 +752,7 @@ export async function startPreview() {
         const images = (args.images?.length ?? 0) + (args.inlineImages?.length ?? 0);
         if (!text && !images && !args.documents?.length) throw new Error('The prompt is empty');
         patch({ turnRunning: true, entriesFrom: snap.entries.length, entriesTail: [{ kind: 'user', text, images }] });
-        return null;
+        return images ? text : null;
       }
       if (['abort', 'approve', 'set_approval', 'question_presented', 'answer_question'].includes(cmd)) {
         checkDestination(args);

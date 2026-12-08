@@ -251,7 +251,7 @@ pub(super) fn uv_plan(recipe: &Recipe, destination: &Path, package: &str, uv: &P
             program_text(&destination.join("bin")),
         ),
     ];
-    if recipe.id == crate::llm::download::HUB_HELPER {
+    if matches!(recipe.id, "piper" | crate::llm::download::HUB_HELPER) {
         args.extend(
             [
                 "--no-config",
@@ -467,7 +467,18 @@ pub(super) fn preview_plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> 
     }) else {
         return planned;
     };
-    let uv = plan(super::recipe("uv").expect("registered uv"), env)?;
+    // Piper bootstraps a private copy of uv rather than installing through Homebrew.
+    let uv_env;
+    let env_for_uv = if recipe.id == "piper" {
+        uv_env = Env {
+            path: Vec::new(),
+            user_dir: env.user_dir.clone(),
+        };
+        &uv_env
+    } else {
+        env
+    };
+    let uv = plan(super::recipe("uv").expect("registered uv"), env_for_uv)?;
     let command = if uv.expected.as_os_str().is_empty() {
         PathBuf::from("uv")
     } else {
@@ -483,6 +494,11 @@ pub(super) fn preview_plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> 
 
 /// A local, read-only check of whether setup can run, including declared prerequisites.
 pub fn setup_blocker(recipe: &Recipe, env: &Env) -> Option<String> {
+    if recipe.id == "piper"
+        && let Some(blocker) = piper_install_blocker()
+    {
+        return Some(blocker.into());
+    }
     if recipe.id == "mlx-runtime" && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         let uv = super::recipe("uv").expect("registered uv");
         return locate(uv, env)
@@ -501,6 +517,13 @@ pub fn setup_blocker(recipe: &Recipe, env: &Env) -> Option<String> {
     preview_plan(recipe, env)
         .err()
         .map(|blocked| blocked.to_string())
+}
+
+pub(in crate::setup) fn piper_install_blocker() -> Option<&'static str> {
+    // Install wheels only. Piper does not publish wheels for Windows ARM64 or musl.
+    (!matches!(super::prebuilt::current_platform(),
+        Some("darwin-arm64" | "darwin-x64" | "linux-x64" | "linux-arm64" | "win32-x64")))
+        .then_some("Dial can’t install Piper on this system. Choose another speech program or use an existing Piper installation.")
 }
 
 #[cfg(test)]

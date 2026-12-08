@@ -34,9 +34,10 @@ export function parseLayout(raw: string | null): Layout {
 const preference = devicePreference('dial.layout', parseLayout);
 const layout = preference.read();
 
-/** Settings pages the desktop draws itself; `""` opens the usual first one. */
+/** Settings pages with a Desktop entry point; `""` opens the usual first one. */
 export type SettingsTab =
   | ""
+  | "engine:Voice"
   | "updates"
   | "health"
   | "maintenance"
@@ -81,7 +82,7 @@ export const ui = reactive({
   modelPickerFilter: 'all' as import('./modelPicker').PickerFilter,
   /** The settings page replaces the conversation while open. */
   settingsOpen: false,
-  /** The Desktop tab to open settings on (`updates`), or `""` for the usual first tab. */
+  /** The requested settings page, or `""` for the usual first tab. */
   settingsTab: "" as SettingsTab,
   modelLibrarySection: "Language models" as (typeof MODEL_LIBRARY_SECTIONS)[number],
   /** The saved type (`savedTypes`) shown in place of the transcript while open, by id. */
@@ -97,7 +98,7 @@ export const ui = reactive({
   /** The session whose name is being edited, and where: the sidebar row or the title bar. */
   renaming: null as { id: string; place: "sidebar" | "title" } | null,
   /** The open context menu, at a point in the window. */
-  menu: null as { x: number; y: number; items: MenuItem[]; title?: string; anchor?: HTMLElement | null } | null,
+  menu: null as { x: number; y: number; items: MenuItem[]; title?: string; anchor?: HTMLElement | null; trigger?: Element } | null,
   /** The command palette (⌘K). */
   paletteOpen: false,
   filePalette: false,
@@ -124,7 +125,7 @@ export type MenuItem =
       danger?: boolean;
       disabled?: boolean;
     } & ({ run: () => void; prompt?: never; submenu?: never } | {
-      prompt: { label: string; placeholder: string; maxLength: number; confirm: string; submit: (value: string) => void };
+      prompt: { label: string; placeholder: string; maxLength: number; confirm: string; prepare?: () => void; submit: (value: string) => void };
       submenu?: never;
     } | { submenu: MenuItem[]; prompt?: never; run?: never }))
   | { divider: true };
@@ -133,11 +134,12 @@ export type MenuItem =
 export function openMenu(event: MouseEvent, items: MenuItem[], anchor?: HTMLElement | null, title?: string) {
   event.preventDefault();
   event.stopPropagation();
+  const trigger = anchor ?? (event.currentTarget instanceof Element ? event.currentTarget : undefined);
   if (anchor) {
     const box = anchor.getBoundingClientRect();
-    ui.menu = { x: box.left, y: box.bottom + 4, items, anchor, title };
+    ui.menu = { x: box.left, y: box.bottom + 4, items, anchor, title, trigger };
   } else {
-    ui.menu = { x: event.clientX, y: event.clientY, items, title };
+    ui.menu = { x: event.clientX, y: event.clientY, items, title, trigger };
   }
 }
 

@@ -355,6 +355,8 @@ export interface FileChange {
   /** Lines added and removed, when the calls reported them. */
   added: number | null;
   removed: number | null;
+  /** The counts are git's against the last commit, because no call reported them. */
+  sinceCommit?: boolean;
 }
 
 /** Line counts one call reports for its single changed file: a diff, or "(+4 -1)" in its receipt. */
@@ -369,23 +371,33 @@ function lineCounts(tool: ToolEntry): [number, number] | null {
     }
     return [added, removed];
   }
-  const m = /\(\+(\d+)(?:\s*[-−](\d+))?\)|\([-−](\d+)\)/.exec(out.text);
+  // "(+4 -1)", "(-3)", and the engine's own "(+4 -1 lines)".
+  const m = /\(\+(\d+)(?:\s*[-−](\d+))?(?: lines?)?\)|\([-−](\d+)(?: lines?)?\)/.exec(out.text);
   if (!m) return null;
   return [Number(m[1] ?? 0), Number(m[2] ?? m[3] ?? 0)];
 }
+
+const samePath = (a: string, b: string) => {
+  const x = a.replace(/\\/g, "/"), y = b.replace(/\\/g, "/");
+  return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
+};
 
 /** Files the run changed, in first-change order, with the line counts its calls reported. */
 export function runFiles(run: ToolRun): FileChange[] {
   return toolFiles(run.tools);
 }
 
-/** Files `tools` changed, in first-change order, with the line counts the calls reported. */
+/** Files `tools` changed, in first-change order, with the line counts the calls reported: the
+ *  engine's per-file totals when it sent them, else what a single-file call's result shows. */
 export function toolFiles(tools: ToolEntry[]): FileChange[] {
   const files = new Map<string, FileChange>();
   for (const tool of tools) {
-    const counts = tool.changedPaths.length === 1 ? lineCounts(tool) : null;
+    const reported = tool.lineCounts ?? [];
+    const guessed = !reported.length && tool.changedPaths.length === 1 ? lineCounts(tool) : null;
     for (const path of tool.changedPaths) {
       const file = files.get(path) ?? { path, added: null, removed: null };
+      const known = reported.find((c) => samePath(c.path, path));
+      const counts: [number, number] | null = known ? [known.added, known.removed] : guessed;
       if (counts) {
         file.added = (file.added ?? 0) + counts[0];
         file.removed = (file.removed ?? 0) + counts[1];

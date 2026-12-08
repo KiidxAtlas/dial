@@ -3,9 +3,9 @@
 //!
 //! File layout (`<sessions_dir>/<ts>_<id>.jsonl`): the first line is a header
 //! `{type:"session", id, started, cwd, model, version, schema_version}`; every further line is an entry
-//! `{type:"message"|"compaction"|"meta", id, parent, ts, ...}`. The active branch is the parent
-//! chain of the *last* entry in the file, so branching (rewind) is just another appended line and
-//! no history is ever deleted.
+//! `{type:"message"|"compaction"|"meta"|..., id, parent, ts, ...}` or detached metadata.
+//! The active branch is the parent chain of the last tree entry in the file, so branching
+//! (rewind) is just another appended entry and no history is ever deleted.
 //!
 //! Active branch/message indices are derived once on load or rewind and extended on ordinary
 //! appends. Readers share those indices; message bodies and control state remain in the entries.
@@ -42,7 +42,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -56,7 +59,11 @@ pub use context::{ContextNotesRevision, MAX_CONTEXT_NOTES_BYTES};
 use context::{context_notes_text, ensure_closed_context_groups, valid_context_bootstrap};
 pub use exploration::ExplorationRewind;
 pub use fork_journal::ForkJournal;
-use journal::{Claimed, MAX_LINE, busy_session_error, entry_json, read_bounded_line};
+use journal::{
+    AppendTitle, Claimed, JournalWriter, MAX_LINE, busy_session_error, entry_json,
+    read_bounded_line,
+};
+pub use journal::{JournalSnapshot, LiveTitle};
 pub use lifecycle::Resumed;
 pub use listing::{SessionInfo, latest_conversation};
 use listing::{TITLE_CHARS, artifact_root, file_id, session_files, valid_id};
@@ -191,9 +198,8 @@ pub struct Session {
     started: String,
     parent_id: Option<String>,
     path: Option<PathBuf>,
-    file: Option<File>,
-    /// The file's last byte was not `\n` (truncated write): the next append starts a fresh line.
-    pending_newline: bool,
+    file: Option<Arc<File>>,
+    journal_writer: Arc<Mutex<JournalWriter>>,
     entries: Vec<Entry>,
     by_id: HashMap<String, usize>,
     leaf: Option<String>,
@@ -296,6 +302,9 @@ impl Session {
             self.file.is_some(),
             "read-only session snapshot cannot change its workspace roots"
         );
+        let mut writer = journal::lock_writer(&self.journal_writer)?;
+        let owning_file = self.file.as_deref().context("session writer is missing")?;
+        writer.check(owning_file, &path)?;
         let mut src_reader = BufReader::new(
             File::open(&path).with_context(|| format!("reading {}", path.display()))?,
         );
@@ -350,6 +359,12 @@ impl Session {
             Ok(copied)
         })();
         drop(src_reader);
+        if written.is_ok()
+            && let Err(error) = writer.check(owning_file, &path)
+        {
+            let _ = fs::remove_file(&tmp);
+            return Err(error);
+        }
         let copied = match written.and_then(|copied| fs::rename(&tmp, &path).map(|()| copied)) {
             Ok(copied) => copied,
             Err(err) => {
@@ -359,8 +374,8 @@ impl Session {
         };
         // The rename published the header, so the writer and roots follow it before the directory
         // sync. A sync failure leaves them applied and reports only durability as uncertain.
-        self.file = Some(out);
-        self.pending_newline = self.pending_newline && copied > 0;
+        writer.pending_newline &= copied > 0;
+        self.file = Some(Arc::new(out));
         self.additional_dirs = dirs.to_vec();
         sync(dir).with_context(|| {
             format!(
@@ -373,9 +388,8 @@ impl Session {
 
     /// Append metadata; never rewrite conversation history.
     pub fn rename(&mut self, title: &str) -> Result<()> {
-        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-        ensure!(!title.is_empty(), "a session title is required");
-        self.push(Kind::Title(title)).map(|_| ())
+        self.push(Kind::Title(journal::normalize_title(title)?))
+            .map(|_| ())
     }
 
     pub fn id(&self) -> &str {
@@ -626,6 +640,16 @@ impl Session {
     }
     /// Appends an entry whose parent is `parent` (a rewind marker's parent is the rewind point, not the leaf).
     fn push_under(&mut self, parent: Option<String>, kind: Kind) -> Result<String> {
+        self.push_under_inner(parent, kind, false)?
+            .context("explicit journal entry was unexpectedly skipped")
+    }
+
+    fn push_under_inner(
+        &mut self,
+        parent: Option<String>,
+        kind: Kind,
+        initial_title: bool,
+    ) -> Result<Option<String>> {
         let extends_active = parent == self.leaf && self.active.extendable;
         let mut entry = Entry {
             id: self.fresh_id(),
@@ -649,13 +673,15 @@ impl Session {
             MAX_LINE
         );
         if self.file.is_some() {
-            let mut buf = String::with_capacity(line.len() + 2);
-            if self.pending_newline {
-                buf.push('\n');
+            let title = match &entry.kind {
+                Kind::Title(_) if initial_title => AppendTitle::Initial,
+                Kind::Title(_) => AppendTitle::LegacyRename,
+                _ => AppendTitle::Unchanged,
+            };
+            line.push('\n');
+            if !self.append_journal_records(line.as_bytes(), title)? {
+                return Ok(None);
             }
-            buf.push_str(&line);
-            buf.push('\n');
-            self.write_journal_records(buf.as_bytes())?;
         }
         let id = entry.id.clone();
         self.by_id.insert(id.clone(), self.entries.len());
@@ -687,7 +713,7 @@ impl Session {
         } else {
             self.rebuild_active();
         }
-        Ok(id)
+        Ok(Some(id))
     }
 
     /// Appends a chat message (an object with a string `role`) as a child of the current leaf.
@@ -720,7 +746,7 @@ impl Session {
                 TITLE_CHARS,
             );
             if !title.is_empty() {
-                self.push(Kind::Title(title))?;
+                self.push_under_inner(self.leaf.clone(), Kind::Title(title), true)?;
             }
         }
         let id = self.push(Kind::Message(message))?;

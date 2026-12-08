@@ -5,6 +5,7 @@
 //! Symlinks are never followed: a planted link must not pull files from outside the state tree.
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -69,13 +70,30 @@ pub struct Worker {
     pub messages: Vec<Value>,
 }
 
-/// Reads one transcript's message records. Unparseable lines are skipped, as the viewer does.
+/// Reads complete message records from one pinned transcript prefix, even while it is growing.
 pub fn read_worker(path: &Path) -> Result<Worker> {
-    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let file =
+        crate::platform::fs::open_nofollow_nonblocking(fs::OpenOptions::new().read(true), path)
+            .with_context(|| format!("opening {}", path.display()))?;
+    let metadata = file.metadata()?;
+    anyhow::ensure!(
+        metadata.is_file(),
+        "not a transcript file: {}",
+        path.display()
+    );
+    let mut reader = BufReader::new(file.take(metadata.len()));
     let mut title = None;
     let mut messages = Vec::new();
-    for line in text.lines() {
-        let Ok(record) = serde_json::from_str::<Value>(line) else {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        reader
+            .read_until(b'\n', &mut line)
+            .with_context(|| format!("reading {}", path.display()))?;
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        let Ok(record) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
         match record["type"].as_str() {

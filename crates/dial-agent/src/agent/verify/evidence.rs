@@ -16,6 +16,8 @@ pub(in crate::agent) const FOCUSED_CHECK_CALL: &str = "focused-check:";
 struct Observation {
     call_id: String,
     status: CheckStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unverified_reason: Option<String>,
     revision: Revision,
     /// Original execution revision never changes on reuse.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -214,6 +216,7 @@ impl Ledger {
             Observation {
                 call_id: call_id.to_owned(),
                 status,
+                unverified_reason: None,
                 revision,
                 validated_revision: None,
                 invalidated: false,
@@ -235,6 +238,18 @@ impl Ledger {
 
     pub(super) fn evidence_ref(&self, command: &str) -> Option<&str> {
         self.latest.get(command)?.evidence_ref.as_deref()
+    }
+
+    pub(super) fn bind_unverified_reason(&mut self, command: &str, reason: Option<String>) {
+        if let Some(observation) = self.latest.get_mut(command)
+            && observation.status == CheckStatus::Unverified
+        {
+            observation.unverified_reason = reason;
+        }
+    }
+
+    pub(super) fn unverified_reason(&self, command: &str) -> Option<&str> {
+        self.latest.get(command)?.unverified_reason.as_deref()
     }
 
     pub(super) fn bind_inputs(&mut self, check: &FocusedCheck, inputs: super::inputs::Snapshot) {

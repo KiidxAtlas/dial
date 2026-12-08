@@ -13,7 +13,7 @@ pub(super) enum DeliverySurface {
     /// A plain assistant reply already persisted and streamed (except any newly appended suffix).
     Plain { outcome: TurnOutcome },
     /// A typed `finish(...)` tool call whose final text has not yet been persisted or streamed.
-    Finish(crate::agent::verify::completion::Finish),
+    Finish(crate::agent::outcome::completion::Finish),
 }
 
 /// Request facts needed by the shared delivery tail.
@@ -79,6 +79,13 @@ impl Agent<'_> {
                 turn.notices.push_raw(message);
                 return Ok(Tick::Again);
             }
+            let verification = self.unrun_verification_note();
+            if !verification.is_empty() {
+                text.push_str(&verification);
+                if !persist_and_stream_all {
+                    ui.text_delta(&verification);
+                }
+            }
             let note = turn.coach_turn.completion_note();
             if !note.is_empty() {
                 text.push_str(&note);
@@ -87,7 +94,9 @@ impl Agent<'_> {
                 }
             }
             self.disclose_turn_changes(ui);
-            if self.capture_training_requests() {
+            if self.capture_training_requests()
+                && !crate::agent::behavior::session_review::carried(context_before)
+            {
                 let target = self.training_target(reply);
                 self.training_capture.record(
                     context_before,

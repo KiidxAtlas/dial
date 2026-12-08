@@ -82,12 +82,15 @@ fn sheets_go_four_across_past_twelve_frames_and_keep_the_video_shape() {
 
 /// Real FFmpeg on a generated clip: skipped where FFmpeg isn't installed.
 #[test]
-fn range_reads_return_a_labelled_sheet_with_the_range_as_its_location() {
+fn staged_recording_range_uses_regular_read_with_converter_approval() {
     let (Some(ffmpeg), Some(_)) = (which(Path::new("ffmpeg")), which(Path::new("ffprobe"))) else {
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
-    let clip = dir.path().join("clip.mp4");
+    let (dir, ws) = crate::tools::testkit::workspace();
+    let folder = ".dial-attachments-Test12";
+    fs::create_dir(dir.path().join(folder)).unwrap();
+    let relative = format!("{folder}/1-clip.mp4");
+    let clip = dir.path().join(&relative);
     let made = std::process::Command::new(ffmpeg)
         .args([
             "-v",
@@ -103,11 +106,34 @@ fn range_reads_return_a_labelled_sheet_with_the_range_as_its_location() {
         .status()
         .unwrap();
     assert!(made.success());
+    let config = crate::config::types::Config::default();
+    assert!(!config.experimental.video_analysis);
+    let path = format!("{relative}:2s-3s@4fps");
+    assert!(needs_approval(&path));
+    let args = json!({"path": path});
     let cancel = AtomicBool::new(false);
-    let out = video(&clip, "clip.mp4", "2s-3s@4fps", &cancel).unwrap();
+    let ctx = ToolContext {
+        workspace: &ws,
+        config: &config,
+        confirm: Some(&|_| false),
+        mutation_authorizer: Some(&|_, _, _| Ok(())),
+    };
+    let denied = crate::tools::read_with_context(&ctx, &args, &cancel, 4096);
     assert!(
-        out.text
-            .starts_with("Sheet of clip.mp4 from 0:02.0 to 0:03.0: 5 frames, 0.25 s apart"),
+        denied.is_error && denied.text.contains("confirmation"),
+        "{}",
+        denied.text
+    );
+    let ctx = ToolContext {
+        confirm: Some(&|_| true),
+        ..ctx
+    };
+    let out = crate::tools::read_with_context(&ctx, &args, &cancel, 4096);
+    assert!(!out.is_error, "{}", out.text);
+    assert!(
+        out.text.starts_with(&format!(
+            "Sheet of {relative} from 0:02.0 to 0:03.0: 5 frames, 0.25 s apart"
+        )),
         "{}",
         out.text
     );

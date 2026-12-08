@@ -275,6 +275,38 @@ fn talking_over_a_reply_stops_only_the_audio() {
 }
 
 #[test]
+fn delegation_waits_until_the_model_speech_queue_drains_even_between_clips() {
+    for microphone_on in [false, true] {
+        let mut model = connected();
+        if microphone_on {
+            live(&mut model);
+        }
+        assert!(model.voice.idle_for_notice());
+        event(&mut model, json!({"event":"live_speech_queue","delta":1}));
+        assert!(!model.voice.idle_for_notice(), "first clip is synthesizing");
+        event(&mut model, json!({"event":"live_speech","speaking":true}));
+        event(&mut model, json!({"event":"live_speech","speaking":false}));
+        assert!(!model.voice.reading);
+        assert!(!model.voice.idle_for_notice(), "next clip is synthesizing");
+        assert!(model.voice.announce("The build job finished.").is_none());
+
+        // An older lane may still be unwinding after the next one was started.
+        event(&mut model, json!({"event":"live_speech_queue","delta":1}));
+        if microphone_on {
+            // Closing the microphone may keep the playback lane (Companion's mic toggle).
+            assert_eq!(model.voice.stop(), [Command::LiveStop]);
+            model.voice.stopped();
+        } else {
+            live(&mut model);
+        }
+        event(&mut model, json!({"event":"live_speech_queue","delta":-1}));
+        assert!(!model.voice.idle_for_notice());
+        event(&mut model, json!({"event":"live_speech_queue","delta":-1}));
+        assert!(model.voice.idle_for_notice());
+    }
+}
+
+#[test]
 fn a_delegation_report_plays_without_closing_the_microphone_and_speech_during_it_is_kept() {
     let mut model = connected();
     live(&mut model);
@@ -521,7 +553,7 @@ fn dictation_turned_off_says_where_to_turn_it_on() {
 }
 
 #[test]
-fn a_user_set_style_is_not_overridden_and_a_running_turn_must_finish_first() {
+fn starting_voice_during_a_turn_preserves_the_turn_and_custom_style() {
     let mut model = connected();
     model.settings = Some(
         [(
@@ -534,18 +566,8 @@ fn a_user_set_style_is_not_overridden_and_a_running_turn_must_finish_first() {
         )]
         .into(),
     );
-    assert_eq!(
-        model.start_voice().unwrap(),
-        Some(Command::LiveStart {
-            instructions: None,
-            muted: None,
-            client_context: None,
-            identity_context: None,
-        })
-    );
-    let mut busy = connected();
     requested(
-        &mut busy,
+        &mut model,
         Command::Send {
             type_context: None,
             client_context: None,
@@ -557,7 +579,22 @@ fn a_user_set_style_is_not_overridden_and_a_running_turn_must_finish_first() {
         },
         2,
     );
-    assert!(busy.start_voice().is_err());
+    assert!(model.conversation.turn_running());
+
+    let start = model.start_chat_voice(true).unwrap().unwrap();
+    let (_, method, params) = start.request();
+    assert_eq!(method, "live_start");
+    assert_eq!(params, json!({"listen":true,"muted":false}));
+    let id = requested(&mut model, start, 3);
+    let follow = respond(
+        &mut model,
+        id,
+        "live_start",
+        Ok(json!({"live":true,"muted":false,"listening":true})),
+    );
+    assert!(follow.is_empty(), "{follow:?}");
+    assert!(model.voice.listening);
+    assert!(model.conversation.turn_running());
 }
 
 #[test]
@@ -700,6 +737,82 @@ fn a_disconnect_turns_voice_off() {
 }
 
 #[test]
+fn level_reports_cannot_open_hearing_and_a_pause_clears_the_indicator() {
+    let mut model = connected();
+    live(&mut model);
+    event(
+        &mut model,
+        json!({"event":"live_level","level":0.2,"speech":true}),
+    );
+    assert!(
+        !model.voice.hearing,
+        "only a confirmed utterance can show hearing"
+    );
+    event(
+        &mut model,
+        json!({"event":"live_hearing","utterance_id":1,"hearing":true}),
+    );
+    assert!(model.voice.hearing);
+    event(
+        &mut model,
+        json!({"event":"live_level","level":0.0,"speech":false}),
+    );
+    assert!(!model.voice.hearing);
+    assert!(
+        !model.voice.idle_for_notice(),
+        "the utterance is still open during a pause"
+    );
+    event(
+        &mut model,
+        json!({"event":"live_level","level":0.06,"speech":true}),
+    );
+    assert!(model.voice.hearing);
+    event(
+        &mut model,
+        json!({"event":"live_hearing","utterance_id":1,"hearing":false}),
+    );
+    event(
+        &mut model,
+        json!({"event":"live_level","level":0.2,"speech":true}),
+    );
+    assert!(
+        !model.voice.hearing,
+        "a meter report cannot reopen a finished utterance"
+    );
+}
+
+#[test]
+fn a_late_hearing_end_does_not_clear_the_reopened_microphone() {
+    let mut model = connected();
+    live(&mut model);
+    event(
+        &mut model,
+        json!({"event":"live_hearing","utterance_id":1,"hearing":true}),
+    );
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":false,"reason":"muted"}),
+    );
+    event(
+        &mut model,
+        json!({"event":"live_listening","listening":true}),
+    );
+    event(
+        &mut model,
+        json!({"event":"live_hearing","utterance_id":2,"hearing":true}),
+    );
+    event(
+        &mut model,
+        json!({"event":"live_hearing","utterance_id":1,"hearing":false}),
+    );
+    event(
+        &mut model,
+        json!({"event":"live_level","level":0.1,"speech":true}),
+    );
+    assert!(model.voice.hearing);
+}
+
+#[test]
 fn the_level_meter_follows_the_microphone_only_while_it_is_open() {
     let mut model = connected();
     live(&mut model);
@@ -707,7 +820,7 @@ fn the_level_meter_follows_the_microphone_only_while_it_is_open() {
         &mut model,
         json!({"event": "live_level", "level": 0.25, "speech": true}),
     );
-    assert_eq!((model.voice.level, model.voice.hearing), (100, true));
+    assert_eq!((model.voice.level, model.voice.hearing), (100, false));
     event(
         &mut model,
         json!({"event": "live_level", "level": 0.09, "speech": true}),

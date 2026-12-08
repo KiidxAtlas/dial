@@ -48,6 +48,19 @@ const contents = computed(() =>
   [props.run.tools.length && count(props.run.tools.length, "tool call"), reasoning.value && "reasoning", messages.value && count(messages.value, "message")].filter(Boolean).join(", "),
 );
 const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.occurrence : undefined);
+/** Calls Dial requested together in one model response: each member but the last draws the
+ *  green line down to the next one's dot, so a batch reads as one connected group. */
+const batched = computed(() => {
+  const items = props.run.items;
+  const batchOf = (i: number) => { const e = items[i]?.entry; return e?.kind === "tool" ? e.batch : undefined; };
+  const linked = new Set<number>();
+  for (let i = 0; i + 1 < items.length; i++) {
+    const b = batchOf(i);
+    if (b !== undefined && b === batchOf(i + 1)) linked.add(i);
+  }
+  return linked;
+});
+const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 </script>
 
 <template>
@@ -118,10 +131,10 @@ const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.o
       <div v-if="open" class="body">
         <div class="calls">
           <div
-            v-for="item in run.items"
+            v-for="(item, i) in run.items"
             :key="item.entry.kind === 'tool' ? item.entry.key : item.index"
             class="call"
-            :class="{ 'current-match': match === item.index }"
+            :class="{ 'current-match': match === item.index, batched: inBatch(i), 'batch-link': batched.has(i) }"
             :data-entry="item.index"
           >
             <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
@@ -296,6 +309,24 @@ const hit = (item: RunItem) => (props.occurrence?.entry === item.index ? props.o
   margin: 4px 0 0 7px;
   padding: 4px 0 2px 14px;
   border-left: 1px solid var(--border-strong);
+}
+/* A batch: one solid green line through the dots of calls requested together. The dot sits
+   8px in (head margin -8px, padding 8px, half the 16px status) and is centered in the head's
+   first line (4px padding, then the taller of the status and one label line); the line runs
+   from this dot to the next call's dot, past the 4px gap between calls. */
+.call.batched { position: relative; }
+.call.batched :deep(.head) { position: relative; z-index: 1; }
+.call.batch-link::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: calc(4px + max(16px, 1lh) / 2);
+  font-size: var(--text-ui);
+  width: 2px;
+  height: calc(100% + 4px);
+  background: var(--success);
+  border-radius: 1px;
+  pointer-events: none;
 }
 .note {
   margin: 0;

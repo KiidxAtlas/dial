@@ -881,7 +881,6 @@ pub(in crate::agent) fn ask(
             timeout: role.worker_timeout_secs,
             render_text: false,
             context_tokens: None,
-            policy: Some(&role.reasoning_guard),
             recovery: Some(&role.request_recovery),
         },
         Arc::clone(env.interrupt),

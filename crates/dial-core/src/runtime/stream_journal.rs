@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, Weak},
 };
@@ -477,14 +477,23 @@ fn scan(session: &Path) -> anyhow::Result<(Vec<Node>, bool)> {
 }
 
 fn scan_file(file: File) -> anyhow::Result<(Vec<Node>, bool)> {
+    scan_file_prefix(&file, u64::MAX, false)
+}
+
+fn scan_file_prefix(
+    file: &File,
+    len: u64,
+    allow_unlinked: bool,
+) -> anyhow::Result<(Vec<Node>, bool)> {
+    let links = crate::platform::fs::link_count(file)?;
     anyhow::ensure!(
         file.metadata()?.is_file()
-            && crate::platform::fs::owned_by_current_user(&file)?
-            && crate::platform::fs::link_count(&file)? == 1,
+            && crate::platform::fs::owned_by_current_user(file)?
+            && (links == 1 || (allow_unlinked && links == 0)),
         "invalid stream journal"
     );
     let mut nodes = BTreeMap::<String, Node>::new();
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(file.take(len));
     let mut bytes = Vec::new();
     let mut complete = true;
     loop {
@@ -581,6 +590,12 @@ pub fn recover(session: &Path) -> anyhow::Result<Vec<Node>> {
 /// Recover an already-open stream journal without reopening its path.
 pub fn recover_file(file: File) -> anyhow::Result<Vec<Node>> {
     scan_file(file).map(|(nodes, _)| nodes)
+}
+
+/// Recover at most `len` bytes starting at the current position of an already-open file.
+/// A previously captured file may no longer have a name after a stream checkpoint.
+pub fn recover_file_prefix(file: &File, len: u64) -> anyhow::Result<Vec<Node>> {
+    scan_file_prefix(file, len, true).map(|(nodes, _)| nodes)
 }
 
 /// Like `recover`, but refuses damaged rows instead of dropping them silently.

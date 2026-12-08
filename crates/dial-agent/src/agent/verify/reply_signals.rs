@@ -3,7 +3,7 @@
 //! Plain reports can declare a terminal status or ask a question. Closing-line hints serve
 //! bounded recovery; they do not establish a delivery obligation or a verification receipt.
 
-use crate::agent::verify::completion::TurnOutcome;
+use crate::agent::outcome::completion::TurnOutcome;
 
 /// Normalized summary of prose-level completion signals on a plain reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

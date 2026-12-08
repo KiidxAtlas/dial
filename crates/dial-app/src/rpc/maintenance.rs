@@ -101,23 +101,44 @@ pub(super) fn archive(layout: &Layout, params: &Value) -> Result<Value> {
 #[serde(default, deny_unknown_fields)]
 struct PackRequest {
     path: Option<PathBuf>,
+    session_id: Option<String>,
 }
 
-/// Pack the active, actor-owned journal, preserving the owner's no-overwrite guarantee.
+/// Actor wrapper for transports that still dispatch this operation through the idle actor.
 pub(super) fn pack(agent: &Agent<'_>, params: &Value) -> Result<Value> {
-    let params: PackRequest = request(params)?;
     let layout = agent
         .layout()
         .ok_or_else(|| invalid("agent has no project layout"))?;
-    let source = agent
+    let lease = agent
         .session()
-        .path()
+        .live_title()
         .ok_or_else(|| invalid("session has no journal"))?;
-    let output =
-        layout.project_root.join(params.path.unwrap_or_else(|| {
-            PathBuf::from(format!("session-{}.dialpack", agent.session().id()))
-        }));
-    let report = session_pack::pack_session(layout, source, &output).map_err(owner_error)?;
+    pack_live(layout, &lease, params)
+}
+
+/// Pack the exact attached journal without entering the turn's actor mailbox.
+pub(super) fn pack_live(
+    layout: &Layout,
+    lease: &crate::storage::session::LiveTitle,
+    params: &Value,
+) -> Result<Value> {
+    let params: PackRequest = request(params)?;
+    let (report, output) = session_pack::pack_live_project_session(
+        layout,
+        lease,
+        params.session_id.as_deref(),
+        params.path.as_deref(),
+    )
+    .map_err(|error| {
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::InvalidInput)
+        {
+            invalid(error)
+        } else {
+            owner_error(error)
+        }
+    })?;
     Ok(
         json!({"session_id":report.session_id,"path":output,"members":report.members,
         "artifacts":report.artifacts,"subagents":report.subagents,"bytes":report.bytes}),
@@ -173,6 +194,44 @@ pub(super) fn branch(
 #[serde(deny_unknown_fields)]
 struct LabelRequest {
     label: String,
+}
+
+pub(super) fn label_live(
+    lease: &crate::storage::session::LiveTitle,
+    session_id: &str,
+    params: &Value,
+) -> Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LiveRequest {
+        action: Option<String>,
+        session_id: Option<String>,
+        entry_id: Option<String>,
+        label: Option<String>,
+    }
+    let params: LiveRequest = request(params)?;
+    match (
+        params.action.as_deref(),
+        params.entry_id.as_deref(),
+        params.label,
+    ) {
+        (Some("target"), None, None) if params.session_id.is_some() => {
+            let snapshot = lease
+                .snapshot()
+                .and_then(|snapshot| snapshot.read())
+                .map_err(owner_error)?;
+            Ok(json!({"session_id":session_id,"entry_id":snapshot.label_target()}))
+        }
+        (None, target, Some(label))
+            if target.is_none() || (params.session_id.is_some() && target != Some("")) =>
+        {
+            let (target, label) = lease.label(target, &label).map_err(owner_error)?;
+            Ok(json!({"session_id":session_id,"entry_id":target,"label":label}))
+        }
+        _ => Err(invalid(
+            "select a bookmark target or supply a label; an exact entry requires a session id",
+        )),
+    }
 }
 
 /// Label the active leaf; an empty label clears its existing label.

@@ -717,20 +717,26 @@ fn stable_offer_auto_offers_git_for_single_and_multi_repo_workspaces() {
             std::fs::create_dir(&git_dir).unwrap();
             agent.rebuild_system();
             let offered = agent.offered();
+            let mut expected_offer = offered.clone();
+            for required in ["git", "task", "message", "bg"] {
+                if !expected_offer.iter().any(|name| name == required) {
+                    expected_offer.push(required.to_owned());
+                }
+            }
+            let required_bytes = serde_json::to_vec(&agent.schemas(&expected_offer).unwrap())
+                .unwrap()
+                .len();
+            assert!(
+                required_bytes <= Agent::HOSTED_CORE_SCHEMA_BYTES,
+                "subrepo={subrepo}: required offer needs {required_bytes} bytes (budget {})",
+                Agent::HOSTED_CORE_SCHEMA_BYTES
+            );
             for expected in ["git", "task", "message", "bg"] {
                 assert!(
                     offered.iter().any(|name| name == expected),
                     "subrepo={subrepo} missing {expected}: {offered:?}"
                 );
             }
-            let bytes = serde_json::to_vec(&agent.schemas(&offered).unwrap())
-                .unwrap()
-                .len();
-            assert!(
-                bytes <= Agent::HOSTED_CORE_SCHEMA_BYTES,
-                "subrepo={subrepo} exceeded budget: {bytes} > {}",
-                Agent::HOSTED_CORE_SCHEMA_BYTES
-            );
         });
     }
 }

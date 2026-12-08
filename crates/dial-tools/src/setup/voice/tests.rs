@@ -227,35 +227,37 @@ fn incomplete_custom_piper_model_fails_instead_of_replacing_it() {
 
 #[cfg(unix)]
 #[test]
-fn preparing_default_piper_model_returns_changes_for_caller_selected_scope() {
-    use std::os::unix::fs::PermissionsExt;
+fn preparing_selected_piper_model_returns_changes_for_caller_selected_scope() {
+    let setup = PiperSetup {
+        download: fake_download,
+        ..PIPER_SETUP
+    };
     for scope in [Scope::Global, Scope::Project] {
         let home = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
         let program = home.path().join("piper");
-        let python = home.path().join("python3");
-        std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
-        // Model downloader double: verifies the command's explicit destination through its
-        // behavior and writes both required files. No real Python, package manager or network.
-        std::fs::write(&python, "#!/bin/sh\nset -eu\nif [ \"$1\" = -c ]; then test -s \"$3\"; exit 0; fi\nprintf model > \"$4/$5.onnx\"\nprintf '%s' '{\"audio\":{\"sample_rate\":22050},\"phoneme_id_map\":{}}' > \"$4/$5.onnx.json\"\n").unwrap();
-        for path in [&program, &python] {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        fake_piper(&program, 0);
         let mut config = Config {
             user_dir: home.path().to_owned(),
             ..Config::default()
         };
         config.voice.tts.piper_program = program.clone();
-        let changes = prepare(
+        let mut changes = prepare_piper(
             &layout,
             &config,
-            "voice.tts.backend",
-            "piper",
+            Some(&PIPER_VOICES[0]),
             &AtomicBool::new(false),
             &mut |_| {},
+            &setup,
         )
         .unwrap();
+        changes.push(Change::Set {
+            path: "voice.tts.piper_program".into(),
+            value: program.display().to_string().into(),
+        });
+        // Setup does not return a replacement for an explicitly supplied program.
+        assert_eq!(changes.len(), 2);
         assert!(layout.config_files().iter().all(|path| !path.exists()));
         settings_store::save_config(&layout, scope, &changes).unwrap();
         let fresh = settings_store::load_config(&layout, &toml::Table::new()).unwrap();
@@ -265,7 +267,10 @@ fn preparing_default_piper_model_returns_changes_for_caller_selected_scope() {
         ready(&fresh, "voice.tts.backend", "piper").unwrap();
         assert_eq!(layout.config_files()[0].exists(), scope == Scope::Global);
         assert_eq!(layout.config_files()[1].exists(), scope == Scope::Project);
-        assert!(!project.path().join(format!("{PIPER_VOICE}.onnx")).exists());
+        assert_eq!(
+            fresh.voice.tts.piper_model,
+            Some(PIPER_VOICES[0].model(home.path()))
+        );
     }
 }
 
@@ -319,43 +324,256 @@ fn mlx_readiness_requires_complete_local_or_current_cached_model() {
 #[cfg(unix)]
 #[test]
 fn failed_or_cancelled_piper_preparation_never_writes_settings() {
-    use std::os::unix::fs::PermissionsExt;
-    for (download_fails, load_fails, cancel_on_load) in [
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
+    for (download, load_fails, cancel_on_load) in [
+        (offline_download as Download, false, false),
+        (fake_download, true, false),
+        (fake_download, false, true),
     ] {
         let home = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
         let program = home.path().join("piper");
-        let python = home.path().join("python3");
-        executable(&program);
-        let script = format!(
-            "#!/bin/sh\nset -eu\nif [ \"$1\" = -c ]; then exit {}; fi\nif [ {} = true ]; then exit 24; fi\nprintf model > \"$4/$5.onnx\"\nprintf '%s' '{{\"audio\":{{\"sample_rate\":22050}},\"phoneme_id_map\":{{}}}}' > \"$4/$5.onnx.json\"\n",
-            if load_fails { 23 } else { 0 },
-            download_fails,
-        );
-        std::fs::write(&python, script).unwrap();
-        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fake_piper(&program, if load_fails { 23 } else { 0 });
         let mut config = Config::default();
         config.voice.tts.piper_program = program;
         let cancel = AtomicBool::new(false);
-        let result = prepare(
+        let result = prepare_piper(
             &layout,
             &config,
-            "voice.tts.backend",
-            "piper",
+            Some(&PIPER_VOICES[0]),
             &cancel,
             &mut |line| {
-                if cancel_on_load && line.contains(" -c ") {
+                if cancel_on_load && line == "Testing Piper speech" {
                     cancel.store(true, Ordering::Relaxed);
                 }
             },
+            &PiperSetup {
+                download,
+                ..PIPER_SETUP
+            },
         );
         assert!(result.is_err());
+        if !load_fails && !cancel_on_load {
+            assert!(
+                result
+                    .err()
+                    .expect("offline download must fail")
+                    .to_string()
+                    .contains("internet connection")
+            );
+        }
+        let model = PIPER_VOICES[0].model(home.path());
+        assert!(!model.exists());
+        assert!(!model.with_added_extension("json").exists());
         assert!(layout.config_files().iter().all(|path| !path.exists()));
         assert_eq!(config.voice.tts.backend, TtsBackendChoice::Auto);
         assert!(!config.voice.stt.enabled);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn desktop_piper_download_preserves_existing_paths_and_checks_before_writing() {
+    use std::fs;
+    let setup = PiperSetup {
+        download: fake_download,
+        ..PIPER_SETUP
+    };
+
+    for configured in [None, Some(true), Some(false)] {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+        let selected = PIPER_VOICES[4].model(home.path());
+        let legacy = tts::legacy_piper_model(home.path());
+        let custom = project.path().join("custom.onnx");
+        let program = home.path().join("piper");
+        fake_piper(&program, 0);
+        let mut changes = vec![
+            Change::Set {
+                path: "voice.tts.backend".into(),
+                value: "piper".into(),
+            },
+            Change::Set {
+                path: "voice.tts.piper_program".into(),
+                value: program.display().to_string().into(),
+            },
+        ];
+        if let Some(managed) = configured {
+            let path = if managed { &legacy } else { &custom };
+            changes.push(Change::Set {
+                path: "voice.tts.piper_model".into(),
+                value: path.display().to_string().into(),
+            });
+        }
+        settings_store::save_config(&layout, Scope::Project, &changes).unwrap();
+        let file = &layout.config_files()[1];
+        let before = fs::read(file).unwrap();
+        let report =
+            desktop_setup(&layout, "speaker", None, &mut |_| panic!("read-only check")).unwrap();
+        assert_eq!(fs::read(file).unwrap(), before);
+        assert!(!selected.exists());
+        if configured == Some(false) {
+            assert_eq!(report["problem"], tts::PIPER_CUSTOM_VOICE_MISSING);
+            assert_eq!(report["options"], serde_json::json!([]));
+            assert!(
+                desktop_setup_with(
+                    &layout,
+                    "speaker",
+                    Some("piper:mei"),
+                    &mut |_| panic!("custom path must not be changed"),
+                    &setup
+                )
+                .is_err()
+            );
+            assert_eq!(fs::read(file).unwrap(), before);
+            assert!(!selected.exists());
+        } else {
+            assert_eq!(report["problem"], tts::PIPER_NEEDS_VOICE);
+            let labels: Vec<_> = report["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|option| option["label"].as_str().unwrap())
+                .collect();
+            assert_eq!(labels, ["Jarvis", "Hfc Male", "Ryan", "Cori", "Mei"]);
+            assert!(
+                desktop_setup_with(&layout, "speaker", Some("piper"), &mut |_| {}, &setup).is_err()
+            );
+            assert!(
+                desktop_setup_with(
+                    &layout,
+                    "speaker",
+                    Some("piper:unknown"),
+                    &mut |_| {},
+                    &setup
+                )
+                .is_err()
+            );
+            assert_eq!(fs::read(file).unwrap(), before);
+            assert_eq!(
+                desktop_setup_with(&layout, "speaker", Some("piper:mei"), &mut |_| {}, &setup)
+                    .unwrap()["ready"],
+                true
+            );
+            let saved = settings_store::load_config(&layout, &toml::Table::new()).unwrap();
+            assert_eq!(saved.voice.tts.piper_model.as_ref(), Some(&selected));
+            assert_eq!(saved.voice.tts.piper_program, program);
+            assert!(!saved.voice.stt.enabled);
+            assert!(piper_model_ready(&selected));
+            let ready =
+                desktop_setup(&layout, "speaker", None, &mut |_| panic!("already ready")).unwrap();
+            assert_eq!(ready["ready"], true);
+            assert_eq!(ready["options"].as_array().unwrap().len(), 5);
+            desktop_setup_with(&layout, "speaker", Some("piper:ryan"), &mut |_| {}, &setup)
+                .unwrap();
+            let switched = settings_store::load_config(&layout, &toml::Table::new()).unwrap();
+            assert_eq!(
+                switched.voice.tts.piper_model,
+                Some(PIPER_VOICES[2].model(home.path()))
+            );
+            assert!(
+                piper_model_ready(&selected),
+                "selection does not delete cached voices"
+            );
+        }
+    }
+}
+
+fn fake_download(
+    _: &PiperVoice,
+    model: &Path,
+    _: &AtomicBool,
+    _: &mut dyn FnMut(&str),
+) -> Result<()> {
+    std::fs::write(model, b"fake model")?;
+    std::fs::write(
+        model.with_added_extension("json"),
+        r#"{"audio":{"sample_rate":22050},"phoneme_id_map":{}}"#,
+    )?;
+    Ok(())
+}
+
+fn offline_download(
+    _: &PiperVoice,
+    model: &Path,
+    _: &AtomicBool,
+    _: &mut dyn FnMut(&str),
+) -> Result<()> {
+    std::fs::write(model, b"part of model")?;
+    anyhow::bail!(
+        "Could not download the Piper voice. Check your internet connection and try again."
+    );
+}
+
+#[cfg(unix)]
+fn fake_piper(program: &Path, status: u8) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(program, format!("#!/bin/sh\nset -eu\ntest \"$1\" = --model && test -s \"$2\" && test -s \"$2.json\"\ntest \"$3\" = --output_file\nread -r text\ntest \"$text\" = 'Piper is ready.'\nprintf 'RIFF1234WAVE1234567890123456789012345678901234567890' > \"$4\"\nexit {status}\n")).unwrap();
+    std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+#[test]
+fn desktop_piper_fresh_machine_installs_then_downloads_and_saves_only_on_success() {
+    fn install(
+        id: &str,
+        env: &deps::Env,
+        _: &AtomicBool,
+        _: &mut dyn FnMut(&str),
+    ) -> Result<PathBuf> {
+        assert_eq!(id, "piper");
+        assert!(!PIPER_VOICES[0].model(&env.user_dir).exists());
+        let program = env.user_dir.join("fake-piper");
+        fake_piper(&program, 0);
+        Ok(program)
+    }
+    for offline in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+        let setup = PiperSetup {
+            locate: |_| None,
+            install,
+            download: if offline {
+                offline_download
+            } else {
+                fake_download
+            },
+        };
+        let result = desktop_setup_with(
+            &layout,
+            "speaker",
+            Some("piper:jarvis"),
+            &mut |_| {},
+            &setup,
+        );
+        let model = PIPER_VOICES[0].model(home.path());
+        if offline {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("internet connection")
+            );
+            assert!(layout.config_files().iter().all(|path| !path.exists()));
+            assert_eq!(
+                std::fs::read_dir(model.parent().unwrap()).unwrap().count(),
+                1,
+                "only setup.lock may remain"
+            );
+            assert!(!model.exists() && !model.with_added_extension("json").exists());
+        } else {
+            assert_eq!(result.unwrap()["ready"], true);
+            let saved = settings_store::load_config(&layout, &toml::Table::new()).unwrap();
+            assert_eq!(saved.voice.tts.backend, TtsBackendChoice::Piper);
+            assert_eq!(
+                saved.voice.tts.piper_program,
+                home.path().join("fake-piper")
+            );
+            assert_eq!(saved.voice.tts.piper_model.as_ref(), Some(&model));
+            assert!(piper_model_ready(&model));
+            assert!(!saved.voice.stt.enabled);
+        }
     }
 }

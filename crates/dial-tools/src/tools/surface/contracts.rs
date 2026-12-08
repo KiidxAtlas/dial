@@ -33,9 +33,13 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "trace",
             "expected_exit_codes",
             "idle_timeout",
+            "output",
         ],
     ),
-    ("bg", &["persist", "lifetime", "call"]),
+    (
+        "bg",
+        &["persist", "lifetime", "call", "cursor", "until_exit"],
+    ),
     (
         "monitor",
         &[
@@ -49,7 +53,8 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "head_sha",
         ],
     ),
-    ("grep", &["output", "preview", "ast", "lang"]),
+    // Explicit grep excerpts do not change searches that omit the selector.
+    ("grep", &["output", "preview", "ast", "lang", "focus_line"]),
     ("glob", &["preview"]),
     (
         "edit",
@@ -86,6 +91,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "budget",
             "fresh",
             "structural_context",
+            "widen",
         ],
     ),
     ("ast_edit", &["allow_syntax_errors"]),
@@ -103,7 +109,7 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
             "inputs",
         ],
     ),
-    ("message", &["output"]),
+    ("message", &["output", "progress"]),
     ("find", &["related", "sources"]),
     ("lsp", &["payload", "direction"]),
     (
@@ -1161,6 +1167,19 @@ fn controller_compatible(
         }
     }
     if old.name == "todo" {
+        // Strip this release's extra op before considering the older todo contracts below.
+        if let Some(ops) = before
+            .pointer_mut("/function/parameters/properties/op/enum")
+            .and_then(Value::as_array_mut)
+        {
+            let count = ops.len();
+            ops.retain(|op| op != "record_finding");
+            if count != ops.len()
+                && identities(std::slice::from_ref(&before), registry).get(&old.name) == Some(old)
+            {
+                return true;
+            }
+        }
         // The state ops that replaced `working_state` were added in one release: the schema
         // before them lacks `state`, `expected_revision` and the `state_*` ops. A schema without
         // them predates nothing here and falls through to the older `kind` addition below.

@@ -149,6 +149,9 @@ impl Job<'_> {
             out.push_str("Before proposing or making nontrivial changes, identify the owning module, relevant architecture documents, and existing helpers or analogous implementations to reuse. Cite source locations; justify any new abstraction. Review changes for duplicated logic and boundary violations. Distinguish documented intent from observed code and surface conflicts. Keep investigation task-local.\n");
         }
         out.push_str("Only actions in the current tool schemas are callable.\n");
+        if tools.iter().any(|name| name == "message") {
+            out.push_str("For routine updates to your parent, use `agent` action=message, to=parent, progress=true. This shows progress without requesting a model wakeup. For a blocker, decision or other update that needs prompt attention, send it promptly without progress=true.\n");
+        }
         if !self.spec.mutates {
             // State the read-only limits up front so the first call does not discover them.
             out.push_str("READ-ONLY: you cannot change files or project state, and a call that would need approval is refused without asking anyone.");

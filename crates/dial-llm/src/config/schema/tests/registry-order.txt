@@ -43,10 +43,6 @@ harness.max_steps
 worker_timeout_secs
 improve.teach
 remote_model_idle_timeout_secs
-reasoning_guard.enabled
-reasoning_guard.max_pre_action_secs
-reasoning_guard.max_reasoning_bytes
-reasoning_guard.require_plan
 retry.max_attempts
 retry.max_delay_secs
 retry.wait_for_quota_reset
@@ -173,7 +169,6 @@ assistance.local.enabled
 assistance.local.small_window
 assistance.local.edit_mode
 assistance.local.sampling
-assistance.local.reasoning_share
 assistance.local.escalate_after
 assistance.local.thinking
 assistance.local.keep_loaded_secs
@@ -182,7 +177,6 @@ assistance.local.side_models
 assistance.local.context_advice
 assistance.local.loop_penalty
 assistance.local.suggestions
-assistance.local.time_budget
 weights.model
 weights.knowledge
 assistance.tool_grammar
@@ -352,6 +346,7 @@ experimental.mutation_runs
 experimental.changed_line_coverage
 experimental.outcome_gradient_rounds
 experimental.streaming_dispatch
+experimental.local_recovery_advisor
 goal.progress_file
 experimental.check_predictions
 preparation.local_prefix

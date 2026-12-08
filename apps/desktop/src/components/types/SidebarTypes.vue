@@ -7,8 +7,8 @@ import { createType, deleteType, openType, refreshTypes, typeApi, types, type Su
 import Icon from "../Icon.vue";
 
 /** The sidebar's Types: each one opens as its own small app in place of the transcript. */
-// Folded or open survives restarts, however it changed (the heading, or + opening it).
-const open = ref(localStorage.getItem("dial.sidebar-types") !== "closed");
+// Start collapsed unless the user has opened Types before and left it open.
+const open = ref(localStorage.getItem("dial.sidebar-types") === "open");
 watch(open, (value) => localStorage.setItem("dial.sidebar-types", value ? "open" : "closed"));
 function toggle() {
   open.value = !open.value;

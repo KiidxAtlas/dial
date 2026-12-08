@@ -841,6 +841,50 @@ fn captured_text(capture: Capture) -> String {
     text
 }
 
+fn failure_source_pointer(cwd: &Path, text: &str) -> Option<Value> {
+    crate::tools::code::diagnostics::failure_source_pointer(
+        cwd,
+        &super::minimizer::clean_terminal(text),
+    )
+}
+
+/// Recognize a failed scratch write, not an arbitrary mention of `/tmp` and an errno. The
+/// caller supplies only bounded captured output (inline preview or the full output filter budget).
+fn scratch_write_hint(workspace: &Path, output: &str) -> Option<&'static str> {
+    if !cfg!(unix) {
+        return None; // Windows launches set TEMP/TMP, not Dial's Unix TMPDIR.
+    }
+    static WRITE_DIAGNOSTIC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^(?:\S*/)?(?:mkdir: (?:cannot create directory )?",
+            r"|mktemp: (?:(?:cannot|failed to) create (?:file |directory )?(?:via template )?)?",
+            r"|touch: (?:cannot touch )?|tee: ",
+            r"|(?:cp|mv|install): cannot create (?:regular file |directory )?)",
+            r#"['"‘]?(?P<path>/(?:private/)?tmp(?:/[^:'"’\r\n]*)?)['"’]?: "#,
+            r"(?:Read-only file system|Permission denied|Operation not permitted)(?: \(os error [0-9]+\))?$",
+        ))
+        .expect("valid scratch write diagnostic pattern")
+    });
+    // On macOS the same path may be reported with or without its /private prefix. Don't
+    // redirect a write already inside the workspace, which may itself be located under /tmp.
+    fn tmp_relative(path: &Path) -> Option<&Path> {
+        path.strip_prefix("/tmp")
+            .or_else(|_| path.strip_prefix("/private/tmp"))
+            .ok()
+    }
+    let workspace = tmp_relative(workspace);
+    output
+        .lines()
+        .filter(|line| line.len() <= 4096)
+        .filter_map(|line| WRITE_DIAGNOSTIC.captures(line.trim()))
+        .filter_map(|diagnostic| tmp_relative(Path::new(diagnostic.name("path")?.as_str())))
+        .any(|path| {
+            !path.components().any(|part| part == std::path::Component::ParentDir)
+                && !workspace.is_some_and(|root| path.starts_with(root))
+        })
+        .then_some("[scratch: for temporary output, use \"$TMPDIR\" instead of hard-coding /tmp; Dial sets it to the workspace scratch directory at launch.]")
+}
+
 fn output_integrity(
     original: u64,
     inline: u64,
@@ -914,6 +958,13 @@ fn append_output_notes(
         ));
     }
     artifact
+}
+
+fn read_full_output(ws: &Workspace, artifact: Option<&str>) -> Option<String> {
+    ws.artifacts()?
+        .read_text(artifact?, FULL_FILTER_MAX)
+        .ok()
+        .flatten()
 }
 
 /// Replaces the first `body_len` bytes of `text` (the captured output) with their minimized form
@@ -1175,7 +1226,7 @@ pub fn run_loop_predicate(
     };
     let args = serde_json::json!({"command":command,"expected_exit_codes":[0,1]});
     let mut output = super::signals::scope(&super::signals::CallSignals::new(), || {
-        with_bash_interceptor(ws, &args, |command, expected_codes| {
+        with_bash_interceptor(ws, &args, |command, expected_codes, focus| {
             run_bash(
                 ws,
                 &args,
@@ -1191,6 +1242,7 @@ pub fn run_loop_predicate(
                     Err("loop predicates cannot run in the background".into())
                 },
                 Some("DIAL_LOOP_PREDICATE_STARTED"),
+                focus,
             )
         })
     })?;
@@ -1213,7 +1265,7 @@ pub fn bash_tool_streaming_with_adopter(
     if opt_bool(args, "pty")? {
         return Err("bash pty=true requires the managed bg registry; use the native execution boundary or bg start with pty=true".into());
     }
-    with_bash_interceptor(ws, args, |command, expected_codes| {
+    with_bash_interceptor(ws, args, |command, expected_codes, focus| {
         let trace = trace::prepare(ws, args, command)?;
         let mut output = run_bash(
             ws,
@@ -1228,6 +1280,7 @@ pub fn bash_tool_streaming_with_adopter(
             cancel,
             on_adopt,
             None,
+            focus,
         )?;
         if let Some(trace) = trace {
             trace.finish(&mut output);
@@ -1240,9 +1293,10 @@ pub fn bash_tool_streaming_with_adopter(
 fn with_bash_interceptor(
     ws: &Workspace,
     args: &Value,
-    run: impl FnOnce(&str, &[i32]) -> Result<ToolOutput, String>,
+    run: impl FnOnce(&str, &[i32], Option<&output_focus::Focus>) -> Result<ToolOutput, String>,
 ) -> Result<ToolOutput, String> {
     let expected_codes = expected_exit_codes(args)?;
+    let focus = output_focus::Focus::parse(args)?;
     let command = req_str(args, "command")?;
     if command.trim().is_empty() {
         return Err("command must not be empty".to_string());
@@ -1284,7 +1338,7 @@ fn with_bash_interceptor(
         }
         None => None,
     };
-    let mut output = run(command, &expected_codes)?;
+    let mut output = run(command, &expected_codes, focus.as_ref())?;
     if let Some(codes) = args.get("expected_exit_codes").filter(|v| !v.is_null()) {
         let data = output.data.get_or_insert_with(|| serde_json::json!({}));
         if let Some(data) = data.as_object_mut() {
@@ -1401,7 +1455,7 @@ pub(super) fn bash_tool_pty(
     }
     // These flags cannot delay a PTY launch, but malformed values must not be silently ignored.
     opt_bool(args, "background")?;
-    with_bash_interceptor(ws, args, |command, _| {
+    with_bash_interceptor(ws, args, |command, _, _| {
         let (cwd, command) = working_directory(ws, args, command)?;
         let cwd = cwd.to_str().ok_or("working directory is not UTF-8")?;
         // Forward only supported launch fields. Explicit stdin keeps ConPTY input and resize
@@ -1444,12 +1498,14 @@ fn run_bash(
     cancel: &AtomicBool,
     on_adopt: &dyn Adopter,
     start_marker: Option<&str>,
+    focus: Option<&output_focus::Focus>,
 ) -> Result<ToolOutput, String> {
     let session = crate::tools::opt_str(args, "session")?;
     let asynchronous = opt_bool(args, "background")?;
     let explicit_exit_codes = args
         .get("expected_exit_codes")
         .is_some_and(|v| !v.is_null());
+    let must_stay_foreground = explicit_exit_codes || focus.is_some();
     if let Some(name) = session {
         if name.is_empty()
             || name.len() > 64
@@ -1547,6 +1603,7 @@ fn run_bash(
             expected_codes,
             on_output,
             cancel,
+            focus,
         );
         if let Some(snapshot) = &command_observations {
             ws.acknowledge_command_observations(snapshot);
@@ -1616,7 +1673,7 @@ fn run_bash(
         .filter(|secs| *secs > 0)
         .map(|_| timeout)
         .filter(|timeout| !timeout.is_zero());
-    let mut adopt_after = if explicit_exit_codes || idle_timeout.is_some() {
+    let mut adopt_after = if must_stay_foreground || idle_timeout.is_some() {
         None
     } else {
         adoption_deadline(auto_background, requested)
@@ -1634,7 +1691,7 @@ fn run_bash(
         // Hard cancellation is read once per pass and outranks adoption: a cancelled command stays
         // with this owner, and the group kill below reaps it.
         let cancel_now = cancel.load(Ordering::Acquire);
-        let adoption_wanted = !explicit_exit_codes
+        let adoption_wanted = !must_stay_foreground
             && !adoption_refused
             && adoption_due(
                 asynchronous,
@@ -1818,31 +1875,71 @@ fn run_bash(
         text.push_str(&format!("[terminated by signal {signal}]\n"));
     }
     text.push_str(&stall_notes);
-    if !success && text.contains("Operation not permitted") && text.contains("/tmp/") {
-        text.push_str("[sandbox: /tmp is outside the project and not writable; use $TMPDIR, a scratch directory inside the project]\n");
-    }
     let artifact = append_output_notes(&mut text, spool, &capture_error, &mut artifact_error);
     let complete_capture = eof && capture_error.is_none();
-    // A long output was cut to head and tail, so the inline text cannot be filtered faithfully.
-    // When the artifact holds all of it, filter the complete output instead.
-    let full = if complete_capture && original != inline_retained && elided == Some(0) {
-        artifact.as_deref().and_then(|uri| {
-            ws.artifacts()?
-                .read_text(uri, FULL_FILTER_MAX)
-                .ok()
-                .flatten()
-        })
+    // When the inline body was cut, use the complete artifact if it fits the filter budget.
+    // Explicit focus always reads the raw artifact, never a lossy view with synthetic notes.
+    let full = if complete_capture
+        && elided == Some(0)
+        && (original != inline_retained || (focus.is_some() && success && status.code() == Some(0)))
+    {
+        read_full_output(ws, artifact.as_deref())
     } else {
         None
     };
-    let minimized = minimize_body(
-        ws,
-        &command,
-        body_len,
-        &mut text,
-        complete_capture && (original == inline_retained || full.is_some()),
-        full.as_deref(),
-    );
+    let failure_source = if !success && !cancelled && !timed_out && status.code().is_some() {
+        failure_source_pointer(&cwd, full.as_deref().unwrap_or(&text[..body_len]))
+    } else {
+        None
+    };
+    if !success
+        && !cancelled
+        && !timed_out
+        && status.code().is_some_and(|code| code != 0)
+        && complete_capture
+        && let Some(hint) =
+            scratch_write_hint(ws.root(), full.as_deref().unwrap_or(&text[..body_len]))
+    {
+        text.push_str(hint);
+        text.push('\n');
+    }
+    let mut state_error = None;
+    if let (Some(name), Some(sessions), Some(exchange)) =
+        (session, sessions.as_mut(), exchange.as_ref())
+    {
+        sessions.remove(name);
+        if !cancelled && !timed_out && capture_error.is_none() {
+            match read_published(ws, exchange) {
+                Ok(state) => {
+                    sessions.insert(name.to_owned(), state);
+                }
+                Err(error) => {
+                    text.push_str(&format!("[shell state invalidated: {error}]\n"));
+                    state_error = Some(error);
+                }
+            }
+        } else {
+            text.push_str("[shell state invalidated by incomplete execution]\n");
+        }
+    }
+    let minimized = if let Some(focus) = focus {
+        let source = if !success || status.code() != Some(0) || state_error.is_some() {
+            Err("the command did not settle successfully with exit 0")
+        } else {
+            full.as_deref()
+                .ok_or("no complete readable raw artifact within 4 MiB")
+        };
+        focus.apply(&command, body_len, &mut text, source)
+    } else {
+        minimize_body(
+            ws,
+            &command,
+            body_len,
+            &mut text,
+            complete_capture && (original == inline_retained || full.is_some()),
+            full.as_deref(),
+        )
+    };
     // Output shown in full inline needs no pointer to the same bytes; the artifact URI stays in
     // the structured output integrity record. Truncated or filtered output keeps the link.
     if !minimized
@@ -1873,29 +1970,10 @@ fn run_bash(
         eof && capture_error.is_none(),
         minimized,
     );
-    let mut state_error = None;
-    if let (Some(name), Some(sessions), Some(exchange)) =
-        (session, sessions.as_mut(), exchange.as_ref())
-    {
-        sessions.remove(name);
-        if !cancelled && !timed_out && capture_error.is_none() {
-            match read_published(ws, exchange) {
-                Ok(state) => {
-                    sessions.insert(name.to_owned(), state);
-                }
-                Err(error) => {
-                    text.push_str(&format!("[shell state invalidated: {error}]\n"));
-                    state_error = Some(error);
-                }
-            }
-        } else {
-            text.push_str("[shell state invalidated by incomplete execution]\n");
-        }
-    }
     if !cancelled && let Some(note) = created_entries_note(entries_before.as_ref(), &cwd) {
         text.push_str(&note);
     }
-    let output = ToolOutput {
+    let mut output = ToolOutput {
         execution: Default::default(),
         data: None,
         text,
@@ -1904,6 +1982,7 @@ fn run_bash(
             || artifact_error.is_some()
             || state_error.is_some(),
     };
+    crate::tools::code::diagnostics::attach_failure_source(&mut output, failure_source);
     let output = output.with_process(crate::runtime::execution::ProcessOutcome {
         started: true,
         exit_code: status.code(),
@@ -2455,6 +2534,7 @@ fn shell_command_with_state(
 mod bundled_path;
 mod inprocess;
 mod missing_program;
+mod output_focus;
 mod trace;
 
 #[cfg(test)]

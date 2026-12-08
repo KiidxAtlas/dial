@@ -140,6 +140,8 @@ impl Agent<'_> {
         })();
         let reason = result.as_ref().copied().unwrap_or("wait_failed");
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.metrics.waiting.parked_waits += 1;
+        self.metrics.waiting.parked_ms = self.metrics.waiting.parked_ms.saturating_add(elapsed_ms);
         ui.event(
             &UiEvent::new(
                 EventKind::Wait,

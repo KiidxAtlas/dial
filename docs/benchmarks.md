@@ -369,6 +369,36 @@ configuration with a 180-second per-case deadline. Set its model ID to an alread
 it does not download or load weights. The example command in that file writes a raw JSON report.
 Use the same configuration and fixture revision for before/after measurements.
 
+`examples/benchmarks/local-conversation.toml` exercises the transition from homepage inspection
+to a plain-language follow-up, a follow-up with evidence already supplied, and an explicit edit
+after discussion. Compare two named profiles on the same local model using `--profiles` and
+`--isolated-auth`. Keep the endpoint, context window, template, and sampling fixed when varying
+reasoning effort. Run against a disposable checkout or copy of the fixture. The inspection case
+counts calls across both turns; the seeded case isolates the zero-tool requirement. These checks
+do not grade the quality of the suggested copy; review live answers separately.
+
+Verify that the serving endpoint accepts each requested effort before timing it. A local server
+can advertise an effort in model metadata but reject it on the chat-completions endpoint. Dial
+can retry without the rejected parameter, so a passing case with a retry is not evidence that the
+requested effort was used.
+
+To inspect behavior across runs without retaining answer or reasoning prose:
+
+```sh
+python3 examples/benchmarks/local_conversation_scorecard.py run-a.json run-b.json
+```
+
+Each JSON line covers one case and profile. Compare outcome and recovery first, then reasoning
+time and tokens, repeated 7-word sequences, identical tool calls, and unfinished responses.
+Repetition share measures repeated wording within a response, not reasoning correctness or loops
+across responses. Loop notices and reasoning recoveries measure what Dial reported, not every
+loop that happened. If supported by the executable, `DIAL_EXPERIMENT_NOVELTY_SHADOW=1` records
+novelty hits without using them to interrupt generation; `null` means not recorded, not zero hits.
+Likewise, unavailable usage and duplicate-call counts remain `null`; use the coverage flags before
+comparing counts. Duplicate calls and announced actions are review signals, not automatic failures.
+Review replies separately for grounding, repetition in the final answer, concrete wording, and
+unnecessary questions. Do not combine these signals into a quality score without labeled examples.
+
 Journey `compact_before = true` requests a zero-token verbatim tail and requires the RPC to
 confirm an actual compaction. A no-op maintenance response or context reset fails the case;
 successful RPC dispatch alone never counts as compaction. Final counters come from the runtime.
@@ -1567,6 +1597,7 @@ measured reason), or **remove**. Record the run files next to the verdict.
 | `experimental.dependency_dispatch` | `true` | unmeasured against `false`; shipped on |
 | `experimental.edit_bisection_runs` | `0` | unmeasured |
 | `experimental.fault_witness` | `false` | unmeasured |
+| `experimental.local_recovery_advisor` | `true` | unmeasured in a matched Harbor comparison |
 | `experimental.mutation_runs` | `0` | unmeasured |
 | `experimental.outcome_gradient_rounds` | `0` | unmeasured |
 | `experimental.profile_matching` | `false` | unmeasured; needs configured profiles |

@@ -88,6 +88,41 @@ pub struct ResultBody {
     pub data: Option<Value>,
     pub phase: Phase,
     pub revision: u64,
+    /// Content-free, client-observed lifecycle times for inference and tool nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<Timeline>,
+}
+
+/// A fixed-size milestone summary, published incrementally with the runtime node. All stamps
+/// are OS wall-clock milliseconds since the Unix epoch; use request latency for elapsed time.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timeline {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_content_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_restart_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarts: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancel_requested_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discarded_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<u64>,
+    /// Count of changed paths from the controller's typed execution receipt, not a diff or
+    /// a guarantee that other effects did not occur.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reported_changed_paths: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Milestone {
+    FirstContent,
+    Restart,
+    CancelRequested,
+    Discarded,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -233,6 +268,27 @@ impl Body {
             mark_dirty(&self.2, &node.id);
         }
     }
+    /// Record a lifecycle fact without embedding any streamed content in the node metadata.
+    pub fn milestone(&self, fact: Milestone) {
+        self.update(|node| {
+            let time = node.result.timeline.get_or_insert_with(Timeline::default);
+            let stamp = match fact {
+                Milestone::FirstContent => &mut time.first_content_ms,
+                Milestone::CancelRequested => &mut time.cancel_requested_ms,
+                Milestone::Discarded => &mut time.discarded_ms,
+                Milestone::Restart => {
+                    time.restarts = Some(time.restarts.unwrap_or(0).saturating_add(1));
+                    time.last_restart_ms = Some(now_ms());
+                    return true;
+                }
+            };
+            if stamp.is_some() {
+                return false;
+            }
+            *stamp = Some(now_ms());
+            true
+        });
+    }
     pub fn execution(&self, execution: execution::Execution) {
         self.update(|node| {
             node.result.execution = Some(execution);
@@ -364,7 +420,29 @@ impl Body {
             true
         });
     }
-    pub fn settle(&self, text: String, mut data: Option<Value>, phase: Phase) {
+    pub fn settle(&self, text: String, data: Option<Value>, phase: Phase) {
+        self.settle_result(text, data, phase, false, None);
+    }
+
+    /// Publish settlement, elapsed timing data and typed execution facts in the same revision.
+    pub fn settle_timed(
+        &self,
+        text: String,
+        data: Option<Value>,
+        phase: Phase,
+        execution: Option<execution::Execution>,
+    ) {
+        self.settle_result(text, data, phase, true, execution);
+    }
+
+    fn settle_result(
+        &self,
+        text: String,
+        mut data: Option<Value>,
+        phase: Phase,
+        timed: bool,
+        execution: Option<execution::Execution>,
+    ) {
         self.update(|node| {
             if phase == Phase::Running && node.result.phase != Phase::Running {
                 return false;
@@ -383,6 +461,14 @@ impl Body {
             };
             node.result.text = text;
             node.result.data = data;
+            if timed {
+                let time = node.result.timeline.get_or_insert_with(Timeline::default);
+                time.ended_ms.get_or_insert_with(now_ms);
+                if let Some(execution) = execution {
+                    time.reported_changed_paths = Some(execution.changed_paths.len());
+                    node.result.execution = Some(execution);
+                }
+            }
             node.result.phase = phase;
             true
         });
@@ -474,7 +560,37 @@ impl Tree {
             .cloned()
             .collect()
     }
+    /// Whether `id` names a node of this tree (rather than, say, the journal entry it is anchored to).
+    pub fn contains(&self, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .nodes
+            .contains_key(id)
+    }
     pub fn start(&self, kind: &str, label: &str, parent: Option<String>) -> Body {
+        self.start_with_timeline(kind, label, parent, None)
+    }
+
+    pub fn start_timed(&self, kind: &str, label: &str, parent: Option<String>) -> Body {
+        self.start_with_timeline(
+            kind,
+            label,
+            parent,
+            Some(Timeline {
+                started_ms: Some(now_ms()),
+                ..Timeline::default()
+            }),
+        )
+    }
+
+    fn start_with_timeline(
+        &self,
+        kind: &str,
+        label: &str,
+        parent: Option<String>,
+        timeline: Option<Timeline>,
+    ) -> Body {
         let mut tree = self.0.lock().unwrap_or_else(|e| e.into_inner());
         tree.next += 1;
         let id = format!("runtime-{}", tree.next);
@@ -492,6 +608,7 @@ impl Tree {
                     data: None,
                     phase: Phase::Running,
                     revision: 0,
+                    timeline,
                 },
             })),
             tree.journal.clone(),

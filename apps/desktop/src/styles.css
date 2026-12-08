@@ -281,7 +281,7 @@ kbd {
 
 /* Sidebar section names (Chats, Identities, Types). */
 .rail-head {
-  font: 500 12px / 1 var(--font-label);
+  font: 600 12px / 1 var(--font-label);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-muted);

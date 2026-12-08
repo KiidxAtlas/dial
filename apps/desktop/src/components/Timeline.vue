@@ -31,8 +31,21 @@ import { identityMarks, type TurnSource } from "../identityTurns";
 import { HISTORY_BATCH, readingOffsetChange, rememberScroll, savedAnchor, savedScroll, scrollKey, type ScrollAnchor } from "../chatScroll";
 import { chatMoveProposal } from '../chatMoveProposal';
 import { moveChatToProject } from '../sessionActions';
+import WorkedFor from './WorkedFor.vue';
+import PlanCard from './PlanCard.vue';
+import { recordTurnDuration, turnDuration, workFolds as foldWork, workLabel, type WorkFold } from '../workFolds';
+import TranscriptMedia from './TranscriptMedia.vue';
+import { recordingPrompt } from '../recordingPrompt';
 
 const props = defineProps<{ snap: OpenSnapshot }>();
+const recordings = new WeakMap<Extract<OpenSnapshot['entries'][number], { kind: 'user' }>, ReturnType<typeof recordingPrompt>>();
+function recordingFor(entry: Extract<OpenSnapshot['entries'][number], { kind: 'user' }>) {
+  if (!recordings.has(entry)) recordings.set(entry, recordingPrompt(entry.text));
+  return recordings.get(entry);
+}
+function captionFor(entry: Extract<OpenSnapshot['entries'][number], { kind: 'user' }>) {
+  return recordingFor(entry)?.caption ?? entry.text;
+}
 const recorded = ref<InstanceType<typeof RecordedTurns> | null>(null);
 // Folds/receipts depend on row kinds, tools, received messages, notices and the notes between
 // calls, not on the contents of the answer that is streaming at the end. The bridge shares
@@ -74,6 +87,8 @@ function forkAt(index: number, prompt: string) {
 function evidence(index: number, key: string) {
   pinned.value = false;
   ui.expanded.add(key);
+  const fold = foldOf.value.get(index);
+  if (fold) ui.expanded.add(foldKey(fold));
   revealEntry(index);
 }
 function chooseCheckpoint(path: string) {
@@ -281,16 +296,17 @@ const progressLabel = computed(() => {
 let lastTop = 0;
 function onScroll() {
   const el = scroller.value;
-  if (el) {
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    // At the end: follow. Moving up: the reader is leaving, even within a few lines of the end
-    // (otherwise the next streamed update snaps them straight back down). Moving down near the
-    // end: follow again. Moving down further up (a smooth jump to the end) keeps the current state.
-    if (distance <= 2) pinned.value = true;
-    else if (el.scrollTop < lastTop - 1) pinned.value = false;
-    else if (el.scrollTop > lastTop && distance < 48) pinned.value = true;
-    lastTop = el.scrollTop;
-  }
+  // Preview and initial layout scroll events do not describe the reader's position in
+  // the full conversation. In particular, a short preview can look pinned at its end.
+  if (!el || props.snap.historyLoading || restoreTop !== null) return;
+  const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+  // At the end: follow. Moving up: the reader is leaving, even within a few lines of the end
+  // (otherwise the next streamed update snaps them straight back down). Moving down near the
+  // end: follow again. Moving down further up (a smooth jump to the end) keeps the current state.
+  if (distance <= 2) pinned.value = true;
+  else if (el.scrollTop < lastTop - 1) pinned.value = false;
+  else if (el.scrollTop > lastTop && distance < 48) pinned.value = true;
+  lastTop = el.scrollTop;
   if (pinned.value) seen.value = props.snap.entries.length;
   if (selection.value) selection.value = null;
   if (!pinned.value || savedScroll(positionKey.value) !== null) {
@@ -421,7 +437,8 @@ onBeforeUnmount(() => {
 /** The first entry at least partly in view, and where its top sits relative to the view's top. */
 function topAnchor(el: HTMLElement): ScrollAnchor | null {
   const top = el.getBoundingClientRect().top;
-  const rows = el.querySelectorAll<HTMLElement>('.column > .row');
+  // A fold's "Worked for" line has no entry of its own; anchor on the rows around it.
+  const rows = el.querySelectorAll<HTMLElement>('.column > .row:is([data-entry], [data-run])');
   let lo = 0, hi = rows.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
@@ -527,6 +544,8 @@ function saveReadingPosition() { savePosition(positionKey.value); }
 function applyRestore() {
   const el = scroller.value;
   if (restoreTop === null || !el?.clientHeight || !props.snap.entries.length || props.snap.historyLoading) return;
+  stopFollowing();
+  pinned.value = false;
   el.scrollTop = restoreTop;
   lastTop = el.scrollTop;
   restoreTop = null;
@@ -650,6 +669,53 @@ const inRun = computed(() => {
   for (const run of runs.value.values()) for (let i = run.start; i <= run.end; i++) out.add(i);
   return out;
 });
+/** Each turn's work, folded under one "Worked for 12s" line above its answer. */
+const workFolds = computed(() => foldWork(props.snap.entries, closingAnswers.value, props.snap.turnRunning, runs.value.values()));
+const foldOf = computed(() => {
+  const out = new Map<number, WorkFold>();
+  for (const fold of workFolds.value.values()) for (const i of fold.rows) out.set(i, fold);
+  return out;
+});
+const foldKey = (fold: WorkFold) => entryKey(props.snap.sessionId, 'work', fold.user);
+const durationKey = (user: number) => `${props.snap.workspace.root}\n${props.snap.sessionId}\n${user}`;
+/** Open when opened, or when a search lands in it. */
+function foldOpen(fold: WorkFold) {
+  if (ui.expanded.has(foldKey(fold))) return true;
+  const inside = (i: number) => fold.rows.includes(i);
+  return inside(transcriptMatch.value) || inside(highlighted.value) || (!!current.value && inside(current.value.entry));
+}
+const hiddenWork = (index: number) => {
+  const fold = foldOf.value.get(index);
+  return !!fold && !foldOpen(fold);
+};
+function toggleWork(fold: WorkFold) {
+  toggle(foldKey(fold));
+}
+function foldSeconds(fold: WorkFold) {
+  return fold.running ? elapsedSecs.value : turnDuration(durationKey(fold.user));
+}
+// Measure how long each turn this view watches takes, for its "Worked for" line.
+let turnStart: number | null = null;
+watch(() => [props.snap.turnRunning, props.snap.turnStartedAtMs, positionKey.value] as const, ([running, started, key], old) => {
+  if (running) {
+    turnStart = started ?? (old?.[0] && old[2] === key ? turnStart : Date.now());
+    return;
+  }
+  if (old?.[0] && old[2] === key && turnStart !== null && lastUser.value >= 0) {
+    recordTurnDuration(durationKey(lastUser.value), (Date.now() - turnStart) / 1000);
+  }
+  turnStart = null;
+}, { immediate: true });
+/** Rows that arrive after the conversation is drawn ease in; the history already there does not. */
+const animateFrom = ref(Infinity);
+watch([positionKey, () => props.snap.historyLoading], ([, loading]) => {
+  animateFrom.value = Infinity;
+  if (!loading) void nextTick(() => { animateFrom.value = props.snap.entries.length; });
+}, { immediate: true });
+watch(() => props.snap.entries.length, (length) => { if (length < animateFrom.value) animateFrom.value = length; });
+function rowMotion(index: number) {
+  return foldOf.value.has(index) ? 'in-fold' : index >= animateFrom.value ? 'enter' : '';
+}
 /** An Identity's name for a run whose folded notes include the answer it would have marked. */
 function runMark(run: Run) {
   for (const { index } of run.items) {
@@ -700,6 +766,9 @@ const historyWindow = computed<{ key: string | null; start: number; loading: boo
   let start = Math.min(loading ? Infinity : requestedStart.value, Math.max(0, props.snap.entries.length - HISTORY_BATCH));
   if (previous?.key === key && previous.loading === loading) start = Math.min(start, previous.start);
   while (inRun.value.has(start) && !runs.value.has(start)) start--;
+  // Start at a fold's line, not among the rows it hides.
+  const fold = foldOf.value.get(start);
+  if (fold) start = Math.min(start, fold.start);
   return { key, start, loading };
 });
 const firstEntry = computed(() => historyWindow.value.start);
@@ -744,6 +813,18 @@ watch([scroller, historyEdge, firstEntry, () => props.snap.historyLoading], ([el
 const resultsSlot = computed(() => props.snap.connection.state === 'live' ? props.snap.sessionId : null);
 const reserveResultsSlot = computed(() => resultsSlot.value || (props.snap.connection.state === 'starting' && props.snap.sessionId));
 const regenerateNote = computed(() => regenerateBlocker(props.snap));
+/** The engine keeps the last plan between turns. A plan already finished when this turn started
+    belongs to an earlier turn, so it stays hidden until the agent sends a different one. */
+const planKey = (plan: OpenSnapshot["plan"]) => JSON.stringify(plan.map((t) => [t.text, t.status]));
+const planFinished = (plan: OpenSnapshot["plan"]) => plan.length > 0 && plan.every((t) => ["completed", "abandoned", "cancelled"].includes(t.status));
+const earlierPlan = ref<string | null>(null);
+watch([() => props.snap.turnRunning, () => props.snap.sessionId], ([running]) => {
+  earlierPlan.value = running && planFinished(props.snap.plan) ? planKey(props.snap.plan) : null;
+}, { immediate: true });
+/** The plan, checked off under the live step while a turn runs. */
+const planShown = computed(() => props.snap.turnRunning && props.snap.plan.length > 0 && planKey(props.snap.plan) !== earlierPlan.value);
+/** The plan sits under the running turn's "Working for" line, or above the live line before there is one. */
+const planInFold = computed(() => planShown.value && [...workFolds.value.values()].some((fold) => fold.running));
 </script>
 
 <template>
@@ -773,7 +854,11 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
         <span v-if="drawingOlder">Loading older messages…</span>
       </div>
       <template v-for="{ entry, index } in renderedEntries" :key="entry.kind === 'tool' ? entry.key : index">
-        <div v-if="runs.get(index)" v-anchor-row class="row k-run" :data-run="index">
+        <div v-if="workFolds.get(index)" class="row k-work" :class="{ enter: index >= animateFrom }">
+          <WorkedFor :label="workLabel(workFolds.get(index)!, foldSeconds(workFolds.get(index)!))" :open="foldOpen(workFolds.get(index)!)" :running="workFolds.get(index)!.running" @toggle="toggleWork(workFolds.get(index)!)" />
+          <PlanCard v-if="planInFold && workFolds.get(index)!.running" :plan="snap.plan" />
+        </div>
+        <div v-if="runs.get(index) && !hiddenWork(index)" v-anchor-row class="row k-run" :class="rowMotion(index)" :data-run="index">
           <button
             v-if="runMark(runs.get(index)!)"
             class="id-mark"
@@ -783,22 +868,41 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
           ><span class="glyph">{{ runMark(runs.get(index)!)!.turn.icon || "✦" }}</span>{{ runMark(runs.get(index)!)!.turn.name }}</button>
           <ToolRun :run="runs.get(index)!" :open="openRuns.has(index)" :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
         </div>
-        <div v-else-if="!inRun.has(index) && !bookkeeping(entry)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { 'current-match': index === highlighted }]" :data-entry="index">
+        <div v-else-if="!inRun.has(index) && !bookkeeping(entry) && !hiddenWork(index)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { 'current-match': index === highlighted }, rowMotion(index)]" :data-entry="index">
           <div v-if="entry.kind === 'user'" class="user">
             <div class="speaker">You</div>
             <div class="bubble">
-              <div class="user-text" :class="{ clamped: highlighted !== index && isLongPrompt(entry.text) && !ui.expanded.has(entryKey(snap.sessionId, 'prompt', index)) }"><FindText v-if="current?.entry === index" :text="entry.text" :match="current" /><template v-else>{{ entry.text }}</template></div>
-              <button v-if="highlighted !== index && isLongPrompt(entry.text)" class="more" :aria-expanded="ui.expanded.has(entryKey(snap.sessionId, 'prompt', index))" @click="toggle(entryKey(snap.sessionId, 'prompt', index))">
-                {{ ui.expanded.has(entryKey(snap.sessionId, 'prompt', index)) ? "Show less" : `Show all ${entry.text.split("\n").length} lines` }}
+              <div v-if="captionFor(entry)" class="user-text" :class="{ clamped: highlighted !== index && isLongPrompt(captionFor(entry)) && !ui.expanded.has(entryKey(snap.sessionId, 'prompt', index)) }"><FindText v-if="current?.entry === index && current.end <= captionFor(entry).length" :text="captionFor(entry)" :match="current" /><template v-else>{{ captionFor(entry) }}</template></div>
+              <button v-if="highlighted !== index && isLongPrompt(captionFor(entry))" class="more" :aria-expanded="ui.expanded.has(entryKey(snap.sessionId, 'prompt', index))" @click="toggle(entryKey(snap.sessionId, 'prompt', index))">
+                {{ ui.expanded.has(entryKey(snap.sessionId, 'prompt', index)) ? "Show less" : `Show all ${captionFor(entry).split("\n").length} lines` }}
               </button>
+              <template v-if="recordingFor(entry)">
+                <div v-for="clip in recordingFor(entry)!.videos" :key="clip.path" class="sent-video">
+                  <TranscriptMedia kind="video" :path="clip.path" :label="clip.name" :workspace-root="snap.workspace.root" />
+                  <details class="video-input">
+                    <summary>Prepared model input: {{ clip.input }}</summary>
+                    <p v-for="(note, n) in clip.notes" :key="n">{{ note }}</p>
+                    <p>This describes attachment preparation, not a provider receipt. To inspect a specific moment, ask Dial to read a range of the original recording. This uses local FFmpeg tools and requires approval.</p>
+                    <button type="button" class="btn btn-secondary" @click="copyText(`read ${clip.path}:9s-12s@4fps`, 'Video inspection example copied')">Copy inspection example</button>
+                  </details>
+                </div>
+                <details v-if="recordingFor(entry)!.otherFiles.length" class="video-input">
+                  <summary>Other attached files</summary>
+                  <div v-for="file in recordingFor(entry)!.otherFiles" :key="file.path"><code>{{ file.path }}</code><p v-for="(note, n) in file.notes" :key="n">{{ note }}</p></div>
+                </details>
+                <details v-if="current?.entry === index && current.end > captionFor(entry).length" open class="video-input">
+                  <summary>Attachment search match</summary>
+                  <p>…<mark class="find-current">{{ entry.text.slice(current.start, current.end) }}</mark>…</p>
+                </details>
+              </template>
               <div v-if="entry.images" class="images">
-                <Icon name="image" :size="13" />
-                {{ entry.images === 1 ? "1 image" : `${entry.images} images` }}
-                <button v-for="(image, n) in sentImagesFor(entry)" :key="n" class="sent-image" :title="`Enlarge ${image.name}`" @click="viewAttachment(image)"><img :src="image.url" :alt="image.name" loading="lazy" /></button>
+                <template v-if="!recordingFor(entry)"><Icon name="image" :size="13" />
+                {{ entry.images === 1 ? "1 image" : `${entry.images} images` }}</template>
+                <button v-for="(image, n) in sentImagesFor(entry)" :key="n" class="sent-image" :aria-label="`Enlarge ${image.name}`" :title="`Enlarge ${image.name}`" @click="viewAttachment(image)"><img :src="image.url" :alt="image.name" loading="lazy" /></button>
               </div>
             </div>
             <div class="actions" :class="{ shown: index === lastUser && !snap.turnRunning }">
-              <button class="act" title="Copy" aria-label="Copy prompt" @click="copyText(entry.text)">
+              <button v-if="captionFor(entry)" class="act" title="Copy" aria-label="Copy prompt" @click="copyText(captionFor(entry))">
                 <Icon name="copy" :size="14" />
               </button>
               <button v-if="snap.sessionId && !snap.turnRunning && liveTranscript" class="act" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="forkAt(index, entry.text)"><Icon name="duplicate" :size="14" /></button>
@@ -835,8 +939,11 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
               :active="entry.streaming && !entry.text" :preview="snap.showThinking !== false"
               :match="current?.entry === index && current.field === 'reasoning' ? current : undefined" @toggle="toggleThought(index)" />
             <div v-if="entry.abandoned" class="aside">Discarded attempt</div>
-            <div v-if="current?.entry === index && current.field === 'text'" class="search-source"><small>Markdown source · Find match</small><FindText :text="entry.text" :match="current" /></div>
-            <Markdown v-show="current?.entry !== index || current.field !== 'text'" :class="{ abandoned: entry.abandoned }" :text="proposedMove?.index === index ? proposedMove.before : entry.text" :streaming="entry.streaming" :workspace-root="snap.workspace.root" />
+            <div :class="{ spoken: entry.speechQueued && entry.text.trim() }">
+              <span v-if="entry.speechQueued && entry.text.trim()" class="spoken-mark" role="img" aria-label="Queued for speech" title="Queued for speech"><Icon name="volume" :size="13" /></span>
+              <div v-if="current?.entry === index && current.field === 'text'" class="search-source"><small>Markdown source · Find match</small><FindText :text="entry.text" :match="current" /></div>
+              <Markdown v-show="current?.entry !== index || current.field !== 'text'" :class="{ abandoned: entry.abandoned, 'stream-reveal': entry.streaming }" :text="proposedMove?.index === index ? proposedMove.before : entry.text" :streaming="entry.streaming" :workspace-root="snap.workspace.root" />
+            </div>
             <div v-if="proposedMove?.index === index" class="chat-move-proposal">
               <p>Proposed move: <strong>{{ proposedMove.session?.title ?? proposedMove.chat ?? 'Current chat' }}</strong> → <span class="mono">{{ proposedMove.path }}</span></p>
               <button v-if="proposedMove.session" class="btn btn-secondary" @click="moveChatToProject(snap.workspace.root, proposedMove.session, proposedMove.path)">Review move…</button>
@@ -919,8 +1026,8 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
           <div v-else-if="entry.kind === 'notice' && entry.noticeKind === 'steer'" class="user" aria-label="Your mid-turn note">
             <div class="bubble user-text"><FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template></div>
           </div>
-          <div v-else-if="entry.kind === 'notice' && entry.noticeKind === 'side_reply'" class="spoken" aria-label="Spoken reply while Dial works">
-            <span class="spoken-mark" role="img" aria-label="Spoken" title="Said aloud while working"><Icon name="volume" :size="13" /></span>
+          <div v-else-if="entry.kind === 'notice' && entry.speechQueued" class="spoken">
+            <span class="spoken-mark" role="img" aria-label="Queued for speech" title="Queued for speech"><Icon name="volume" :size="13" /></span>
             <div class="spoken-text"><FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template></div>
           </div>
           <div v-else-if="entry.kind === 'notice' && entry.lane === 'alert'" class="alert">
@@ -951,11 +1058,12 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
         <TurnSummary
           v-for="review in reviews.get(index)"
           :key="review.start"
+          :class="{ 'summary-enter': index >= animateFrom }"
           :review="review"
           :root="snap.workspace.root"
           :git="gitView"
           :undoable="review.start === lastUser && undoable"
-          :checkpoints="!!recorded"
+          :checkpoints="!!recorded && !snap.turnRunning"
           @evidence="evidence"
           @checkpoint="chooseCheckpoint"
           @undo="engine.undoTurn(snap)"
@@ -963,8 +1071,9 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
       </template>
 
       <!-- Reserve one footer slot through session hydration and the working/results handoff. -->
-      <div v-if="reserveResultsSlot || (progress && !progress.waiting && !stalled)" class="transcript-footer">
-        <RecordedTurns ref="recorded" v-if="resultsSlot && !snap.turnRunning && !snap.historyLoading" :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :root="snap.workspace.root" :session="resultsSlot" :engine-id="snap.engineId" />
+      <div v-if="reserveResultsSlot || (progress && !progress.waiting && !stalled) || planShown" class="transcript-footer">
+        <RecordedTurns ref="recorded" v-if="resultsSlot && !snap.historyLoading" :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :root="snap.workspace.root" :session="resultsSlot" :engine-id="snap.engineId" :running="snap.turnRunning" />
+        <PlanCard v-if="planShown && !planInFold" :plan="snap.plan" />
         <!-- While Dial waits on you, the request card under the conversation says so. -->
         <WorkingIndicator v-if="progress && !progress.waiting && !stalled" :key="positionKey ?? undefined" :label="progressLabel" :detail="progress.detail" :meta="progress.meta" :elapsed="progress.showElapsed ? undefined : elapsedSecs" :fraction="progress.fraction" :waiting="progress.waiting" :can-wrap-up="progress.thinking && snap.connection.state === 'live'" :wrapping-up="wrappingUp" :cache-state="progress.cacheState" @wrap-up="wrapUpThinking" />
       </div>
@@ -1441,7 +1550,21 @@ const regenerateNote = computed(() => regenerateBlocker(props.snap));
 @media (prefers-reduced-motion: no-preference) {
   .row:not(.lazy):last-of-type { animation: transcript-arrive 180ms var(--ease); }
   @keyframes transcript-arrive { from { opacity: .6; transform: translateY(3px); } }
+  /* New rows rise out of a soft blur; a fold's rows unfold one after another. */
+  .row.enter { animation: row-enter 420ms cubic-bezier(.2, .7, .2, 1) both; }
+  .summary-enter { animation: row-enter 480ms cubic-bezier(.2, .7, .2, 1) 120ms both; }
+  .row.in-fold { animation: fold-in 260ms var(--ease) both; }
+  @keyframes row-enter { from { opacity: 0; transform: translateY(8px); filter: blur(3px); } }
+  @keyframes fold-in { from { opacity: 0; transform: translateY(-4px); } }
+  /* The answer being written fades in at its leading edge. */
+  .stream-reveal {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), rgb(0 0 0 / .25));
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), rgb(0 0 0 / .25));
+  }
 }
+.row.k-work { margin-top: 12px; }
+.row.k-work + .row.in-fold { margin-top: 6px; }
+.row.in-fold { padding-left: 12px; border-left: 1px solid var(--border); margin-top: 8px; }
 @media (prefers-reduced-motion: reduce) {
   .drew-chip { animation: none; }
   .actions { transition: none; }

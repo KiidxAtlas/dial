@@ -256,7 +256,6 @@ impl<'a> Agent<'a> {
                 kind: self.task_policy.kind,
                 temperature: self.version.harness.temperature,
                 tokens: self.version.harness.max_tokens,
-                pre_action_secs: self.task_policy.initial_reasoning_secs,
                 base_profile: self.effective_config().active_model_profile(),
                 recovering_output: false,
                 hermetic: self.hermetic,

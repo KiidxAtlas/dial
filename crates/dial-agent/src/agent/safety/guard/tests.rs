@@ -918,6 +918,32 @@ fn a_lone_edit_followed_again_by_a_lone_edit_or_check_is_told_to_send_them_toget
 }
 
 #[test]
+fn consecutive_lone_shell_commands_are_advised_to_chain() {
+    let build = [call("bash", json!({"command": "cargo build"}))];
+    let lookup = [call("bash", json!({"command": "ls"}))];
+    let read = [call("read", json!({"path": "a"}))];
+    let mut pace = PaceGuard::default();
+    for _ in 0..2 {
+        pace.observe_round(&build, true);
+        assert!(pace.shell_advice(false).is_none());
+    }
+    pace.observe_round(&build, true);
+    let advice = pace.shell_advice(false).unwrap();
+    assert!(advice.starts_with("[3 responses in a row"), "{advice}");
+    assert!(advice.contains(crate::agent::prompts::recovery::SPLIT_SHELL));
+    assert!(pace.shell_advice(true).is_none());
+    // A batch, another tool or a read-only shell lookup ends the streak.
+    for reset in [&[build[0].clone(), build[0].clone()][..], &read, &lookup] {
+        let mut pace = PaceGuard::default();
+        pace.observe_round(&build, true);
+        pace.observe_round(&build, true);
+        pace.observe_round(reset, true);
+        pace.observe_round(&build, true);
+        assert!(pace.shell_advice(false).is_none());
+    }
+}
+
+#[test]
 fn repeated_edits_to_one_file_without_a_passing_check_are_flagged_and_reset_by_one() {
     let mut guard = EditChurnGuard::default();
     let lib = vec!["src/lib.rs".to_owned()];

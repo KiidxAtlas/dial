@@ -272,41 +272,56 @@ fn unlocked_agent_manages_manual_actions_but_not_automatic_actions() {
     assert_eq!(before.actions[0].prompt, "Summarize");
     assert!(!before.actions[0].on_load);
     assert_eq!(before.actions[0].every_minutes, None);
+    assert_eq!(before.actions[0].scheduled_at, None);
 
-    let automatic = reopened
-        .save_action(
-            "reviewer",
-            Some(id),
-            super::super::ActionDraft {
-                name: "Review".into(),
-                prompt: "Summarize again".into(),
-                on_load: true,
-                every_minutes: Some(5),
-            },
+    let future = super::super::now_ms() + 86_400_000;
+    assert!(
+        manage(
+            &reopened,
+            json!({"action":"save_action","id":"reviewer","name":"Review","prompt":"Summarize","scheduledAt":future})
+        )
+        .is_err()
+    );
+    for (on_load, every_minutes, scheduled_at) in
+        [(true, Some(5), None), (false, None, Some(future))]
+    {
+        let automatic = reopened
+            .save_action(
+                "reviewer",
+                Some(id),
+                super::super::ActionDraft {
+                    name: "Review".into(),
+                    prompt: "Summarize again".into(),
+                    on_load,
+                    every_minutes,
+                    scheduled_at,
+                },
+            )
+            .unwrap();
+        assert_ne!(before.actions[0].revision, automatic.revision);
+        for args in [
+            json!({"action":"save_action","id":"reviewer","action_id":id,"name":"Review","prompt":"Replace it"}),
+            json!({"action":"remove_action","id":"reviewer","action_id":id}),
+        ] {
+            assert!(
+                manage(&reopened, args)
+                    .unwrap_err()
+                    .contains("Only the user")
+            );
+        }
+        assert_eq!(
+            reopened.get("reviewer").unwrap().def.actions,
+            vec![automatic]
+        );
+        let copy = reopened.duplicate("reviewer").unwrap();
+        assert!(!copy.def.actions[0].on_load);
+        assert_eq!(copy.def.actions[0].every_minutes, None);
+        assert_eq!(copy.def.actions[0].scheduled_at, None);
+        manage(
+            &reopened,
+            json!({"action":"remove_action","id":copy.def.id,"action_id":id}),
         )
         .unwrap();
-    assert_ne!(before.actions[0].revision, automatic.revision);
-    for args in [
-        json!({"action":"save_action","id":"reviewer","action_id":id,"name":"Review","prompt":"Replace it"}),
-        json!({"action":"remove_action","id":"reviewer","action_id":id}),
-    ] {
-        assert!(
-            manage(&reopened, args)
-                .unwrap_err()
-                .contains("Only the user")
-        );
+        assert!(reopened.get(&copy.def.id).unwrap().def.actions.is_empty());
     }
-    assert_eq!(
-        reopened.get("reviewer").unwrap().def.actions,
-        vec![automatic]
-    );
-    let copy = reopened.duplicate("reviewer").unwrap();
-    assert!(!copy.def.actions[0].on_load);
-    assert_eq!(copy.def.actions[0].every_minutes, None);
-    manage(
-        &reopened,
-        json!({"action":"remove_action","id":copy.def.id,"action_id":id}),
-    )
-    .unwrap();
-    assert!(reopened.get(&copy.def.id).unwrap().def.actions.is_empty());
 }

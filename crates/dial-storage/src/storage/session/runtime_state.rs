@@ -73,6 +73,7 @@ impl Session {
                 data: Some(json!({"model":self.model})),
                 phase: Phase::Completed,
                 revision: 0,
+                timeline: None,
             },
         }];
         let mut parent = Some(self.id.clone());
@@ -92,6 +93,7 @@ impl Session {
                         data: None,
                         phase: Phase::Completed,
                         revision: 0,
+                        timeline: None,
                     },
                 });
                 parent = Some(entry.id.clone());

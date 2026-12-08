@@ -300,6 +300,7 @@ export const ENGINE_CALL_TIMEOUTS = {
   "restart_model": 60,
   "warm_local_model": 180,
   "wrap_up_thinking": 10,
+  "set_session_review_threshold": 10,
   "get_settings": 20,
   "get_default_thinking": 20,
   "set_default_thinking": 20,

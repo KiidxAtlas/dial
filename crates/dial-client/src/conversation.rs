@@ -12,7 +12,7 @@
 //! `ready` frame before feeding its messages.
 use crate::{ApprovalRequest, Event, Message, Ready, RequestId};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One row of the conversation, in display order.
@@ -51,6 +51,8 @@ pub struct AssistantEntry {
     /// A provider retry discarded this partial attempt. It stays in the view for display, but its
     /// text never stands in for the turn's answer.
     pub abandoned: bool,
+    /// The engine queued this answer for automatic speech; playback may not have started yet.
+    pub speech_queued: bool,
 }
 
 /// A tool call.
@@ -73,6 +75,9 @@ pub struct ToolEntry {
     pub card: Option<ToolCard>,
     /// The settled result; `None` while the call runs.
     pub result: Option<ToolOutcome>,
+    /// The model response that requested this call. Calls sharing a number were requested
+    /// together in one response (a batch); the number only orders and groups them.
+    pub batch: u32,
 }
 
 /// The card the terminal renders for a call (`tool_card`).
@@ -161,6 +166,8 @@ pub struct NoticeEntry {
     pub kind: Option<String>,
     /// `context`, `divider` or `alert`, when sent.
     pub lane: Option<String>,
+    /// Whether this notice was queued for speech.
+    pub speech_queued: bool,
 }
 
 /// A pending approval with the call it belongs to.
@@ -200,6 +207,15 @@ pub struct Conversation {
     /// Assistant fragments and argument-only drafts produced since the last attempt boundary.
     attempt_rows: Vec<usize>,
     speculative_tools: Vec<usize>,
+    /// The number given to tool rows from the current model response (see [`ToolEntry::batch`]).
+    batch: u32,
+    /// Whether a tool row already holds the current batch number.
+    batch_used: bool,
+    /// The response that produced the current batch has ended; the next tool row starts a new one.
+    batch_closed: bool,
+    /// Ids of runtime nodes seen in `state_node` events. A node whose parent is one of them runs
+    /// inside another (a worker); any other parent is the journal entry it is anchored to.
+    runtime_nodes: HashSet<String>,
 }
 
 impl Conversation {
@@ -250,6 +266,7 @@ impl Conversation {
 
     fn set_turn_running(&mut self, running: bool) {
         self.turn_running = running;
+        self.end_batch();
         self.waiting_for_background = false;
         self.turn_started_at_ms = running.then(|| {
             SystemTime::now()
@@ -485,12 +502,22 @@ impl Conversation {
             }
             // A successful top-level model request: `state_node` from a tree-event client,
             // `inference_done` once the client turned tree events off (`Launch::tree_events`).
-            "state_node"
-                if body["node"]["kind"] == "inference"
-                    && body["node"]["parent"].is_null()
-                    && body["node"]["result"]["phase"] == "completed" =>
-            {
-                self.end_model_request()
+            "state_node" => {
+                let node = &body["node"];
+                let top_level = node["parent"]
+                    .as_str()
+                    .is_none_or(|parent| !self.runtime_nodes.contains(parent));
+                if let Some(id) = node["id"].as_str() {
+                    self.runtime_nodes.insert(id.to_owned());
+                }
+                node["kind"] == "inference"
+                    && top_level
+                    && node["result"]["phase"] == "completed"
+                    && self.end_model_request()
+            }
+            "state_reset" => {
+                self.runtime_nodes.clear();
+                false
             }
             "inference_done" => self.end_model_request(),
             "text" => {
@@ -641,6 +668,7 @@ impl Conversation {
                     message: text("message").to_owned(),
                     kind: body["kind"].as_str().map(str::to_owned),
                     lane: body["lane"].as_str().map(str::to_owned),
+                    speech_queued: body["spoken"] == true,
                 }));
                 true
             }
@@ -717,7 +745,13 @@ impl Conversation {
     }
 
     /// Append a tool row, index it by call id and track it as running until it settles.
-    fn push_tool(&mut self, tool: ToolEntry) -> usize {
+    fn push_tool(&mut self, mut tool: ToolEntry) -> usize {
+        if self.batch_closed {
+            self.batch += 1;
+            self.batch_closed = false;
+        }
+        tool.batch = self.batch;
+        self.batch_used = true;
         let settled = tool.result.is_some();
         let call_id = tool.call_id.clone();
         self.entries.push(Entry::Tool(Box::new(tool)));
@@ -771,6 +805,8 @@ impl Conversation {
             self.tool_rows.remove(&call_id);
         }
         self.turn_streamed = false;
+        // The retry's calls are a different response from the discarded ones.
+        self.end_batch();
     }
 
     /// Drop every row and the tool routing built over them.
@@ -802,7 +838,18 @@ impl Conversation {
     fn end_model_request(&mut self) -> bool {
         self.finish_streaming();
         self.attempt_rows.clear();
+        self.end_batch();
         true
+    }
+
+    /// The model response behind the current batch is over. Calls can be reported before or
+    /// after their response's boundary event, so a boundary closes the batch only once it
+    /// holds a call; the next call row then starts a new batch.
+    fn end_batch(&mut self) {
+        if self.batch_used {
+            self.batch_closed = true;
+            self.batch_used = false;
+        }
     }
 
     fn finish_streaming(&mut self) {
@@ -835,9 +882,13 @@ impl Conversation {
             }
         };
         let text = result["text"].as_str().unwrap_or_default();
+        let speech_queued = !text.trim().is_empty()
+            && result["playback_started"] == true
+            && result["interrupted"] != true;
         if !streamed && !text.is_empty() {
             let reply = Entry::Assistant(AssistantEntry {
                 text: text.to_owned(),
+                speech_queued,
                 ..AssistantEntry::default()
             });
             // A stopped turn is announced as a notice and also returned as the reply. Show it
@@ -855,12 +906,31 @@ impl Conversation {
                 }
                 _ => self.entries.push(reply),
             }
+        } else if streamed && speech_queued {
+            // Only the final answer was queued, not earlier model notes or discarded attempts.
+            let answer = self
+                .entries
+                .iter_mut()
+                .rev()
+                .take_while(|entry| !matches!(entry, Entry::User(_)))
+                .find_map(|entry| match entry {
+                    Entry::Assistant(answer)
+                        if !answer.abandoned && !answer.text.trim().is_empty() =>
+                    {
+                        Some(answer)
+                    }
+                    _ => None,
+                });
+            if let Some(answer) = answer.filter(|answer| answer.text.trim() == text.trim()) {
+                answer.speech_queued = true;
+            }
         }
         if result["interrupted"] == true {
             self.entries.push(Entry::Notice(NoticeEntry {
                 message: "Turn interrupted".into(),
                 kind: Some("interrupted".into()),
                 lane: Some("alert".into()),
+                speech_queued: false,
             }));
         }
     }
@@ -877,6 +947,7 @@ impl Conversation {
                         message: "Earlier conversation was compacted".into(),
                         kind: Some("compaction".into()),
                         lane: Some("divider".into()),
+                        speech_queued: false,
                     })),
                     Some(Harness::Notice(kind)) => {
                         let text = strip_notice_tags(&text);
@@ -885,6 +956,7 @@ impl Conversation {
                                 message: text,
                                 kind: Some(kind.into()),
                                 lane: Some("context".into()),
+                                speech_queued: false,
                             }));
                         }
                     }
@@ -902,8 +974,11 @@ impl Conversation {
                         reasoning,
                         streaming: false,
                         abandoned: false,
+                        speech_queued: false,
                     }));
                 }
+                // One recorded assistant message is one response: its calls are one batch.
+                self.end_batch();
                 for call in message["tool_calls"].as_array().into_iter().flatten() {
                     let function = &call["function"];
                     let arguments = match &function["arguments"] {

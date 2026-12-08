@@ -506,6 +506,15 @@ fn experimental_options_are_registered_in_their_tab_with_their_defaults() {
     let streaming = setting("experimental.streaming_dispatch");
     assert_eq!(streaming.tab, "Experimental");
     assert_eq!(streaming.default_value(), Some(Value::Boolean(true)));
+    let advisor = setting("experimental.local_recovery_advisor");
+    assert_eq!(advisor.tab, "Experimental");
+    assert_eq!(advisor.kind, Kind::Bool);
+    assert_eq!(advisor.default_value(), Some(Value::Boolean(true)));
+    let omitted: Config = toml::from_str("[experimental]").unwrap();
+    assert!(omitted.experimental.local_recovery_advisor);
+    let disabled: Config =
+        toml::from_str("[experimental]\nlocal_recovery_advisor = false").unwrap();
+    assert!(!disabled.experimental.local_recovery_advisor);
     // Dependency dispatch graduated to on-by-default after reliability trials; `false` opts out.
     let dependency = setting("experimental.dependency_dispatch");
     assert_eq!(dependency.tab, "Experimental");

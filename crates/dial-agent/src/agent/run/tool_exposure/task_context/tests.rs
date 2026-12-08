@@ -145,6 +145,21 @@ fn bounds_are_deterministic_and_fail_closed_for_large_or_clipped_outputs() {
         )
         .is_none()
     );
+    let text = format!(
+        "[package.json#ABCD]\n[Source raw SHA256:{}]\n[Shape: JSON object, 1 keys]\n1:{{}}\n",
+        "a".repeat(64)
+    );
+    assert_eq!(
+        complete_source(&text, "package.json").as_deref(),
+        Some("{}\n")
+    );
+    assert!(
+        complete_source(
+            &format!("{text}[Shape: JSON object, 1 keys]\n"),
+            "package.json"
+        )
+        .is_none()
+    );
 }
 
 #[test]

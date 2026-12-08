@@ -104,7 +104,7 @@ fn parent_research_cue_preserves_tool_dispatch_and_bounds_long_observation_runs(
                 if expected == TurnOutcome::Completed {
                     assert_eq!(report.text, answer);
                 } else {
-                    assert_eq!(report.text, crate::agent::workflow::research::LIMIT_REASON);
+                    assert_eq!(report.text, crate::agent::behavior::research::LIMIT_REASON);
                 }
                 assert_eq!(
                     agent

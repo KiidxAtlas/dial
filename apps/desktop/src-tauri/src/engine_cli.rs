@@ -325,11 +325,17 @@ pub fn voice_setup(
     kind: &str,
     choice: Option<&str>,
 ) -> Result<serde_json::Value, String> {
+    let piper_model = choice.is_some_and(|id| {
+        id.strip_prefix("piper:").is_some_and(|name| {
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+        })
+    });
     if !matches!(
         (kind, choice),
         ("microphone", None | Some("enable" | "whisper-cpp"))
             | ("speaker", None | Some("kokoro" | "piper"))
-    ) {
+    ) && !(kind == "speaker" && piper_model)
+    {
         return Err("Unknown voice setup choice".into());
     }
     let id = match choice {
@@ -352,10 +358,14 @@ pub fn voice_setup(
             LIST_TIMEOUT
         },
     )?;
+    let report: Option<serde_json::Value> = serde_json::from_str(&output.stdout).ok();
+    if let Some(error) = report.as_ref().and_then(|report| report["error"].as_str()) {
+        return Err(error.to_owned());
+    }
     if !output.success {
         return Err(failed(&output, "Voice setup"));
     }
-    serde_json::from_str(&output.stdout).map_err(|_| "This Dial engine doesn't support in-context voice setup. Update the engine and try again.".into())
+    report.ok_or_else(|| "This Dial engine doesn't support in-context voice setup. Update the engine and try again.".into())
 }
 
 /// One stored sign-in of an OAuth provider.

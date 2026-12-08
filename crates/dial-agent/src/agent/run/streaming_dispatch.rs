@@ -23,6 +23,7 @@ pub(in crate::agent) trait ToolStream {
 }
 
 /// Owned execution context for early reads; nothing here reaches agent, session or UI state.
+#[derive(Clone)]
 struct Runner {
     workspace: Workspace,
     config: Config,
@@ -59,10 +60,11 @@ struct Partial {
 }
 
 type Outcome = (ToolOutput, f64);
+type TimedOutcome = (Outcome, Instant, Instant);
 
 /// One started read: its result channel and the workspace resources it observed.
 struct Started {
-    receiver: Receiver<Outcome>,
+    receiver: Receiver<TimedOutcome>,
     footprint: Option<Footprint>,
 }
 
@@ -78,6 +80,10 @@ pub(in crate::agent) struct StreamingDispatch {
     sealed: bool,
     started_count: u64,
     reused_count: Arc<std::sync::atomic::AtomicU64>,
+    reply_ended: Option<Instant>,
+    overlap_us: Arc<std::sync::atomic::AtomicU64>,
+    invalidated_count: u64,
+    retried_count: u64,
     /// Ends the interrupt watcher when the stream is dropped.
     watching: Option<Arc<AtomicBool>>,
 }
@@ -94,18 +100,25 @@ fn key(call: &ToolCall) -> ReadKey {
 
 /// Transferred to the existing worker pump. Never wait on it before launching sibling calls.
 pub(in crate::agent) struct EarlyRead {
-    receiver: Receiver<Outcome>,
+    receiver: Receiver<TimedOutcome>,
     reused: Arc<std::sync::atomic::AtomicU64>,
+    reply_ended: Option<Instant>,
+    overlap_us: Arc<std::sync::atomic::AtomicU64>,
     runner: Arc<Runner>,
 }
 impl EarlyRead {
     /// None when the stream cancelled this read; the caller then runs the call as usual.
     pub(in crate::agent) fn receive(self) -> Option<Outcome> {
-        let outcome = self.receiver.recv().ok()?;
+        let (outcome, started, finished) = self.receiver.recv().ok()?;
         if self.runner.discarded() {
             return None;
         }
         self.reused.fetch_add(1, Ordering::SeqCst);
+        if let Some(ended) = self.reply_ended {
+            let overlap = finished.min(ended).saturating_duration_since(started);
+            let micros = u64::try_from(overlap.as_micros()).unwrap_or(u64::MAX);
+            self.overlap_us.fetch_max(micros, Ordering::Relaxed);
+        }
         Some(outcome)
     }
 }
@@ -138,6 +151,10 @@ impl StreamingDispatch {
             sealed: false,
             started_count: 0,
             reused_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            reply_ended: None,
+            overlap_us: Default::default(),
+            invalidated_count: 0,
+            retried_count: 0,
             watching: None,
         }
     }
@@ -316,7 +333,9 @@ impl StreamingDispatch {
                         }
                     })
                 });
-                let _ = tx.send((output, started.elapsed().as_secs_f64()));
+                let finished = Instant::now();
+                let elapsed = finished.duration_since(started).as_secs_f64();
+                let _ = tx.send(((output, elapsed), started, finished));
             });
         if spawned.is_ok() {
             self.started.insert(
@@ -401,12 +420,14 @@ impl StreamingDispatch {
             return;
         }
         let root = self.runner.workspace.root().to_owned();
+        let before = self.started.len();
         self.started.retain(|_, started| {
             started
                 .footprint
                 .as_ref()
                 .is_some_and(|read| !read.touches(&root, changed))
         });
+        self.invalidated_count += (before - self.started.len()) as u64;
     }
 
     pub(in crate::agent) fn has(&self, call: &ToolCall) -> bool {
@@ -420,6 +441,8 @@ impl StreamingDispatch {
         self.started.remove(&key(call)).map(|started| EarlyRead {
             receiver: started.receiver,
             reused: self.reused_count.clone(),
+            reply_ended: self.reply_ended,
+            overlap_us: self.overlap_us.clone(),
             runner: self.runner.clone(),
         })
     }
@@ -433,9 +456,25 @@ impl StreamingDispatch {
         (self.started_count, self.reused_count.load(Ordering::SeqCst))
     }
 
+    pub(in crate::agent) fn end_reply(&mut self) {
+        self.reply_ended = Some(Instant::now());
+    }
+
+    pub(in crate::agent) fn record_scheduling(
+        &self,
+        scheduling: &mut crate::agent::workflow::efficiency::Scheduling,
+    ) {
+        let (started, reused) = self.statistics();
+        scheduling.stream(started, reused);
+        scheduling.early_read_overlap_us += self.overlap_us.load(Ordering::Relaxed);
+        scheduling.early_reads_invalidated += self.invalidated_count;
+        scheduling.early_reads_retry_discarded += self.retried_count;
+    }
+
     /// Discard every early result and cancel the reads still running.
     pub(in crate::agent) fn invalidate(&mut self) {
         self.clean = false;
+        self.invalidated_count += self.started.len() as u64;
         self.started.clear();
         self.partial.clear();
         self.runner.cancel.store(true, Ordering::SeqCst);
@@ -473,12 +512,14 @@ impl StreamingDispatch {
 
     /// A native wave with these admitted footprints ran: drop results that may overlap it.
     pub(in crate::agent) fn retain_disjoint(&mut self, footprints: &[Footprint]) {
+        let before = self.started.len();
         self.started.retain(|_, started| {
             started
                 .footprint
                 .as_ref()
                 .is_some_and(|read| footprints.iter().all(|ran| !ran.conflicts(read)))
         });
+        self.invalidated_count += (before - self.started.len()) as u64;
     }
 
     #[cfg(test)]
@@ -570,6 +611,14 @@ impl StreamingDispatch {
 
     pub(in crate::agent) fn restart_reads(&mut self) {
         // A discarded provider attempt cannot donate results to the next reply.
+        self.retried_count += self.started.len() as u64;
+        if !self.started.is_empty() {
+            self.runner.cancel.store(true, Ordering::SeqCst);
+            if let Some(stop) = self.watching.take() {
+                stop.store(true, Ordering::SeqCst);
+            }
+            Arc::make_mut(&mut self.runner).cancel = Arc::new(AtomicBool::new(false));
+        }
         self.started.clear();
         self.partial.clear();
         self.closed.clear();

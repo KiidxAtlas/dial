@@ -1616,6 +1616,213 @@ fn fully_inline_output_drops_the_redundant_artifact_link_but_keeps_it_structured
     );
 }
 
+#[test]
+fn output_focus_selects_lines_without_changing_live_stream_or_raw_evidence() {
+    use crate::runtime::execution::Completeness;
+    let (_dir, base, _artifacts) = with_artifacts(false);
+    let raw = "one\npick A\nthree\npick B\nfive\n";
+    let command = format!("printf '%s' '{raw}'");
+    for (name, backend) in unsandboxed_backends() {
+        let ws = base.clone().with_shell_backend(backend);
+        for (focus, expected, note) in [
+            (
+                json!({"head": 2}),
+                "1: one\n2: pick A\n",
+                "2 of 5 lines selected",
+            ),
+            (json!({"tail": 1}), "5: five\n", "1 of 5 lines selected"),
+            (
+                json!({"pattern": "^pick", "context": 1}),
+                "1: one\n2: pick A\n3: three\n4: pick B\n5: five\n",
+                "5 of 5 lines selected",
+            ),
+            (
+                json!({"pattern": "^pick", "context": 1, "limit": 1}),
+                "1: one\n2: pick A\n3: three\n",
+                "more matches were not selected",
+            ),
+            (json!({"pattern": "^absent$"}), "", "0 of 5 lines selected"),
+        ] {
+            let live = std::sync::Mutex::new(Vec::new());
+            let out = bash_tool_streaming(
+                &ws,
+                &json!({"command": command, "output": focus}),
+                10,
+                &|bytes| live.lock().unwrap().extend_from_slice(bytes),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            if backend == ShellBackend::InProcess
+                && out.execution.effects == crate::tools::surface::outcome::Effects::Unknown
+            {
+                inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&out);
+                assert!(out.text.starts_with(raw), "{}", out.text);
+                assert!(out.text.contains("[output focus not applied: the command did not settle successfully with exit 0"), "{}", out.text);
+                let uri = out
+                    .execution
+                    .output
+                    .as_ref()
+                    .unwrap()
+                    .artifact
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(
+                    ws.artifacts()
+                        .unwrap()
+                        .read_text(uri, 1024)
+                        .unwrap()
+                        .as_deref(),
+                    Some(raw)
+                );
+                assert_eq!(live.into_inner().unwrap(), raw.as_bytes());
+                continue;
+            }
+            assert!(!out.is_error, "{name}: {}", out.text);
+            let (body, notes) = out.text.split_once("[output focus (").unwrap();
+            assert_eq!(body, expected, "{name}: {focus}");
+            assert!(
+                notes.contains(note) && notes.contains("[exit code: 0]"),
+                "{notes}"
+            );
+            let process = out.process_outcome().unwrap();
+            assert_eq!(process.exit_code, Some(0));
+            assert!(process.output_complete);
+            let integrity = out.execution.output.unwrap();
+            assert_eq!(integrity.capture, Completeness::Complete);
+            assert_eq!(integrity.retention, Completeness::Complete);
+            assert_eq!(integrity.presentation, Completeness::Partial);
+            let uri = integrity.artifact.unwrap();
+            assert!(
+                notes.contains(&format!("[complete output: {uri}]")),
+                "{notes}"
+            );
+            assert_eq!(
+                ws.artifacts()
+                    .unwrap()
+                    .read_text(&uri, 1024)
+                    .unwrap()
+                    .as_deref(),
+                Some(raw)
+            );
+            assert_eq!(live.into_inner().unwrap(), raw.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn output_focus_uses_the_omitted_middle_and_bounds_long_utf8_lines() {
+    let (_dir, ws, _artifacts) = with_artifacts(false);
+    let ws = ws.with_shell_backend(ShellBackend::System);
+    let run = |command, focus| {
+        bash_tool_streaming(
+            &ws,
+            &json!({"command": command, "output": focus}),
+            10,
+            &|_| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    };
+    let middle = run("seq 1 10000", json!({"pattern": "^5000$", "context": 1}));
+    assert!(!middle.is_error, "{}", middle.text);
+    assert!(
+        middle
+            .text
+            .starts_with("4999: 4999\n5000: 5000\n5001: 5001\n"),
+        "{}",
+        middle.text
+    );
+    let wide = format!("printf '%s' '{}'", "💡".repeat(5000));
+    let wide = run(&wide, json!({"tail": 1}));
+    assert!(!wide.is_error && wide.text.contains("view clipped at 16 KiB"));
+    assert!(wide.text.len() < 17 * 1024 && !wide.text.contains('\u{fffd}'));
+}
+
+#[test]
+fn output_focus_preserves_failures_and_never_matches_an_unretained_excerpt() {
+    let (_dir, base, _artifacts) = with_artifacts(false);
+    let (_no_store_dir, no_store) = workspace();
+    for (name, backend) in unsandboxed_backends() {
+        let reference = base.clone().with_shell_backend(backend);
+        let no_store = no_store
+            .clone()
+            .with_shell_backend(backend)
+            .without_sandbox();
+        for (ws, command, code, evidence) in [
+            (
+                &reference,
+                "printf 'wanted\\nreal failure\\n' >&2; exit 7",
+                7,
+                "real failure\n",
+            ),
+            (
+                &reference,
+                "printf 'Traceback (most recent call last):\\n'; true",
+                0,
+                "earlier output reports a failure",
+            ),
+            (
+                &no_store,
+                "printf 'wanted\\nother raw line\\n'",
+                0,
+                "other raw line\n",
+            ),
+        ] {
+            let out = bash_tool_streaming(
+                ws,
+                &json!({"command": command, "output": {"pattern": "^wanted$"}}),
+                10,
+                &|_| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert_eq!(out.is_error, code != 0, "{name}: {}", out.text);
+            assert_eq!(out.process_outcome().unwrap().exit_code, Some(code));
+            assert!(
+                out.text.contains(evidence) && out.text.contains("output focus not applied"),
+                "{name}: {}",
+                out.text
+            );
+            assert!(!out.text.contains("lines selected"), "{name}: {}", out.text);
+        }
+    }
+}
+
+#[test]
+fn output_focus_rejects_invalid_or_incompatible_requests_before_launch() {
+    let (dir, ws) = workspace();
+    let ws = ws
+        .with_shell_backend(ShellBackend::System)
+        .without_sandbox();
+    let cases = [
+        json!({"output": {"head": 1, "tail": 2}}),
+        json!({"output": {"tail": 0}}),
+        json!({"output": {"tail": 201}}),
+        json!({"output": {"head": 1, "context": 1}}),
+        json!({"output": {"pattern": "["}}),
+        json!({"output": {"pattern": ".", "limit": 101}}),
+        json!({"output": {"head": 1}, "check": true}),
+        json!({"output": {"head": 1}, "background": true}),
+        json!({"output": {"head": 1}, "trace": true}),
+    ];
+    for mut args in cases {
+        args["command"] = json!("printf marker > unexpected");
+        let out = bash_tool_streaming_with_adopter(
+            &ws,
+            &args,
+            10,
+            0,
+            &|_| {},
+            &AtomicBool::new(false),
+            &|_: ForegroundJob| panic!("invalid request must not start a job"),
+        );
+        assert!(out.is_err(), "{args}");
+        assert!(!dir.path().join("unexpected").exists(), "{args}");
+    }
+    let args = json!({"command":"printf marker > unexpected", "output":{"head":1}, "pty":true});
+    assert!(bash_tool_pty(&ws, &args, |_| panic!("must not start a terminal")).is_err());
+}
+
 #[cfg(unix)]
 #[test]
 fn minimized_output_keeps_status_diagnostics_and_a_raw_artifact() {
@@ -1839,6 +2046,157 @@ fn unsandboxed_backends() -> Vec<(&'static str, ShellBackend)> {
         backends.push(("inprocess", ShellBackend::InProcess));
     }
     backends
+}
+
+#[cfg(unix)]
+#[test]
+fn scratch_write_hint_requires_a_diagnostic_for_an_external_tmp_write() {
+    let workspace = Path::new("/private/tmp/worktree");
+    for (diagnostic, hint_expected) in [
+        ("mkdir: /tmp/scratch-dir: Read-only file system", true),
+        (
+            "/usr/bin/mkdir: cannot create directory '/tmp/task output': Permission denied",
+            true,
+        ),
+        (
+            "touch: /private/tmp/scratch-file: Operation not permitted",
+            true,
+        ),
+        (
+            "mktemp: failed to create file via template ‘/tmp/scratch.XXXXXX’: Read-only file system",
+            true,
+        ),
+        (
+            "mkdir: /tmp/worktree/.tmp/failed: Read-only file system",
+            false,
+        ),
+        ("mkdir: /tmp/../var/cache: Read-only file system", false),
+        ("mkdir: /tmp-example/d: Read-only file system", false),
+        ("mkdir: /var/tmp/d: Read-only file system", false),
+        ("mkdir: /tmp/d: File exists", false),
+        ("cat: /tmp/d: Permission denied", false),
+        (
+            "cp: cannot open '/tmp/source' for reading: Permission denied",
+            false,
+        ),
+        (
+            "mkdir: /tmp/d\nmkdir: /elsewhere: Operation not permitted",
+            false,
+        ),
+        ("checking /tmp/d: Read-only file system", false),
+    ] {
+        assert_eq!(
+            scratch_write_hint(workspace, diagnostic).is_some(),
+            hint_expected,
+            "{diagnostic}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn foreground_scratch_write_hint_keeps_the_exit_status_and_points_to_real_scratch() {
+    let (_dir, ws) = workspace();
+    let cancel = AtomicBool::new(false);
+    let diagnostic = "mkdir: /tmp/scratch-dir: Read-only file system";
+    for (name, backend) in unsandboxed_backends() {
+        let ws = ws.clone().without_sandbox().with_shell_backend(backend);
+        for exit in [0, 1] {
+            let command = format!("printf '%s\\n' '{diagnostic}' >&2; exit {exit}");
+            let out = launch(&ws, &command, &cancel);
+            assert_eq!(
+                out.process_outcome().unwrap().exit_code,
+                Some(exit),
+                "{name}"
+            );
+            assert_eq!(out.is_error, exit != 0, "{name}");
+            assert!(out.text.contains(diagnostic), "{name}: {}", out.text);
+            assert_eq!(
+                out.text
+                    .contains("[scratch: for temporary output, use \"$TMPDIR\""),
+                exit != 0,
+                "{name}: {}",
+                out.text
+            );
+        }
+        let out = launch(&ws, "mkdir -p \"$TMPDIR/scratch-dir\"", &cancel);
+        if backend == ShellBackend::InProcess {
+            inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&out);
+        } else {
+            assert!(!out.is_error, "{name}: {}", out.text);
+        }
+        assert!(
+            ws.root().join(SCRATCH_DIR).join("scratch-dir").is_dir(),
+            "{name}"
+        );
+        fs::remove_dir(ws.root().join(SCRATCH_DIR).join("scratch-dir")).unwrap();
+    }
+}
+
+#[test]
+fn foreground_failure_source_preserves_exit_and_raw_output_across_backends() {
+    let (_dir, ws) = workspace();
+    let ws = ws.without_sandbox();
+    std::fs::write(ws.root().join("broken.rs"), "fn broken() {}\n").unwrap();
+    for (name, backend) in unsandboxed_backends() {
+        let ws = ws.clone().with_shell_backend(backend);
+        let cancel = AtomicBool::new(false);
+        let command = "printf '%s\\n' 'broken.rs:1: error: fixture'; exit 7";
+        let failed = launch(&ws, command, &cancel);
+        assert_eq!(
+            failed.process_outcome().unwrap().exit_code,
+            Some(7),
+            "{name}"
+        );
+        assert!(
+            failed.text.contains("broken.rs:1: error: fixture"),
+            "{name}"
+        );
+        assert!(!failed.text.contains("[broken.rs#"), "{name}");
+        let source =
+            crate::tools::code::diagnostics::failure_source(&ws, &failed, |_| true).unwrap();
+        assert!(source.contains("\n1:fn broken() {}\n"), "{name}: {source}");
+        let passed = launch(&ws, "echo 'broken.rs:1: error: fixture'", &cancel);
+        assert!(
+            crate::tools::code::diagnostics::failure_source(&ws, &passed, |_| true).is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn foreground_surfaces_a_traceback_masked_by_a_later_command() {
+    let (_dir, ws) = workspace();
+    let ws = ws.without_sandbox();
+    let cancel = AtomicBool::new(false);
+    let failing_step = "(printf '%s\\n' 'Traceback (most recent call last):' '  File \"check.py\", line 1, in <module>' 'ValueError: invalid input' >&2; exit 1)";
+    let masked_step = format!("{failing_step}; echo done");
+    let warning = "[exit 0 is the last step's status; earlier output reports a failure: Traceback (most recent call last):";
+    for (name, backend) in unsandboxed_backends() {
+        let ws = ws.clone().with_shell_backend(backend);
+        let masked = launch(&ws, &masked_step, &cancel);
+        if backend == ShellBackend::InProcess {
+            inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&masked);
+        } else {
+            assert_eq!(masked.process_outcome().unwrap().exit_code, Some(0));
+            assert!(!masked.is_error, "{name}: {}", masked.text);
+        }
+        assert!(masked.text.contains(warning), "{name}: {}", masked.text);
+
+        let failed = launch(&ws, failing_step, &cancel);
+        assert_eq!(failed.process_outcome().unwrap().exit_code, Some(1));
+        assert!(failed.is_error, "{name}: {}", failed.text);
+        assert!(!failed.text.contains(warning), "{name}: {}", failed.text);
+
+        let passed = launch(&ws, "echo Traceback; echo done", &cancel);
+        if backend == ShellBackend::InProcess {
+            inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&passed);
+        } else {
+            assert_eq!(passed.process_outcome().unwrap().exit_code, Some(0));
+            assert!(!passed.is_error, "{name}: {}", passed.text);
+        }
+        assert!(!passed.text.contains(warning), "{name}: {}", passed.text);
+    }
 }
 
 #[test]

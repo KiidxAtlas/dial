@@ -2,7 +2,7 @@
 pub fn speakable(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
     let mut in_fence = false;
-    for line in text.lines() {
+    for line in reply_body(text).lines() {
         let trimmed = line.trim_start();
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             in_fence = !in_fence;
@@ -27,6 +27,25 @@ pub fn speakable(text: &str, max_chars: usize) -> String {
     truncate_at_sentence(out, max_chars)
 }
 
+/// The completion controller's rejected verification report prefixes a diagnostic to a copy
+/// of the candidate Markdown. It can reach both the turn response and read-aloud in saved chats.
+/// Recognize that specific report, not an assistant reply that happens to mention failed checks.
+fn reply_body(text: &str) -> &str {
+    let Some((diagnostic, reply)) = text.trim_start().split_once("\n\n") else {
+        return text;
+    };
+    let reason = diagnostic
+        .strip_prefix("Incomplete: ")
+        .or_else(|| diagnostic.strip_prefix("Blocked: "));
+    if reason.is_some_and(|reason| {
+        reason.starts_with("focused checks failed and have not passed since. Blocking checks: ")
+    }) {
+        reply
+    } else {
+        text
+    }
+}
+
 /// Cut to at most `max_chars` characters, preferring the last sentence end in the second half.
 fn truncate_at_sentence(mut out: String, max_chars: usize) -> String {
     if let Some((end, _)) = out.char_indices().nth(max_chars) {
@@ -39,7 +58,7 @@ fn truncate_at_sentence(mut out: String, max_chars: usize) -> String {
     out
 }
 
-/// Drop leading heading (`#`) and quote (`>`) markers. Only line starts count, so `C#` and `a -> b` survive.
+/// Drop leading Markdown headings, quotes and list markers, but keep punctuation in prose.
 fn strip_block_markers(mut line: &str) -> &str {
     loop {
         let after_hashes = line.trim_start_matches('#');
@@ -49,10 +68,24 @@ fn strip_block_markers(mut line: &str) -> &str {
             line = after_hashes.trim_start();
         } else if let Some(rest) = line.strip_prefix('>') {
             line = rest.trim_start();
+        } else if let Some(rest) = strip_list_marker(line) {
+            line = rest.trim_start();
         } else {
             return line;
         }
     }
+}
+
+fn strip_list_marker(line: &str) -> Option<&str> {
+    if let Some(rest) = line.strip_prefix(['-', '+', '*']) {
+        return rest.starts_with([' ', '\t']).then_some(rest);
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=9).contains(&digits) {
+        let rest = line[digits..].strip_prefix(['.', ')'])?;
+        return rest.starts_with([' ', '\t']).then_some(rest);
+    }
+    None
 }
 
 /// Remove inline markdown from one line. `*` and `_` are emphasis only at word edges, so identifiers

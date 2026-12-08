@@ -443,7 +443,10 @@ impl Agent<'_> {
         use crate::agent::workers::{live_tasks, mailbox};
         let to = args.get("to").filter(|to| !to.is_null());
         let result = self.live_tasks.message_call(args);
-        if args.get("output").is_some() || !self.coordination_enabled() {
+        if args.get("output").is_some()
+            || args.get("progress").is_some_and(|value| value != false)
+            || !self.coordination_enabled()
+        {
             return live_tasks::output(result);
         }
         match (to, result) {

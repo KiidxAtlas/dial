@@ -6,13 +6,14 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { restartForSettings, snapshot } from '../bridge';
 import { cancelRuntimeUpdate, checkRuntimes, confirmRuntimes, planText, resumeRuntimes, reviewRuntimes, runtimeBusy, runtimeSummary, scopeKey, statusLabel, statusTone } from '../runtimeUpdates';
-import { runtimeHost, runtimeReady, runtimeState, shownScope } from '../runtimeUpdateStore';
+import { runtimeCheckReady, runtimeHost, runtimeReady, runtimeState, shownScope } from '../runtimeUpdateStore';
 import SGroup from './settings/SGroup.vue';
 import SRow from './settings/SRow.vue';
 
 const restarting = ref(false);
 const scope = computed(shownScope);
 const state = computed(() => runtimeState(scope.value));
+const canCheck = computed(runtimeCheckReady);
 const ready = computed(runtimeReady);
 const busy = computed(() => runtimeBusy(state.value));
 const availableIds = computed(() => state.value.rows?.filter(r => r.status === 'Available').map(r => r.id) ?? []);
@@ -54,11 +55,11 @@ async function restart() {
 // Check when the page opens or a scope becomes usable, unless it already has a batch to resume.
 function autoCheck(onlyUnchecked = false) {
   const s = state.value;
-  if (ready.value && !busy.value && !s.batch && (!onlyUnchecked || (s.rows === null && !s.error))) check();
+  if (canCheck.value && !busy.value && !s.batch && (!onlyUnchecked || (s.rows === null && !s.error))) check();
 }
 onMounted(() => autoCheck());
 watch(() => scopeKey(scope.value), () => autoCheck());
-watch(ready, now => { if (now) autoCheck(true); });
+watch(canCheck, now => { if (now) autoCheck(true); });
 
 const summary = computed(() => {
   const s = state.value;
@@ -67,7 +68,7 @@ const summary = computed(() => {
   if (s.updating) return `Updating ${s.updating}… This can take a few minutes.`;
   if (remaining.value.length) return ready.value ? 'Resume to recheck the remaining plans and continue.' : 'Return to this conversation with an idle, connected engine to resume.';
   if (plans.value.length) return 'Review the exact plan below, then confirm to install.';
-  if (!ready.value && s.rows === null) return 'Open a project with an idle, connected engine to check.';
+  if (!canCheck.value && s.rows === null) return 'Open a project with a connected engine to check.';
   if (s.rows === null) return s.error ? 'Could not check.' : 'Not checked yet.';
   return runtimeSummary(s.rows);
 });
@@ -77,7 +78,7 @@ const planTitle = computed(() => plans.value.length === 1 ? `Install ${plans.val
   <SGroup title="Runtime updates" description="Local runtimes and tools Dial uses, such as model runners. These update separately from Dial itself.">
     <SRow label="Installed runtimes" :description="summary">
       <button v-if="availableIds.length > 1 && !batch" class="btn btn-primary" :disabled="!ready || busy" @click="review(availableIds)">Update all</button>
-      <button class="btn btn-secondary" :disabled="!ready || busy" @click="check">{{ state.checking ? 'Checking…' : 'Check again' }}</button>
+      <button class="btn btn-secondary" :disabled="!canCheck || busy" @click="check">{{ state.checking ? 'Checking…' : 'Check again' }}</button>
     </SRow>
     <SRow v-for="row in state.rows ?? []" :key="row.id" :label="row.id" :description="state.updating === row.id ? 'Updating…' : state.reviewing === row.id ? 'Reviewing…' : row.detail" :status="{ text: statusLabel(row.status), kind: statusTone(row.status) }">
       <button v-if="row.status === 'Available' || row.status === 'Failed'" class="btn" :class="row.status === 'Available' ? 'btn-primary' : 'btn-secondary'" :disabled="!ready || busy || !!batch" @click="review([row.id])">

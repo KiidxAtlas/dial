@@ -260,12 +260,10 @@ mod project_tests {
 
     #[test]
     fn an_opening_session_shows_its_saved_conversation_read_only() {
-        let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(Source::Preview(Preview::Empty));
         shared.open(Path::new("/projects/first")).unwrap();
         let mut inner = shared.lock();
         let root = inner.sessions.workspace().unwrap().root.clone();
-        inner.previews = crate::session_preview::Previews::new(Some(dir.path().to_owned()));
         let messages = [
             serde_json::json!({"role":"user","content":"hi"}),
             serde_json::json!({"role":"assistant","content":"hello"}),
@@ -756,6 +754,7 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
                     reasoning,
                     streaming,
                     abandoned,
+                    speech_queued,
                 } = entry.as_ref()
                 {
                     let clean = if *streaming {
@@ -775,6 +774,7 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
                             reasoning: reasoning.clone(),
                             streaming: *streaming,
                             abandoned: *abandoned,
+                            speech_queued: *speech_queued,
                         });
                     }
                 }
@@ -801,6 +801,16 @@ pub(crate) fn with_running_identity_chat(
         && let Some(engine) = tab.engine.as_ref()
     {
         run(engine);
+    }
+}
+
+fn register_identity_tools(tab: &Tab, chat: Option<&collab::Chat>) {
+    // Research is unattended and read-only. Registering these tools also occupies the
+    // engine's actor slot, even though the concurrent state read can already report readonly.
+    if !chat.is_some_and(|chat| chat.is_research_tab(tab.id))
+        && let Some(engine) = &tab.engine
+    {
+        crate::identities::agent::register(engine);
     }
 }
 
@@ -838,9 +848,8 @@ fn drain_project(
             if identity_host.is_some()
                 && (connected
                     || (tab.session().is_some() && tab.session() != previous_session.as_deref()))
-                && let Some(engine) = tab.engine.as_ref()
             {
-                crate::identities::agent::register(engine);
+                register_identity_tools(tab, collab_chat.as_deref());
             }
             if let Some(browser) = browser_state {
                 let active_identity = || {
@@ -2044,7 +2053,10 @@ fn workspace_rpc_scoped(
     let inner = shared.lock();
     inner.sessions.allow_work()?;
     if let Some(scope) = scope {
-        if matches!(method, "undo" | "export" | "branch_session") {
+        if matches!(
+            method,
+            "undo" | "export" | "branch_session" | "pack_session" | "label_session"
+        ) {
             check_worker_scope(&inner, root, scope)?;
         } else {
             check_scope(&inner, root, scope)?;
@@ -2099,6 +2111,7 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("restart_model", 60),
     ("warm_local_model", 180),
     ("wrap_up_thinking", 10),
+    ("set_session_review_threshold", 10),
     ("get_settings", 20),
     ("get_default_thinking", 20),
     ("set_default_thinking", 20),
@@ -2183,10 +2196,13 @@ fn engine_call_policy(method: &str, scoped: bool) -> Result<(&'static str, u64),
             | "move_saved_session"
             | "undo"
             | "export"
+            | "pack_session"
+            | "label_session"
             | "branch_session"
             | "list_jobs"
             | "stop_job"
             | "contract"
+            | "set_session_review_threshold"
     ) && !scoped
     {
         return Err(format!(
@@ -2218,10 +2234,13 @@ mod engine_call_tests {
         for method in [
             "undo",
             "export",
+            "pack_session",
+            "label_session",
             "branch_session",
             "list_jobs",
             "stop_job",
             "contract",
+            "set_session_review_threshold",
         ] {
             assert!(engine_call_policy(method, false).is_err());
             assert!(engine_call_policy(method, true).is_ok());
@@ -2240,13 +2259,18 @@ async fn engine_call(
     expect_session: Option<SessionScope>,
 ) -> Result<serde_json::Value, engine::RpcFailure> {
     let (method, secs) = engine_call_policy(&method, expect_session.is_some())?;
-    if matches!(method, "list_jobs" | "stop_job")
-        && !expect_session.as_ref().is_some_and(|scope| {
-            scope.engine_id.is_some()
-                && scope.session_id.as_deref().is_some_and(|id| !id.is_empty())
-        })
-    {
-        return Err("Background jobs must name their exact engine and session".into());
+    if matches!(
+        method,
+        "list_jobs" | "stop_job" | "set_session_review_threshold"
+    ) && !expect_session.as_ref().is_some_and(|scope| {
+        scope.engine_id.is_some() && scope.session_id.as_deref().is_some_and(|id| !id.is_empty())
+    }) {
+        return Err(if method == "set_session_review_threshold" {
+            "Nudge thresholds must name their exact engine and session"
+        } else {
+            "Background jobs must name their exact engine and session"
+        }
+        .into());
     }
     let params = params.unwrap_or_else(|| serde_json::json!({}));
     if method == "move_saved_session"
@@ -2256,6 +2280,10 @@ async fn engine_call(
     {
         return Err("Moving a chat must name its exact session ID".into());
     }
+    // Target lookup is a view read; the writes must acknowledge their original destination even
+    // if the user switches chats while the journal or archive is being synced.
+    let transcript_write =
+        method == "pack_session" || (method == "label_session" && params.get("action").is_none());
     let reply = workspace_rpc_scoped(
         &shared,
         &workspace_root,
@@ -2271,7 +2299,8 @@ async fn engine_call(
             | "set_setting"
             | "reset_setting"
             | "apply_settings"
-    ) {
+    ) || transcript_write
+    {
         // These writes stay in the scope chosen at dispatch. Switching tabs cannot redirect
         // them or obscure their outcome; a later settings apply has its own scope check.
         rpc_reply_coded(reply, Some(Duration::from_secs(secs))).await?
@@ -2538,7 +2567,9 @@ async fn send_prompt<R: tauri::Runtime>(
             if identity_id.as_deref() != Some(action.identity_id.as_str()) {
                 return Err("The active Identity changed. The action was not sent.".into());
             }
-            identities.check_action_run(action, &text)?;
+            if identities.check_action_run(&action, &text)? {
+                crate::identities::changed(webview.app_handle(), Some(&action.identity_id));
+            }
         }
         let tab = inner.sessions.tabs_mut().active_mut();
         let type_context =
@@ -2914,18 +2945,37 @@ async fn abort(
 
 /// A fresh session; while the one on screen works, in a new engine beside it.
 #[tauri::command]
-fn new_session(
+async fn new_session(
     shared: State<'_, Shared>,
     workspace_root: String,
     session_id: Option<String>,
     only_if_idle: Option<bool>,
-) -> Result<(), String> {
+    confirm_created: Option<bool>,
+) -> Result<Option<String>, String> {
+    let (reply, receipt) = if confirm_created.unwrap_or(false) {
+        let (tx, rx) = mpsc::channel();
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
     start_session(
         &shared,
         &workspace_root,
         session_id.as_deref(),
         only_if_idle.unwrap_or(false),
-    )
+        reply,
+    )?;
+    let Some(receipt) = receipt else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        receipt
+            .recv_timeout(Duration::from_secs(60))
+            .map_err(|error| format!("No new chat confirmation from Dial: {error}"))?
+            .map(Some)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn start_session(
@@ -2933,6 +2983,7 @@ fn start_session(
     workspace_root: &str,
     session_id: Option<&str>,
     only_if_idle: bool,
+    reply: Option<crate::tabs::NewSessionReply>,
 ) -> Result<(), String> {
     let mut inner = shared.lock();
     inner.sessions.allow_work()?;
@@ -2946,6 +2997,7 @@ fn start_session(
         only_if_idle,
         &|| shared.spawn(&root),
         PREVIEW_NOTICE,
+        reply,
     )?;
     drop(inner);
     shared.poke();
@@ -3101,30 +3153,67 @@ async fn delete_sessions(
     Ok(())
 }
 
-/// Rename session `session_id`: in the tab that runs it, else here (opening it first).
+/// Rename the exact journal in its owning worker, or via the active project if closed.
 #[tauri::command]
-fn rename_session(
+async fn rename_session(
     app: AppHandle,
     shared: State<'_, Shared>,
+    workspace_root: String,
     session_id: String,
     title: String,
 ) -> Result<(), String> {
-    let mut inner = shared.lock();
-    let tabs = inner.sessions.tabs_mut();
-    let index = match tabs.route_resume(&session_id) {
-        Route::Switch(index) => index,
-        Route::Here | Route::Spawn => tabs.active_index(),
-        Route::Closing => {
-            return Err("That session is still closing. Try again in a moment.".into());
+    let reply = {
+        let mut inner = shared.lock();
+        inner.sessions.allow_work()?;
+        if inner.sessions.root() != Some(workspace_root.as_str()) {
+            return Err("The project changed. Try again from the current project.".into());
         }
-        Route::Elsewhere => return Err(OPEN_ELSEWHERE.into()),
+        let tabs = inner.sessions.tabs_mut();
+        let index = match tabs.route_resume(&session_id) {
+            Route::Switch(index) => index,
+            Route::Here | Route::Spawn => tabs.active_index(),
+            Route::Closing => {
+                return Err("That session is still closing. Try again in a moment.".into());
+            }
+            Route::Elsewhere => return Err(OPEN_ELSEWHERE.into()),
+        };
+        let tab = tabs.get_mut(index).ok_or("That session is not open")?;
+        if tab.opening_session() || (!tab.model.rename_session_supported && tab.transitioning()) {
+            return Err("The chat is still opening. Try again in a moment.".into());
+        }
+        if !tab.model.rename_session_supported {
+            // Compatibility with private engines that only rename their active conversation.
+            let commands = tab.model.rename_session(&session_id, &title)?;
+            dispatch(&app, tab.engine.as_ref(), commands);
+            return Ok(());
+        }
+        tab.engine.as_ref().ok_or("Dial is not connected")?.rpc(
+            "rename_session",
+            serde_json::json!({"session_id": session_id, "title": title}),
+        )?
     };
-    let tab = tabs
-        .iter_mut()
-        .nth(index)
-        .ok_or("That session is not open")?;
-    let commands = tab.model.rename_session(&session_id, &title)?;
-    dispatch(&app, tab.engine.as_ref(), commands);
+    let result = rpc_reply(reply, None).await?;
+    let title = result["title"]
+        .as_str()
+        .filter(|_| result["session_id"].as_str() == Some(&session_id))
+        .ok_or("Dial did not confirm the new chat title")?;
+    let mut inner = shared.lock();
+    if inner.sessions.root() == Some(workspace_root.as_str()) {
+        for tab in inner.sessions.tabs_mut().iter_mut() {
+            if let Some(row) = tab
+                .model
+                .sessions
+                .iter_mut()
+                .find(|row| row.id == session_id)
+            {
+                row.title = title.to_owned();
+            }
+        }
+        let tab = inner.sessions.tabs().active();
+        dispatch(&app, tab.engine.as_ref(), vec![Command::ListSessions]);
+    }
+    drop(inner);
+    shared.poke();
     Ok(())
 }
 
@@ -3212,20 +3301,30 @@ pub(crate) fn browser_project(app: &AppHandle, root: &str) -> bool {
 /// Copy session `session_id` into a new one and open the copy.
 #[tauri::command]
 fn fork_session(
-    app: AppHandle,
     shared: State<'_, Shared>,
+    workspace_root: String,
     session_id: String,
 ) -> Result<(), String> {
-    let inner = shared.lock();
-    let tab = inner.sessions.tabs().active();
-    if tab.model.conversation.turn_running() {
-        return Err("Stop the running turn (Esc) before duplicating".into());
+    start_duplicate(&shared, &workspace_root, session_id)
+}
+
+fn start_duplicate(
+    shared: &Shared,
+    workspace_root: &str,
+    session_id: String,
+) -> Result<(), String> {
+    let mut inner = shared.lock();
+    inner.sessions.allow_work()?;
+    if inner.sessions.root() != Some(workspace_root) {
+        return Err("The project changed. Reopen the original project.".into());
     }
-    dispatch(
-        &app,
-        tab.engine.as_ref(),
-        vec![Command::ForkSession(session_id)],
-    );
+    inner.sessions.tabs_mut().duplicate_session(
+        session_id,
+        || shared.spawn(Path::new(workspace_root)),
+        PREVIEW_NOTICE,
+    )?;
+    drop(inner);
+    shared.poke();
     Ok(())
 }
 
@@ -3238,10 +3337,7 @@ fn export_session(
     expect_session: SessionScope,
     path: String,
 ) -> Result<(), String> {
-    let inner = shared.lock();
-    check_worker_scope(&inner, &workspace_root, &expect_session)
-        .map_err(|error| error.to_string())?;
-    let root = PathBuf::from(workspace_root);
+    let root = PathBuf::from(&workspace_root);
     // The dialog may report the folder through a symlink (`/var` and `/private/var` on macOS).
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let chosen = Path::new(&path);
@@ -3255,6 +3351,10 @@ fn export_session(
     if relative.is_empty() {
         return Err("Choose a file name".into());
     }
+    let inner = shared.lock();
+    check_worker_scope(&inner, &workspace_root, &expect_session)
+        .map_err(|error| error.to_string())?;
+    let session_id = expect_session.session_id.ok_or("No session is open")?;
     inner
         .sessions
         .tabs()
@@ -3262,7 +3362,10 @@ fn export_session(
         .engine
         .as_ref()
         .ok_or("Dial is not connected")?
-        .enqueue(Command::Export(relative))
+        .enqueue(Command::Export {
+            session_id,
+            path: relative,
+        })
 }
 
 /// Undo the last turn of the session on screen, files included. Refusals before the request are
@@ -4770,11 +4873,18 @@ fn run_app(
                 crate::agent_browser::remove_endpoint(file);
             }
             // Shut every engine down gracefully (bounded, in parallel) before the process ends.
-            let tabs = shared.lock().sessions.take_workers();
+            let (tabs, previews) = {
+                let mut inner = shared.lock();
+                (
+                    inner.sessions.take_workers(),
+                    std::mem::take(&mut inner.previews),
+                )
+            };
             let closing: Vec<_> = tabs
                 .into_iter()
                 .map(|tab| thread::spawn(move || drop(tab)))
                 .collect();
+            previews.finish();
             for handle in closing {
                 let _ = handle.join();
             }

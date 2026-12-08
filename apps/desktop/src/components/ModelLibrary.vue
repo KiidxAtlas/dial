@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
+import { ask } from "../confirmation";
 import catalog from "../modelLibrary.json";
 import {
   downloadProgress,
@@ -186,7 +187,7 @@ async function loadDecisions(refresh = false) {
 }
 async function useDecision(model: DecisionModel) {
   const root = modelRoleRoot.value;
-  if (!root || decisionBusy.value || snapshot.value?.turnRunning) return;
+  if (!root || decisionBusy.value) return;
   const version = decisionVersion;
   const here = () => mounted && modelRoleRoot.value === root && version === decisionVersion;
   decisionBusy.value = true;
@@ -230,73 +231,106 @@ async function loadEmbeddings(refresh = false) {
   }
 }
 const embeddingKey = (m: EmbeddingModel) => `${m.provider}/${m.model_id}`;
-async function embeddingAction(key: string, run: (root: string) => Promise<void>) {
+async function embeddingAction(key: string, run: (root: string, here: () => boolean) => Promise<void>) {
   const root = embeddingRoot.value;
+  const { sessionId, engineId } = snapshot.value ?? {};
+  const here = () => mounted && embeddingRoot.value === root && roleSessionId.value === sessionId && roleEngineId.value === engineId;
   if (!root || embeddingBusy.value) return;
   embeddingBusy.value = key;
   embeddingResult.value = "";
   embeddingError.value = "";
   try {
-    await run(root);
+    await run(root, here);
   } catch (e) {
-    if (mounted && embeddingRoot.value === root) embeddingError.value = readable(e);
+    if (here()) embeddingError.value = readable(e);
   } finally {
     embeddingBusy.value = "";
   }
 }
 function downloadEmbedding(name: string) {
-  return embeddingAction(name, async (root) => {
-    const result = await setupEmbeddingModel(name, root, { confirm: false });
-    if (!result || !mounted || embeddingRoot.value !== root) return;
+  return embeddingAction(name, async (root, here) => {
+    const result = await setupEmbeddingModel(name, root);
+    if (!result || !here()) return;
     embeddingResult.value = result;
     await loadEmbeddings(true);
   });
 }
 function useEmbedding(model: EmbeddingModel) {
-  return embeddingAction(embeddingKey(model), async (root) => {
+  return embeddingAction(embeddingKey(model), async (root, here) => {
     const version = embeddingVersion;
-    const here = () => mounted && embeddingRoot.value === root && version === embeddingVersion;
+    const stillCurrent = () => here() && version === embeddingVersion;
     const ready = await prepareLibraryRole('embedding', model, root);
-    if (ready && here() && await assignListedRole('embedding', ready, root) && here()) await loadEmbeddings();
+    if (ready && stillCurrent() && await assignListedRole('embedding', ready, root) && stillCurrent()) await loadEmbeddings();
   });
 }
 // Offer the SDXL repository with the Diffusers safetensors layout the engine can load.
 const imagePicks = ["stabilityai/sdxl-turbo"];
-const imageInstall = ref<{ repo: string; root: string; stillHere: () => boolean } | null>(null);
+interface ImageInstall {
+  repo: string;
+  root: string;
+  ready: boolean;
+  activating: boolean;
+}
+const imageInstall = ref<ImageInstall | null>(null);
 const suggestedImages = computed(() => imagePicks.filter(matches));
 const imageInstallResult = ref('');
-let imageOrigin = 0;
+const imageTurnRunning = computed(() => !!snapshot.value?.turnRunning);
 watch([images, modelRoleRoot, roleEngineId, roleSessionId], () => {
-  imageOrigin++;
+  // A transfer can continue globally, but approval to use it belongs to this view and chat.
+  imageInstall.value = null;
   imageInstallResult.value = '';
 }, { flush: 'sync' });
-async function installImage(repo: string) {
-  const snap = snapshot.value;
+watch(imageTurnRunning, running => {
+  if (!running && imageInstall.value?.ready) void activateImage(imageInstall.value);
+});
+async function installImage(repo: string, cached = false) {
   const root = modelRoleRoot.value;
-  if (!root || !snap || snap.turnRunning || pending.value || settingUp.value || status.value?.running || imageInstall.value) return;
-  const origin = imageOrigin;
-  const stillHere = () => mounted && imageOrigin === origin;
+  if (!root || pending.value || settingUp.value || status.value?.running || imageInstall.value) return;
   imageInstallResult.value = '';
-  imageInstall.value = { repo, root, stillHere };
-  await downloadHub(repo, 0, undefined, async () => stillHere() && await engine.setupRuntime('sd-cpp') && stillHere());
+  error.value = '';
+  imageInstall.value = { repo, root, ready: false, activating: false };
+  const install = imageInstall.value;
+  if (!cached) return downloadHub(repo, 0, undefined, install);
+  if (!await ask(`Check ${repo} and use it for the image role if it works? Any required runtime installation asks separately.`, { title: 'Use downloaded image model?' })) {
+    if (imageInstall.value === install) imageInstall.value = null;
+    return;
+  }
+  await activateImage(install);
 }
 
-async function finishImageDownload(install: NonNullable<typeof imageInstall.value>, done: DownloadStatus) {
+function finishImageDownload(install: ImageInstall, done: DownloadStatus) {
+  if (imageInstall.value !== install) return;
+  if (done.repo !== install.repo || !done.completed) imageInstall.value = null;
+  else void activateImage(install);
+}
+
+async function activateImage(install: ImageInstall) {
+  const stillHere = () => mounted && imageInstall.value === install;
+  if (!stillHere() || install.activating) return;
+  install.ready = true;
+  if (imageTurnRunning.value) return;
+  install.activating = true;
+  let retryWhenIdle = false;
   try {
-    if (done.repo !== install.repo || !done.completed || !install.stillHere()) return;
-    const { root } = install;
+    if (!await engine.setupRuntime('sd-cpp') || !stillHere()) return;
+    if (imageTurnRunning.value) { retryWhenIdle = true; return; }
+    const { repo, root } = install;
     const { rows, warning } = await discoverImageModels(root, true);
-    if (!install.stillHere()) return;
-    const model = rows.find(row => row.provider === 'mlx' && row.label === install.repo && row.sources?.includes('local') && libraryRoleOffered(row, 'image'));
+    if (!stillHere()) return;
+    if (imageTurnRunning.value) { retryWhenIdle = true; return; }
+    const model = rows.find(row => row.provider === 'mlx' && row.label === repo && row.sources?.includes('local') && libraryRoleOffered(row, 'image'));
     if (!model) throw new Error(warning || 'The downloaded checkpoint is not usable by this engine.');
     const ready = await prepareLibraryRole('image', model, root);
-    if (ready && install.stillHere() && !snapshot.value?.turnRunning && await assignListedRole('image', ready, root) && install.stillHere()) {
-      imageInstallResult.value = `${install.repo} is now assigned to the image role.`;
+    if (!stillHere()) return;
+    if (imageTurnRunning.value) { retryWhenIdle = true; return; }
+    if (ready && await assignListedRole('image', ready, root) && stillHere()) {
+      imageInstallResult.value = `${repo} is now assigned to the image role.`;
     }
   } catch (e) {
-    if (install.stillHere()) error.value = `Could not use ${install.repo}: ${readable(e)}`;
+    if (stillHere()) error.value = `Could not use ${install.repo}: ${readable(e)}`;
   } finally {
-    imageInstall.value = null;
+    install.activating = false;
+    if (stillHere() && !retryWhenIdle) imageInstall.value = null;
     inventoryRevision.value++;
   }
 }
@@ -455,8 +489,8 @@ const openedOptions = computed(() =>
   hubDownloadOptions(opened.value?.files ?? [], ggufMode.value, systemRam.value),
 );
 const repoBytes = computed(() => openedOptions.value.pick?.bytes ?? 0);
-async function downloadHub(repo: string, bytes: number, file?: string, prepareImage?: () => Promise<boolean>) {
-  if (pending.value || (settingUp.value && !prepareImage)) return;
+async function downloadHub(repo: string, bytes: number, file?: string, install?: ImageInstall) {
+  if (pending.value || settingUp.value) return;
   let started = false;
   pending.value = true;
   error.value = "";
@@ -469,14 +503,14 @@ async function downloadHub(repo: string, bytes: number, file?: string, prepareIm
       bytes ? size(bytes) : "unknown size",
       bytes,
       file,
-      prepareImage,
+      !!install,
     );
     if (next) {
       started = true;
       failedStart.value = null;
       status.value = next;
-      if (prepareImage && !next.running && imageInstall.value) {
-        void finishImageDownload(imageInstall.value, next);
+      if (install && !next.running) {
+        finishImageDownload(install, next);
         void loadCached();
       }
     }
@@ -485,7 +519,7 @@ async function downloadHub(repo: string, bytes: number, file?: string, prepareIm
     error.value = String(e);
   } finally {
     pending.value = false;
-    if (prepareImage && !started) imageInstall.value = null;
+    if (install && !started && imageInstall.value === install) imageInstall.value = null;
     if (mounted) void refresh();
   }
 }
@@ -571,8 +605,8 @@ async function act(model?: (typeof catalog)[number]) {
 watch(status, (next, previous) => {
   if (!next || next.running || !previous?.running) return;
   void loadCached();
-  if (imageInstall.value) void finishImageDownload(imageInstall.value, next);
-  else inventoryRevision.value++;
+  if (imageInstall.value && !imageInstall.value.ready) finishImageDownload(imageInstall.value, next);
+  inventoryRevision.value++;
   if (snapshot.value?.connection.state === "live") void engine.refreshModels();
 });
 onMounted(() => {
@@ -759,13 +793,13 @@ onBeforeUnmount(() => {
           <strong :title="model.model_id">{{ modelRowName(model) }}</strong>
           <p>{{ model.provider_label }}<template v-if="displayModelName(model.model_id) !== modelRowName(model)"> · {{ displayModelName(model.model_id) }}</template></p>
         </div>
-        <button class="btn btn-secondary" :disabled="model.current || embeddingLoading || !!embeddingBusy || snapshot?.turnRunning"
+        <button class="btn btn-secondary" :disabled="model.current || embeddingLoading || !!embeddingBusy"
           :aria-label="model.current ? 'Current embedding model' : `Use ${model.label} for embeddings`" @click="useEmbedding(model)">
           {{ model.current ? "In use" : "Use for embeddings" }}
         </button>
       </article>
       <h3>Suggested Ollama models</h3>
-      <p class="note">Downloads through Ollama, setting it up if needed, then sets the default embedding model for all projects.</p>
+      <p class="note">Downloads through Ollama, setting it up if needed, then saves the default embedding model for all projects. A running chat picks up the change between turns.</p>
       <p v-if="embeddingBusy && suggestedEmbeddings.some(m => m.name === embeddingBusy)" role="status">Setting up {{ embeddingBusy }}. Downloads can take a few minutes.</p>
       <aside v-if="embeddingResult" class="embedding-result" role="status">{{ embeddingResult }}</aside>
       <article v-for="model in suggestedEmbeddings" :key="model.name">
@@ -773,7 +807,7 @@ onBeforeUnmount(() => {
           <strong>{{ model.name }}</strong>
           <p>{{ model.description }} · {{ model.dims }} dimensions · About {{ size(model.sizeMb * 1e6) }}</p>
         </div>
-        <button class="btn btn-secondary" :disabled="!embeddingRoot || embeddingLoading || !!embeddingBusy || snapshot?.turnRunning"
+        <button class="btn btn-secondary" :disabled="!embeddingRoot || embeddingLoading || !!embeddingBusy"
           :aria-label="`Download and use ${model.name}`" @click="downloadEmbedding(model.name)">
           {{ embeddingBusy === model.name ? "Setting up…" : "Download & use" }}
         </button>
@@ -798,7 +832,7 @@ onBeforeUnmount(() => {
           <p v-if="model.role_readiness?.decision?.capabilities?.active_message_steering === false || model.provider === 'typesafe'">Supports shared judgments, not active-message steering.</p>
         </div>
         <button class="btn btn-secondary"
-          :disabled="model.current || decisionLoading || decisionBusy || snapshot?.turnRunning"
+          :disabled="model.current || decisionLoading || decisionBusy"
           :aria-label="model.current ? `Current decision model: ${model.label}` : `Use ${model.label} for decisions`"
           @click="useDecision(model)">
           {{ model.current ? "In use" : "Use for decisions" }}
@@ -808,16 +842,18 @@ onBeforeUnmount(() => {
     </template>
     <template v-else-if="images">
       <h3>Suggested image models</h3>
-      <p class="note">Download a checkpoint, set up stable-diffusion.cpp if needed, and use it for images. Dial asks before installing local tools. Automatic setup isn't available on every system.</p>
+      <p class="note">Download a checkpoint any time. When your chat is idle, Dial checks it and sets it up for images. Dial asks before installing local tools. Automatic setup isn't available on every system.</p>
       <p v-if="!modelRoleRoot" class="note">Connect a project engine to download and use a local image generator.</p>
-      <p v-if="imageInstall && !status?.running && !pending" role="status">Checking the downloaded image generator…</p>
+      <p v-if="imageInstall?.ready" role="status">{{ imageTurnRunning && !imageInstall.activating ? 'Downloaded. Waiting for this turn to finish before setting up the image generator…' : 'Setting up and checking the downloaded image generator…' }}</p>
       <p v-if="imageInstallResult" role="status">{{ imageInstallResult }}</p>
       <article v-for="repo in suggestedImages" :key="repo">
         <div><strong>{{ repo }}</strong></div>
         <button v-if="!isCached(repo) || (status?.repo === repo && status.retryable)" class="btn btn-secondary"
-          :aria-label="`Download and use ${repo}`" :disabled="!modelRoleRoot || pending || settingUp || status?.running || !!imageInstall || snapshot?.turnRunning"
+          :aria-label="`Download and use ${repo}`" :disabled="!modelRoleRoot || pending || settingUp || status?.running || !!imageInstall"
           @click="installImage(repo)">Download &amp; use</button>
-        <p v-else>In your cache. If usable, it appears under Available image models.</p>
+        <button v-else-if="!imageInstallResult" class="btn btn-secondary" :disabled="!modelRoleRoot || pending || settingUp || status?.running || !!imageInstall"
+          @click="installImage(repo, true)">Set up &amp; use cached model</button>
+        <p v-else>In your cache.</p>
       </article>
       <p v-if="!suggestedImages.length">No suggested image models match.</p>
       <AvailableModels v-if="!preview" kind="image" :query="query" :inventory-revision="inventoryRevision" />

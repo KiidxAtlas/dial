@@ -384,6 +384,32 @@ fn completion_tool_defers_acceptance_until_the_new_result_is_incorporated() {
 
 #[test]
 fn tool_free_yield_waits_for_an_event_before_the_next_model_request() {
+    use crate::agent::workers::{live_tasks, mailbox::Team};
+    struct ProgressThenRelease {
+        team: Team,
+        release: Option<mpsc::Sender<()>>,
+        waits: usize,
+        updates: usize,
+    }
+    impl Ui for ProgressThenRelease {
+        fn notice(&mut self, text: &str) {
+            if text.starts_with("Waiting for running work without model polling:") {
+                self.waits += 1;
+                live_tasks::route(
+                    &self.team,
+                    "task-1",
+                    &json!({"to":"parent","progress":true,"text":"routine progress fixture"}),
+                )
+                .unwrap();
+            }
+        }
+
+        fn received_message(&mut self, _notice: &str, _from: &str, text: &str) {
+            assert_eq!(text, "routine progress fixture");
+            self.updates += 1;
+            self.release.take().unwrap().send(()).unwrap();
+        }
+    }
     use crate::llm::fake::{self, Script};
     let sse = |text: &str| {
         let event = json!({"choices":[{"delta":{"content":text}}]});
@@ -408,10 +434,13 @@ fn tool_free_yield_waits_for_an_event_before_the_next_model_request() {
             5,
         ));
         let (_name, release) = pending_cell(agent, "expected diagnostic");
-        let mut ui = ReleaseOnWait {
+        let team = agent.live_tasks.team().clone();
+        team.enlist("task-1", "scout", Box::new(|| {})).unwrap();
+        let mut ui = ProgressThenRelease {
+            team,
             release: Some(release),
             waits: 0,
-            input: false,
+            updates: 0,
         };
         let report = agent
             .turn(
@@ -437,6 +466,7 @@ fn tool_free_yield_waits_for_an_event_before_the_next_model_request() {
             ui.waits, 1,
             "the first yield must suspend rather than request polling"
         );
+        assert_eq!(ui.updates, 1);
         let requests: Vec<_> = server
             .requests()
             .into_iter()
@@ -447,6 +477,16 @@ fn tool_free_yield_waits_for_an_event_before_the_next_model_request() {
         assert!(
             second["messages"].to_string().contains("finished]"),
             "{second}"
+        );
+        assert!(
+            !fake::body(&requests[0])["messages"]
+                .to_string()
+                .contains("routine progress fixture")
+        );
+        assert!(
+            second["messages"]
+                .to_string()
+                .contains("routine progress fixture")
         );
     });
 }

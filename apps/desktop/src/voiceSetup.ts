@@ -1,12 +1,19 @@
 import { ref } from 'vue';
 
 export type VoiceTarget = 'microphone' | 'speaker';
-export type VoiceSetupReport = { ready: boolean; options: { id: string; label: string }[] };
+export type VoiceSetupReport = {
+  ready: boolean;
+  options: { id: string; label: string }[];
+  problem?: string;
+  setupBlocker?: string | null;
+};
 export type VoiceSetupRequest = (kind: VoiceTarget, choice?: string) => Promise<VoiceSetupReport>;
+
+export const isPiperModelChoice = (choice: string | undefined) => choice?.startsWith('piper:') === true;
 
 /** Expansion and downloads are user actions, separate from checking the current configuration. */
 export function useVoiceSetup() {
-  const prompt = ref<{ kind: VoiceTarget; options: VoiceSetupReport['options'] } | null>(null);
+  const prompt = ref<(Omit<VoiceSetupReport, 'ready'> & { kind: VoiceTarget }) | null>(null);
   const busy = ref(false);
   const error = ref('');
   let revision = 0;
@@ -20,7 +27,7 @@ export function useVoiceSetup() {
     error.value = '';
   }
 
-  async function check(kind: VoiceTarget, request: VoiceSetupRequest, resume: () => unknown) {
+  async function check(kind: VoiceTarget, request: VoiceSetupRequest, resume: () => unknown, { offerReadyOptions = false } = {}) {
     if (busy.value) return;
     clear();
     const expected = revision;
@@ -29,8 +36,8 @@ export function useVoiceSetup() {
     try {
       const report = await request(kind);
       if (expected !== revision) return;
-      if (report.ready) await resume();
-      else prompt.value = { kind, options: report.options };
+      if (report.ready && !(offerReadyOptions && report.options.length)) await resume();
+      else prompt.value = { kind, options: report.options, problem: report.problem, setupBlocker: report.setupBlocker };
     } catch (cause) {
       if (expected === revision) {
         prompt.value = { kind, options: [] };

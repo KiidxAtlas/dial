@@ -47,28 +47,19 @@ impl Kind {
 #[derive(Clone, Debug)]
 pub struct Policy {
     pub kind: Kind,
-    pub initial_reasoning_secs: u64,
     pub lightweight: bool,
     /// The request explicitly asks for verification ("verify", "verified", "verification").
     pub verification_requested: bool,
 }
 impl Policy {
-    pub fn for_prompt(prompt: &str, configured_secs: u64) -> Self {
+    pub fn for_prompt(prompt: &str) -> Self {
         let kind = Kind::classify(prompt);
         let complex = prompt.len() > 1200
             || ["across", "migration", "architecture", "multiple"]
                 .iter()
                 .any(|w| prompt.to_lowercase().contains(w));
-        let initial_reasoning_secs = configured_secs.min(if complex {
-            60
-        } else if kind == Kind::General {
-            10
-        } else {
-            40
-        });
         Self {
             kind,
-            initial_reasoning_secs,
             lightweight: !complex && prompt.len() <= 600 && kind != Kind::Debugging,
             verification_requested: asks_for_verification(prompt),
         }

@@ -58,6 +58,8 @@ export function newRuntimeState(): RuntimeState {
 export interface RuntimeHost {
   /** `runtime_update` for this scope; dispatch is scoped but the reply stays with its caller. */
   call<T>(params: Record<string, unknown>): Promise<T>;
+  /** This scope is shown and connected; a chat turn need not be idle. */
+  checkReady(): boolean;
   /** This scope is shown, connected and idle. */
   ready(): boolean;
   /** This scope is still the one shown. */
@@ -108,7 +110,7 @@ export function engineStopped(s: RuntimeState) {
 }
 
 export async function checkRuntimes(s: RuntimeState, host: RuntimeHost) {
-  if (!host.ready() || s.checking) return;
+  if (!host.checkReady() || s.checking) return;
   s.checking = true; s.error = '';
   const engine = s.engine;
   try {

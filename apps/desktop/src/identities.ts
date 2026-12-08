@@ -54,6 +54,7 @@ export interface IdentityActionDraft {
   prompt: string;
   onLoad: boolean;
   everyMinutes: number | null;
+  scheduledAt?: number | null;
 }
 
 export interface IdentityAction extends IdentityActionDraft {
@@ -390,16 +391,29 @@ export async function setActiveIdentity(id: string | null, root?: string | null,
   }
 }
 
+async function writeSelection(root: string, session: string, id: string | null, draft: boolean) {
+  if (!isTauri()) {
+    const key = sessionKey(root, session);
+    if (!draft || !identities.selections[key]) identities.selections[key] = { id, changedByAgent: false };
+    return;
+  }
+  if (!identities.preferencesLoaded) await refreshPreferences();
+  await invoke("identities_select", { root, session, id, draft });
+  await refreshPreferences();
+}
+
 function saveSelection(root: string, session: string, id: string | null, draft: boolean) {
+  return queuePreferences(() => writeSelection(root, session, id, draft));
+}
+
+/** Reserve the selection before the new chat is shown so its first send awaits the default. */
+export function selectIdentityForNewSession(root: string, created: Promise<string>, id: string) {
   return queuePreferences(async () => {
-    if (!isTauri()) {
-      const key = sessionKey(root, session);
-      if (!draft || !identities.selections[key]) identities.selections[key] = { id, changedByAgent: false };
-      return;
-    }
-    if (!identities.preferencesLoaded) await refreshPreferences();
-    await invoke("identities_select", { root, session, id, draft });
-    await refreshPreferences();
+    const session = await created;
+    if (identities.loaded && !identities.list.some(item => item.id === id)) return session;
+    try { await writeSelection(root, session, id, true); }
+    catch (error) { showToast(`Could not set the folder's default Identity: ${String(error)}`); }
+    return session;
   });
 }
 

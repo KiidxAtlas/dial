@@ -175,6 +175,29 @@ fn a_worker_reaches_the_parent_and_the_parent_reaches_a_worker() {
 }
 
 #[test]
+fn progress_does_not_spend_actionable_capacity_or_skip_ui_when_delivery_races() {
+    let team = Team::open(1);
+    team.enlist("task-1", "scout", quiet()).unwrap();
+    team.send_progress("task-1", PARENT, "first").unwrap();
+    assert!(!team.has_mail(PARENT));
+    assert!(team.drain_progress().is_empty(), "not shown yet");
+    assert_eq!(team.progress_for_ui()[0].text, "first");
+    assert_eq!(team.traffic("task-1")[0].preview, "first");
+    assert!(
+        team.send_progress("task-1", PARENT, "queued already")
+            .is_err()
+    );
+
+    team.send("task-1", PARENT, "blocked").unwrap();
+    assert_eq!(team.drain(PARENT)[0].text, "blocked");
+    assert!(team.progress_for_ui().is_empty(), "shown only once");
+    assert_eq!(team.drain_progress()[0].text, "first");
+    assert!(team.drain_progress().is_empty(), "delivered only once");
+    team.send_progress("task-1", PARENT, "second").unwrap();
+    assert_eq!(team.progress_for_ui()[0].text, "second");
+}
+
+#[test]
 fn a_worker_broadcast_reaches_siblings_but_not_itself_or_the_parent() {
     let team = Team::open(8);
     team.enlist("task-1", "a", quiet()).unwrap();

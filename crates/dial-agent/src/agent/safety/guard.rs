@@ -613,7 +613,7 @@ fn promise_fulfilled_by_calls(category: &str, calls: &[ToolCall]) -> bool {
             .any(|call| matches!(call.name.as_str(), "verify" | "bash" | "eval")),
         "inspection" => calls
             .iter()
-            .any(crate::agent::workflow::research::is_observation),
+            .any(crate::agent::behavior::research::is_observation),
         _ => false,
     }
 }
@@ -960,6 +960,9 @@ const SERIAL_WARN: u32 = 3;
 /// is told to send them together. After an edit lands, its receipt is the only new evidence, so
 /// the follow-on was usually decided already; two occurrences separate a habit from one fix.
 const SPLIT_WARN: u32 = 2;
+/// Consecutive rounds whose only work call was a shell command that is not a read-only lookup
+/// (those count toward [`SERIAL_WARN`]) before the model is told to chain or batch them.
+const SHELL_WARN: u32 = 3;
 /// Session-state calls that ride along with real work; they do not make a lone lookup a batch.
 const BOOKKEEPING_TOOLS: &[&str] = &["todo"];
 /// Tools that only observe the project: they neither change what a command would print nor
@@ -1025,6 +1028,8 @@ pub struct PaceGuard {
     /// such an edit, and whether the latest round reached the advice interval.
     split: u32,
     split_due: bool,
+    /// Consecutive rounds whose only work call was a non-lookup shell command.
+    shell: u32,
 }
 
 impl PaceGuard {
@@ -1123,6 +1128,27 @@ impl PaceGuard {
         }
         self.split_due = follows && self.split.is_multiple_of(SPLIT_WARN);
         self.after_edit = edit && edits_landed;
+        self.shell = if check && !lookup && only.is_some_and(|only| only.name == "bash") {
+            self.shell.saturating_add(1)
+        } else {
+            0
+        };
+    }
+
+    /// Advice for the request after several lone shell commands in consecutive responses.
+    /// Advisory only: each command may have needed the previous output.
+    pub(in crate::agent) fn shell_advice(&self, single_call: bool) -> Option<String> {
+        (self.shell != 0
+            && self.shell.is_multiple_of(SHELL_WARN)
+            && !self.split_due
+            && !single_call)
+            .then(|| {
+                format!(
+                    "[{} responses in a row each ran a single shell command.{}]",
+                    self.shell,
+                    crate::agent::prompts::recovery::SPLIT_SHELL
+                )
+            })
     }
 
     /// Advice for the request after a lone edit was again followed by a lone edit or check.

@@ -23,6 +23,56 @@ fn observations(research: &mut Research, rounds: u32, batch: usize) {
     }
 }
 #[test]
+fn slow_observation_cue_is_advisory_on_both_routes_and_resets_on_progress() {
+    for capped in [false, true] {
+        let mut research = Research::default();
+        let read = call(0, "read");
+        let evidence = ToolOutput::ok("evidence".into());
+        // Time on a failed or bookkeeping-only round is not observation time.
+        research.note_reply(&[], Duration::from_secs(600));
+        research.observe(&read, &ToolOutput::err("missing file"), false);
+        research.round();
+
+        for seconds in [30, 29] {
+            research.note_reply(&[], Duration::from_secs(seconds));
+            research.observe(&read, &evidence, false);
+            research.round();
+            assert!(research.cue(capped).is_none());
+        }
+        research.note_reply(&[], Duration::from_secs(1));
+        research.observe(&read, &evidence, false);
+        research.round();
+        let cue = research.cue(capped).expect("slow observation advisory");
+        assert!(!research.exhausted(capped));
+        research.note_reply(&[cue], Duration::from_secs(90));
+        research.observe(&read, &evidence, false);
+        research.round();
+        assert!(research.cue(capped).is_none());
+
+        research.note_reply(&[], Duration::from_secs(300));
+        research.observe(&call(1, "edit"), &evidence, true);
+        research.observe(&read, &evidence, false);
+        research.round();
+        observations(&mut research, 2, 1);
+        assert!(research.cue(capped).is_none());
+    }
+}
+
+#[test]
+fn one_slow_round_and_superseded_reply_timing_do_not_trigger_the_cue() {
+    let mut research = Research::default();
+    research.note_reply(&[], Duration::from_secs(120));
+    observations(&mut research, 1, 1);
+    assert!(research.cue(false).is_none());
+
+    let mut research = Research::default();
+    research.note_reply(&[], Duration::from_secs(120));
+    research.note_reply(&[], Duration::from_secs(1));
+    observations(&mut research, 2, 1);
+    assert!(research.cue(false).is_none());
+}
+
+#[test]
 fn bookkeeping_failures_and_no_op_edits_do_not_reset_observations() {
     let mut research = Research::default();
     observations(&mut research, LEAN_CUE_ROUNDS, 1);

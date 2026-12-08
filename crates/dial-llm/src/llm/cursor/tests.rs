@@ -182,7 +182,7 @@ fn mcp_call_becomes_a_tool_call_answered_with_a_handoff() {
         Ok(())
     };
     let mut session = Session::new(&send, Vec::new());
-    session
+    let events = session
         .feed(&mcp_exec(
             7,
             "e1",
@@ -196,6 +196,12 @@ fn mcp_call_becomes_a_tool_call_answered_with_a_handoff() {
     assert_eq!(call.id, "call-1");
     assert_eq!(call.name, "read");
     assert_eq!(call.arguments, json!({"path": "a.txt", "limit": 3}));
+    assert!(!session.turn_ended);
+    assert!(
+        matches!(events.as_slice(), [Emit::Event(StreamEvent::ToolCallComplete {
+        index: 0, id, name, arguments,
+    })] if id == &call.id && name == &call.name && serde_json::from_str::<Value>(arguments).unwrap() == call.arguments)
+    );
     let sent = sent.borrow();
     assert_eq!(sent.len(), 1);
     let reply = Fields::parse(&sent[0]).unwrap();

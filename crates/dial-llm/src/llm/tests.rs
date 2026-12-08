@@ -251,6 +251,107 @@ fn local_text_call_repair_cannot_turn_a_truncation_into_an_action() {
     }
 }
 
+#[test]
+fn thinking_tool_handoff_uses_the_first_enabled_complete_call() {
+    let local = "http://localhost/v1/chat/completions";
+    let read = json!({"type":"function","function":{"name":"read"}});
+    let req = request(vec![read], None);
+    let empty = request(vec![], None);
+    let mut enabled = profiles::ModelProfile::minimal("endpoint", SERVER_MODEL);
+    enabled.thinking_tool_calls = true;
+    let mut forced = enabled.clone();
+    forced.force_tool_choice_none = true;
+    let mut repair = enabled.clone();
+    repair.tool_repair = true;
+    let marker = r#"@tool {"name":"read","arguments":{"path":"a"}}"#;
+    let reply = |thinking: &str| Reply {
+        finish_reason: "stop".into(),
+        reasoning: thinking.into(),
+        ..Default::default()
+    };
+    let mut accepted = reply(marker);
+    finish_chat_tools(&mut accepted, local, &req, Some(&enabled), None).unwrap();
+    assert!(accepted.text_calls_lifted && accepted.reasoning.is_empty());
+    assert_eq!(accepted.tool_calls[0].arguments, json!({"path":"a"}));
+
+    for (req, profile) in [
+        (&req, None),
+        (&empty, Some(&enabled)),
+        (&req, Some(&forced)),
+        (&req, Some(&repair)),
+    ] {
+        let mut refused = reply(marker);
+        finish_chat_tools(&mut refused, local, req, profile, None).unwrap();
+        assert_eq!(refused, reply(marker));
+    }
+    let mut native = reply(marker);
+    native.tool_calls = accepted.tool_calls;
+    let mut answer = Reply {
+        text: "speculative answer".into(),
+        ..reply(&format!(
+            "Need a lookup.\n{marker}\nMore thinking.\n{}",
+            marker.replace("\"a\"", "\"b\"")
+        ))
+    };
+    assert!(finish_chat_tools(&mut answer, local, &req, Some(&enabled), None).unwrap());
+    assert!(answer.text.is_empty());
+    assert_eq!(answer.reasoning, "Need a lookup.");
+    assert_eq!(answer.tool_calls.len(), 1);
+    assert_eq!(answer.tool_calls[0].arguments, json!({"path":"a"}));
+    let mut after_example = reply(&format!(
+        "````json\n```\n{marker}\n````\n{}",
+        marker.replace("\"a\"", "\"b\"")
+    ));
+    assert!(finish_chat_tools(&mut after_example, local, &req, Some(&enabled), None).unwrap());
+    assert_eq!(after_example.tool_calls[0].arguments, json!({"path":"b"}));
+    let visible_marker = Reply {
+        text: marker.into(),
+        ..reply("")
+    };
+    let truncated = Reply {
+        finish_reason: "length".into(),
+        ..reply(marker)
+    };
+    let no_finish = Reply {
+        finish_reason: String::new(),
+        ..reply(marker)
+    };
+    for mut refused in [
+        native,
+        visible_marker,
+        truncated,
+        no_finish,
+        reply(&format!("```json\n{marker}")),
+        reply(&format!("~~~json\n{marker}\n~~~")),
+        reply(&format!("> {marker}")),
+        reply(&marker.replace("read", "edit")),
+        reply(&marker.replace(r#"{"path":"a"}"#, "[]")),
+    ] {
+        let original = refused.clone();
+        finish_chat_tools(&mut refused, local, &req, Some(&enabled), None).unwrap();
+        assert_eq!(refused, original);
+    }
+    let build = |url, req, profile| profiled_chat_body(url, SERVER_MODEL, req, 5, true, profile);
+    let (body, _) = build(local, &req, Some(&enabled)).unwrap();
+    assert!(
+        body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("@tool")
+    );
+    assert_eq!(body["tools"], json!(req.tools));
+    for (req, profile) in [
+        (&req, None),
+        (&empty, Some(&enabled)),
+        (&req, Some(&forced)),
+        (&req, Some(&repair)),
+    ] {
+        let (body, _) = build(local, req, profile).unwrap();
+        assert_eq!(body["messages"], json!(req.messages));
+    }
+    assert!(build("https://example.com/v1", &req, Some(&enabled)).is_err());
+}
+
 /// A single-call request does not make a second text call a transport error: like two native
 /// calls under `parallel_tool_calls: false`, both reach the agent, whose one-call contract answers
 /// the surplus call.

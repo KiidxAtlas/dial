@@ -42,24 +42,27 @@ export function isOllamaModelListed(name: string, rows: EmbeddingModel[]) {
 }
 
 let setupInProgress = false;
-export async function setupEmbeddingModel(name: string, root = snapshot.value?.workspace?.root, { confirm = true } = {}): Promise<string | null> {
+export async function setupEmbeddingModel(name: string, root = snapshot.value?.workspace?.root): Promise<string | null> {
   if (!root) throw new Error("Open a folder first");
   if (setupInProgress) throw new Error("Another embedding model setup is already running.");
   setupInProgress = true;
+  const origin = snapshot.value;
+  const scope = { sessionId: origin?.sessionId ?? null, engineId: origin?.engineId };
+  const stillHere = () => {
+    const current = snapshot.value;
+    return current?.workspace?.root === root && current.sessionId === scope.sessionId &&
+      current.engineId === scope.engineId && current.connection.state === 'live';
+  };
   try {
     const id = `embeddings:${name}`;
-    if (confirm) {
-      const plan = await setupApi.fix(id, false, root);
-      if (!await ask(plan, { title: `Download and use ${name}?`, okLabel: "Download and use", cancelLabel: "Cancel" })) return null;
-    } else if (!embeddingCatalog.some(model => model.name === name)) {
-      throw new Error("Only suggested embedding models can be installed in one click.");
-    }
+    const plan = await setupApi.fix(id, false, root);
+    if (!await ask(plan, { title: `Download and use ${name}?`, okLabel: "Download and use", cancelLabel: "Cancel" }) || !stillHere()) return null;
     const result = await setupApi.fix(id, true, root);
-    // Setup is global, but the confirmation was for this workspace's endpoint. Don't
-    // rebuild a different tab if the user navigated away while Ollama was downloading.
-    if (snapshot.value?.workspace?.root !== root) return result;
+    // The pull and saved default survive navigation. Only queue a live reload for the original
+    // chat; the native settings queue applies it at a turn boundary.
+    if (!stillHere()) return result;
     try {
-      await applySaved(root);
+      await applySaved(root, scope);
     } catch (error) {
       return `${result}\nSaved, but couldn't reload the session settings: ${readable(error)}`;
     }

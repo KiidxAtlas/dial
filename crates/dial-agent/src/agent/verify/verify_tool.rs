@@ -13,7 +13,7 @@
 //! failure at an earlier effect revision and a pass at the final one (`evidence::ReproState`).
 use crate::agent::verify::evidence::{MAX_REPROS, ReproState};
 use crate::agent::verify::verification::test_targets::{self, TestCounts};
-use crate::agent::verify::verification::{CheckStatus, FocusedCheck};
+use crate::agent::verify::verification::{CheckStatus, FocusedCheck, unverified_note};
 use crate::agent::*;
 use crate::tools::edit::editing::MAX_VERIFY_TARGETS;
 
@@ -105,9 +105,11 @@ fn result_counts(status: CheckStatus, output: Option<&ToolOutput>) -> TestCounts
 }
 
 /// Compare a declared `expect` with the observed outcome. `None` without a prediction (or when
-/// predictions are off) or when nothing ran to completion (cancelled).
-fn prediction(enabled: bool, args: &Value, all_passed: bool, cancelled: bool) -> Option<Value> {
-    let expected = args["expect"].as_str().filter(|_| enabled && !cancelled)?;
+/// predictions are off) or when no pass/fail verdict can be established.
+fn prediction(enabled: bool, args: &Value, all_passed: bool, inconclusive: bool) -> Option<Value> {
+    let expected = args["expect"]
+        .as_str()
+        .filter(|_| enabled && !inconclusive)?;
     let expected_pass = match expected {
         "pass" => true,
         "fail" => false,
@@ -323,18 +325,92 @@ fn status_name(status: CheckStatus) -> String {
 
 /// Compiler/test diagnostic lines when the output has any, otherwise the clipped output.
 fn diagnostics(text: &str) -> String {
-    let mut collector = crate::tools::code::diagnostics::Collector::new(DIAGNOSTIC_BYTES);
-    collector.feed(text.as_bytes());
+    // Promote a complete assertion block within the existing diagnostic budget; the retained
+    // check log still has the original ordering. Don't assign expected/actual to Rust operands.
+    let mismatch = assertion_block(text);
+    let room = DIAGNOSTIC_BYTES - mismatch.as_ref().map_or(0, |range| range.len());
+    let mut collector = crate::tools::code::diagnostics::Collector::new(room);
+    if let Some(range) = &mismatch {
+        collector.feed(&text.as_bytes()[..range.start]);
+        collector.feed(&text.as_bytes()[range.end..]);
+    } else {
+        collector.feed(text.as_bytes());
+    }
     collector.finish();
     let (kept, _, overflow) = collector.kept();
-    if kept.is_empty() {
-        return crate::agent::safety::guard::clip_evidence(text.trim(), DIAGNOSTIC_BYTES);
+    if kept.is_empty() && mismatch.is_none() {
+        let text = text.trim();
+        if text.len() <= DIAGNOSTIC_BYTES {
+            return text.to_owned();
+        }
+        // The shared middle clip adds its omission notice outside the payload allowance.
+        let mut clipped = crate::agent::safety::guard::clip_middle(text, DIAGNOSTIC_BYTES - 200);
+        clipped.truncate(clipped.floor_char_boundary(DIAGNOSTIC_BYTES.min(clipped.len())));
+        return clipped;
     }
-    let mut kept = kept.trim_end().to_owned();
-    if overflow > 0 {
-        kept.push_str(&format!("\n({overflow} more diagnostic lines not shown)"));
+    let mut result = format!("{}{kept}", mismatch.map_or("", |range| &text[range]));
+    let note = format!("({overflow} more diagnostic lines not shown)");
+    if overflow > 0 && result.len() + note.len() <= DIAGNOSTIC_BYTES {
+        result.push_str(&note);
     }
-    kept
+    result.trim_end().to_owned()
+}
+
+fn assertion_block(text: &str) -> Option<std::ops::Range<usize>> {
+    let mut lines = text.split_inclusive('\n').peekable();
+    let mut offset = 0;
+    let mut panic = None;
+    while let Some(line) = lines.next() {
+        let start = offset;
+        offset += line.len();
+        if line.starts_with("thread '") && line.contains(" panicked at ") {
+            panic = Some(start);
+            continue;
+        }
+        let rust = line.starts_with("assertion `left == right` failed")
+            && lines
+                .peek()
+                .is_some_and(|left| left.trim_start().starts_with("left: "));
+        if rust {
+            offset += lines.next()?.len();
+            if lines
+                .peek()
+                .is_some_and(|right| right.trim_start().starts_with("right: "))
+            {
+                offset += lines.next()?.len();
+                let range = panic.take().unwrap_or(start)..offset;
+                if range.len() <= 480 && text[range.clone()].ends_with('\n') {
+                    return Some(range);
+                }
+            }
+        } else if let Some(detail) = line.strip_prefix("E   ")
+            && detail
+                .trim_start()
+                .strip_prefix("AssertionError: ")
+                .unwrap_or(detail.trim_start())
+                .starts_with("assert ")
+            && detail.contains(" == ")
+        {
+            while lines.peek().is_some_and(|line| line.starts_with("E   ")) {
+                offset += lines.next()?.len();
+            }
+            if lines.peek().is_some_and(|line| line.trim().is_empty()) {
+                offset += lines.next()?.len();
+            }
+            if lines
+                .peek()
+                .is_some_and(|line| line.trim_end().ends_with(": AssertionError"))
+            {
+                offset += lines.next()?.len();
+            }
+            let range = start..offset;
+            if range.len() <= 480 && text[range.clone()].ends_with('\n') {
+                return Some(range);
+            }
+        }
+        panic = None;
+    }
+    None
 }
 
 /// Preserve the native mutation's outcome and effects: verification failure is not refusal.
@@ -531,11 +607,13 @@ impl Agent<'_> {
         let mut results = Vec::new();
         let mut text = Vec::new();
         let mut counts = TestCounts::default();
+        let mut unverified = 0;
         let mut all_passed = true;
         let mut cancelled = false;
         let mut refused = None;
         let mut unexpected_failure = false;
         let mut grouped = std::collections::VecDeque::new();
+        let mut showed_failure_source = false;
         for (index, check) in selected.iter().enumerate() {
             // The reproduction just registered always executes; other checks may reuse passes.
             let reused = grouped.is_empty()
@@ -575,7 +653,9 @@ impl Agent<'_> {
                 cancelled |= status == CheckStatus::Cancelled;
                 (status, Some(output))
             };
-            if status != CheckStatus::Cancelled {
+            if status == CheckStatus::Unverified {
+                unverified += 1;
+            } else if status != CheckStatus::Cancelled {
                 let ran = result_counts(status, output.as_ref());
                 counts.passed += ran.passed;
                 counts.failed += ran.failed;
@@ -588,6 +668,10 @@ impl Agent<'_> {
             text.push(format!("{name}: {}\n  $ {}", check.name, check.command));
             if reused {
                 text.push("  reused: declared inputs unchanged; not rerun".into());
+            }
+            let reason = self.step_checks.evidence.unverified_reason(&check.command);
+            if let (Some(output), Some(reason)) = (&output, reason) {
+                text.push(format!("  {}", unverified_note(output, reason)));
             }
             if status != CheckStatus::Passed {
                 self.step_checks.reproduced |= status == CheckStatus::CodeFailed;
@@ -606,16 +690,27 @@ impl Agent<'_> {
                         text.push(format!("  {problem}"));
                     }
                     text.push(diagnostics(&output.text));
+                    if status == CheckStatus::CodeFailed
+                        && !showed_failure_source
+                        && let Some(source) = self.command_failure_source(output)
+                    {
+                        text.push(source);
+                        showed_failure_source = true;
+                    }
                 }
             }
             let mut result = json!({"name":check.name,"command":check.command,"status":name,"reused":reused,"ran":output.is_some(),"evidence_ref":self.step_checks.evidence.evidence_ref(&check.command)});
+            if let Some(process) = output.as_ref().and_then(ToolOutput::process_outcome) {
+                result["process"] = json!(process);
+            }
+            if let Some(reason) = reason {
+                result["reason"] = json!(reason);
+            }
             if test_targets::exit_status_target(&check.name) {
                 result["evidence"] = json!("exit_status_only");
             }
-            if reused {
-                result["observed_revision"] =
-                    json!(self.step_checks.evidence.observed_revision(&check.command));
-            }
+            result["observed_revision"] =
+                json!(self.step_checks.evidence.observed_revision(&check.command));
             if self.step_checks.evidence.is_repro(&check.command) {
                 // A reproduction that passes before any change does not show the bug (often
                 // inverted exit logic). Registering it would make the final gate rerun a command
@@ -663,9 +758,14 @@ impl Agent<'_> {
         text.insert(
             0,
             format!(
-                "Verify: Passed {}, Failed {}{}",
+                "Verify: Passed {}, Failed {}{}{}",
                 counts.passed,
                 counts.failed,
+                if unverified > 0 {
+                    format!(", Unverified {unverified} check(s)")
+                } else {
+                    String::new()
+                },
                 if cancelled {
                     " (cancelled before every check ran)"
                 } else {
@@ -684,6 +784,8 @@ impl Agent<'_> {
         } else if !all_passed {
             text.push(if let Some(name) = expected_failure.as_deref().filter(|_| !unexpected_failure) {
                 format!("Reproduction {name} failed as expected before any change: it reproduces the bug and is now registered. Fix the code, then rerun it by name or with targets [\"failed\"]; the final gate reruns it.")
+            } else if unverified == selected.len() {
+                "No check failure was established; address the verification gaps above before rerunning.".into()
             } else if registered.is_some() && selected.len() == 1 {
                 "Reproduction registered. Fix the code, then rerun it by name or with targets [\"failed\"]; the final gate reruns it.".into()
             } else {
@@ -693,7 +795,8 @@ impl Agent<'_> {
         if !limits.is_empty() {
             text.push(format!("Coverage gaps: {}", limits.join("; ")));
         }
-        let prediction = prediction(predictions, args, all_passed, cancelled);
+        let inconclusive = cancelled || (unverified > 0 && counts.failed == 0);
+        let prediction = prediction(predictions, args, all_passed, inconclusive);
         if let Some(prediction) = &prediction
             && prediction["matched"] == false
         {
@@ -703,7 +806,7 @@ impl Agent<'_> {
                 prediction["observed"].as_str().unwrap_or_default()
             ));
         }
-        let mut data = json!({"revision":self.step_checks.revision(),"counts":{"passed":counts.passed,"failed":counts.failed},"results":results,"coverage_limits":limits});
+        let mut data = json!({"revision":self.step_checks.revision(),"counts":{"passed":counts.passed,"failed":counts.failed,"unverified":unverified},"results":results,"coverage_limits":limits});
         if let Some(prediction) = prediction {
             data["prediction"] = prediction;
         }

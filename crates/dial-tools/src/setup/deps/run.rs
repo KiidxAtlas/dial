@@ -491,7 +491,18 @@ pub fn install_with_requirements(
         let needed = recipe(required).with_context(|| format!("unknown dependency {required}"))?;
         if locate(needed, env).is_none() {
             progress(&format!("== {}", needed.title));
-            install(required, env, cancel, progress)?;
+            // A fresh Piper setup must not depend on Homebrew or modify a system package store.
+            let private_env;
+            let install_env = if id == "piper" && *required == "uv" {
+                private_env = Env {
+                    path: Vec::new(),
+                    user_dir: env.user_dir.clone(),
+                };
+                &private_env
+            } else {
+                env
+            };
+            install(required, install_env, cancel, progress)?;
         }
     }
     progress(&format!("== {}", target.title));
@@ -534,7 +545,7 @@ pub fn ensure_whisper_model(
     Ok(path)
 }
 
-pub(super) fn download_to(
+pub(in crate::setup) fn download_to(
     url: &str,
     dest: &Path,
     expected: u64,

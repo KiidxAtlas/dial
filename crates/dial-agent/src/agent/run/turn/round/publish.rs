@@ -86,6 +86,15 @@ impl Agent<'_> {
             body = compact;
             presentation_changed = true;
         }
+        if call.name == "bash"
+            && !is_duplicate
+            && status != tools::ToolStatus::Blocked
+            && let Some(source) = self.command_failure_source(&output)
+        {
+            body.push_str("\n\n");
+            body.push_str(&source);
+            presentation_changed = true;
+        }
         if presentation_changed {
             let integrity = output.execution.output.get_or_insert_with(Default::default);
             integrity.mark_presentation_partial();
@@ -141,6 +150,8 @@ impl Agent<'_> {
                         json!({
                             "command": row["command"], "status": row["status"],
                             "ran": row["ran"], "reused": row["reused"],
+                            "evidence_ref": row["evidence_ref"],
+                            "revision": row["observed_revision"],
                         })
                     })
                     .collect();
@@ -187,6 +198,24 @@ impl Agent<'_> {
             if let Some(args) = observation.as_object_mut() {
                 args.remove("i");
                 args.remove("fresh");
+            }
+            // A normal anchored read stamps the actual snapshot, not the requested path.
+            let sha = output
+                .data
+                .as_ref()
+                .and_then(|data| data["read_coverage"]["source_sha256"].as_str());
+            if let Some(sha) = sha
+                && let Some((path, _)) = output
+                    .text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.strip_prefix('['))
+                    .and_then(|line| line.strip_suffix(']'))
+                    .and_then(|line| line.rsplit_once('#'))
+                && path.len() <= 96
+                && !path.chars().any(char::is_control)
+            {
+                message["dial_evidence"]["source"] = json!({"path":path,"sha":sha});
             }
             message["dial_evidence"]["observation"] = json!(observation.to_string());
         }

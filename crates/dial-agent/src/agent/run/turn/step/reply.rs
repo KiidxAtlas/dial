@@ -28,7 +28,7 @@ impl Agent<'_> {
         // ends in text, a tool dispatch, or a guidance discard. Pre-reply regenerations, stream failures
         // and interceptions return earlier and are not counted.
         self.metrics.tool_trace.record_offered(&sent.request_tools);
-        engine.confirm_research_cue(&sent.context_before);
+        engine.note_research_reply(&sent.context_before, sent.started.elapsed());
         self.normalize_reply(&mut reply, true, ui);
         self.context_meter.complete(
             sent.request_estimate,
@@ -118,38 +118,16 @@ impl Agent<'_> {
                 .map(ControlFlow::Break);
         }
         let length_facts = crate::agent::run::reply_triage::LengthFacts {
-            reasoning_guard: self.config.reasoning_guard.enabled,
-            plan_gate: self.config.reasoning_guard.require_plan && !self.todo.has_open(),
             requested_tokens,
             window: self.context_window(),
             prompt_tokens: self.last_prompt_tokens,
             model_max_output: backend.stated_output_limit(),
         };
-        if let Some(truncation) = crate::agent::run::reply_triage::truncation(
-            engine,
-            &mut self.reasoning_recovery,
-            &reply,
-            &length_facts,
-        ) {
-            use crate::agent::run::reply_triage::{REASONING_REASON, Truncation};
+        if let Some(truncation) =
+            crate::agent::run::reply_triage::truncation(engine, &reply, &length_facts)
+        {
+            use crate::agent::run::reply_triage::Truncation;
             match truncation {
-                Truncation::Reasoning { message, planned } => {
-                    turn.reasoning_budget = Some(sent.requested_tokens);
-                    turn.recovering_output = true;
-                    self.request_phase
-                        .recover("output budget consumed without an action or answer");
-                    self.metrics.reasoning_interceptions += 1;
-                    self.record(
-                        sent.step,
-                        "reasoning_gate",
-                        json!({"reason":REASONING_REASON,"elapsed_ms":sent.started.elapsed().as_millis()}),
-                    )?;
-                    turn.plan_after_gate = planned;
-                    ui.notice(&message);
-                    self.push(
-                        json!({"role":"user","content":message,"dial_reminder":"reasoning"}),
-                    )?;
-                }
                 Truncation::Raise(raised) => {
                     if let Some(report) = self.setback(
                         turn,
@@ -194,7 +172,7 @@ impl Agent<'_> {
                     turn.notices.push_protocol(message);
                     turn.refund_unusable(ui);
                 }
-                Truncation::Stop(reason) | Truncation::ReasoningExhausted(reason) => {
+                Truncation::Stop(reason) => {
                     return self
                         .stop_turn(ui, reason, sent.step + 1)
                         .map(crate::agent::run::engine::Tick::Finished)
@@ -486,19 +464,19 @@ impl Agent<'_> {
             } else {
                 TurnOutcome::Completed
             });
-            let channel = crate::agent::verify::completion::ReplyChannel::Plain {
+            let channel = crate::agent::outcome::completion::ReplyChannel::Plain {
                 asks_user,
                 signals: plain_signals,
             };
             match self.completion_decision(requested, channel, ui) {
-                crate::agent::verify::completion::Decision::Continue(note) => {
+                crate::agent::outcome::completion::Decision::Continue(note) => {
                     turn.completion_candidate = Some(reply.text.clone());
                     turn.notices
                         .push_advisory(crate::agent::run::guidance::Priority::Review, note);
                     return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
                 }
-                crate::agent::verify::completion::Decision::Incomplete(reason) => {
-                    let text = crate::agent::verify::completion::rejected_report(
+                crate::agent::outcome::completion::Decision::Incomplete(reason) => {
+                    let text = crate::agent::outcome::completion::rejected_report(
                         &reply.text,
                         &reason,
                         TurnOutcome::Incomplete,
@@ -508,7 +486,7 @@ impl Agent<'_> {
                         ControlFlow::Break(crate::agent::run::engine::Tick::Finished(report))
                     });
                 }
-                crate::agent::verify::completion::Decision::Accept(outcome)
+                crate::agent::outcome::completion::Decision::Accept(outcome)
                     if outcome != TurnOutcome::Completed =>
                 {
                     return Ok(ControlFlow::Break(
@@ -521,23 +499,16 @@ impl Agent<'_> {
                         }),
                     ));
                 }
-                crate::agent::verify::completion::Decision::Accept(_) => {}
+                crate::agent::outcome::completion::Decision::Accept(_) => {}
             }
-            // A small model that denies a capability without looking for a tool gets one
-            // reminder; the catalog often holds it (an interactive terminal is `bg pty`).
-            let loadable_tools = !self.hermetic
-                && self.lean_completion_route()
-                && self.stop_boundary().is_none()
-                && self
-                    .catalog()
-                    .iter()
-                    .any(|name| !turn.names.contains(name) && self.tool_eligible(name));
-            if turn.capability_search.remind(&reply.text, loadable_tools) {
+            if let Some(note) = self.capability_search_reminder(
+                &mut turn.capability_search,
+                &reply.text,
+                &turn.names,
+            ) {
                 ui.notice("Answer denies a capability without a tool search; asking once to search the catalog.");
-                turn.notices.push_advisory(
-                    crate::agent::run::guidance::Priority::Review,
-                    crate::agent::verify::completion::CAPABILITY_SEARCH_REMINDER,
-                );
+                turn.notices
+                    .push_advisory(crate::agent::run::guidance::Priority::Review, note);
                 return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
             }
             return self

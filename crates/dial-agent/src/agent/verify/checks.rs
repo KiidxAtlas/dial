@@ -448,6 +448,22 @@ impl<'a> Agent<'a> {
     ) {
         if validation_launch_gap(call, output) {
             self.step_checks.validation_launch_gap = true;
+            self.step_checks.validation_runner_missing = call.arguments["command"]
+                .as_str()
+                .and_then(|command| {
+                    let words = crate::agent::safety::approval::shell_words(command)?;
+                    let runner = words.first()?;
+                    verify::verification::runner_problem(
+                        &verify::verification::FocusedCheck {
+                            name: String::new(),
+                            command: command.to_owned(),
+                            timeout_secs: 0,
+                        },
+                        Some((runner, None)),
+                        &output.text,
+                    )
+                })
+                .is_some();
             self.step_checks.eval_checks.forget_recovery();
             self.step_checks.shell_check_passed = None;
         }
@@ -459,7 +475,7 @@ impl<'a> Agent<'a> {
         call: &ToolCall,
         output: &ToolOutput,
         ui: &mut dyn Ui,
-        override_verdict: Option<verify::verification::CheckStatus>,
+        freshness_problem: Option<String>,
     ) {
         let Some(command) = call.arguments["command"].as_str() else {
             return;
@@ -509,8 +525,9 @@ impl<'a> Agent<'a> {
                 })
             });
         // Share the verdict and runner context used by focused-check diagnostics.
-        let verdict = override_verdict.unwrap_or_else(|| {
-            crate::agent::verify::verification::classify_with_artifacts(
+        let (verdict, reason) = match freshness_problem {
+            Some(reason) => (verify::verification::CheckStatus::Unverified, Some(reason)),
+            None => verify::verification::classify_with_reason(
                 check.as_ref(),
                 configured
                     .and_then(|check| self.config.verification.runners.get(&check.name))
@@ -518,8 +535,8 @@ impl<'a> Agent<'a> {
                 output,
                 self.interrupt.load(Ordering::SeqCst),
                 self.workspace.artifacts(),
-            )
-        });
+            ),
+        };
         // Configured/focused receipts already considered the pipeline in shared classification.
         // For undeclared shell commands only this caller has the original command text.
         let verdict = if check.is_none() && verdict == verify::verification::CheckStatus::Passed {
@@ -568,6 +585,9 @@ impl<'a> Agent<'a> {
             matches!(kind, crate::storage::repair_evidence::CheckKind::Behavioral),
             self.step_checks.fix_revision(),
         );
+        self.step_checks
+            .evidence
+            .bind_unverified_reason(command, reason);
         self.record_repair_link(command, &call.id, verdict, ui);
         let evidence_ref = self.retain_check_log(output);
         self.step_checks
@@ -1048,13 +1068,14 @@ impl<'a> Agent<'a> {
             }
             _ => None,
         };
-        let unverified =
-            freshness_problem.is_some() && output.process_outcome().is_some_and(|p| p.started);
-        if unverified {
+        let freshness_problem =
+            freshness_problem.filter(|_| output.process_outcome().is_some_and(|p| p.started));
+        let unverified = freshness_problem.is_some();
+        if let Some(reason) = &freshness_problem {
             // Preserve process and effect facts: freshness is a verification verdict, not a
             // claim that the subprocess failed, was cancelled, or had unknown effects.
             output = output.with_status(crate::tools::ToolStatus::Error);
-            output.text.push_str(&format!("\n[Verification unverified: {}. No pass or code-failure repair credit. Resolve the input-capture prerequisite before rerunning the same check; exit status alone does not establish freshness.]", freshness_problem.as_deref().unwrap_or("input identity unavailable")));
+            output.text.push_str(&format!("\n[Verification unverified: {reason}. No pass or code-failure repair credit. Resolve the input-capture prerequisite before rerunning the same check; exit status alone does not establish freshness.]"));
         }
         if !matches!(&inputs_before, Ok(Some(_)))
             && output.process_outcome().is_some_and(|p| p.started)
@@ -1073,7 +1094,7 @@ impl<'a> Agent<'a> {
             },
             &output,
             ui,
-            unverified.then_some(verify::verification::CheckStatus::Unverified),
+            freshness_problem,
         );
         if self.step_checks.revision() == revision_before
             && !unverified
@@ -1858,7 +1879,13 @@ impl<'a> Agent<'a> {
                 .evidence
                 .latest_status(&check.command)
                 .unwrap_or(crate::agent::verify::verification::CheckStatus::Unverified);
-            results.push(json!({"name":check.name,"command":check.command,"status":status,"reused":false,"ran":true,"evidence_ref":self.step_checks.evidence.evidence_ref(&check.command)}));
+            let reason = self.step_checks.evidence.unverified_reason(&check.command);
+            let mut result = json!({"name":check.name,"command":check.command,"status":status,"reused":false,"ran":true,"evidence_ref":self.step_checks.evidence.evidence_ref(&check.command)});
+            if let Some(reason) = reason {
+                result["reason"] = json!(reason);
+                result["process"] = json!(output.process_outcome());
+            }
+            results.push(result);
             outcomes.push(crate::agent::verify::verification_receipts::Outcome {
                 name: check.name.clone(),
                 command: check.command.clone(),
@@ -1910,6 +1937,10 @@ impl<'a> Agent<'a> {
                 } else {
                     "failed"
                 };
+                let description = reason.map_or_else(
+                    || description.to_owned(),
+                    |reason| verify::verification::unverified_note(&output, reason),
+                );
                 let message = format!(
                     "{} {label}:\n{description}\nCommand: {}\n{}",
                     check.name,
@@ -2020,11 +2051,11 @@ impl<'a> Agent<'a> {
     /// awaiting a fresh check. Callers decide whether to pump workers or disclose changes.
     pub(in crate::agent) fn completion_blockers(&self) -> Result<(), String> {
         self.classified_completion_blockers()
-            .map_err(verify::completion::ValidationBlocker::into_reason)
+            .map_err(outcome::completion::ValidationBlocker::into_reason)
     }
 
-    fn classified_completion_blockers(&self) -> Result<(), verify::completion::ValidationBlocker> {
-        use verify::completion::ValidationBlocker;
+    fn classified_completion_blockers(&self) -> Result<(), outcome::completion::ValidationBlocker> {
+        use outcome::completion::ValidationBlocker;
         self.non_run_completion_blockers()
             .map_err(ValidationBlocker::Prerequisite)?;
         if self.plan_mode || !self.step_checks.targets.has_obligations() {
@@ -2403,19 +2434,53 @@ impl<'a> Agent<'a> {
         }
     }
 
-    /// Current failures an accepted answer discloses instead of being refused for, one line each:
-    /// failed checks (`disclosed_failure`) and, for a diagnosis request, requested runs that failed.
-    pub(in crate::agent) fn disclosed_gaps(&self) -> Vec<String> {
+    fn disclosed_checks(
+        &self,
+    ) -> impl Iterator<Item = (verify::verification::FocusedCheck, &'static str)> {
         let diagnosis = self.diagnosis_requested();
         let mut seen = std::collections::BTreeSet::new();
         let mut checks = self.step_checks.failed_checks.clone();
         if self.unverified_edits_apply() {
             checks.extend(self.current_focused_checks());
         }
-        let mut gaps: Vec<String> = checks
+        checks
             .into_iter()
-            .filter(|check| seen.insert(check.command.clone()))
-            .filter_map(|check| match self.disclosed_failure(&check, diagnosis)? {
+            .filter(move |check| seen.insert(check.command.clone()))
+            .filter_map(move |check| {
+                let reason = self.disclosed_failure(&check, diagnosis)?;
+                Some((check, reason))
+            })
+    }
+
+    pub(in crate::agent) fn unrun_verification_note(&self) -> String {
+        let mut lines: Vec<_> = self
+            .disclosed_checks()
+            .filter_map(|(check, reason)| {
+                matches!(
+                    reason,
+                    "verification environment unavailable" | "verification permission denied"
+                )
+                .then(|| format!("- {}: not run ({reason}).", check.name))
+            })
+            .collect();
+        if let Some(gap) = &self.step_checks.accepted_evidence_gap
+            && gap == outcome::completion::VALIDATION_NOT_RUN
+        {
+            lines.push(gap.clone());
+        }
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nVerification:\n{}", lines.join("\n"))
+        }
+    }
+
+    /// Current failures disclosed instead of blocking, plus other accepted evidence gaps.
+    pub(in crate::agent) fn disclosed_gaps(&self) -> Vec<String> {
+        let diagnosis = self.diagnosis_requested();
+        let mut gaps: Vec<String> = self
+            .disclosed_checks()
+            .filter_map(|(check, why)| match why {
                 FOREIGN_BREAKAGE => self.foreign_failure_notice(&check),
                 why => Some(format!("- {}: {why}", check.name)),
             })
@@ -2490,7 +2555,7 @@ impl<'a> Agent<'a> {
                 changed
                     .map(|(turn, cp)| cp.changed_files(turn))
                     .unwrap_or_default(),
-                super::completion::UNCHECKED_AFTER_LAUNCH_GAP,
+                crate::agent::outcome::completion::UNCHECKED_AFTER_LAUNCH_GAP,
             )
         } else {
             let (turn, cp) = changed?;
@@ -2865,7 +2930,7 @@ impl<'a> Agent<'a> {
     pub(in crate::agent) fn validate_completion(
         &mut self,
         ui: &mut dyn Ui,
-    ) -> Result<(), verify::completion::ValidationBlocker> {
+    ) -> Result<(), outcome::completion::ValidationBlocker> {
         self.pump_subagents(ui);
         self.refresh_check_inputs();
         if !self.hermetic
@@ -2944,7 +3009,7 @@ impl<'a> Agent<'a> {
         }
         // `finish` is refused once while an unattended run would silently kill a session service.
         if let Some(notice) = self.exit_bound_jobs_notice() {
-            return Err(verify::completion::ValidationBlocker::Prerequisite(notice));
+            return Err(outcome::completion::ValidationBlocker::Prerequisite(notice));
         }
         self.classified_completion_blockers()?;
         if !self.hermetic {
@@ -3756,29 +3821,34 @@ pub(in crate::agent) fn requested_functions(instruction: &str) -> Vec<String> {
 /// Appended when an aggregate zero exit cannot establish that the check passed. The note names
 /// the construct that hid a failure and one fix, so the next attempt is accepted.
 pub(in crate::agent) fn masked_check_note(command: &str) -> String {
+    let fix = masked_check_reason(command)
+        .unwrap_or("run the check alone so its exit status is observable");
+    format!("\n[Dial check] Not counted as a passing check: {fix}")
+}
+
+pub(super) fn masked_check_reason(command: &str) -> Option<&'static str> {
     use masking::Mask;
-    let fix = match masking::masking(command) {
-        Some(Mask::TrailingDisplay) => {
+    Some(match masking::masking(command)? {
+        Mask::TrailingDisplay => {
             "it ends with a display command, so its zero exit is the display's. End with the check, start with `set -e`, or guard steps with `|| exit 1`."
         }
-        Some(Mask::Negated) => {
+        Mask::Negated => {
             "`!` negates exit codes, so a crash counts as a pass. To assert absence, use `if grep -q X f; then exit 1; fi` or pipe to `awk '/pattern/{exit 1}'` (not `grep -c`, which exits 1 on zero matches)."
         }
-        Some(Mask::Or) => {
+        Mask::Or => {
             "`||` can mask a failing check (`|| true`, `|| echo`). Use `|| exit 1` (or `|| { echo why; exit 1; }`) instead."
         }
-        Some(Mask::MisplacedSet) => {
+        Mask::MisplacedSet => {
             "`set -e`/`set -o pipefail` applies only as its own statement that always runs, best the very first statement. Set the directory with the bash `cwd` argument instead of `cd dir && set …`."
         }
-        Some(Mask::Unchecked) => {
+        Mask::Unchecked => {
             "an earlier check's failure does not stop the script. Start with `set -e`, join with `&&`, or add `|| exit 1`."
         }
-        Some(Mask::Background) => "work started with `&` does not report its exit status.",
-        Some(Mask::Pipeline | Mask::Unparsed) | None => {
+        Mask::Background => "work started with `&` does not report its exit status.",
+        Mask::Pipeline | Mask::Unparsed => {
             "the pipeline can mask failure; run the check alone or lead with `set -o pipefail;` (set directory via `cwd`)."
         }
-    };
-    format!("\n[Dial check] Not counted as a passing check: {fix}")
+    })
 }
 
 /// Whether a zero exit from `command` could hide a failed check (see [`masking`]).

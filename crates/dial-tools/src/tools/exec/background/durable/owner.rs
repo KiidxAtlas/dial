@@ -1040,6 +1040,7 @@ fn run_owner(launch: Launch) -> Result<()> {
         table: Mutex::new(Table::default()),
         interrupt: AtomicBool::new(false),
         pty_allowed: false,
+        unattended: AtomicBool::new(false),
     };
     let cancel = AtomicBool::new(false);
     let started = bg

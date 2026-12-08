@@ -54,10 +54,13 @@ pub struct Voice {
     pub problem: Option<String>,
     /// The microphone level, 0 to 100 on a perceptual scale.
     pub level: u8,
-    /// The engine is hearing an utterance that has not ended.
+    /// Recent voiced activity in a confirmed utterance, not the endpoint wait.
     pub hearing: bool,
+    capturing_utterance: Option<u64>,
     /// Something is being read aloud: a reply, an update, or one asked for with "Read aloud".
     pub reading: bool,
+    /// Model speech lanes still draining, including the gaps while a clip is synthesized.
+    speech_lanes: usize,
     /// The session microphone is open.
     pub listening: bool,
     /// Heard speech waiting, in order, to be sent once Dial is free.
@@ -83,15 +86,23 @@ impl Voice {
         self.active() || self.stopping
     }
 
+    /// Playback outlives the turn that queued it, including synthesis between clips.
+    pub fn playback_pending(&self) -> bool {
+        self.reading || self.speech_lanes != 0
+    }
+
     /// Nothing in voice mode would be talked over or delayed by another turn on this engine:
     /// speech said during that turn is queued by the engine, never lost.
     pub fn idle_for_notice(&self) -> bool {
+        if self.speech_lanes != 0 {
+            return false;
+        }
         if !self.active() {
             return !self.stopping;
         }
         !self.stopping
             && matches!(self.phase, Phase::Listening | Phase::Paused)
-            && !self.hearing
+            && self.capturing_utterance.is_none()
             && self.pending_utterances.is_empty()
             && !self.reading
             && !self.announcing
@@ -109,13 +120,14 @@ impl Voice {
             && !self.stopping
             && !self.announcing
             && !self.reading
-            && !self.hearing)
-            .then(|| {
-                self.announcing = true;
-                self.reading = true;
-                self.settle();
-                Command::LiveSpeak(Some(text.to_owned()))
-            })
+            && self.speech_lanes == 0
+            && self.capturing_utterance.is_none())
+        .then(|| {
+            self.announcing = true;
+            self.reading = true;
+            self.settle();
+            Command::LiveSpeak(Some(text.to_owned()))
+        })
     }
 
     /// The update from [`Voice::announce`] started or stopped being read (or failed to).
@@ -138,6 +150,7 @@ impl Voice {
             Phase::Off if !self.stopping => {
                 *self = Self {
                     phase: Phase::Starting,
+                    speech_lanes: self.speech_lanes,
                     ..Self::default()
                 };
                 Some(Command::LiveStart {
@@ -189,6 +202,7 @@ impl Voice {
         }
         *self = Self {
             stopping: true,
+            speech_lanes: self.speech_lanes,
             ..Self::default()
         };
         vec![Command::LiveStop]
@@ -254,6 +268,7 @@ impl Voice {
             self.problem = None;
         } else {
             self.hearing = false;
+            self.capturing_utterance = None;
             self.pending_utterances.clear();
             self.level = 0;
             if reason == Some("error") {
@@ -267,15 +282,22 @@ impl Voice {
     pub fn heard_level(&mut self, rms: f64, speech: bool) {
         if self.active() && self.listening {
             self.level = ((rms.max(0.0) / 0.25).sqrt().min(1.0) * 100.0).round() as u8;
-            self.hearing = speech;
+            self.hearing = self.capturing_utterance.is_some() && speech;
         }
     }
 
     /// `live_hearing`: an utterance began or ended.
-    pub fn hearing_changed(&mut self, hearing: bool) {
+    pub fn hearing_changed(&mut self, id: u64, hearing: bool) {
         if self.active() && self.listening {
-            self.hearing = hearing;
-            if !hearing {
+            if hearing {
+                // Older captures can drain after the mic has reopened.
+                if self.capturing_utterance.is_none_or(|current| current <= id) {
+                    self.capturing_utterance = Some(id);
+                    self.hearing = true;
+                }
+            } else if self.capturing_utterance == Some(id) {
+                self.capturing_utterance = None;
+                self.hearing = false;
                 self.level = 0;
             }
         }
@@ -345,6 +367,14 @@ impl Voice {
             self.problem = Some(format!("Couldn't answer the voice message: {error}"));
         }
         self.settle();
+    }
+
+    pub fn speech_queue_changed(&mut self, delta: i64) {
+        match delta {
+            1 => self.speech_lanes = self.speech_lanes.saturating_add(1),
+            -1 => self.speech_lanes = self.speech_lanes.saturating_sub(1),
+            _ => {}
+        }
     }
 
     /// `live_speech`: something started or stopped being read aloud.

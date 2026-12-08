@@ -58,3 +58,7 @@ benchmarks/
 !/examples/benchmarks/first_turn_cache.py
 !/examples/benchmarks/test_first_turn_cache.py
 !/examples/benchmarks/profile_offer_smoke.py
+!/examples/benchmarks/local-conversation.toml
+!/examples/benchmarks/local-conversation-fixture/
+!/examples/benchmarks/local-conversation-fixture/index.html
+!/examples/benchmarks/local_conversation_scorecard.py

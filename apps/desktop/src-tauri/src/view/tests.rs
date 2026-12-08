@@ -150,6 +150,53 @@ fn an_edit_shows_its_hunks_instead_of_the_patch_and_receipt() {
 }
 
 #[test]
+fn line_counts_come_from_result_data_else_a_single_file_preview_header() {
+    let call = |text: &str, paths: &[&str], data: Option<Value>| {
+        let tool = ToolEntry {
+            call_id: "w1".into(),
+            name: "write".into(),
+            result: Some(dial_client::ToolOutcome {
+                text: text.into(),
+                data,
+                ..outcome(Some(true), paths)
+            }),
+            ..ToolEntry::default()
+        };
+        ToolView::new(0, &tool, &workspace()).line_counts
+    };
+    let count = |path: &str, added, removed| LineCount {
+        path: path.into(),
+        added,
+        removed,
+    };
+    // A whole-file write reports its totals as data, for every file it changed.
+    let both = call(
+        "created 3319 supplied bytes (81 lines) to a.ts",
+        &["/home/ada/work/app/a.ts", "/home/ada/work/app/b.ts"],
+        Some(json!({"line_counts": [
+            {"path": "/home/ada/work/app/a.ts", "added": 81, "removed": 0},
+            {"path": "/home/ada/work/app/b.ts", "added": 2, "removed": 5},
+        ]})),
+    );
+    assert_eq!(both, vec![count("a.ts", 81, 0), count("b.ts", 2, 5)]);
+    // Older results: the header's totals, even when the hunks below were cut short.
+    let old = call(
+        "[a.ts#1]\nupdated (+3 -0 lines)\n\nchange preview (+300 -2 lines)\n@@ -1 +1,300 @@\n+x\n[diff preview truncated; read the changed region for full content]",
+        &["/home/ada/work/app/a.ts"],
+        None,
+    );
+    assert_eq!(old, vec![count("a.ts", 300, 2)]);
+    assert!(
+        call(
+            "created 2 supplied bytes (1 lines) to a.ts",
+            &["/home/ada/work/app/a.ts"],
+            None
+        )
+        .is_empty()
+    );
+}
+
+#[test]
 fn generated_images_show_inline_from_changed_paths_else_the_output_argument() {
     let w = workspace();
     let args = r#"{"prompt":"a kite","output":"art/kite.png"}"#;
@@ -424,12 +471,15 @@ fn sessions_show_what_runs_in_other_tabs() {
     assert!(!snap.sessions.iter().any(|s| s.id == "idle"));
 }
 
-/// The UI's side of [`patch`]: replace the changed fields and the transcript's tail.
+/// The UI's side of [`patch`]: apply changed fields, the new tail and individual row updates.
 fn apply(prev: &Snapshot, patch: &serde_json::Map<String, Value>) -> Value {
     let mut out = serde_json::to_value(prev).unwrap();
     let object = out.as_object_mut().unwrap();
     for (key, value) in patch {
-        if key == "entriesFrom" || key == "entriesTail" {
+        if matches!(
+            key.as_str(),
+            "entriesFrom" | "entriesTail" | "entriesUpdates"
+        ) {
             continue;
         }
         object.insert(key.clone(), value.clone());
@@ -439,7 +489,47 @@ fn apply(prev: &Snapshot, patch: &serde_json::Map<String, Value>) -> Value {
         entries.truncate(from as usize);
         entries.extend(patch["entriesTail"].as_array().unwrap().iter().cloned());
     }
+    if let Some(updates) = patch.get("entriesUpdates").and_then(Value::as_array) {
+        let entries = object["entries"].as_array_mut().unwrap();
+        for update in updates {
+            entries[update[0].as_u64().unwrap() as usize] = update[1].clone();
+        }
+    }
     out
+}
+
+#[test]
+fn old_row_updates_do_not_serialize_unchanged_history() {
+    let w = workspace();
+    let model = preview::model(Preview::Session, &w.root);
+    let mut prev = Snapshot::new(&model, Some(&w), 0);
+    prev.entries = vec![prev.entries[0].clone(); 100];
+    let mut next = prev.clone();
+    let changed = Arc::new(EntryView::User {
+        text: "An updated prompt".into(),
+        images: 0,
+    });
+    next.entries[0] = changed.clone();
+    next.entries[50] = changed.clone();
+    let expected_updates = json!([[0, changed], [50, changed]]);
+
+    let delta = patch(&prev, &next);
+    assert_eq!(json!(delta), json!({"entriesUpdates": expected_updates}));
+    assert_eq!(apply(&prev, &delta), serde_json::to_value(&next).unwrap());
+
+    next.entries.push(changed);
+    let delta = patch(&prev, &next);
+    assert_eq!(delta["entriesFrom"], prev.entries.len());
+    assert_eq!(delta["entriesTail"].as_array().unwrap().len(), 1);
+    assert_eq!(delta["entriesUpdates"], expected_updates);
+    assert_eq!(apply(&prev, &delta), serde_json::to_value(&next).unwrap());
+
+    next.entries.truncate(75);
+    let delta = patch(&prev, &next);
+    assert_eq!(delta["entriesFrom"], 75);
+    assert_eq!(delta["entriesTail"], json!([]));
+    assert_eq!(delta["entriesUpdates"], expected_updates);
+    assert_eq!(apply(&prev, &delta), serde_json::to_value(&next).unwrap());
 }
 
 #[test]
@@ -498,6 +588,7 @@ fn published_snapshots_send_only_what_changed() {
         reasoning: String::new(),
         streaming: true,
         abandoned: false,
+        speech_queued: false,
     });
     let event = published.advance(next.clone()).unwrap();
     assert_eq!((event.seq, event.base), (2, 1));

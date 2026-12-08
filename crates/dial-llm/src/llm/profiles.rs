@@ -331,6 +331,9 @@ pub struct ModelProfile {
     /// Text tool protocol on a local Chat Completions route. Unset uses native tools.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_dialect: Option<super::tool_dialect::ToolDialect>,
+    /// Explicit tool handoffs from reasoning on a private Chat Completions route.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub thinking_tool_calls: bool,
     /// Declared native caching: Anthropic cache anchors or Responses session routing key.
     pub prompt_cache: Option<bool>,
     pub cache_retention: CacheRetention,
@@ -414,6 +417,15 @@ impl ModelProfile {
             ensure!(
                 self.capabilities.tools != Some(false) && !self.capabilities.strict_tools,
                 "tool_dialect requires tools and cannot enforce native strict tools"
+            );
+        }
+        if self.thinking_tool_calls {
+            ensure!(
+                (self.supports_tool_dialect() || self.provider == "endpoint")
+                    && self.tool_dialect.is_none()
+                    && self.capabilities.tools != Some(false)
+                    && !self.capabilities.strict_tools,
+                "thinking_tool_calls requires a local Chat Completions profile with tools, without tool_dialect or strict tools"
             );
         }
         if let Some(cache) = &self.gemini_cache {

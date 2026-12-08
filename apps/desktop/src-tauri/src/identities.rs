@@ -175,7 +175,7 @@ pub struct DocPatch {
     pub content: Option<String>,
 }
 
-pub fn changed(app: &AppHandle, id: Option<&str>) {
+pub fn changed<R: tauri::Runtime>(app: &AppHandle<R>, id: Option<&str>) {
     let _ = app.emit(CHANGED, id);
 }
 
@@ -363,6 +363,27 @@ impl Store {
         self.lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    // Desktop project windows can be separate processes. Serialize the full read/modify/write
+    // of identity.json so an unrelated edit can't restore a one-time date another window claimed.
+    fn lock_defs(&self) -> Result<File, String> {
+        let root = self.root_dir()?;
+        fs::create_dir_all(root).map_err(|e| format!("Could not create identities folder: {e}"))?;
+        let lock = File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(root.join(".identities.lock"))
+            .map_err(|e| format!("Could not open the Identity definitions lock: {e}"))?;
+        lock.lock()
+            .map_err(|e| format!("Could not lock Identity definitions: {e}"))?;
+        Ok(lock)
+    }
+
+    fn guard_edit(&self) -> Result<(MutexGuard<'_, ()>, File), String> {
+        let guard = self.guard();
+        Ok((guard, self.lock_defs()?))
+    }
+
     fn root_dir(&self) -> Result<&Path, String> {
         self.root
             .as_deref()
@@ -390,6 +411,10 @@ impl Store {
 
     fn write_def(&self, dir: &Path, def: &mut IdentityDef) -> Result<(), String> {
         def.changed_by_agent = self.agent;
+        Self::persist_def(dir, def)
+    }
+
+    fn persist_def(dir: &Path, def: &IdentityDef) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(def).map_err(|e| e.to_string())?;
         write_atomic(&dir.join("identity.json"), &bytes)
     }
@@ -500,9 +525,8 @@ impl Store {
         icon: Option<&str>,
         accent: Option<&str>,
     ) -> Result<IdentityFull, String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let root = self.root_dir()?;
-        fs::create_dir_all(root).map_err(|e| format!("Could not create identities folder: {e}"))?;
         let existing_count = fs::read_dir(root)
             .map(|it| {
                 it.flatten()
@@ -554,7 +578,7 @@ impl Store {
     }
 
     pub fn duplicate(&self, id: &str) -> Result<IdentityFull, String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let source_dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&source_dir)?;
         let new_name = clip(&format!("{} Copy", def.name), 80);
@@ -567,6 +591,7 @@ impl Store {
         for action in &mut def.actions {
             action.on_load = false;
             action.every_minutes = None;
+            action.scheduled_at = None;
         }
         let dest_dir = self.root_dir()?.join(&new_id);
         fs::create_dir_all(dest_dir.join("files")).map_err(|e| e.to_string())?;
@@ -591,7 +616,7 @@ impl Store {
     }
 
     pub fn update_meta(&self, id: &str, patch: MetaPatch) -> Result<IdentityFull, String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         if let Some(name) = patch.name {
@@ -631,7 +656,7 @@ impl Store {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(|e| format!("Could not delete identity: {e}"))?;
@@ -672,7 +697,7 @@ impl Store {
         source_path: &Path,
         note: Option<&str>,
     ) -> Result<IdentityFile, String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         if def.files.len() >= MAX_FILES {
@@ -727,7 +752,7 @@ impl Store {
         bytes: &[u8],
         note: Option<&str>,
     ) -> Result<IdentityFile, String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         if def.files.len() >= MAX_FILES {
@@ -771,7 +796,7 @@ impl Store {
         file_id: &str,
         note: &str,
     ) -> Result<IdentityFile, String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         let file = def
@@ -787,7 +812,7 @@ impl Store {
     }
 
     pub fn remove_file(&self, id: &str, file_id: &str) -> Result<(), String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         let Some(pos) = def.files.iter().position(|f| f.id == file_id) else {
@@ -823,7 +848,7 @@ impl Store {
         title: Option<&str>,
         usage: Option<&str>,
     ) -> Result<IdentityLinkFull, String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         if def.links.len() >= MAX_LINKS {
@@ -857,7 +882,7 @@ impl Store {
         link_id: &str,
         patch: LinkPatch,
     ) -> Result<IdentityLinkFull, String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         let link = def
@@ -904,7 +929,7 @@ impl Store {
         link_id: &str,
         fetched: Result<fetch::FetchedPage, String>,
     ) -> Result<IdentityLinkFull, String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         let link = def
@@ -950,7 +975,7 @@ impl Store {
     }
 
     pub fn remove_link(&self, id: &str, link_id: &str) -> Result<(), String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         let Some(pos) = def.links.iter().position(|l| l.id == link_id) else {
@@ -970,7 +995,7 @@ impl Store {
         topic: Option<&str>,
         content: &str,
     ) -> Result<IdentityDocFull, String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         if def.docs.len() >= MAX_DOCS {
@@ -1043,7 +1068,7 @@ impl Store {
         doc_id: &str,
         patch: DocPatch,
     ) -> Result<IdentityDocFull, String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         let doc = def
@@ -1082,7 +1107,7 @@ impl Store {
     }
 
     pub fn remove_doc(&self, id: &str, doc_id: &str) -> Result<(), String> {
-        let _guard = self.guard();
+        let _guard = self.guard_edit()?;
         let dir = self.identity_dir(id)?;
         let mut def = Self::read_def(&dir)?;
         let Some(pos) = def.docs.iter().position(|d| d.id == doc_id) else {

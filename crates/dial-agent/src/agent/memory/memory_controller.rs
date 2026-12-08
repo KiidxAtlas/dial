@@ -317,7 +317,6 @@ impl MemoryModelRunner for Runner<'_, '_> {
                 timeout: op.timeout_secs(request.timeout_secs),
                 render_text: false,
                 context_tokens: None,
-                policy: None,
                 recovery: Some(&config.request_recovery),
             },
             op.cancel.clone(),

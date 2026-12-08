@@ -493,6 +493,7 @@ pub(crate) fn real_main(
     )?;
     mode.merge_into_overlay(&mut table);
     let base = Config::load(&layout, Some(table.clone()))?;
+    let base_overlay = table.clone();
     let extra_known_tools: Vec<String> = base.tools.keys().cloned().collect();
     let apply_tools = if cli.command.is_none()
         || matches!(cli.command, Some(Command::Rpc { .. } | Command::Acp))
@@ -523,7 +524,12 @@ pub(crate) fn real_main(
     {
         eprintln!("note: {}: {}", note.flag, note.reason);
     }
-    let config = Config::load(&layout, Some(table.clone()))?;
+    // Tool flags can affect launch settings without changing the config overlay.
+    let config = if table == base_overlay {
+        base
+    } else {
+        Config::load(&layout, Some(table.clone()))?
+    };
     let before_model_flags = config.clone();
     let config = dial::cli::model_scope::apply(&layout, config, &cli.model_flags)?;
     let config = dial::cli::model_flags::apply(config, &cli.model_flags)?;

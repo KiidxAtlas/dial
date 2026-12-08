@@ -1,7 +1,7 @@
 // Desktop-only organization. Folder membership does not change the engine workspace.
 import { shallowReactive } from 'vue';
 
-export interface ChatFolder { id: string; name: string; sessions: string[]; collapsed: boolean }
+export interface ChatFolder { id: string; name: string; sessions: string[]; collapsed: boolean; defaultIdentityId?: string }
 const prefix = 'dial.chat-folders:';
 const projects = shallowReactive(new Map<string, ChatFolder[]>());
 
@@ -11,7 +11,9 @@ function decode(raw: string | null): ChatFolder[] {
     return Array.isArray(data) ? data.filter((f): f is ChatFolder =>
       f && typeof f.id === 'string' && typeof f.name === 'string' &&
       typeof f.collapsed === 'boolean' && Array.isArray(f.sessions) &&
-      f.sessions.every((id: unknown) => typeof id === 'string')) : [];
+      f.sessions.every((id: unknown) => typeof id === 'string')).map(folder => ({
+        ...folder, defaultIdentityId: typeof folder.defaultIdentityId === 'string' ? folder.defaultIdentityId : undefined,
+      })) : [];
   } catch { return []; }
 }
 
@@ -47,6 +49,13 @@ export function nameChatFolder(root: string, name: string, id?: string, sessions
     }
     if (id) return list.map(f => f.id === id ? { ...f, name } : f);
     return [...withoutSessions(list, sessions), { id: crypto.randomUUID(), name, sessions, collapsed: false }];
+  });
+}
+
+export function setChatFolderIdentity(root: string, folderId: string, defaultIdentityId?: string) {
+  update(root, list => {
+    if (!list.some(f => f.id === folderId)) throw new Error('That folder no longer exists.');
+    return list.map(f => f.id === folderId ? { ...f, defaultIdentityId } : f);
   });
 }
 

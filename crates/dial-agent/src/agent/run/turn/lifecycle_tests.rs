@@ -13,6 +13,44 @@ pub(super) fn offers_action(request: &Value, family: &str, action: &str) -> bool
         })
     })
 }
+
+#[test]
+fn capability_denial_triggers_behavior_not_outcome_recovery() {
+    let denial = "I cannot open a browser here.";
+    let reminder = "Your answer says a capability is unavailable";
+    for lean in [true, false] {
+        let mut scripts = vec![response(denial, None)];
+        if lean {
+            scripts.push(response("Hello.", None));
+        }
+        let server = serve(scripts);
+        with_agent(
+            &format!(
+                "integrations=['web_search','web_fetch']\n[compaction]\nenabled=false\n[endpoint]\nbase_url='http://127.0.0.1:9/v1'\n[assistance]\nlean_local={lean}"
+            ),
+            |agent| {
+                connect(agent, &server.url);
+                let report = agent.turn("Say hello.", &mut NullUi).unwrap();
+                assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+                assert_eq!(report.text, if lean { "Hello." } else { denial });
+                let requests = completion_requests(&server);
+                assert_eq!(requests.len(), if lean { 2 } else { 1 });
+                assert!(!requests[0]["messages"].to_string().contains(reminder));
+                if lean {
+                    let retry = requests[1]["messages"].to_string();
+                    assert!(retry.contains(reminder));
+                    assert!(!retry.contains("[Dial completion]"));
+                }
+                assert!(
+                    !serde_json::to_string(&agent.session.messages())
+                        .unwrap()
+                        .contains(reminder)
+                );
+            },
+        );
+    }
+}
+
 #[test]
 fn clarification_is_delivered_in_one_request_even_when_finish_is_offered() {
     for (reply, outcome) in [
@@ -29,7 +67,7 @@ fn clarification_is_delivered_in_one_request_even_when_finish_is_offered() {
         with_agent(
             "[compaction]\nenabled=false\n[assistance]\nlean_local=false",
             |agent| {
-                assert!(!agent.lean_completion_route());
+                assert!(!agent.lean_recovery_route());
                 connect(agent, &server.url);
                 let report = agent.turn("Explain the choice", &mut NullUi).unwrap();
                 assert_eq!(report.outcome, outcome);

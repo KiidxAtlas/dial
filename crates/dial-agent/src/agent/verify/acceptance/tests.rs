@@ -197,3 +197,44 @@ fn acceptance_failure_after_a_pass_is_reported_in_full_again() {
     );
     assert_ne!(failed.data.as_ref().unwrap()["diagnostics_repeated"], true);
 }
+
+#[test]
+fn registered_acceptance_distinguishes_zero_exit_without_credit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.verification.auto_registered_checks = true;
+    let mut agent = agent(&config, root.path());
+    let first = agent.verify_tool(
+        &json!({"acceptance":{"name":"ready","command":"test -f ready | cat"}}),
+        &mut NullUi,
+    );
+    agent.step_checks.mutations += 1;
+    let repeated = agent.auto_registered_checks(&mut NullUi).unwrap();
+    for (output, diagnostics_repeated) in [(first, false), (repeated, true)] {
+        assert!(output.is_error, "{}", output.text);
+        let data = output.data.as_ref().unwrap();
+        let result = &data["results"][0];
+        assert_eq!(result["process"]["exit_code"], 0);
+        assert_eq!(result["status"], "unverified");
+        assert_eq!(data["diagnostics_repeated"], diagnostics_repeated);
+        assert!(
+            result["reason"]
+                .as_str()
+                .unwrap()
+                .contains("pipeline can mask failure")
+        );
+        assert!(
+            output
+                .text
+                .contains("Exited 0; no verification credit: the pipeline can mask failure"),
+            "{}",
+            output.text
+        );
+        assert!(
+            !output.text.contains("Registered helper checks failed"),
+            "{}",
+            output.text
+        );
+    }
+    assert!(agent.step_checks.failed);
+}

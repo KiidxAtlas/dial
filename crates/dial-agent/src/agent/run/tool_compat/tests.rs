@@ -502,3 +502,17 @@ fn ordinary_call_normalization_timing() {
         );
     }
 }
+
+#[test]
+fn a_github_watch_keeps_its_name_as_a_label_not_a_job_source() {
+    let schema = json!({"type":"object","properties":{}});
+    let mut github =
+        json!({"action":"watch","name":"ci","github_repo":"o/r","head_sha":"a".repeat(40)});
+    normalize("bg", &schema, &mut github);
+    assert_eq!(github["name"], "ci", "{github}");
+    assert!(github.get("job").is_none(), "{github}");
+    // A bare named watch still means the job of that name.
+    let mut job = json!({"action":"watch","name":"bg3"});
+    normalize("bg", &schema, &mut job);
+    assert_eq!(job["job"], "bg3", "{job}");
+}

@@ -838,7 +838,7 @@ const HANDLERS: Record<string, Handler> = {
     if (!rest.trim()) return startRename(session.id, "title");
     void engine.renameSession(session.id, rest.trim());
   },
-  label: ({ rest }) => call("Label", "label_session", { label: rest.trim() }, (r) => (showToast(rest.trim() ? `Labeled “${rest.trim()}”` : "Label cleared"), r && null)),
+  label: ({ snap, rest }) => call("Label", "label_session", { label: rest.trim(), session_id: snap.sessionId }, (r) => (showToast(rest.trim() ? `Labeled “${rest.trim()}”` : "Label cleared"), r && null), snap.workspace.root, sessionScope(snap)),
   export: ({ snap, args }) => {
     const html = args.includes("--html");
     const path = args.find((a) => a !== "--html");
@@ -871,7 +871,7 @@ const HANDLERS: Record<string, Handler> = {
     const session = openSession(snap);
     if (session) return moveChatToProject(snap.workspace.root, session, rest.trim());
   },
-  pack: ({ rest }) => call("Pack session", "pack_session", rest.trim() ? { path: rest.trim() } : {}, (r) => ({ text: r.path ? `Packed to ${r.path}` : describe(r) })),
+  pack: ({ snap, rest }) => call("Pack session", "pack_session", { session_id: snap.sessionId, ...(rest.trim() ? { path: rest.trim() } : {}) }, (r) => ({ text: r.path ? `Packed to ${r.path}` : describe(r) }), snap.workspace.root, sessionScope(snap)),
   archive: ({ args, rest }) => {
     const view = ["projects", "sessions", "prompts"].includes(args[0]) ? args[0] : "projects";
     const query = view === args[0] ? after(rest, 1) : rest.trim();

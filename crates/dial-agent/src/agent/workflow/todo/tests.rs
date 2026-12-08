@@ -17,6 +17,160 @@ fn plan_updates_do_not_invite_a_separate_closing_request() {
 }
 
 #[test]
+fn late_findings_are_atomic_append_only_and_survive_restore() {
+    let mut list = TodoList::new();
+    let mut check = |args| {
+        let output = list.call(&args);
+        assert!(!output.is_error, "{}", output.text);
+        output
+    };
+    check(json!({"op":"set","tasks":[{"content":"Inspect"}]}));
+    let prior = check(json!({"op":"done","finding":"Original","evidence":["shipping.py:3"]}));
+    let original = prior.data.unwrap()["tasks"][0].clone();
+    let record = json!({"op":"record_finding","index":1,"finding":"Pickup needs the base quote",
+        "evidence":["pickup.py:4"],"tasks":[{"content":"Preserve base-only pickup"}]});
+    check(record.clone());
+    check(record.clone());
+    let snapshot = list.snapshot();
+    assert_eq!(snapshot.as_array().unwrap().len(), 2);
+    let mut parent = snapshot[0].clone();
+    assert_eq!(
+        parent
+            .as_object_mut()
+            .unwrap()
+            .remove("late_findings")
+            .unwrap(),
+        json!([
+            {"finding":"Pickup needs the base quote","evidence":["pickup.py:4"],"follow_up":"Preserve base-only pickup","follow_up_id":snapshot[1]["id"]}
+        ])
+    );
+    assert_eq!(parent, original);
+    assert_eq!(snapshot[1]["status"], "in_progress");
+    assert!(
+        list.render()
+            .contains("Late finding: Pickup needs the base quote")
+    );
+    assert!(list.focus().unwrap().contains("pickup.py:4"));
+    let mut resumed = TodoList::new();
+    resumed.restore(&snapshot).unwrap();
+    assert_eq!(resumed.snapshot(), snapshot);
+    let mut invalid = record.clone();
+    invalid["index"] = json!(2);
+    assert!(resumed.call(&invalid).is_error);
+    invalid = record.clone();
+    invalid["tasks"][0]["status"] = json!("completed");
+    assert!(resumed.call(&invalid).is_error);
+    invalid = record;
+    invalid.as_object_mut().unwrap().remove("evidence");
+    assert!(resumed.call(&invalid).is_error);
+    assert_eq!(resumed.snapshot(), snapshot);
+}
+
+#[test]
+fn replanning_keeps_completed_records_and_the_exact_linked_step() {
+    let mut list = TodoList::new();
+    let mut apply = |args| {
+        let out = list.call(&args);
+        assert!(!out.is_error, "{}", out.text);
+        out.data.unwrap()["tasks"].clone()
+    };
+    apply(json!({"op":"set","tasks":[{"content":"Inspect"},{"content":"Update pickup"}]}));
+    let closed = apply(json!({"op":"done","finding":"Original","evidence":["shipping.py:3"]}));
+    let record = json!({"op":"record_finding","index":1,"finding":"Late dependency",
+        "evidence":["pickup.py:4"],"tasks":[{"content":"Update pickup"}]});
+    let recorded = apply(record.clone());
+    let id = recorded[0]["late_findings"][0]["follow_up_id"].clone();
+    assert!(
+        id.is_string(),
+        "the link needs an identity, not just a title"
+    );
+    assert_eq!(recorded[2]["id"], id);
+    assert_ne!(recorded[1]["id"], id);
+
+    let replanned =
+        apply(json!({"op":"set","tasks":[{"content":"Update pickup"},{"content":"Verify"}]}));
+    assert_eq!(replanned[0], recorded[0]);
+    assert_eq!(replanned[0]["finding"], closed[0]["finding"]);
+    assert_eq!(replanned[0]["evidence"], closed[0]["evidence"]);
+    assert_eq!(replanned[1]["id"], id);
+    assert_eq!(replanned[1]["status"], "in_progress");
+    assert_ne!(replanned[2]["id"], id);
+    assert!(list.render().contains("→ 2. Update pickup"));
+
+    let mut resumed = TodoList::new();
+    resumed.restore(&replanned).unwrap();
+    let retry = resumed.call(&record);
+    assert!(!retry.is_error, "{}", retry.text);
+    assert_eq!(resumed.snapshot(), replanned);
+
+    let mut dangling = replanned.clone();
+    dangling[1].as_object_mut().unwrap().remove("id");
+    assert!(resumed.restore(&dangling).is_err());
+    let mut duplicate = replanned.clone();
+    duplicate[2]["id"] = id;
+    assert!(resumed.restore(&duplicate).is_err());
+    assert_eq!(resumed.snapshot(), replanned);
+
+    // Old snapshots have no link to validate, and a retry must not guess or create a second step.
+    let mut legacy = dangling;
+    legacy[0]["late_findings"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("follow_up_id");
+    resumed.restore(&legacy).unwrap();
+    assert!(!resumed.call(&record).is_error);
+    assert_eq!(resumed.snapshot(), legacy);
+    assert!(!resumed.call(&json!({"op":"set","tasks":[]})).is_error);
+    assert!(resumed.is_empty());
+}
+
+#[test]
+fn replanning_keeps_an_open_linked_step_after_its_parent_is_pruned() {
+    let mut list = TodoList::new();
+    set(
+        &mut list,
+        json!([{"content":"Inspect","status":"completed"}]),
+    );
+    let out = list.call(
+        &json!({"op":"record_finding","index":1,"finding":"Late dependency",
+        "evidence":["pickup.py:4"],"tasks":[{"content":"Update pickup"}]}),
+    );
+    assert!(!out.is_error, "{}", out.text);
+    let id = list.snapshot()[1]["id"].clone();
+    for n in 0..KEEP_CLOSED {
+        let out = list.call(&json!({"op":"append","tasks":[{"content":format!("Resolved {n}"),"status":"completed"}]}));
+        assert!(!out.is_error, "{}", out.text);
+    }
+    assert_eq!(list.tasks()[0].content, "Update pickup");
+    let out = set(&mut list, json!([{"content":"Verify"}]));
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(list.snapshot()[0]["id"], id);
+    assert_eq!(list.tasks()[0].status, Status::InProgress);
+}
+
+#[test]
+fn todo_history_without_record_finding_still_projects() {
+    use crate::tools::surface::contracts::{identities, project_history};
+    let registry = crate::tools::integrations::ext::Registry::new();
+    let current = schema();
+    let mut old = current.clone();
+    old["function"]["parameters"]["properties"]["op"]["enum"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|op| op != "record_finding");
+    let identity = identities(&[old], &registry)["todo"].clone();
+    let history = vec![
+        json!({"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"todo","arguments":"{\"op\":\"view\"}"}}],"dial_tool_contracts":{"c":identity}}),
+        json!({"role":"tool","tool_call_id":"c","content":"No tasks."}),
+    ];
+    assert!(
+        project_history(&history, &[current], &registry)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn follow_ups_require_explicit_start_and_survive_legacy_snapshot_migration() {
     let mut list = TodoList::new();
     assert!(
@@ -788,7 +942,7 @@ fn sessions_recorded_before_state_ops_resume_against_the_real_schema() {
     properties["op"]["enum"]
         .as_array_mut()
         .unwrap()
-        .retain(|op| !op.as_str().unwrap().starts_with("state_"));
+        .retain(|op| op != "record_finding" && !op.as_str().unwrap().starts_with("state_"));
     let old = identities(std::slice::from_ref(&before), &registry)["todo"].clone();
     assert_ne!(
         old,

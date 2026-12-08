@@ -112,14 +112,20 @@ function changeDefault() {
   ui.settingsOpen = true;
 }
 const lastRequest = ref<RequestObservation | null>(null);
-watch([() => ui.modelPickerOpen, () => props.snap.workspace.root, () => props.snap.sessionId, () => current.value?.provider, () => current.value?.modelId, () => props.snap.turnRunning, () => props.snap.connection.state], async (_, __, cleanup) => {
+watch([
+  () => props.snap.workspace.root, () => props.snap.sessionId, () => props.snap.engineId,
+  () => current.value?.provider, () => current.value?.modelId, () => props.snap.connection.state,
+  () => ui.modelPickerOpen, () => props.snap.turnRunning,
+], async ([root, sessionId, engineId, provider, modelId, state, open], old, cleanup) => {
+  const [oldRoot, oldSession, oldEngine, oldProvider, oldModel, oldState] = old ?? [];
+  // The title stays useful after the picker closes, but must not show another session's evidence.
+  if (root !== oldRoot || sessionId !== oldSession || engineId !== oldEngine || provider !== oldProvider || modelId !== oldModel || state !== oldState) lastRequest.value = null;
+  if (props.role || !open || state !== 'live') return;
   let active = true;
   cleanup(() => { active = false; });
-  lastRequest.value = null;
-  if (props.role || !ui.modelPickerOpen || props.snap.turnRunning || props.snap.connection.state !== 'live') return;
   try {
-    const data = await engineCall<{session_id: string; last_request: RequestObservation | null}>('evidence', {action: 'model_request'}, props.snap.workspace.root);
-    if (active && data.session_id === props.snap.sessionId) lastRequest.value = data.last_request;
+    const data = await engineCall<{session_id: string; last_request: RequestObservation | null}>('evidence', {action: 'model_request'}, root, { sessionId, engineId });
+    if (active && data.session_id === sessionId) lastRequest.value = data.last_request;
   } catch { /* Older engines have no request evidence. */ }
 }, { immediate: true });
 const usable = computed(() => props.snap.connection.state === "live" || props.snap.connection.state === "preview");

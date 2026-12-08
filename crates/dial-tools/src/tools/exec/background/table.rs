@@ -1079,6 +1079,7 @@ impl Drop for Proc {
 
 /// What a caller needs from an entry without holding the table lock.
 pub(super) struct Snapshot {
+    pub(super) instance: u64,
     pub(super) name: String,
     pub(super) command: String,
     pub(super) pid: u32,
@@ -1533,6 +1534,7 @@ impl Table {
         };
         let proc = &self.procs[i];
         Ok(Snapshot {
+            instance: proc.instance,
             name: proc.name.clone(),
             command: proc.command.clone(),
             pid: proc.pid,

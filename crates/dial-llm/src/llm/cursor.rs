@@ -621,7 +621,7 @@ impl<'s> Session<'s> {
         if let Some(update) = message.message(SERVER_INTERACTION_UPDATE)? {
             self.interaction_update(&update, &mut out)?;
         } else if let Some(exec) = message.message(SERVER_EXEC)? {
-            self.exec(&exec)?;
+            self.exec(&exec, &mut out)?;
         } else if let Some(kv) = message.message(SERVER_KV)? {
             self.kv(&kv)?;
         } else if let Some(query) = message.message(SERVER_INTERACTION_QUERY)? {
@@ -665,7 +665,7 @@ impl<'s> Session<'s> {
         Ok(())
     }
 
-    fn exec(&mut self, exec: &Fields) -> Result<()> {
+    fn exec(&mut self, exec: &Fields, out: &mut Vec<Emit>) -> Result<()> {
         let id = exec.uint(1) as u32;
         let exec_id = exec.string(15);
         if exec.message(10)?.is_some() {
@@ -689,8 +689,15 @@ impl<'s> Session<'s> {
             success.message(1, &content);
             let mut result = Enc(Vec::new());
             result.message(1, &success);
+            self.reply_exec(id, &exec_id, 11, &result)?;
+            out.push(Emit::Event(StreamEvent::ToolCallComplete {
+                index: self.tool_calls.len() as u64,
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.to_string(),
+            }));
             self.tool_calls.push(call);
-            return self.reply_exec(id, &exec_id, 11, &result);
+            return Ok(());
         }
         self.reply_unserved(id)
     }

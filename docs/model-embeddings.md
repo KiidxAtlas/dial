@@ -31,6 +31,9 @@ override, the global assignment stays intact.
   **Verify for this role** explicitly runs a small synthetic probe. A valid result needs nonempty,
   finite vectors of one stable dimension across inputs. Merely appearing in a listing is not proof;
   server declarations and successful probes are labeled separately. Listing does not run the probe.
+  **Download & use** in either **Roles & presets** or **Model library → Embedding models** can
+  pull a suggested Ollama model during a running turn. The saved default is applied to the open
+  chat between turns rather than interrupting its work.
 
 The setup uses the Ollama endpoint that `ollama` resolves to in config: the default local server, or a
 configured `providers.ollama` base URL with its headers and key (a trailing `/v1` is dropped). It starts

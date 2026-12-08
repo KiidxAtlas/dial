@@ -33,6 +33,48 @@ fn ids(page: &Value) -> Vec<String> {
 }
 
 #[test]
+fn rename_saved_addresses_only_the_exact_closed_session() {
+    let (_project, _home, layout) = layout();
+    let source = conversation(&layout, "original chat");
+    let other = conversation(&layout, "other chat");
+    let params =
+        |id: &str, title: &str| RenameParams::parse(&json!({"session_id": id, "title": title}));
+    assert_eq!(
+        code(params(&source, " \t").err().unwrap()),
+        "invalid_params"
+    );
+    assert_eq!(
+        code(
+            params(&source[..4], "x")
+                .unwrap()
+                .rename_saved(&layout)
+                .unwrap_err()
+        ),
+        "not_found"
+    );
+    let writer = Session::open_exact(&layout, &find(&layout, &source).unwrap().path).unwrap();
+    assert_eq!(
+        code(
+            params(&source, "x")
+                .unwrap()
+                .rename_saved(&layout)
+                .unwrap_err()
+        ),
+        "busy"
+    );
+    drop(writer);
+    assert_eq!(
+        params(&source, "  renamed   chat ")
+            .unwrap()
+            .rename_saved(&layout)
+            .unwrap(),
+        json!({"session_id": source, "title": "renamed chat"})
+    );
+    assert_eq!(find(&layout, &source).unwrap().title, "renamed chat");
+    assert_eq!(find(&layout, &other).unwrap().title, "other chat");
+}
+
+#[test]
 fn oversized_preview_refuses_instead_of_breaking_the_resume_transport() {
     let rows = vec![json!({"role":"user","content":"\"\\\n"})];
     let body = json!({"session_id":"s","messages":rows});
@@ -123,6 +165,26 @@ fn session_messages_reads_a_saved_conversation_without_resuming_it() {
     assert!(!Session::open_elsewhere(&find(&layout, &id).unwrap().path));
     assert!(messages(&layout, &json!({"session_id": "missing"})).is_err());
     assert!(messages(&layout, &json!({})).is_err());
+}
+
+#[test]
+fn session_messages_rejects_prefixes_and_conflicting_journals() {
+    let (_project, _home, layout) = layout();
+    let id = conversation(&layout, "original");
+    let preview = |id: &str| messages(&layout, &json!({"session_id":id,"recent":true}));
+    assert_eq!(code(preview("").unwrap_err()), "invalid_params");
+    assert_eq!(code(preview(&id[..4]).unwrap_err()), "not_found");
+
+    let path = find(&layout, &id).unwrap().path;
+    let duplicate = path.with_file_name(format!("copy_{id}.jsonl"));
+    std::fs::copy(&path, &duplicate).unwrap();
+    assert_eq!(code(preview(&id).unwrap_err()), "failed");
+    std::fs::remove_file(duplicate).unwrap();
+
+    // A matching filename must not authorize exposing a different journal's history.
+    let other_id = conversation(&layout, "different chat");
+    std::fs::copy(find(&layout, &other_id).unwrap().path, &path).unwrap();
+    assert_eq!(code(preview(&id).unwrap_err()), "failed");
 }
 
 #[test]

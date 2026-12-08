@@ -86,7 +86,9 @@ knowledge::{codebase, provenance}}` paths that the binary and tests use.
 | `window` | context window, prompt assembly, request prefix |
 | `prompts` | shared built-in instruction sources, grouped by purpose; ownership index in `prompts/README.md` |
 | `compact` | compaction and compaction runtime |
-| `verify` | focused verification, repair, completion and auto-escalation |
+| `verify` | focused verification, evidence receipts, repair and auto-escalation |
+| `outcome` | reconcile delivery candidates with obligations and verification evidence |
+| `behavior` | session-wide review, tool recovery, capability discovery and exploration pacing |
 | `safety` | approvals and safety rules |
 | `workers` | child agents, delegation, isolation, live tasks |
 | `workflow` | todos and questions |
@@ -174,15 +176,19 @@ connection) are part of the protocol contract; `dial-client` reports them rather
 
 ## Invariants
 
-- `agent::verify::completion` owns one state-based decision for plain replies, `finish` and
-  clarification. Execution obligations and current evidence, not candidate phrasing or repetition,
-  determine acceptance. One instruction-scoped recovery allowance survives inner-loop reentry.
+- `agent::outcome::completion` owns one state-based decision for plain replies and `finish`.
+  Execution obligations and current evidence, not candidate phrasing or repetition, determine
+  acceptance. The instruction-scoped recovery budget survives inner-loop reentry.
   Open execution steps refuse `completed` and `answered` on every route; accepted text never closes
   them (only `todo` does). A plain reply that asks the user to decide is nudged once toward
   `finish(outcome=needs_input)` when `finish` is offered, and accepted as `needs_input` after that.
   Check failures not introduced by the turn (unavailable environment, denied approval, timeout,
   unchanged baseline failure, or a failure the request only asked to diagnose) are accepted with
   disclosed gaps (`verify/checks.rs::disclosed_failure`). Optional follow-ups remain separate.
+- `agent::behavior` owns interventions on how the agent works. A capability denial in an otherwise
+  deliverable plain draft can trigger a catalog reminder, not an outcome blocker. Session review
+  keeps its saved session-wide observations and recent trigger window; tool recovery and research
+  pacing use their own limits. None changes check receipts, tool admission or approvals.
 - Default tool exposure selects a stable core under a serialized byte budget (30 KiB on hosted
   routes, which adds `bg`, repository `git`, `task`, `message` and `ask`; 12 KiB on lean/local
   routes, where `read`, `grep` and `glob` omit per-argument descriptions). Only explicit tool

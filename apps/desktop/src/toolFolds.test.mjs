@@ -160,6 +160,26 @@ test("changed files carry the line counts their calls reported", () => {
   assert.deepEqual(runImages(run), ["/p/a.png", "/p/b.png"]);
 });
 
+test("the engine's per-file totals win, including whole-file writes and multi-file calls", () => {
+  const run = toolRuns([
+    tool("w1", "edit", "succeeded", { changedPaths: ["new.ts"], output: { caption: "result", text: "created 3319 supplied bytes (81 lines) to new.ts" },
+      lineCounts: [{ path: "new.ts", added: 81, removed: 0 }] }),
+    tool("e1", "edit", "succeeded", { changedPaths: ["a.ts", "b.ts"], output: { caption: "result", text: "two files" },
+      lineCounts: [{ path: "a.ts", added: 3, removed: 1 }, { path: "b.ts", added: 0, removed: 4 }] }),
+    // A diff cut short undercounts; the reported totals do not.
+    tool("e2", "edit", "succeeded", { changedPaths: ["big.ts"], output: { caption: "diff", text: "@@ -1 +1,2 @@\n+x\n+y" },
+      lineCounts: [{ path: "big.ts", added: 300, removed: 0 }] }),
+    tool("e3", "edit", "succeeded", { changedPaths: ["old.ts"], output: { caption: "result", text: "[old.ts#AB12]\nupdated (+4 -2 lines)" } }),
+  ]).get(0);
+  assert.deepEqual(runFiles(run), [
+    { path: "new.ts", added: 81, removed: 0 },
+    { path: "a.ts", added: 3, removed: 1 },
+    { path: "b.ts", added: 0, removed: 4 },
+    { path: "big.ts", added: 300, removed: 0 },
+    { path: "old.ts", added: 4, removed: 2 },
+  ]);
+});
+
 test("activity, not the card title, controls the live phase and whether the target is a file", () => {
   for (const [activity, phase, file] of [
     ["read", "Reading", true], ["inspect", "Inspecting", false], ["search", "Searching", false],

@@ -34,10 +34,7 @@ pub(crate) fn policy(
 ) -> Result<()> {
     let config = Config::load(layout, Some(overlay(cli)?))?;
     let value = if let Some(prompt) = prompt {
-        let task = dial::learn::task_policy::Policy::for_prompt(
-            prompt,
-            config.reasoning_guard.max_pre_action_secs,
-        );
+        let task = dial::learn::task_policy::Policy::for_prompt(prompt);
         let phase = dial::adaptive::State::begin(task.kind, prompt);
         let h = config.effective_harness(&config.harness)?;
         let selection = dial::adaptive::select(
@@ -47,7 +44,6 @@ pub(crate) fn policy(
                 kind: task.kind,
                 temperature: h.temperature,
                 tokens: h.max_tokens,
-                pre_action_secs: task.initial_reasoning_secs,
                 base_profile: config.active_model_profile(),
                 recovering_output: false,
                 hermetic: false,

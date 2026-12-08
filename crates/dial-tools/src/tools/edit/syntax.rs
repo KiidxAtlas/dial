@@ -117,6 +117,10 @@ pub fn signatures(path: &Path, content: &str) -> Option<Vec<(String, String)>> {
     }
     let lang = language(path)?;
     let tree = AstGrep::try_new(content, lang).ok()?;
+    Some(headers(&tree, content, 0..content.len()))
+}
+
+fn headers(tree: &Tree, content: &str, span: std::ops::Range<usize>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for node in tree.root().dfs() {
         if !SIGNATURE_KINDS.contains(&node.kind().as_ref()) {
@@ -129,6 +133,9 @@ pub fn signatures(path: &Path, content: &str) -> Option<Vec<(String, String)>> {
         let end = node
             .field("body")
             .map_or(node.range().end, |body| body.range().start);
+        if start >= span.end || end <= span.start {
+            continue;
+        }
         let header = content
             .get(start..end)
             .unwrap_or_default()
@@ -140,9 +147,42 @@ pub fn signatures(path: &Path, content: &str) -> Option<Vec<(String, String)>> {
             break;
         }
     }
-    Some(out)
+    out
 }
 
+// Reuse the proposal's syntax tree. Pay for a prior parse only when the changed span
+// overlaps a recognized header, and only for small files. Body-only edits stay quiet.
+fn changed_header(path: &Path, before: &str, after: &str, parsed: &Parsed) -> Option<String> {
+    if before.is_empty() || before.len().max(after.len()) > 32 * 1024 {
+        return None;
+    }
+    let prefix = before
+        .bytes()
+        .zip(after.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let suffix = before.as_bytes()[prefix..]
+        .iter()
+        .rev()
+        .zip(after.as_bytes()[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let candidates = headers(&parsed.tree, after, prefix..after.len() - suffix);
+    if candidates.is_empty() {
+        return None;
+    }
+    let prior = Parsed::parse(path, before).ok()?;
+    if !prior.errors.is_empty() {
+        return None;
+    }
+    let old = headers(&prior.tree, before, 0..before.len());
+    candidates.into_iter().find_map(|(name, header)| {
+        let mut matches = old.iter().filter(|(old_name, _)| old_name == &name);
+        let (_, previous) = matches.next()?;
+        (matches.next().is_none() && previous != &header && name.len() <= 48)
+            .then(|| format!("Declaration header changed: {name} (callers not checked)"))
+    })
+}
 pub fn advisory(path: &Path, before: &str, proposed: &str) -> Option<String> {
     let after = Parsed::parse(path, proposed).ok()?;
     if after.errors.is_empty() {
@@ -565,6 +605,9 @@ pub(crate) fn prepare_edit(
         return Ok(output);
     };
     if parsed.errors.is_empty() {
+        if let Some(header) = changed_header(path, before, proposed, &parsed) {
+            output.warnings.push(header);
+        }
         return Ok(output);
     }
     let prior = Parsed::parse(path, before).ok();

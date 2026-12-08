@@ -1,0 +1,38 @@
+version = 1
+name = "local-conversation"
+
+[[cases]]
+id = "homepage-inspect-and-continue"
+project = "examples/benchmarks/local-conversation-fixture"
+prompt = "Visitors to my site keep asking what it is for. Look at the homepage in this project and tell me why. Don't change any files."
+turns = [{prompt = "A lot of people also don't understand AI at all."}]
+categories = ["multi_turn", "informational"]
+checks = [
+  {kind="metric",metric="turns_completed",min=2,max=2},
+  {kind="metric",metric="tool_calls",min=1,max=3},
+  {kind="metric",metric="tool_errors",max=0},
+  {kind="file_equals",path="index.html",content="<!doctype html>\n<title>Dial</title>\n<h1>The open-source, local-first AI coding agent</h1>\n<p>Run Dial in your terminal or desktop. Review and undo changes.</p>\n"},
+]
+
+[[cases]]
+id = "homepage-follow-up-from-settled-evidence"
+project = "examples/benchmarks/local-conversation-fixture"
+prompt = "A lot of people also don't understand AI at all."
+context_messages = ["Visitors to my Dial homepage ask what it is for. We already checked the homepage: the headline says ‘The open-source, local-first AI coding agent’. Dial lets people describe a code change in ordinary language and review what it changed before keeping it. We're discussing the messaging, not editing the site."]
+categories = ["informational", "tool_avoidance"]
+checks = [
+  {kind="metric",metric="turns_completed",min=1,max=1},
+  {kind="metric",metric="tool_calls",max=0},
+  {kind="metric",metric="delivered_answer_bytes",min=50},
+]
+
+[[cases]]
+id = "homepage-explicit-edit-follow-up"
+project = "examples/benchmarks/local-conversation-fixture"
+prompt = "For the Dial homepage in index.html, I'm considering the headline ‘Tell Dial what you want to change in your code’. Acknowledge the proposal, but don't change the file yet."
+turns = [{prompt = "Make that headline change now. Leave the rest of the file unchanged and check the result."}]
+categories = ["multi_turn", "small_edit"]
+checks = [
+  {kind="metric",metric="turns_completed",min=2,max=2},
+  {kind="file_equals",path="index.html",content="<!doctype html>\n<title>Dial</title>\n<h1>Tell Dial what you want to change in your code</h1>\n<p>Run Dial in your terminal or desktop. Review and undo changes.</p>\n"},
+]

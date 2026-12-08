@@ -76,6 +76,97 @@ fn status_paths_never_widens_the_requested_scope() {
 }
 
 #[test]
+fn split_versions_follow_native_status_and_diff_scopes() {
+    let (dir, ws) = repo();
+    let write = |name: &str, contents: &str| {
+        std::fs::write(dir.path().join(name), contents).unwrap();
+    };
+    write("a.txt", "staged version\n");
+    write("outside.txt", "outside index\n");
+    let staged = call(
+        &ws,
+        json!({"action":"add", "paths":["a.txt", "outside.txt"]}),
+    );
+    assert!(!staged.is_error, "{}", staged.text);
+    write("a.txt", "unstaged version\n");
+    write("outside.txt", "outside worktree\n");
+    const NOTE: &str = "Staged and unstaged changes";
+
+    // Force Git in a colocated layout; default jj routing and its refusal to show a staged
+    // diff should not depend on whether a jj executable is installed.
+    std::fs::create_dir(dir.path().join(".jj")).unwrap();
+    let jj = call(&ws, json!({"action":"diff", "staged":true}));
+    assert!(
+        jj.is_error && jj.text.contains("jj has no staging area"),
+        "{}",
+        jj.text
+    );
+
+    for (mut args, primary_output, comparison) in [
+        (
+            json!({"action":"status", "paths":["a.txt"]}),
+            "MM a.txt",
+            "diff` compares index → worktree",
+        ),
+        (
+            json!({"action":"diff", "path":"a.txt"}),
+            "+unstaged version",
+            "This diff compares index → worktree",
+        ),
+        (
+            json!({"action":"diff", "paths":["a.txt"], "staged":true}),
+            "+staged version",
+            "This diff compares HEAD → index",
+        ),
+        (
+            json!({"action":"diff", "path":"a.txt", "name_only":true}),
+            "a.txt",
+            "This diff compares index → worktree",
+        ),
+    ] {
+        args["vcs"] = json!("git");
+        assert!(!Git::default().needs_approval(&args));
+        let result = call(&ws, args);
+        assert!(!result.is_error, "{}", result.text);
+        let (body, context) = result
+            .text
+            .split_once(NOTE)
+            .unwrap_or_else(|| panic!("{}", result.text));
+        assert!(body.contains(primary_output), "{body}");
+        assert!(
+            context.contains("1 path(s)")
+                && context.contains("MM a.txt")
+                && context.contains(comparison),
+            "{context}"
+        );
+        assert!(!result.text.contains("outside.txt"), "{}", result.text);
+    }
+    let compared = call(
+        &ws,
+        json!({"action":"diff", "base":"HEAD", "path":"a.txt", "vcs":"git"}),
+    );
+    assert!(
+        !compared.is_error && compared.text.contains("+unstaged version"),
+        "{}",
+        compared.text
+    );
+    assert!(!compared.text.contains(NOTE), "{}", compared.text);
+
+    let staged_again = call(&ws, json!({"action":"add", "paths":["a.txt"]}));
+    assert!(!staged_again.is_error, "{}", staged_again.text);
+    let one_side = call(
+        &ws,
+        json!({"action":"diff", "staged":true, "path":"a.txt", "vcs":"git"}),
+    );
+    assert!(
+        !one_side.is_error && one_side.text.contains("+unstaged version"),
+        "{}",
+        one_side.text
+    );
+    assert!(!one_side.text.contains(NOTE), "{}", one_side.text);
+}
+
+#[test]
 fn read_and_write_flow() {
     let (dir, ws) = repo();
     std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();

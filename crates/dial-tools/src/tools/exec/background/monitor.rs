@@ -114,15 +114,26 @@ impl Monitor {
             (None, None) => None,
             _ => return Err("github_repo and head_sha must be supplied together".into()),
         };
-        if [job, path, run, github.map(|_| "github-actions")]
-            .iter()
-            .filter(|source| source.is_some())
-            .count()
-            + usize::from(after.is_some())
-            + usize::from(pid.is_some())
-            != 1
-        {
-            return Err("start requires exactly one of job, path, run, pid, after_secs or github_repo with head_sha".into());
+        let sources: Vec<&str> = [
+            (job.is_some(), "job"),
+            (path.is_some(), "path"),
+            (run.is_some(), "run"),
+            (github.is_some(), "github_repo+head_sha"),
+            (after.is_some(), "after_secs"),
+            (pid.is_some(), "pid"),
+        ]
+        .into_iter()
+        .filter_map(|(set, label)| set.then_some(label))
+        .collect();
+        if sources.len() != 1 {
+            let mut error = "start requires exactly one of job, path, run, pid, after_secs or github_repo with head_sha".to_owned();
+            if !sources.is_empty() {
+                error.push_str(&format!("; got {}", sources.join(", ")));
+            }
+            if github.is_some() && job.is_some() {
+                error.push_str(". A GitHub Actions watch needs only github_repo and head_sha: drop job (use name to label the watch)");
+            }
+            return Err(error);
         }
         if github.is_some() && opt_str(args, "pattern")?.is_some() {
             return Err("pattern does not apply to GitHub Actions job watches".into());

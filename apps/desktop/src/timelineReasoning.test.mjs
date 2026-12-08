@@ -15,7 +15,7 @@ test('reported reasoning stays discoverable in a compact disclosure across a too
   const answer = { ...thought, text: 'The versions match.', reasoning: '', streaming: false };
   const render = (entries, showThinking, turnRunning) => renderToString(createSSRApp({ render: () => h(Timeline, { snap: {
     entries, showThinking, turnRunning, workspace: { root: '/fixture' }, sessionId: 's', connection: { state: 'preview' },
-    voice: { reading: false }, approvals: [], question: null, stats: { running: 0 },
+    plan: [], voice: { reading: false }, approvals: [], question: null, stats: { running: 0 },
   } }) }));
   for (const [entries, running] of [[[{ ...thought, streaming: false }, tool], true], [[thought], true], [[{ ...thought, streaming: false }, tool, answer], false]]) {
     if (entries.includes(tool)) {

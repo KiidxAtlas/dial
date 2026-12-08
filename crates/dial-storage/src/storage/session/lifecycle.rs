@@ -119,8 +119,8 @@ impl Session {
             started,
             parent_id: forked_from.map(str::to_owned),
             path: Some(path),
-            file: Some(file),
-            pending_newline: false,
+            file: Some(Arc::new(file)),
+            journal_writer: Arc::default(),
             entries: Vec::new(),
             by_id: HashMap::new(),
             leaf: None,
@@ -145,7 +145,7 @@ impl Session {
             parent_id: None,
             path: None,
             file: None,
-            pending_newline: false,
+            journal_writer: Arc::default(),
             entries: Vec::new(),
             by_id: HashMap::new(),
             leaf: None,
@@ -182,6 +182,21 @@ impl Session {
         Self::claim_exact(layout, path, expected_id, None)
     }
 
+    /// Claim the exact saved journal for a title append, without waiting on another writer or
+    /// initializing runtime state. The locked snapshot's identity and transfer ledger are checked
+    /// before any append-side repair is permitted.
+    pub fn open_exact_for_rename(
+        layout: &Layout,
+        path: &Path,
+        expected_id: &str,
+    ) -> Result<Session> {
+        ensure!(
+            path.parent() == Some(layout.sessions_dir().as_path()),
+            "session journal is not in the project store"
+        );
+        Self::claim_exact_with(layout, path, expected_id, journal::ClaimMode::Rename, None)
+    }
+
     /// Claim the reviewed inode for relocation only: refuse contention or replacement and do
     /// not run append-side repairs on the original. The destination adopts its own runtime.
     pub fn open_exact_for_relocation(
@@ -204,7 +219,22 @@ impl Session {
         identity: Option<crate::platform::FileIdentity>,
     ) -> Result<Session> {
         Self::ensure_not_moved(layout, path)?;
-        match Self::claim_open_with(path, identity.is_none(), |snapshot, file| {
+        let mode = if identity.is_some() {
+            journal::ClaimMode::Relocate
+        } else {
+            journal::ClaimMode::Run
+        };
+        Self::claim_exact_with(layout, path, expected_id, mode, identity)
+    }
+
+    fn claim_exact_with(
+        layout: &Layout,
+        path: &Path,
+        expected_id: &str,
+        mode: journal::ClaimMode,
+        identity: Option<crate::platform::FileIdentity>,
+    ) -> Result<Session> {
+        match Self::claim_open_with(path, mode, |snapshot, file| {
             ensure!(
                 snapshot.id() == expected_id,
                 "exact session identity changed during open"
@@ -214,11 +244,19 @@ impl Session {
                     platform_fs::identity(file)? == expected,
                     "source journal changed after move review"
                 );
-                // A prior writer may have completed another relocation between our first
-                // ledger check and this lock claim while leaving its source copy behind.
-                Self::ensure_not_moved(layout, path)?;
             }
-            snapshot.check_run_history()
+            // Another writer may have moved this exact journal and left its source copy behind.
+            // Check the ledger under the claim against the loaded identity, not a second open.
+            ensure!(
+                !transfers::moved_away_from(layout, path)?
+                    .iter()
+                    .any(|entry| entry.session_id == snapshot.id()),
+                "session moved away from this project; resume it at its destination"
+            );
+            if !matches!(mode, journal::ClaimMode::Rename) {
+                snapshot.check_run_history()?;
+            }
+            Ok(())
         })? {
             Claimed::Owned(session) => Ok(*session),
             Claimed::Contended(error) => Err(busy_session_error(path, error)),

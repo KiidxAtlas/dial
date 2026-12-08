@@ -198,6 +198,14 @@ fn complete_source(text: &str, filename: &str) -> Option<String> {
         if revision.len() != 64 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
+        // Whole JSON reads can add one diagnostic before the numbered source rows.
+        if filename == "package.json"
+            && rows.peek().is_some_and(|line| {
+                line.starts_with("[Shape: JSON ") && line.ends_with(']') && line.len() < 160
+            })
+        {
+            rows.next();
+        }
     }
     let mut source = String::new();
     for (index, row) in rows.enumerate() {

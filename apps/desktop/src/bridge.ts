@@ -17,10 +17,11 @@ import { draftFor } from './drafts';
 import type { KeyProvider } from './providerKeys';
 import { LastSubmission } from './promptEdit';
 import { restartDone, settingOwner, trackSettingChange } from './settingsFeedback';
+import { applySettingsChange, settingsApplyNote } from './engineTools';
 import { ui } from './ui';
 import type { UndoReply } from './undoReport';
 import { activeIdentityId, recordIdentityTurn, settleIdentitySelection } from "./identities";
-import { useVoiceSetup, type VoiceTarget, type VoiceSetupReport } from './voiceSetup';
+import { isPiperModelChoice, useVoiceSetup, type VoiceTarget, type VoiceSetupReport } from './voiceSetup';
 import type {
   Answer,
   ApprovalMode,
@@ -131,11 +132,10 @@ export const modelDownloads = {
   search: (query: string, format: 'MLX' | 'GGUF' | 'Images', sort: HubSort = 'downloads') => invoke<HubModel[]>('model_hub_search', { query, format, sort }),
   hostMemory: () => invoke<number | null>('model_host_memory'),
   files: (repo: string) => invoke<HubFile[]>('model_hub_files', { repo }),
-  async start(repo: string, size: string, bytes: number, file?: string, prepareImage?: () => Promise<boolean>) {
+  async start(repo: string, size: string, bytes: number, file?: string, useImage = false) {
     const what = file ? `${file} from ${repo}` : repo;
-    const effect = prepareImage ? 'Dial will check the downloaded checkpoint and use it for the image role if it works.' : 'This does not switch your session model.';
+    const effect = useImage ? 'After the download, Dial will check the generator and use it for the image role if it works. Any required runtime installation asks separately.' : 'This does not switch your session model.';
     if (!await ask(`Download ${what} (${bytes ? `about ${size}` : size}) from Hugging Face to this computer? ${effect}`, { title: 'Download model?' })) return null;
-    if (prepareImage && !await prepareImage()) return null;
     const start = () => invoke<DownloadStatus | null>('model_download_start', { repo, file: file ?? null, expectedBytes: bytes });
     const started = await start();
     if (started) return started;
@@ -251,7 +251,11 @@ interface SnapshotEvent {
   seq: number;
   base: number;
   full?: Snapshot;
-  patch?: Partial<Snapshot> & { entriesFrom?: number; entriesTail?: Snapshot["entries"] };
+  patch?: Partial<Snapshot> & {
+    entriesFrom?: number;
+    entriesTail?: Snapshot["entries"];
+    entriesUpdates?: [number, Snapshot["entries"][number]][];
+  };
 }
 
 /** Number of the snapshot on screen; `0` before the first. */
@@ -269,9 +273,13 @@ function accept(seq: number, next: Snapshot) {
 
 /** `prev` with `patch` applied; unchanged entries keep their identity. */
 export function applyPatch(prev: Snapshot, patch: NonNullable<SnapshotEvent["patch"]>): Snapshot {
-  const { entriesFrom, entriesTail, ...fields } = patch;
+  const { entriesFrom, entriesTail, entriesUpdates, ...fields } = patch;
   const next = { ...prev, ...fields };
   if (entriesFrom !== undefined) next.entries = prev.entries.slice(0, entriesFrom).concat(entriesTail ?? []);
+  if (entriesUpdates?.length) {
+    if (entriesFrom === undefined) next.entries = next.entries.slice();
+    for (const [index, entry] of entriesUpdates) next.entries[index] = entry;
+  }
   return next;
 }
 
@@ -314,7 +322,7 @@ export async function connect() {
   try {
     if (!subscribed) {
       partial.push(await listen<SnapshotEvent>("snapshot", e => receive(e.payload)));
-      partial.push(await listen<string>("toast", e => showToast(e.payload)));
+      partial.push(await listen<string>("toast", ({ payload }) => voiceToast(payload)));
       partial.push(await listen<{ root: string; session: string }>("attach-session", async ({ payload }) => {
         if (snapshot.value?.workspace?.root !== payload.root) return;
         const { openTaskTerminal } = await import("./commandRunner");
@@ -418,7 +426,7 @@ function currentUiFocus() {
 type PromptScope = { workspaceRoot: string; sessionId: string | null; engineId: OpenSnapshot['engineId']; typeId?: string | null };
 
 export const engine = {
-  async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null; identityAction?: { identityId: string; actionId: string; revision: string } }) {
+  async send(text: string, attachments: Attachment[], scope: PromptScope & { identityId?: string | null; identityAction?: { identityId: string; actionId: string; revision: string; scheduled?: boolean } }) {
     await settleIdentitySelection();
     const current = snapshot.value;
     if (!current || current.workspace?.root !== scope.workspaceRoot || current.sessionId !== scope.sessionId || current.engineId !== scope.engineId) {
@@ -463,6 +471,14 @@ export const engine = {
     const snap = snapshot.value;
     return snap?.workspace ? call("new_session", { workspaceRoot: snap.workspace.root, sessionId: snap.sessionId, onlyIfIdle }) : Promise.resolve(false);
   },
+  /** Wait for the engine's exact new ID so caller metadata cannot attach to a resumed chat. */
+  async createSession(workspaceRoot: string): Promise<string> {
+    const snap = snapshot.value;
+    if (snap?.workspace?.root !== workspaceRoot) throw new Error('The project changed. No chat was created.');
+    const id = await invoke<string | null>('new_session', { workspaceRoot, sessionId: snap.sessionId, confirmCreated: true });
+    if (!id) throw new Error('Dial did not confirm the new chat.');
+    return id;
+  },
   async resume(sessionId: string, workspaceRoot?: string, waitForClose = false) {
     try {
       return await invoke<"local" | "external">("resume", { sessionId, workspaceRoot, waitForClose });
@@ -485,26 +501,38 @@ export const engine = {
     await engine.refreshModels();
     return true;
   },
-  async deleteSessions(sessions: Deletable[]): Promise<boolean> {
+  async deleteSessions(sessions: Deletable[], startFresh = false): Promise<boolean> {
     const snap = snapshot.value, root = snap?.workspace?.root;
     if (!root || !sessions.length) return false;
     const ids = sessions.map(s => s.id);
     const busy = () => snapshot.value?.sessions.some(s => ids.includes(s.id) && (s.running || s.waiting));
     if (busy()) { showToast('Stop the running session before moving it to Recently Deleted'); return false; }
     if (ids.length > 1 && !await ask('You can restore these sessions from Recently Deleted in the sidebar.', { title: `Move ${ids.length} sessions?`, okLabel: 'Move sessions' })) return false;
-    if (snapshot.value?.workspace?.root !== root || busy()) return false;
+    const { sessionGroups } = await import('./sessionActions');
+    const current = snapshot.value;
+    if (current?.workspace?.root !== root || busy()) return false;
     if (!changeTrash(root, ids, false)) return false;
-    if (snapshot.value.sessionId && ids.includes(snapshot.value.sessionId) && !await engine.newSession(true)) {
-      restoreSessions(root, ids);
-      return false;
+    if (current.sessionId && ids.includes(current.sessionId)) {
+      // Use the Chats list, including collapsed folders, regardless of the current search.
+      const remaining = startFresh ? [] : sessionGroups({ ...current, workspace: current.workspace }, '', true).flatMap(group => group.sessions);
+      const next = remaining.find(s => !s.openElsewhere) ?? remaining[0];
+      const switched = next ? await engine.resume(next.id, root) === 'local' : await engine.newSession(true);
+      if (!switched) {
+        restoreSessions(root, ids);
+        return false;
+      }
     }
     showToast(`Moved ${ids.length === 1 ? 'session' : `${ids.length} sessions`} to Recently Deleted`, { action: { label: 'Undo', run: () => restoreSessions(root, ids) } });
     return true;
   },
-  renameSession: (sessionId: string, title: string) => call("rename_session", { sessionId, title }),
+  renameSession: (sessionId: string, title: string) => {
+    const root = snapshot.value?.workspace?.root;
+    return root ? call("rename_session", { workspaceRoot: root, sessionId, title }) : Promise.resolve(false);
+  },
   pinSession: (sessionId: string, pinned: boolean) => call("pin_session", { sessionId, pinned }),
   /** Copy a session into a new one and open the copy. */
-  forkSession: (sessionId: string) => call("fork_session", { sessionId }),
+  forkSession: (sessionId: string, workspaceRoot = snapshot.value?.workspace?.root) =>
+    workspaceRoot ? call("fork_session", { workspaceRoot, sessionId }) : Promise.resolve(false),
   /**
    * Copy the conversation up to (not including) a prompt and open the copy; resolves to the copy's
    * id, or `null` when cancelled or it failed. `edit` words the confirmation for "Edit from here".
@@ -771,9 +799,90 @@ export async function restartForSettings(snap: OpenSnapshot) {
 }
 
 export const desktopVoiceSetup = useVoiceSetup();
+export const piperSetupBusy = ref(false);
+export const piperSetupRevision = ref(0);
+let piperSetupOffer: number | undefined;
+
+const piperProgress = new Map<string, string>([
+  ['Piper needs a voice.', 'Downloading and verifying the Piper voice…'],
+  ['Piper is not installed.', 'Installing and testing Piper…'],
+  ['Piper needs a program and voice.', 'Installing Piper and downloading its voice…'],
+]);
+export function piperSetupProgress(problem?: string, choice?: string) {
+  if (isPiperModelChoice(choice)) {
+    problem = problem === 'Piper is not installed.' || problem === 'Piper needs a program and voice.'
+      ? 'Piper needs a program and voice.' : 'Piper needs a voice.';
+  }
+  return piperProgress.get(problem ?? '') ?? 'Setting up Piper…';
+}
+
+export async function requestDesktopVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget, choice?: string) {
+  const installingPiper = kind === 'speaker' && (choice === 'piper' || isPiperModelChoice(choice));
+  if (installingPiper) {
+    if (piperSetupBusy.value) throw new Error('Piper setup is already running.');
+    piperSetupBusy.value = true;
+    if (piperSetupOffer !== undefined) dismissToast(piperSetupOffer);
+    piperSetupOffer = undefined;
+  }
+  try {
+    const report = await invoke<VoiceSetupReport>('voice_setup', { ...sessionDestination(snap), kind, choice });
+    if (installingPiper && report.ready && sameSessionWorker(snapshot.value, snap)) {
+      const outcome = await applySettingsChange({ ...snap, turnRunning: snapshot.value.turnRunning });
+      showToast(`Piper voice is ready.${settingsApplyNote(outcome)}`);
+      piperSetupRevision.value++;
+    }
+    return report;
+  } finally {
+    if (installingPiper) piperSetupBusy.value = false;
+  }
+}
+
+async function offerPiperSetup(open: OpenSnapshot, problem: string) {
+  let report: VoiceSetupReport;
+  try {
+    report = await requestDesktopVoiceSetup(open, 'speaker');
+  } catch {
+    if (sameSessionWorker(snapshot.value, open) && !piperSetupBusy.value) showToast(problem);
+    return;
+  }
+  if (!sameSessionWorker(snapshot.value, open) || piperSetupBusy.value || report.ready) return;
+  if (piperSetupOffer !== undefined) dismissToast(piperSetupOffer);
+  piperSetupOffer = undefined;
+  const currentProblem = report.problem ?? problem;
+  if (report.options.some(option => isPiperModelChoice(option.id))) {
+    piperSetupOffer = showToast(currentProblem, { action: { label: 'Choose a Piper voice', run: () => {
+      if (!sameSessionWorker(snapshot.value, open)) return;
+      ui.settingsTab = 'engine:Voice';
+      ui.settingsOpen = true;
+    } } });
+    return;
+  }
+  const choice = report.options.find(option => option.id === 'piper');
+  if (!choice || report.problem !== 'Piper is not installed.' || report.setupBlocker) {
+    showToast([currentProblem, report.setupBlocker].filter(Boolean).join(' '));
+    return;
+  }
+  piperSetupOffer = showToast(currentProblem, { action: { label: choice.label, run: () => {
+    if (!sameSessionWorker(snapshot.value, open) || piperSetupBusy.value) return;
+    // Keep progress visible through the engine's setup timeout, not the default six seconds.
+    const progress = showToast(piperSetupProgress(currentProblem), { ms: 16 * 60_000 });
+    void requestDesktopVoiceSetup(open, 'speaker', 'piper').then(result => {
+      if (!result.ready) showToast(result.setupBlocker || result.problem || 'Piper is not ready yet. Try setting it up again.');
+    }, error => showToast(`Could not set up Piper: ${error}`)).finally(() => dismissToast(progress));
+  } } });
+}
+
+function voiceToast(message: string) {
+  const snap = snapshot.value;
+  const problem = message.startsWith('Voice: ') ? message.slice('Voice: '.length) : '';
+  if (!piperProgress.has(problem) || !snap?.workspace) {
+    showToast(message);
+    return;
+  }
+  if (!piperSetupBusy.value) void offerPiperSetup({ ...snap, workspace: snap.workspace }, problem);
+}
 function checkVoiceSetup(snap: OpenSnapshot, kind: VoiceTarget, resume: () => unknown) {
-  const destination = sessionDestination(snap);
-  return desktopVoiceSetup.check(kind, (kind, choice) => invoke<VoiceSetupReport>('voice_setup', { ...destination, kind, choice }), () => {
+  return desktopVoiceSetup.check(kind, (kind, choice) => requestDesktopVoiceSetup(snap, kind, choice), () => {
     const current = snapshot.value;
     if (current?.workspace?.root === snap.workspace.root && current.engineId === snap.engineId && current.sessionId === snap.sessionId) return resume();
   });

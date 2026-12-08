@@ -14,7 +14,6 @@ impl Agent<'_> {
         let RoundRequest {
             step,
             single_call,
-            planning_required: _,
             reply,
             deferred_calls,
             argument_routes,
@@ -612,6 +611,14 @@ impl Agent<'_> {
                 executed,
                 reused,
             });
+        if call.name == "bg" && call.arguments["action"] == "wait" && executed {
+            let waiting = &mut self.metrics.waiting;
+            waiting.tool_waits += 1;
+            waiting.tool_wait_ms += (seconds.max(0.0) * 1000.0).round() as u64;
+            if output.text.starts_with("not ready: timed out") {
+                waiting.tool_wait_timeouts += 1;
+            }
+        }
         Ok(ExecutedCall {
             call,
             index,
@@ -620,6 +627,7 @@ impl Agent<'_> {
             contract_failed,
             recovery_blocked,
             controller_blocked,
+            review_admitted: executed || reused,
             tool_seconds,
             todo_before,
             observed_sources,

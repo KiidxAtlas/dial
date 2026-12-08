@@ -9,14 +9,41 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
+use tts::piper_model_ready;
 
-/// In-context Desktop setup. A check never installs or writes; an explicit choice also
-/// allows replacing a broken configuration with Dial-managed inputs for that backend.
+use crate::voice::piper::{PIPER_VOICES, PiperVoice};
+
+type Install = fn(&str, &deps::Env, &AtomicBool, &mut dyn FnMut(&str)) -> Result<PathBuf>;
+type Download = fn(&PiperVoice, &Path, &AtomicBool, &mut dyn FnMut(&str)) -> Result<()>;
+
+struct PiperSetup {
+    locate: fn(&VoiceEnv) -> Option<PathBuf>,
+    install: Install,
+    download: Download,
+}
+
+const PIPER_SETUP: PiperSetup = PiperSetup {
+    locate: tts::piper_program,
+    install: run::install_with_requirements,
+    download: download_piper_voice,
+};
+
+/// In-context Desktop setup. A check never installs or writes; applying a choice requires a click.
 pub fn desktop_setup(
     layout: &Layout,
     kind: &str,
     choice: Option<&str>,
     progress: &mut dyn FnMut(&str),
+) -> Result<serde_json::Value> {
+    desktop_setup_with(layout, kind, choice, progress, &PIPER_SETUP)
+}
+
+fn desktop_setup_with(
+    layout: &Layout,
+    kind: &str,
+    choice: Option<&str>,
+    progress: &mut dyn FnMut(&str),
+    piper_setup: &PiperSetup,
 ) -> Result<serde_json::Value> {
     use crate::config::settings_store::{self, Scope};
     use serde_json::json;
@@ -29,7 +56,7 @@ pub fn desktop_setup(
         "speaker" => (
             "tts",
             "voice.tts.backend",
-            &[("kokoro", "Kokoro (English)"), ("piper", "Piper (English)")],
+            &[("kokoro", "Kokoro (English)")],
         ),
         _ => anyhow::bail!("Unknown voice setup target"),
     };
@@ -54,6 +81,41 @@ pub fn desktop_setup(
     } else {
         Scope::Global
     };
+    let piper = candidate(&config, "piper");
+    let piper_program_found = (piper_setup.locate)(&piper).is_some();
+    let piper_problem = tts::piper_setup_problem(&piper, piper_program_found);
+    let piper_blocker = || match piper_problem {
+        Some(problem @ (tts::PIPER_CUSTOM_VOICE_MISSING | tts::PIPER_CUSTOM_PROGRAM_MISSING)) => {
+            Some(problem.to_owned())
+        }
+        _ if piper_program_found => None,
+        _ => deps::plan::setup_blocker(
+            deps::recipe("piper").expect("registered Piper"),
+            &deps::Env::current(&layout.user_dir),
+        ),
+    };
+    let piper_options = || {
+        if piper_blocker().is_some() {
+            return vec![];
+        }
+        let mut options = Vec::new();
+        if !piper_program_found
+            && piper
+                .voice
+                .tts
+                .piper_model
+                .as_deref()
+                .is_some_and(piper_model_ready)
+        {
+            options.push(json!({"id":"piper", "label":"Set up Piper"}));
+        }
+        options.extend(
+            PIPER_VOICES
+                .iter()
+                .map(|voice| json!({"id":voice.id, "label":voice.label})),
+        );
+        options
+    };
     let available = |backend| {
         let id = recipe_for(path, backend).expect("known voice choice");
         let recipe = deps::recipe(id).expect("registered voice recipe");
@@ -61,6 +123,11 @@ pub fn desktop_setup(
         ready(&config, path, backend).is_ok() || deps::plan::setup_blocker(recipe, &env).is_none()
     };
     if let Some(choice) = choice {
+        let voice = (!mic)
+            .then(|| PIPER_VOICES.iter().find(|voice| voice.id == choice))
+            .flatten();
+        let piper_choice = !mic && (voice.is_some() || choice == "piper");
+        let backend_choice = if piper_choice { "piper" } else { choice };
         let cancel = AtomicBool::new(false);
         let mut changes = if choice == "enable" {
             ensure!(
@@ -69,26 +136,28 @@ pub fn desktop_setup(
             );
             vec![]
         } else {
+            if piper_choice && let Some(blocker) = piper_blocker() {
+                anyhow::bail!(blocker);
+            }
             ensure!(
-                choices.iter().any(|(id, _)| *id == choice) && available(choice),
+                piper_choice || (choices.iter().any(|(id, _)| *id == choice) && available(choice)),
                 "This voice is not available for automatic setup on this system"
             );
             let mut candidate = config.clone();
-            // Preserve valid custom inputs. An explicitly chosen repair can replace broken ones.
-            if ready(&config, path, choice).is_err() {
+            // Preserve custom Piper inputs. An explicit Whisper repair can replace broken ones.
+            if choice == "whisper-cpp" && ready(&config, path, choice).is_err() {
                 let defaults = crate::config::voice::VoiceConfig::default();
-                if choice == "piper" {
-                    candidate.voice.tts.piper_program = defaults.tts.piper_program;
-                    candidate.voice.tts.piper_model = None;
-                } else if choice == "whisper-cpp" {
-                    candidate.voice.stt.whisper_cpp_program = defaults.stt.whisper_cpp_program;
-                    candidate.voice.stt.whisper_cpp_model = None;
-                }
+                candidate.voice.stt.whisper_cpp_program = defaults.stt.whisper_cpp_program;
+                candidate.voice.stt.whisper_cpp_model = None;
             }
-            let mut changes = prepare(layout, &candidate, path, choice, &cancel, progress)?;
+            let mut changes = if piper_choice {
+                prepare_piper(layout, &candidate, voice, &cancel, progress, piper_setup)?
+            } else {
+                prepare(layout, &candidate, path, choice, &cancel, progress)?
+            };
             changes.push(Change::Set {
                 path: path.into(),
-                value: choice.into(),
+                value: backend_choice.into(),
             });
             changes
         };
@@ -106,12 +175,26 @@ pub fn desktop_setup(
             };
             let backend = backend.as_str().context("Invalid voice backend")?;
             ensure!(
-                choice == "enable" || backend == choice,
+                choice == "enable" || backend == backend_choice,
                 "The selected voice backend is overridden"
             );
+            if let Some(voice) = voice {
+                ensure!(
+                    saved.voice.tts.piper_model.as_deref()
+                        == Some(voice.model(&layout.user_dir).as_path()),
+                    "The selected Piper voice is overridden"
+                );
+            }
             ready(saved, path, backend)
         })?;
         return Ok(json!({"ready": true, "options": []}));
+    }
+    if !mic && current == "piper" {
+        let blocker = piper_blocker();
+        return Ok(
+            json!({"ready": working, "options": piper_options(), "problem": piper_problem,
+            "setupBlocker": blocker.filter(|blocker| Some(blocker.as_str()) != piper_problem)}),
+        );
     }
     let mut options = Vec::new();
     if enable_only {
@@ -120,11 +203,12 @@ pub fn desktop_setup(
         for (id, name) in choices.iter().copied().filter(|(id, _)| available(id)) {
             options.push(json!({"id": id, "label": format!("Set up {name}")}));
         }
+        if !mic {
+            options.extend(piper_options());
+        }
     }
     Ok(json!({"ready": working && !enable_only, "options": options}))
 }
-
-const PIPER_VOICE: &str = "en_US-lessac-medium";
 
 /// Recipe ids differ from the serialized backend choices (`espeak` in particular).
 pub fn recipe_for(path: &str, value: &str) -> Option<&'static str> {
@@ -154,21 +238,6 @@ fn candidate(config: &Config, id: &str) -> VoiceEnv {
 fn nonempty(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
-}
-
-/// Piper's resolver checks only the ONNX path; its runtime also requires this matching sidecar.
-fn piper_model_ready(path: &Path) -> bool {
-    let json = path.with_added_extension("json");
-    nonempty(path)
-        && std::fs::read(&json).ok().is_some_and(|bytes| {
-            serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|v| {
-                v.get("audio")
-                    .and_then(|a| a.get("sample_rate"))
-                    .and_then(|v| v.as_u64())
-                    .is_some_and(|rate| rate > 0)
-                    && v.get("phoneme_id_map").is_some_and(|v| v.is_object())
-            })
-        })
 }
 
 fn backend_ready(env: &VoiceEnv, id: &str) -> bool {
@@ -246,6 +315,9 @@ pub fn prepare(
         id != "mlx-whisper" || cfg!(all(target_os = "macos", target_arch = "aarch64")),
         "mlx-whisper requires macOS on Apple Silicon; choose whisper-cpp or OpenAI instead"
     );
+    if id == "piper" {
+        return prepare_piper(layout, config, None, cancel, progress, &PIPER_SETUP);
+    }
     let mut env = candidate(config, id);
     if backend_ready(&env, id) {
         progress("voice backend is already ready");
@@ -256,11 +328,6 @@ pub fn prepare(
         return Ok(vec![]);
     }
     let (program, default, setting) = match id {
-        "piper" => (
-            &env.voice.tts.piper_program,
-            "piper",
-            "voice.tts.piper_program",
-        ),
         "espeak-ng" => (
             &env.voice.tts.espeak_program,
             "espeak-ng",
@@ -296,41 +363,6 @@ pub fn prepare(
     };
     let mut changes = Vec::new();
     match id {
-        "piper" => {
-            env.voice.tts.piper_program = location.clone();
-            let model = match env.voice.tts.piper_model.as_deref() {
-                Some(model) if nonempty(model) => {
-                    ensure!(
-                        piper_model_ready(model),
-                        "Piper model {} needs a valid matching .onnx.json file; repair the configured model before selecting Piper",
-                        model.display()
-                    );
-                    model.to_path_buf()
-                }
-                _ => ensure_piper_model(layout, &location, cancel, progress)?,
-            };
-            env.voice.tts.piper_model = Some(model.clone());
-            // Load ONNX and its config through the installed runtime, without synthesizing audio.
-            // https://github.com/OHF-Voice/piper1-gpl/blob/main/src/piper/voice.py
-            run::run_step(
-                &Step {
-                    program: adjacent_python(&location)?.display().to_string(),
-                    args: vec![
-                        "-c".into(),
-                        "import sys; from piper.voice import PiperVoice; PiperVoice.load(sys.argv[1], download_dir=sys.argv[2])".into(),
-                        model.display().to_string(),
-                        crate::config::paths::piper_models_dir(&layout.user_dir).display().to_string(),
-                    ],
-                    env: vec![],
-                },
-                cancel,
-                progress,
-            )?;
-            changes.push(Change::Set {
-                path: "voice.tts.piper_model".into(),
-                value: toml::Value::String(model.display().to_string()),
-            });
-        }
         "whisper-cpp" => {
             env.voice.stt.whisper_cpp_program = location.clone();
             let model = match env.voice.stt.whisper_cpp_model.as_deref() {
@@ -388,42 +420,245 @@ pub fn prepare(
     Ok(changes)
 }
 
+fn prepare_piper(
+    layout: &Layout,
+    config: &Config,
+    voice: Option<&PiperVoice>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+    setup: &PiperSetup,
+) -> Result<Vec<Change>> {
+    ensure!(
+        !cancel.load(Ordering::Relaxed),
+        "Voice setup was cancelled."
+    );
+    let mut env = candidate(config, "piper");
+    let program = (setup.locate)(&env);
+    if let Some(problem @ (tts::PIPER_CUSTOM_VOICE_MISSING | tts::PIPER_CUSTOM_PROGRAM_MISSING)) =
+        tts::piper_setup_problem(&env, program.is_some())
+    {
+        anyhow::bail!(problem);
+    }
+    ensure!(
+        voice.is_some()
+            || env
+                .voice
+                .tts
+                .piper_model
+                .as_deref()
+                .is_some_and(piper_model_ready),
+        "Choose a Piper voice in Desktop Voice settings, or configure voice.tts.piper_model."
+    );
+    let write_program = env.voice.tts.piper_program == Path::new("piper")
+        && config
+            .setting_sources
+            .get("voice.tts.piper_program")
+            .is_none_or(|source| *source == "default");
+    if program.is_some() && voice.is_none() && !write_program {
+        return Ok(vec![]);
+    }
+    let _lock = lock_piper_setup(&layout.user_dir)?;
+    let program = match program {
+        Some(program) => program,
+        None => {
+            if let Some(blocker) = deps::plan::piper_install_blocker() {
+                anyhow::bail!(blocker);
+            }
+            progress("Installing Piper and its runtime");
+            (setup.install)(
+                "piper",
+                &deps::Env::current(&layout.user_dir),
+                cancel,
+                progress,
+            )
+            .context("Could not install Piper. Check your internet connection and try again.")?
+        }
+    };
+    let mut changes = Vec::new();
+    if let Some(voice) = voice {
+        let model = ensure_piper_model(layout, &program, voice, cancel, progress, setup.download)?;
+        changes.push(Change::Set {
+            path: "voice.tts.piper_model".into(),
+            value: model.display().to_string().into(),
+        });
+        env.voice.tts.piper_model = Some(model);
+    } else if let Some(model) = env.voice.tts.piper_model.as_deref() {
+        probe_piper_model(&program, model, cancel, progress)
+            .context("Piper could not speak with the configured voice.")?;
+    }
+    // An explicit program (even the name `piper`) stays untouched. For the implicit
+    // default, insert the resolved path only if neither layer set one during setup.
+    if write_program {
+        changes.push(Change::Insert {
+            path: "voice.tts.piper_program".into(),
+            value: program.display().to_string().into(),
+        });
+    }
+    env.voice.tts.piper_program = program;
+    ensure!(
+        !cancel.load(Ordering::Relaxed),
+        "Voice setup was cancelled."
+    );
+    ensure!(
+        backend_ready(&env, "piper"),
+        "Piper is still unavailable after setup."
+    );
+    Ok(changes)
+}
+
+fn download_piper_voice(
+    voice: &PiperVoice,
+    model: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<()> {
+    // Pin both files to the same revision and verify both upstream artifacts.
+    for (suffix, file, (bytes, sha)) in [
+        ("onnx", model.to_owned(), voice.onnx),
+        (
+            "onnx.json",
+            model.with_added_extension("json"),
+            voice.config,
+        ),
+    ] {
+        run::download_to(
+            &format!("https://huggingface.co/{}.{suffix}", voice.source),
+            &file,
+            bytes,
+            cancel,
+            progress,
+        )
+        .context(
+            "Could not download the Piper voice. Check your internet connection and try again.",
+        )?;
+        ensure!(
+            std::fs::metadata(&file)?.len() == bytes
+                && crate::runtime::fingerprint::sha256_file(&file)? == sha,
+            "The Piper voice download failed verification. Try again."
+        );
+    }
+    Ok(())
+}
+
 fn ensure_piper_model(
     layout: &Layout,
     program: &Path,
+    voice: &PiperVoice,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str),
+    download: Download,
 ) -> Result<PathBuf> {
-    let dir = crate::config::paths::piper_models_dir(&layout.user_dir);
-    let model = dir.join(format!("{PIPER_VOICE}.onnx"));
+    use std::fs;
+    let model = voice.model(&layout.user_dir);
+    let dir = model.parent().expect("Piper cache directory");
     if piper_model_ready(&model) {
+        probe_piper_model(program, &model, cancel, progress)?;
         return Ok(model);
     }
-    let python = adjacent_python(program)?;
-    // Official piper.download_voices CLI downloads both ONNX and its matching JSON. An explicit
-    // directory is essential: its default is the current working directory (the user's project).
-    // https://github.com/OHF-Voice/piper1-gpl/blob/main/src/piper/download_voices.py
-    std::fs::create_dir_all(&dir)?;
-    run::run_step(
-        &Step {
-            program: python.display().to_string(),
-            args: vec![
-                "-m".into(),
-                "piper.download_voices".into(),
-                "--download-dir".into(),
-                dir.display().to_string(),
-                PIPER_VOICE.into(),
-            ],
-            env: vec![],
-        },
-        cancel,
-        progress,
-    )?;
+    let staging = tempfile::tempdir_in(dir)?;
+    let staged = staging
+        .path()
+        .join(model.file_name().expect("Piper model filename"));
+    progress(&format!("Downloading the Piper voice: {}", voice.label));
+    download(voice, &staged, cancel, progress)?;
     ensure!(
-        piper_model_ready(&model),
-        "Piper download did not produce a usable ONNX model and matching JSON"
+        piper_model_ready(&staged),
+        "Piper’s download did not contain a usable model and matching JSON. Try again."
     );
+    progress("Verifying the Piper voice");
+    probe_piper_model(program, &staged, cancel, progress)
+        .context("Could not verify the downloaded Piper voice. Try again.")?;
+    ensure!(!cancel.load(Ordering::Acquire), "Piper setup cancelled");
+
+    // Publish the ONNX file last. If replacing a partial managed download, move its
+    // old files aside and restore them on error; never touch any custom voice path.
+    let paths = [model.with_added_extension("json"), model.clone()];
+    let mut moved = Vec::new();
+    let mut published = Vec::new();
+    let result = (|| -> Result<()> {
+        for (i, path) in paths.iter().enumerate().rev() {
+            match fs::symlink_metadata(path) {
+                Ok(meta) => {
+                    ensure!(
+                        meta.is_file(),
+                        "Piper’s managed voice path is not a regular file"
+                    );
+                    let backup = staging.path().join(format!("previous-{i}"));
+                    fs::rename(path, &backup)?;
+                    moved.push((path, backup));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        for path in &paths {
+            fs::rename(staging.path().join(path.file_name().unwrap()), path)?;
+            published.push(path);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let rollback = (|| -> std::io::Result<()> {
+            for path in published.into_iter().rev() {
+                fs::remove_file(path)?;
+            }
+            for (path, backup) in moved.into_iter().rev() {
+                fs::rename(backup, path)?;
+            }
+            Ok(())
+        })();
+        if let Err(rollback) = rollback {
+            return Err(error.context(format!(
+                "Could not restore the previous Piper cache ({rollback}); staging kept at {}",
+                staging.keep().display()
+            )));
+        }
+        return Err(error.context("Could not save the downloaded Piper voice"));
+    }
     Ok(model)
+}
+
+fn lock_piper_setup(home: &Path) -> Result<std::fs::File> {
+    use std::fs;
+    let dir = crate::config::paths::piper_models_dir(home);
+    fs::create_dir_all(&dir)?;
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("setup.lock"))?;
+    lock.try_lock()
+        .map_err(std::io::Error::from)
+        .context("Piper setup is already running. Wait a moment and try again.")?;
+    Ok(lock)
+}
+
+fn probe_piper_model(
+    program: &Path,
+    model: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<()> {
+    progress("Testing Piper speech");
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("probe.wav");
+    let spec = process::CommandSpec::new(program)
+        .arg("--model")
+        .arg(model)
+        .arg("--output_file")
+        .arg(&output);
+    process::run(
+        &spec,
+        Some(b"Piper is ready.\n"),
+        cancel,
+        run::PROBE_TIMEOUT,
+    )?;
+    let wav = std::fs::read(output)?;
+    ensure!(
+        wav.len() > 44 && &wav[..4] == b"RIFF" && &wav[8..12] == b"WAVE",
+        "Piper did not produce speech audio."
+    );
+    Ok(())
 }
 
 // The catalog's cache helper is crate-private and its snapshot validator is for language
@@ -484,22 +719,18 @@ fn mlx_model_ready(model: &str, cache: Option<&Path>) -> bool {
         && complete(&repo.join("snapshots").join(revision))
 }
 
-/// Use the package's own environment, not an unrelated Python on PATH. Resolving a uv/pip
-/// entry-point symlink first also handles tools exposed in ~/.local/bin.
+/// Use the package's own environment for MLX Whisper, not an unrelated Python on PATH.
 fn adjacent_python(program: &Path) -> Result<PathBuf> {
     let resolved = std::fs::canonicalize(program)
         .with_context(|| format!("resolving {}", program.display()))?;
     let bin = resolved
         .parent()
         .context("voice executable has no parent directory")?;
-    ["python3", "python", "python.exe"].into_iter()
-        .map(|name| bin.join(name)).find(|p| process::which(p).is_some())
-        .or_else(|| {
-            // uv copies Windows entry points into UV_TOOL_BIN_DIR. Look in its managed venv.
-            if bin.file_name()? != "bin" || resolved.file_name()? != "piper.exe" { return None; }
-            process::which(&bin.parent()?.join("uv/piper-tts/Scripts/python.exe"))
-        })
-        .context("voice model preparation needs Python from this backend's installation; install its Python package with uv, or configure a complete local model first")
+    ["python3", "python", "python.exe"]
+        .into_iter()
+        .map(|name| bin.join(name))
+        .find(|p| process::which(p).is_some())
+        .context("voice model preparation needs Python from this backend's installation")
 }
 
 #[cfg(test)]

@@ -158,7 +158,7 @@ async function readyToAssign(row: RoleModel): Promise<RoleModel | null> {
 }
 
 async function verify(row: RoleModel, picking = false) {
-  if (loading.value || (busy.value && !picking) || verifying.value || props.snap.turnRunning) return null;
+  if (loading.value || (busy.value && !picking) || verifying.value) return null;
   const { workspace, engineId, sessionId } = props.snap;
   const here = () => workspace.root === props.snap.workspace.root && engineId === props.snap.engineId && sessionId === props.snap.sessionId;
   verifying.value = key(row.provider, row.model_id);
@@ -257,7 +257,7 @@ async function test() {
               <summary>Image model status</summary>
               <div v-for="m in groups.flatMap(([, list]) => list)" :key="key(m.provider, m.model_id)" class="s-desc">
                 <strong :title="m.model_id">{{ modelRowName(m) }}</strong> · {{ m.provider_label ?? m.provider }}
-                <ModelReadiness :model="m" role="image" :disabled="loading || busy || !!verifying || snap.turnRunning"
+                <ModelReadiness :model="m" role="image" :disabled="loading || busy || !!verifying"
                   :verifying="verifying === key(m.provider, m.model_id)" @verify="verify(m)" />
               </div>
             </details>

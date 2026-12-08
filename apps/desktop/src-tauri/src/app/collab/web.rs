@@ -391,11 +391,7 @@ pub(super) fn show(app: &AppHandle, root: &str, update: Update) {
     let revision = widget.bump();
     let generation = widget.view.generation;
     let folded = widget.folded;
-    let speech = update
-        .reply
-        .as_ref()
-        .filter(|_| widget.view.speak_replies && !update.voice_reads_reply)
-        .cloned();
+    let speech = update.widget_speech.filter(|_| widget.view.speak_replies);
     let view = &mut widget.view;
     if update.clear {
         view.reply = None;

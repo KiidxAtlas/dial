@@ -108,6 +108,49 @@ fn respond(model: &mut Model, id: RequestId, method: &str, result: Value) -> Vec
     }))
 }
 
+#[test]
+fn session_review_restores_and_ignores_reports_from_other_sessions() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    let old = json!({"metrics":[],"critical":false});
+    let live = json!({"metrics":[],"critical":true});
+    let (id, _) = requested(&mut model, Command::State, 1);
+    respond(
+        &mut model,
+        id,
+        "state",
+        json!({"session_id":"s1","session_review":old}),
+    );
+    assert_eq!(model.session_review.as_ref(), Some(&old));
+    let (id, _) = requested(&mut model, Command::State, 2);
+    model.apply(event(
+        json!({"event":"session_review","seq":2,"session_id":"s1","report":live}),
+    ));
+    respond(
+        &mut model,
+        id,
+        "state",
+        json!({"session_id":"s1","session_review":old}),
+    );
+    assert_eq!(model.session_review.as_ref(), Some(&live));
+    model.apply(event(
+        json!({"event":"active_session","seq":3,"session_id":"s2"}),
+    ));
+    model.apply(event(
+        json!({"event":"session_review","seq":4,"session_id":"s1","report":live}),
+    ));
+    assert!(model.session_review.is_none());
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    let (id, _) = requested(&mut model, Command::State, 3);
+    respond(
+        &mut model,
+        id,
+        "state",
+        json!({"session_id":"s1","session_review":live}),
+    );
+    assert_eq!(model.session_review.as_ref(), Some(&live));
+}
+
 fn prompt(text: &str, images: usize) -> Command {
     Command::Send {
         type_context: None,
@@ -196,6 +239,26 @@ fn cloud_usage_and_cached_usage_populate_last_inference_for_cache_badge() {
     assert_eq!(last["cachedTokens"], 8500);
     assert_eq!(last["outputTokens"], 200);
     assert_eq!(last["tokensPerSecond"], 50.0);
+}
+
+#[test]
+fn saved_session_reads_queue_only_the_recent_preview_budget() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    let (id, _) = requested(&mut model, Command::SessionMessages("old".into()), 3);
+    let messages: Vec<_> = (0..100)
+        .map(|i| json!({"role": "user", "content": format!("message {i}")}))
+        .collect();
+    respond(
+        &mut model,
+        id,
+        "session_messages",
+        json!({"session_id": "old", "messages": messages}),
+    );
+    assert_eq!(
+        model.read_sessions,
+        vec![("old".to_owned(), messages[20..].to_vec())]
+    );
 }
 
 #[test]
@@ -631,7 +694,7 @@ fn deleting_the_open_session_moves_off_it_first() {
 }
 
 #[test]
-fn renaming_another_session_opens_it_then_renames_it() {
+fn legacy_rename_only_targets_the_open_idle_chat() {
     let mut model = Model::starting();
     model.apply(Update::Connected(Box::new(ready("s1"))));
 
@@ -642,29 +705,7 @@ fn renaming_another_session_opens_it_then_renames_it() {
     );
     assert!(model.rename_session("s1", "   ").is_err());
 
-    // Another one opens first; the rename follows once the engine is on it.
-    assert_eq!(
-        model.rename_session("s2", "Billing"),
-        Ok(vec![Command::Resume("s2".into())])
-    );
-    let (id, _) = requested(&mut model, Command::Resume("s2".into()), 1);
-    model.apply(event(
-        json!({"event": "active_session", "session_id": "s2", "seq": 2}),
-    ));
-    assert_eq!(
-        respond(&mut model, id, "resume", json!({"session_id": "s2"})),
-        vec![Command::Recover, Command::ListSessions, Command::State]
-    );
-    let (id, _) = requested(&mut model, Command::Recover, 2);
-    assert_eq!(
-        respond(
-            &mut model,
-            id,
-            "recovery_snapshot",
-            json!({"session_id": "s2", "seq": 3, "messages": []}),
-        ),
-        vec![Command::Rename("Billing".into())]
-    );
+    assert!(model.rename_session("s2", "Billing").is_err());
     let (id, _) = requested(&mut model, Command::Rename("Billing".into()), 3);
     assert_eq!(
         respond(&mut model, id, "rename", json!({"title": "Billing"})),
@@ -689,32 +730,6 @@ fn renaming_to_the_existing_title_does_not_open_or_rename_a_session() {
     );
     assert_eq!(model.rename_session("s1", " Billing "), Ok(vec![]));
     assert_eq!(model.rename_session("s2", "Rate   limits"), Ok(vec![]));
-    assert!(model.toast.is_none());
-}
-
-#[test]
-fn renaming_does_not_follow_a_session_switch_during_recovery() {
-    let mut model = Model::starting();
-    model.apply(Update::Connected(Box::new(ready("s1"))));
-    let command = model.rename_session("s2", "Billing").unwrap().remove(0);
-    let (resume, _) = requested(&mut model, command, 1);
-    model.apply(event(
-        json!({"event": "active_session", "session_id": "s2", "seq": 2}),
-    ));
-    respond(&mut model, resume, "resume", json!({"session_id": "s2"}));
-    let (recover, _) = requested(&mut model, Command::Recover, 2);
-    model.apply(event(
-        json!({"event": "active_session", "session_id": "s3", "seq": 3}),
-    ));
-    assert!(
-        respond(
-            &mut model,
-            recover,
-            "recovery_snapshot",
-            json!({"session_id": "s2", "seq": 2, "messages": []}),
-        )
-        .is_empty()
-    );
     assert!(model.toast.is_none());
 }
 
@@ -779,7 +794,14 @@ fn context_usage_is_kept_until_the_session_changes() {
 fn export_says_where_the_file_went() {
     let mut model = Model::starting();
     model.apply(Update::Connected(Box::new(ready("s1"))));
-    let (id, _) = requested(&mut model, Command::Export("notes/s1.md".into()), 1);
+    let (id, _) = requested(
+        &mut model,
+        Command::Export {
+            session_id: "s1".into(),
+            path: "notes/s1.md".into(),
+        },
+        1,
+    );
     respond(
         &mut model,
         id,

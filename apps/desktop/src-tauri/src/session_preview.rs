@@ -11,7 +11,8 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 
 const MAX_FILE_BYTES: usize = 128 * 1024;
 const MAX_MESSAGE_BYTES: usize = 120 * 1024; // Leave room for the file envelope.
@@ -19,6 +20,8 @@ const MAX_ROWS: usize = 80;
 const MAX_WARM: usize = 12;
 /// Kept copies per project; the least recently written go first.
 const MAX_FILES: usize = 200;
+/// Bound work even when the app ingests previews faster than the disk can keep up.
+const MAX_PENDING: usize = 64;
 
 /// The preview on screen, if any.
 pub struct Shown {
@@ -31,7 +34,7 @@ pub struct Shown {
 #[derive(Default)]
 pub struct Previews {
     /// `None` keeps nothing on disk (tests, or no per-user folder).
-    dir: Option<PathBuf>,
+    disk: Option<DiskWriter>,
     warm: VecDeque<Shown>,
     shown: Option<Shown>,
 }
@@ -39,8 +42,18 @@ pub struct Previews {
 impl Previews {
     pub fn new(app_dir: Option<PathBuf>) -> Self {
         Self {
-            dir: app_dir.map(|dir| dir.join("session-previews")),
+            disk: app_dir.and_then(|dir| DiskWriter::start(dir.join("session-previews"))),
             ..Self::default()
+        }
+    }
+
+    /// Drain pending copies/deletions at graceful exit, outside the Desktop state lock.
+    pub fn finish(mut self) {
+        if let Some(mut disk) = self.disk.take() {
+            disk.close();
+            if let Some(handle) = disk.handle.take() {
+                let _ = handle.join();
+            }
         }
     }
 
@@ -80,7 +93,8 @@ impl Previews {
     pub fn ingest_reads(&mut self, root: &str, tabs: &mut crate::tabs::Tabs) {
         for tab in tabs.iter_mut() {
             for (id, messages) in std::mem::take(&mut tab.model.read_sessions) {
-                self.update(root, &id, &messages);
+                let messages: Vec<_> = messages.iter().collect();
+                self.update_recent(root, &id, &messages);
             }
         }
     }
@@ -103,14 +117,17 @@ impl Previews {
         self.warm.truncate(MAX_WARM);
     }
 
-    /// The engine read session `id`: keep the copy and show it if that session is being opened.
-    pub fn update(&mut self, root: &str, id: &str, messages: &[Value]) {
-        if crate::model::has_compaction_truncation(messages) {
-            return;
+    #[cfg(test)]
+    pub(crate) fn update(&mut self, root: &str, id: &str, messages: &[Value]) {
+        if !crate::model::has_compaction_truncation(messages) {
+            self.update_recent(root, id, &recent_messages(messages));
         }
-        let messages = recent_messages(messages);
-        self.save(root, id, &messages);
-        let model = Arc::new(preview_model(&messages));
+    }
+
+    /// Keep rows already checked and budgeted by the model when it received the engine reply.
+    fn update_recent(&mut self, root: &str, id: &str, messages: &[&Value]) {
+        self.queue_save(root, id, messages);
+        let model = Arc::new(preview_model(messages));
         if self
             .shown
             .as_ref()
@@ -138,9 +155,9 @@ impl Previews {
     /// Remove the kept copies of sessions deleted permanently.
     pub fn forget(&mut self, root: &str, ids: &[String]) {
         self.warm.retain(|s| s.root != root || !ids.contains(&s.id));
-        for id in ids {
-            if let Some(file) = self.file(root, id) {
-                let _ = fs::remove_file(file);
+        if let Some(disk) = &self.disk {
+            for file in ids.iter().filter_map(|id| self.file(root, id)) {
+                disk.enqueue(Job::Remove(file));
             }
         }
         if self
@@ -162,38 +179,51 @@ impl Previews {
             return None;
         }
         Some(
-            self.dir
+            self.disk
                 .as_ref()?
+                .dir
                 .join(format!("{:016x}", fnv1a(root.as_bytes())))
                 .join(format!("{id}.json")),
         )
     }
 
     fn load(&self, root: &str, id: &str) -> Option<Vec<Value>> {
+        let file = self.file(root, id)?;
         let mut bytes = Vec::new();
-        fs::File::open(self.file(root, id)?)
-            .ok()?
-            .take(MAX_FILE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() > MAX_FILE_BYTES {
-            return None;
-        }
+        let queued;
+        let bytes = match self.disk.as_ref()?.lookup(&file) {
+            Lookup::Queued(contents) => {
+                queued = contents;
+                &queued[..]
+            }
+            Lookup::Deleted => return None,
+            Lookup::Disk => {
+                fs::File::open(file)
+                    .ok()?
+                    .take(MAX_FILE_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                if bytes.len() > MAX_FILE_BYTES {
+                    return None;
+                }
+                &bytes[..]
+            }
+        };
         #[derive(serde::Deserialize)]
         struct Saved {
             root: String,
             session_id: String,
             messages: Vec<Value>,
         }
-        let saved: Saved = serde_json::from_slice(&bytes).ok()?;
+        let saved: Saved = serde_json::from_slice(bytes).ok()?;
         // A different project folder with the same hash must not show another project's session.
         (saved.root == root && saved.session_id == id)
             .then_some(saved.messages)
             .filter(|messages| !crate::model::has_compaction_truncation(messages))
     }
 
-    fn save(&self, root: &str, id: &str, messages: &[&Value]) {
-        let Some(file) = self.file(root, id) else {
+    fn queue_save(&self, root: &str, id: &str, messages: &[&Value]) {
+        let (Some(disk), Some(file)) = (&self.disk, self.file(root, id)) else {
             return;
         };
         #[derive(serde::Serialize)]
@@ -209,24 +239,192 @@ impl Previews {
         }) else {
             return;
         };
-        if bytes.len() > MAX_FILE_BYTES {
-            let _ = fs::remove_file(&file);
-            return;
-        }
-        let Some(dir) = file.parent() else { return };
-        if create_private_dir(dir).is_err() {
-            return;
-        }
-        let tmp = file.with_extension("tmp");
-        if write_private(&tmp, &bytes).is_ok() && fs::rename(&tmp, &file).is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        prune(dir);
+        let job = if bytes.len() > MAX_FILE_BYTES {
+            Job::Remove(file)
+        } else {
+            Job::Save(file, bytes.into())
+        };
+        disk.enqueue(job);
     }
 }
 
+#[derive(Clone)]
+enum Job {
+    Save(PathBuf, Arc<[u8]>),
+    Remove(PathBuf),
+    Clear(PathBuf),
+}
+
+impl Job {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Save(path, _) | Self::Remove(path) | Self::Clear(path) => path,
+        }
+    }
+}
+
+enum Lookup {
+    Queued(Arc<[u8]>),
+    Deleted,
+    Disk,
+}
+
+#[derive(Default)]
+struct Queue {
+    pending: VecDeque<Job>,
+    active: Option<Job>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Worker {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+}
+
+impl Worker {
+    fn run(&self) {
+        loop {
+            let job = {
+                let queue = self.queue.lock().unwrap();
+                let mut queue = self
+                    .wake
+                    .wait_while(queue, |q| !q.closed && q.pending.is_empty())
+                    .unwrap();
+                let Some(job) = queue.pending.pop_front() else {
+                    return;
+                };
+                queue.active = Some(job.clone());
+                job
+            };
+            // Never hold the queue (or Desktop state) lock across filesystem calls.
+            match job {
+                Job::Save(file, bytes) => persist(&file, &bytes),
+                Job::Remove(file) => {
+                    let _ = fs::remove_file(file);
+                }
+                Job::Clear(dir) => {
+                    let _ = fs::remove_dir_all(dir);
+                }
+            }
+            self.queue.lock().unwrap().active = None;
+        }
+    }
+}
+
+struct DiskWriter {
+    dir: PathBuf,
+    worker: Arc<Worker>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl DiskWriter {
+    fn start(dir: PathBuf) -> Option<Self> {
+        let worker = Arc::new(Worker::default());
+        let runner = Arc::clone(&worker);
+        let handle = thread::Builder::new()
+            .name("session-preview-store".into())
+            .spawn(move || runner.run())
+            .ok()?;
+        Some(Self {
+            dir,
+            worker,
+            handle: Some(handle),
+        })
+    }
+
+    fn enqueue(&self, job: Job) {
+        let mut queue = self.worker.queue.lock().unwrap();
+        queue.pending.retain(|older| match (&job, older) {
+            (Job::Save(file, _) | Job::Remove(file), Job::Save(old, _)) => file != old,
+            (Job::Remove(file), Job::Remove(old)) => file != old,
+            _ => true,
+        });
+        if let Job::Remove(file) = &job
+            && queue
+                .pending
+                .iter()
+                .any(|older| matches!(older, Job::Clear(dir) if file.starts_with(dir)))
+        {
+            return;
+        }
+        // Keep a Remove even if a later Save is queued: that Save might be dropped on overflow.
+        if queue.pending.len() == MAX_PENDING {
+            if let Some(oldest_save) = queue
+                .pending
+                .iter()
+                .position(|job| matches!(job, Job::Save(..)))
+            {
+                queue.pending.remove(oldest_save);
+            } else if matches!(job, Job::Save(..)) {
+                return;
+            } else {
+                // Collapse a delete burst into a project cache reset. Only if the queue is
+                // full of deletes for other projects do we reset the entire disposable cache.
+                // Both run after the in-flight operation and before subsequent saves.
+                let project = job.path().parent().expect("a preview file has a parent");
+                queue
+                    .pending
+                    .retain(|older| !older.path().starts_with(project));
+                let dir = if queue.pending.len() == MAX_PENDING {
+                    queue.pending.clear();
+                    self.dir.clone()
+                } else {
+                    project.to_owned()
+                };
+                queue.pending.push_back(Job::Clear(dir));
+                self.worker.wake.notify_one();
+                return;
+            }
+        }
+        queue.pending.push_back(job);
+        self.worker.wake.notify_one();
+    }
+
+    /// A queued delete is immediately invisible, even while an older save is on disk/in flight.
+    fn lookup(&self, file: &Path) -> Lookup {
+        let queue = self.worker.queue.lock().unwrap();
+        for job in queue.pending.iter().rev().chain(&queue.active) {
+            match job {
+                Job::Save(path, bytes) if path == file => return Lookup::Queued(Arc::clone(bytes)),
+                Job::Remove(path) if path == file => return Lookup::Deleted,
+                Job::Clear(dir) if file.starts_with(dir) => return Lookup::Deleted,
+                _ => {}
+            }
+        }
+        Lookup::Disk
+    }
+
+    fn close(&self) {
+        self.worker.queue.lock().unwrap().closed = true;
+        self.worker.wake.notify_one();
+    }
+}
+
+impl Drop for DiskWriter {
+    fn drop(&mut self) {
+        // Drain the bounded queue without waiting on I/O in Drop.
+        self.close();
+    }
+}
+
+fn persist(file: &Path, bytes: &[u8]) {
+    let Some(dir) = file.parent() else { return };
+    if create_private_dir(dir).is_err() {
+        return;
+    }
+    let tmp = file.with_extension("tmp");
+    if write_private(&tmp, bytes)
+        .and_then(|()| fs::rename(&tmp, file))
+        .is_err()
+    {
+        let _ = fs::remove_file(&tmp);
+    }
+    prune(dir);
+}
+
 /// Select recent records without serializing an unbounded tool result or the whole chat.
-fn recent_messages(messages: &[Value]) -> Vec<&Value> {
+pub(crate) fn recent_messages(messages: &[Value]) -> Vec<&Value> {
     struct Budget(usize);
     impl Write for Budget {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {

@@ -155,13 +155,18 @@ impl Session {
     /// session and its companions all survive. Both companions are attempted even when the first
     /// fails, and the first error is reported. Companions left behind that way have no journal to
     /// find them by; `remove_leftover_companions` finishes the cleanup on a retry.
-    fn remove_outcome(self) -> Result<(), RemovalError> {
+    fn remove_outcome(mut self) -> Result<(), RemovalError> {
+        let writer =
+            journal::lock_writer(&self.journal_writer).map_err(RemovalError::before_journal)?;
         let path = self
             .checked_removal_path()
             .map_err(RemovalError::before_journal)?;
         fs::remove_file(&path)
             .with_context(|| format!("deleting {}", path.display()))
             .map_err(RemovalError::before_journal)?;
+        // Release the owning handle before allowing a waiting title request to check its lease.
+        drop(self.file.take());
+        drop(writer);
         drop(self);
         let stream = crate::runtime::stream_journal::remove(&path).with_context(|| {
             format!(
@@ -285,6 +290,8 @@ impl Session {
         reopen: impl FnOnce(&Path, File) -> Result<Session>,
         record: impl FnOnce(&Layout, &str, &Path, &Path) -> Result<()>,
     ) -> Result<Session> {
+        // A live title must be ordered before the byte-for-byte copy or refused after transfer.
+        let mut journal_writer = journal::lock_writer(&self.journal_writer)?;
         let src = self
             .path
             .as_ref()
@@ -438,11 +445,13 @@ impl Session {
                     Err(cleanup) => error.context(format!("recording moved session failed; source retained, but destination cleanup failed: {cleanup:#}")),
                 });
             }
+            journal_writer.title_source_moved = true;
             return Err(error.context(format!(
                 "transfer ledger publication uncertain; source and destination {} retained; no rollback claimed",
                 dst.display()
             )));
         }
+        journal_writer.title_source_moved = true;
         Ok(moved)
     }
 
@@ -471,8 +480,10 @@ impl Session {
             to.parent() == Some(target.sessions_dir().as_path()),
             "relocation target does not own the copied journal"
         );
+        let mut source_writer = journal::lock_writer(&source.journal_writer)?;
         transfers::rollback(target, self.id(), from, to)
             .context("transfer ledger rollback uncertain; copied journals retained")?;
+        source_writer.title_source_moved = false;
         self.remove_file()
             .context("transfer ledger rolled back, but copied journal cleanup failed")
     }

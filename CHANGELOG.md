@@ -17,6 +17,61 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-07
+
+- Dial defaults to Desktop’s built-in Browser panel for browsing and local previews when its tools are available, even when they have to be loaded first. [Browser panel](apps/desktop/docs/browser-agent.md)
+- The integrated Chromium browser accepts script bundles up to 8 MiB, without raising the 4 MiB limit for other responses. Navigation warns when blocked scripts may have left the page incomplete. [Browser](docs/execution-and-web.md)
+- Desktop no longer opens a new turn with the previous turn's finished plan. The plan card appears once the agent sends a new plan; an unfinished plan still carries over.
+- The local recovery advisor is enabled by default. It selects one next action from a stalled reasoning trace and gives it to the original model. [Agent loop](docs/agent-loop.md#local-recovery-advisor)
+- Companion no longer reports that a delegated job failed to start when its session is already doing work but the first-turn acknowledgment is delayed.
+- Companion finishes speaking when you select another chat, without restarting the reply when you return. [Voice](docs/voice.md#read-answers-aloud)
+- Desktop read-aloud and automatic speech read the assistant reply once without the failed-check diagnostic from the completion report. The diagnostic remains visible in chat. [Voice](docs/voice.md#read-answers-aloud)
+- Desktop shows pasted and attached recordings as playable video cards in chat and reopened transcripts, with model input and inspection details separate from the caption. [Composer](docs/composer.md#video-attachments-in-desktop)
+- Desktop adds Flowline Library, an animated bookshelf drawn in colored lines that reshape books into objects and turn a page.
+- Desktop removes the Lantern Watch background. New installs and anyone who had Lantern Watch selected now use no background; other selections are unchanged.
+- Desktop shows the TTS speaker icon to the left of chat messages queued for automatic speech, before playback begins. [Voice](docs/voice.md#read-answers-aloud)
+- Companion skips the canned opening when it has no acknowledgment to say, instead of repeating your prompt as “I’ll look into: …”. [Voice](docs/voice.md#read-answers-aloud)
+- Opening a saved chat without a cached preview no longer parses its journal twice. Desktop copies only recent records for previews and writes preview files in the background.
+- Updating a few older chat rows no longer resends the rest of the transcript to the webview.
+- Foreground shell can select a bounded view of retained output without piping away its exit status; exact search can expand a chosen hit into editable context; managed pipe jobs support independent output cursors; and `verify` explains why an exit-zero check did not earn credit.
+- Dial guides agents to wait directly for the worker they need instead of checking status first, and to batch known file reads without combining dependent lookups. [Agent loop](docs/agent-loop.md#efficient-tool-use)
+- Dial's research reminder can arrive after a few slow observation rounds, not only after many fast ones. It asks the agent to act on available evidence or identify the specific missing fact without interrupting generation or removing tools. [Agent loop](docs/agent-loop.md)
+- Dial asks for targeted evidence before reasoning through guesses and records whether reused streaming reads actually overlapped generation, separately from reads discarded on retry or invalidation. [Agent loop](docs/agent-loop.md)
+- Cursor MCP and native Ollama can signal complete tool calls early, so eligible reads can start while the reply still streams. Provider retries cancel speculative reads from the discarded attempt.
+- Workers can post routine progress without waking the parent model. Session builds and tests can wait directly for exit and get a diagnostic and retained log reference together. [Subagents](docs/subagents.md#live-tasks) · [Background services](docs/background-services.md)
+- Foreground shell results warn when a Python traceback is followed by a successful final step that masks the failure. The raw exit code is unchanged. [Shell](docs/shell.md#exit-status-and-inspection-results)
+- Session Behavior can nudge a reasoning-only request once per turn when it keeps repeating a phrase. The repetition retry asks for a decisive check with an explicit failure verdict, not more design comparison. Elapsed time alone still requires a prior stalled tool round. [Agent loop](docs/agent-loop.md#streaming-delivery-and-cancellation)
+- Foreground session journals retain request and tool milestones even when a session ends before a final reply. [Agent loop](docs/agent-loop.md#streaming-delivery-and-cancellation)
+- Foreground shell suggests `"$TMPDIR"` for recognized Unix scratch-write failures without changing permissions or exit status. [Shell](docs/shell.md)
+- Desktop joins tool calls that Dial requested together in one model response with a solid green line through their dots when you expand a tool group, so batched calls are easy to spot. This works for live turns and reopened chats.
+- Desktop restores your reading position when you return to a chat, even if a short saved preview appears before the full conversation loads.
+- Tool results include more context without new calls: failed `bash` and `verify` checks can show a short, editable source excerpt; a single exact `search.text` hit can include numbered source; native Git labels paths with staged and unstaged changes; and exact `tools.discover` matches can show the callable action and required arguments. [Tools](docs/tools.md#compact-file-references-and-tool-context)
+- Fixed a Companion Research startup race where Identity tool registration could make the engine reject the research prompt as busy. Failed research now shows the engine's reason when available.
+- Desktop puts Types below Identities in the sidebar and collapses Types by default. Companion chat, Chats, and the Identities/Types panel are visually separate, and the Companion chat row shows **Working · N** while N of its sessions are running.
+- The plan tool can append a late finding without overwriting the original inspection. The follow-up has a stable identity, and replanning preserves completed records and linked steps. [Agent loop](docs/agent-loop.md#efficient-tool-use)
+- Desktop New Chat no longer loses its startup reply if you leave it while it opens, and fresh engines avoid reloading unchanged configuration. Running turns no longer block renaming chats, moving idle saved chats, starting live voice, checking runtime updates, reviewing recorded results, or saving model-role and LoRA settings. Actions that would replace the running turn or its runtime still wait.
+- Desktop lets you draft from task recipes, duplicate an idle chat, export or pack the recorded conversation, bookmark a saved message, and start suggested model downloads while a turn is running. Image runtime setup and activation wait until the chat is idle.
+- Desktop Identity actions open in a popup with a name, trigger, and instruction. Create scheduled actions directly or drag manual actions into the schedule to run on start, at a specific time, or at a repeating interval.
+- Right-click the Desktop sidebar to create a chat or folder. Chat folders can set a default Identity for chats created inside them.
+- Desktop chats can be dragged out of folders onto the Chats heading, an unfiled chat, or the blank space below the chat list.
+- Desktop offers Jarvis, Hfc Male, Ryan, Cori, and Mei when you select Piper in Voice settings, instead of downloading Lessac Medium by default. Dial verifies the chosen voice files and tests speech before switching.
+- Desktop Companion live voice waits about 1.8 seconds by default before submitting, keeping short mid-sentence pauses in one request. Quiet speech can clear the calibrated threshold in a quiet room, and the **Hearing you…** indicator follows confirmed speech rather than microphone level or the endpoint wait.
+- Desktop Companion reads delegation updates as one short spoken sentence. Job details, diagnostics, and journal data stay in the widget instead of being read aloud.
+- Desktop Companion plays queued model speech updates to completion in order before reading the final reply and skips consecutive duplicate lines.
+- **Removed the reasoning gate.** Dial no longer stops, discards or retries a generation for long, large or repetitive reasoning, so a local model can no longer end a session with "Stopped: reasoning gate hit again". The `[reasoning_guard]` table and the `assistance.local.reasoning_share` and `time_budget` keys are gone; older configs that still set them load without error. Wrapping up thinking manually, cancellation, provider retries and output-limit recovery are unchanged.
+- **Activity → Session behavior** updates as visible reasoning streams, preserving completed work when an eligible request is restarted. [Agent loop](docs/agent-loop.md#streaming-delivery-and-cancellation)
+- Session behavior bars use saved session-wide observations rather than a rolling ten-call score. Recent calls still drive review triggers and provide examples.
+- Split agent guidance into **Outcome** (evidence-backed delivery) and **Behavior** (session review, capability discovery, research pacing and tool recovery), preserving existing gates and retry limits.
+- Desktop **Activity** shows the last recorded turn outcome and verification alongside the live Session Behavior bars.
+- Completed work stays complete when a test runner cannot start; Dial reports the verification gap separately. Required checks and observed failures still gate delivery.
+- Desktop **Activity → Session behavior** has per-chat automatic nudge sliders and a manual **Nudge** button for each category.
+- Local Chat Completions profiles can opt into `thinking_tool_calls`: a model can emit an explicit tool handoff anywhere in its thinking. Dial discards the speculative answer, runs the call under recovered-text approval, and continues with the result on the next model request. [Transport](docs/llm-transport.md#local-tool-formats)
+- Built-in agent guidance asks models, including hosted models, to call an offered tool instead of guessing when the result would change their next action. [Agent loop](docs/agent-loop.md#efficient-tool-use)
+- Waiting on background jobs costs far fewer model requests. `bg wait` without `timeout` now waits until the job exits or prints its first failure line (a failed test, `error:`, a panic, a traceback), instead of returning after five seconds; PTY jobs and unattended runs stay bounded. Timed-out waits return a short summary and leave the output unread. Job waits and reads can run in one batch beside edits. CI hints no longer send `gh run watch` output to `/dev/null` and add `--log-failed`; a GitHub watch given a stray `job` explains the fix. `/cost` metrics now report time and requests spent waiting. [Background services](docs/background-services.md)
+- Built-in agent guidance now asks Dial to identify the field, contract or state that governs an action before taking it, using existing evidence and inspecting only what's missing. No mandatory planning or model call is added. [Agent loop](docs/agent-loop.md#efficient-tool-use)
+- Eval results summarize workspace file reads and changes observed through Dial callbacks, without tracking native interpreter I/O or requiring a new helper.
+- Default anchored `read` adds a short JSON/CSV/TSV shape line when it fits. Syntax-checked edits call out recognized declaration-header changes without looking up callers. `verify` leads with a short Rust or pytest equality failure when one is visible, and compaction carries a few artifact-backed observations labeled historical rather than fresh.
+
 ## [0.4.5] - 2026-12-05
 
 - Interactive turns can finish while explicitly backgrounded shell jobs keep running. Desktop distinguishes waits for required background work from model activity and keeps the elapsed time when you reopen a running chat.
@@ -3568,7 +3623,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.6...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -3630,3 +3685,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.3]: https://github.com/KiidxAtlas/dial/tree/v0.4.3
 [0.4.4]: https://github.com/KiidxAtlas/dial/tree/v0.4.4
 [0.4.5]: https://github.com/KiidxAtlas/dial/tree/v0.4.5
+[0.4.6]: https://github.com/KiidxAtlas/dial/tree/v0.4.6

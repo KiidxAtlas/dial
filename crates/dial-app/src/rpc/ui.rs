@@ -3,10 +3,15 @@
 use super::*;
 
 /// A successful top-level model request: the boundary between model rounds that legacy-event
-/// clients need to keep earlier answers when a later request is retried.
-pub(super) fn ends_model_request(node: &crate::runtime::Node) -> bool {
+/// clients need to keep earlier answers when a later request is retried, and that ends a batch of
+/// tool calls. Top-level means not inside another runtime node (a worker); in a session every node
+/// is anchored to the journal entry it follows, so `parent` alone does not tell.
+pub(super) fn ends_model_request(
+    node: &crate::runtime::Node,
+    in_tree: impl Fn(&str) -> bool,
+) -> bool {
     node.kind == "inference"
-        && node.parent.is_none()
+        && node.parent.as_deref().is_none_or(|parent| !in_tree(parent))
         && node.result.phase == crate::runtime::Phase::Completed
 }
 
@@ -132,6 +137,7 @@ pub(super) fn node_metadata(node: &crate::runtime::Node) -> Value {
         "phase": node.result.phase,
         "execution": node.result.execution,
         "data": node.result.data,
+        "timeline": node.result.timeline,
     })
 }
 
@@ -170,6 +176,11 @@ impl Ui for RpcUi {
             && !self.out.unavailable()
     }
     fn result_node(&mut self, body: &crate::runtime::Body) {
+        // Look the parent up before reading the node: the tree locks itself before its nodes.
+        let parent = body.read(|node| node.parent.clone());
+        let in_tree = parent
+            .as_deref()
+            .is_some_and(|parent| self.tree.as_ref().is_some_and(|tree| tree.contains(parent)));
         body.read(|node| {
             if self.node_revisions.insert(node.id.clone(), node.result.revision) == Some(node.result.revision) { return; }
             if node.kind == "inference" && node.result.phase == crate::runtime::Phase::Interrupted
@@ -185,7 +196,7 @@ impl Ui for RpcUi {
             // Only growth of a running, non-worker node's text is a delta; anything else sends the node.
             let text_only = !metadata_changed && node.kind != "worker" && node.result.phase.is_running();
             if !self.out.tree_events() {
-                if ends_model_request(node) && self.requests_done.insert(node.id.clone()) {
+                if ends_model_request(node, |_| in_tree) && self.requests_done.insert(node.id.clone()) {
                     self.out.emit(json!({"event":"inference_done","id":node.id}));
                 }
                 return;
@@ -328,6 +339,10 @@ impl Ui for RpcUi {
     }
     fn efficiency(&mut self, report: &Value) {
         self.out.emit(json!({"event":"efficiency","report":report}));
+    }
+    fn session_review(&mut self, session_id: &str, report: &Value) {
+        self.out
+            .emit(json!({"event":"session_review","session_id":session_id,"report":report}));
     }
     fn check_passed_with_delivery(&mut self, open_count: &dyn Fn() -> usize) {
         self.out

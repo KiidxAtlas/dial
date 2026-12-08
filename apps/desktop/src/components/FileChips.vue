@@ -22,7 +22,7 @@ function openDiff(path: string) {
       :key="file.path"
       class="file"
       :class="{ settled: props.settled?.has(file.path) }"
-      :title="props.settled?.has(file.path) ? `${file.path} · no longer differs from the last commit` : `Show changes: ${file.path}`"
+      :title="props.settled?.has(file.path) ? `${file.path} · no longer differs from the last commit` : file.sinceCommit ? `Show changes: ${file.path} · lines differ from the last commit (the call that changed it did not report them)` : `Show changes: ${file.path}`"
       @click="openDiff(file.path)"
     >
       <Icon name="file" :size="12" />

@@ -1371,10 +1371,10 @@ impl<'a> Agent<'a> {
             &self.ext,
             self.compact_search_schema_parameters(),
         );
-        // Do not spend the retired batching boilerplate on newly automatic schemas. Count its
-        // previous serialized footprint only for admission; no descriptions are copied to do so.
+        // Hosted admission counts what the model receives so retired prompt text cannot
+        // crowd out delegation. Keep the existing compact-route reservations.
         schemas.pop().map(|schema| {
-            let reserved = if self.local_one_call() {
+            let reserved = if self.local_one_call() || self.hosted_route() {
                 0
             } else {
                 match name {
@@ -1510,7 +1510,7 @@ impl<'a> Agent<'a> {
                 "edit_preview" => crate::tools::edit::preview::schema(),
                 "tts" => crate::voice::tool::schema(),
                 "todo" => crate::agent::workflow::todo::schema(),
-                "finish" => crate::agent::verify::completion::schema(),
+                "finish" => crate::agent::outcome::completion::schema(),
                 crate::agent::verify::verify_tool::NAME => crate::agent::verify::verify_tool::schema(self.config.experimental.check_predictions),
                 "revert_edit" => crate::agent::verify::revert_edit::schema(),
                 "goal" => modes::goal::schema(),
@@ -1552,11 +1552,11 @@ impl<'a> Agent<'a> {
                         "Write complete files using path + content/source, or files for a local UTF-8 batch (1 MiB/file, 8 MiB total). Existing files must be read first; use edit for small changes. Artifact sources require SHA-256. Optional destination preconditions, idempotent retries and compact receipts; normal approvals apply.".to_owned(),
                     ),
                     "bash" => Some(format!(
-                        "Run a shell command in the project root; set relative `cwd` instead of prefixing `cd`. {} Normal approvals apply; inspect exit status. Foreground calls end at completion or `timeout` (seconds); `background:true` starts a managed job.",
+                        "Run a shell command with normal approvals. Set `cwd` instead of `cd`; inspect raw exit status. {}",
                         if cfg!(windows) {
-                            "Windows `dev` sandbox runs commands at Low integrity (writes confined to the project); `strict` or no-network policies use an AppContainer (reads confined, no network, no loopback)."
+                            "Windows sandbox: dev uses Low integrity; strict or no-network uses an AppContainer."
                         } else {
-                            "May be sandboxed: writes confined to the project, network possibly blocked, temp files in `$TMPDIR`."
+                            "Sandbox may restrict writes or network; use $TMPDIR for temp files."
                         }
                     )),
                     "glob" => Some(
@@ -2003,6 +2003,13 @@ fn bare_schemas_for(
                 .into_iter()
                 .flatten()
                 .filter_map(|(key, property)| {
+                    // Bound the local shell offer while retaining full argument help.
+                    if compact_search
+                        && name == "bash"
+                        && matches!(key.as_str(), "cwd" | "background" | "trace" | "session")
+                    {
+                        return None;
+                    }
                     let text = property["description"].as_str()?;
                     Some((key.clone(), short_parameter_description(text)?))
                 })

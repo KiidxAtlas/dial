@@ -366,12 +366,6 @@ still go through the completion gate.
 ```toml
 remote_model_idle_timeout_secs = 60          # 0 disables; local model servers are never limited
 
-[reasoning_guard]          # operator-owned; not mutated by harness improvement
-enabled = true
-max_pre_action_secs = 0
-max_reasoning_bytes = 0
-require_plan = true         # suggest a short todo plan after a reasoning stall; tools stay available
-
 [codebase]
 enabled = true
 context_max_bytes = 0

@@ -530,6 +530,161 @@ fn native_session_model_and_settings_methods_answer_during_a_turn() {
 }
 
 #[test]
+fn moving_an_idle_saved_chat_does_not_wait_for_another_chat_turn() {
+    let env = Env::new();
+    let destination = tempfile::tempdir().unwrap();
+    let target = destination.path().canonicalize().unwrap();
+    let server = Server::new(vec![
+        text("saved answer"),
+        json!({"wait_for_interrupt":true}),
+    ]);
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(1, "hello", json!({"protocol_version":2}));
+    rpc.result(1);
+    rpc.send(2, "send", json!({"text":"keep this conversation"}));
+    rpc.result(2);
+    rpc.send(3, "state", json!({}));
+    let saved = rpc.result(3)["session_id"].clone();
+    rpc.send(4, "new_session", json!({}));
+    let active = rpc.result(4)["session_id"].clone();
+    rpc.send(5, "send", json!({"text":"hold this turn"}));
+    for _ in 0..2 {
+        server.wait_for_request(SETTLE).unwrap();
+    }
+    rpc.send(
+        6,
+        "move_saved_session",
+        json!({"session_id":active,"path":target,"confirm":true}),
+    );
+    let refused = error_response(&rpc, 6);
+    assert_eq!(refused["error"]["code"], "busy", "{refused}");
+    rpc.send(
+        7,
+        "move_saved_session",
+        json!({"session_id":saved,"path":target,"confirm":true}),
+    );
+    assert_eq!(
+        rpc.result(7),
+        json!({"moved":true,"path":target,"session_id":saved})
+    );
+    rpc.send(8, "list_sessions", json!({}));
+    assert_eq!(listed(&rpc.result(8)), [active.as_str().unwrap()]);
+    rpc.send(9, "state", json!({}));
+    let state = rpc.result(9);
+    assert_eq!(state["session_id"], active);
+    assert_eq!(state["busy"], true);
+    rpc.send(10, "abort", json!({}));
+    rpc.result(10);
+    assert_eq!(rpc.result(5)["interrupted"], true);
+    rpc.send(1000, "shutdown", json!({}));
+    rpc.result(1000);
+}
+
+#[test]
+fn transcript_operations_complete_while_the_turn_is_held() {
+    let env = Env::new();
+    let server = Server::new(vec![
+        text("first answer"),
+        json!({"wait_for_interrupt":true}),
+    ]);
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(1, "hello", json!({"protocol_version":2}));
+    rpc.result(1);
+    rpc.send(2, "send", json!({"text":"first prompt"}));
+    rpc.result(2);
+    rpc.send(3, "state", json!({}));
+    let session = rpc.result(3)["session_id"].clone();
+    rpc.send(
+        30,
+        "label_session",
+        json!({"action":"target","session_id":session}),
+    );
+    let before = rpc.result(30);
+    let entry = before["entry_id"]
+        .as_str()
+        .expect("saved answer is bookmarkable");
+    rpc.send(4, "send", json!({"text":"hold this turn"}));
+    for _ in 0..2 {
+        server.wait_for_request(SETTLE).unwrap();
+    }
+    let root = env.project.path();
+    for (id, format, path) in [
+        (5, "markdown", "in-progress.md"),
+        (51, "html", "in-progress.html"),
+    ] {
+        rpc.send(
+            id,
+            "export",
+            json!({"format":format,"path":path,"session_id":session}),
+        );
+        assert_eq!(rpc.result(id), json!({"format":format,"path":path}));
+        let body = std::fs::read_to_string(root.join(path)).unwrap();
+        assert_eq!(
+            body.to_ascii_lowercase().contains("<!doctype html>"),
+            format == "html"
+        );
+        for text in ["first prompt", "first answer", "hold this turn"] {
+            assert!(body.contains(text), "{format} export is missing {text}");
+        }
+    }
+    rpc.send(
+        6,
+        "pack_session",
+        json!({"path":"in-progress.dialpack","session_id":session}),
+    );
+    assert_eq!(rpc.result(6)["session_id"], session);
+    let imported = Env::new();
+    let layout = dial::config::paths::Layout::with_user_dir(
+        imported.project.path(),
+        imported.home.path().into(),
+    )
+    .unwrap();
+    let report =
+        dial::storage::session::pack::unpack_session(&layout, &root.join("in-progress.dialpack"))
+            .unwrap();
+    assert_eq!(report.session_id, session);
+    let archived = std::fs::read_to_string(report.session_path).unwrap();
+    for text in ["first prompt", "first answer", "hold this turn"] {
+        assert!(archived.contains(text), "packed journal is missing {text}");
+    }
+    assert!(!archived.contains("before the hold"));
+    rpc.send(
+        71,
+        "label_session",
+        json!({"session_id":"not-the-active-session","entry_id":entry,"label":"wrong chat"}),
+    );
+    assert_eq!(error_response(&rpc, 71)["error"]["code"], "conflict");
+    rpc.send(
+        7,
+        "label_session",
+        json!({"session_id":session,"entry_id":entry,"label":"before the hold"}),
+    );
+    assert_eq!(rpc.result(7)["entry_id"], entry);
+    rpc.send(8, "state", json!({}));
+    let current = rpc.result(8);
+    assert_eq!(current["session_id"], session);
+    assert_eq!(current["busy"], true);
+    rpc.send(
+        80,
+        "label_session",
+        json!({"action":"target","session_id":session}),
+    );
+    assert_ne!(rpc.result(80)["entry_id"], entry);
+    rpc.send(9, "abort", json!({}));
+    rpc.result(9);
+    assert_eq!(rpc.result(4)["interrupted"], true);
+    rpc.send(10, "session_tree", json!({}));
+    let tree = rpc.result(10);
+    let labeled = tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == entry)
+        .unwrap();
+    assert_eq!(labeled["label"], "before the hold");
+}
+
+#[test]
 fn linked_settings_publish_together_or_leave_the_previous_layer_unchanged() {
     let env = Env::new();
     let server = Server::new(vec![]);
@@ -684,7 +839,8 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
     let mut collab = RpcChild::start(&env, &server);
     let mut settings = RpcChild::start(&env, &server);
     settings.send(1, "set_settings", json!({"scope":"project","values":{
-        "voice.live.voice":"fixture-voice", "voice.stt.enabled":false, "voice.tts.backend":"piper"
+        "voice.live.voice":"fixture-voice", "voice.stt.enabled":false, "voice.tts.backend":"piper",
+        "voice.tts.piper_program":std::env::current_exe().unwrap()
     }}));
     assert_eq!(settings.result(1)["saved"], true);
     collab.send(2, "live_start", json!({}));
@@ -715,7 +871,7 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
             events.push(collab.next());
         }
     };
-    spoken_error(5, "Piper needs voice.tts.piper_model");
+    spoken_error(5, "Piper needs a voice.");
     settings.send(6, "set_settings", json!({"scope":"project","values":{
         "voice.tts.backend":"say", "voice.tts.say_program":env.project.path().join("missing-say")
     }}));
@@ -805,7 +961,7 @@ fn active_voice_picks_up_speaker_setup_and_reopens_with_the_saved_recognizer() {
 
 #[cfg(unix)]
 #[test]
-fn live_tts_queues_progress_without_blocking_tools_and_final_has_a_deadline() {
+fn live_tts_queues_progress_without_blocking_tools_and_final_waits_for_it() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
@@ -818,7 +974,7 @@ fn live_tts_queues_progress_without_blocking_tools_and_final_has_a_deadline() {
         "#!/bin/sh\ncat > \"$3\"\ncat \"$3\" >> synth.txt\nprintf '\\n' >> synth.txt\n",
     )
     .unwrap();
-    std::fs::write(&player, "#!/bin/sh\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\nif grep -q Checking \"$1\"; then sleep 30; fi\n").unwrap();
+    std::fs::write(&player, "#!/bin/sh\nif grep -q Checking \"$1\"; then\n  while [ ! -f release-player ]; do sleep 0.05; done\nfi\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n").unwrap();
     for path in [&tts, &player] {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -872,29 +1028,35 @@ fn live_tts_queues_progress_without_blocking_tools_and_final_has_a_deadline() {
         );
         thread::sleep(Duration::from_millis(10));
     }
-    let settled = Instant::now();
     server.release_stalled_response();
     let (result, turn_events) = rpc.result_with_events(3);
     assert_eq!(result["text"], "All done.");
     events.extend(turn_events);
-    let final_end = |event: &Value| {
-        event["event"] == "live_speech" && event["phase"].is_null() && event["speaking"] == false
-    };
-    while !events.iter().any(final_end) {
+    // The text reply settles independently of audio. The fake player has not completed
+    // the progress line, so no clip may have finished yet.
+    assert!(!project.join("played.txt").exists());
+    std::fs::write(project.join("release-player"), "").unwrap();
+    let queue_drained =
+        |event: &Value| event["event"] == "live_speech_queue" && event["delta"] == -1;
+    while !events.iter().any(queue_drained) {
         events.push(rpc.next());
     }
-    assert!(
-        settled.elapsed() < Duration::from_secs(10),
-        "final waited for the blocked progress player"
-    );
     let speech: Vec<_> = events
         .iter()
-        .filter(|e| e["event"] == "live_speech")
+        .filter(|e| {
+            matches!(
+                e["event"].as_str(),
+                Some("live_speech" | "live_speech_queue")
+            )
+        })
         .collect();
-    assert_eq!(speech.len(), 4, "{speech:?}");
+    assert_eq!(speech.len(), 6, "{speech:?}");
+    assert_eq!(speech[0]["delta"], 1);
+    assert_eq!(speech[5]["delta"], -1);
+    let speech = &speech[1..5];
     assert_eq!(speech[0]["phase"], "progress");
     assert_eq!(speech[1]["phase"], "progress");
-    assert_eq!(speech[1]["cancelled"], true);
+    assert_eq!(speech[1]["cancelled"], false);
     assert!(speech[2]["phase"].is_null());
     assert_eq!(speech[2]["speaking"], true);
     // The progress update is one clip, not split at its sentences.
@@ -921,6 +1083,7 @@ fn live_tts_queues_progress_without_blocking_tools_and_final_has_a_deadline() {
     assert_eq!(restarted["muted"], true);
     rpc.send(9, "live_mute", json!({"muted":false}));
     assert_eq!(rpc.result(9)["muted"], false);
+    std::fs::remove_file(project.join("release-player")).unwrap();
     rpc.send(7, "send", json!({"text":"Check with voice again"}));
     let progress = |event: &Value| event["event"] == "live_speech" && event["phase"] == "progress";
     loop {
@@ -1143,10 +1306,10 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
             "send",
             json!({"text":"Read the typed notes"}),
             true,
-            "typed notes",
+            Some("typed notes"),
         ),
-        (4, "live_listen", json!({}), true, "voice notes"),
-        (6, "live_listen", json!({}), false, "silently"),
+        (4, "live_listen", json!({}), true, None),
+        (6, "live_listen", json!({}), false, Some("silently")),
     ] {
         if id == 4 {
             rpc.send(3, "live_start", json!({}));
@@ -1163,15 +1326,19 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
             .enumerate()
             .filter(|(_, e)| e["kind"] == "companion_ack")
             .collect();
-        assert_eq!(acks.len(), 1, "{events:?}");
-        let (index, ack) = acks[0];
-        assert!(ack["message"].as_str().unwrap().contains(fragment), "{ack}");
-        assert_eq!(ack["spoken"], spoken);
-        let first_tool = events
-            .iter()
-            .position(|e| e["event"] == "tool_call")
-            .unwrap();
-        assert!(index < first_tool, "{events:?}");
+        if let Some(fragment) = fragment {
+            assert_eq!(acks.len(), 1, "{events:?}");
+            let (index, ack) = acks[0];
+            assert!(ack["message"].as_str().unwrap().contains(fragment), "{ack}");
+            assert_eq!(ack["spoken"], spoken);
+            let first_tool = events
+                .iter()
+                .position(|e| e["event"] == "tool_call")
+                .unwrap();
+            assert!(index < first_tool, "{events:?}");
+        } else {
+            assert!(acks.is_empty(), "{events:?}");
+        }
         if spoken {
             while !events.iter().any(|e| {
                 e["event"] == "live_speech" && e["phase"].is_null() && e["speaking"] == false
@@ -1271,7 +1438,7 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
     );
     assert_eq!(
         std::fs::read_to_string(project.join("played.txt")).unwrap(),
-        "I’ll check the typed notes.\nThe typed notes are ready.\nI’ll look into: Read the voice notes.\nThe voice notes are ready.\nOne spoken answer.\nI’ll inspect the schedule.\nI’ll read your summary.\nThe summary is ready.\n"
+        "I’ll check the typed notes.\nThe typed notes are ready.\nThe voice notes are ready.\nOne spoken answer.\nI’ll inspect the schedule.\nI’ll read your summary.\nThe summary is ready.\n"
     );
 }
 
@@ -2005,7 +2172,7 @@ fn live_listen_passes_images_to_the_provider() {
     for path in [&mic, &stt] {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    // Trailing silence must outlast the default end-of-speech pause (1200 ms at 16 kHz).
+    // Trailing silence must outlast the default live endpoint (1800 ms at 16 kHz).
     let pcm: Vec<_> = [0x2000_i16.to_le_bytes().repeat(12_000), vec![0; 60_000]].concat();
     let model = project.join("speech.pcm");
     std::fs::write(&model, pcm).unwrap();
@@ -2181,8 +2348,8 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
         "#!/bin/sh\ncp \"$4\" recognized.wav\nprintf 'Please pause there.\\n'\n",
     );
     let mut pcm = Vec::new();
-    // Trailing silence must outlast the default end-of-speech pause (1200 ms at 16 kHz).
-    for (sample, frames) in [(0x0a00_i16, 3_840), (0x2000, 7_680), (0, 24_000)] {
+    // Trailing silence must outlast the live end-of-speech pause (1.8 s at 16 kHz).
+    for (sample, frames) in [(0x0a00_i16, 3_840), (0x2000, 7_680), (0, 32_000)] {
         for _ in 0..frames {
             pcm.extend(sample.to_le_bytes());
         }
@@ -2196,6 +2363,11 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
         "\n[voice.live]\nbarge_in=true\n[voice.stt]\nenabled=true\ncapture='command'\ncapture_command=[{recorder:?}]\nbackend='whisper-cpp'\nwhisper_cpp_program={recognize:?}\nwhisper_cpp_model={model:?}\n[voice.tts]\nbackend={backend:?}\nespeak_program={tts:?}\nplayer=[{player:?}]\npiper_program={piper:?}\npiper_model={model:?}\n",
         model = project.join("speech.pcm"),
     );
+    std::fs::write(
+        project.join("speech.pcm.json"),
+        r#"{"audio":{"sample_rate":16000},"phoneme_id_map":{}}"#,
+    )
+    .unwrap();
     std::fs::write(
         &config,
         std::fs::read_to_string(&config).unwrap() + &settings,
@@ -2436,11 +2608,17 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
     );
     let recognize = program(
         "fake-whisper",
-        "#!/bin/sh\nprintf 'And check the tests too.\\n'\n",
+        "#!/bin/sh\n# Only recognize audio that contains both phrases and the pause between them.\ntest \"$(wc -c < \"$4\")\" -gt 80000 || exit 1\nprintf 'And check the tests too.\\n'\n",
     );
-    // Ordinary speech: well under the playback echo reference (0.165), above a quiet room.
+    // A mid-sentence pause must not route half the request to the running turn.
     let mut pcm = Vec::new();
-    for (sample, frames) in [(0_i16, 8_000), (0x0600, 16_000), (0, 24_000)] {
+    for (sample, frames) in [
+        (0_i16, 8_000),
+        (0x0600, 8_000),
+        (0, 24_000),
+        (0x0500, 8_000),
+        (0, 32_000),
+    ] {
         for _ in 0..frames {
             pcm.extend(sample.to_le_bytes());
         }

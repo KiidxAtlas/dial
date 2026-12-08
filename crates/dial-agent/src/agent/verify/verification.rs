@@ -98,26 +98,38 @@ pub(in crate::agent) fn classify_with_artifacts(
     cancelled: bool,
     artifacts: Option<&crate::storage::artifact::ArtifactStore>,
 ) -> CheckStatus {
+    classify_with_reason(check, runner, output, cancelled, artifacts).0
+}
+
+/// Classify once and carry the reason for withholding verification credit alongside the verdict.
+pub(super) fn classify_with_reason(
+    check: Option<&FocusedCheck>,
+    runner: Option<(&str, Option<&str>)>,
+    output: &crate::runtime::tool_output::ToolOutput,
+    cancelled: bool,
+    artifacts: Option<&crate::storage::artifact::ArtifactStore>,
+) -> (CheckStatus, Option<String>) {
+    let unverified = |reason: &str| (CheckStatus::Unverified, Some(reason.to_owned()));
     let process = output.process_outcome();
     let status = crate::tools::ToolStatus::from_output(output);
     if cancelled
         || status == crate::tools::ToolStatus::Aborted
         || process.as_ref().is_some_and(|process| process.cancelled)
     {
-        return CheckStatus::Cancelled;
+        return (CheckStatus::Cancelled, None);
     }
     if status == crate::tools::ToolStatus::Timeout
         || process.as_ref().is_some_and(|process| process.timed_out)
     {
-        return CheckStatus::TimedOut;
+        return (CheckStatus::TimedOut, None);
     }
     if status == crate::tools::ToolStatus::Blocked {
-        return CheckStatus::PermissionDenied;
+        return (CheckStatus::PermissionDenied, None);
     }
     let Some(text) = classification_text(output, artifacts) else {
-        return CheckStatus::Unverified;
+        return unverified("complete check output was not available for classification");
     };
-    let incomplete = zero_tests(&text) || unawaited_coroutine(&text);
+    let incomplete = incomplete_test_reason(&text);
     let complete = process
         .as_ref()
         .is_some_and(|process| process.started && process.output_complete)
@@ -127,11 +139,14 @@ pub(in crate::agent) fn classify_with_artifacts(
         && process
             .as_ref()
             .is_some_and(|process| process.exit_code == Some(0))
-        && !incomplete
+        && incomplete.is_none()
     {
-        return check.map_or(CheckStatus::Passed, |check| {
-            CheckStatus::from_shell_success(&check.command)
-        });
+        if let Some(reason) =
+            check.and_then(|check| super::checks::masked_check_reason(&check.command))
+        {
+            return unverified(reason);
+        }
+        return (CheckStatus::Passed, None);
     }
     let runner_launch_observed = runner.is_none()
         || (complete
@@ -142,18 +157,36 @@ pub(in crate::agent) fn classify_with_artifacts(
         && runner_launch_observed
         && check.is_some_and(|check| runner_problem(check, runner, &text).is_some())
     {
-        return CheckStatus::EnvironmentUnavailable;
+        return (CheckStatus::EnvironmentUnavailable, None);
     }
     let Some(process) = process.filter(|_| complete) else {
-        return CheckStatus::Unverified;
+        return unverified(
+            "process completion, complete output, or effect certainty was not established",
+        );
     };
-    if incomplete || process.exit_code.is_none() || process.exit_code == Some(0) {
-        return CheckStatus::Unverified;
+    if let Some(reason) = incomplete {
+        return unverified(reason);
     }
-    if code_failure_line(&text).is_some() {
-        CheckStatus::CodeFailed
+    match process.exit_code {
+        None => unverified("no process exit code was observed"),
+        Some(0) => unverified("the execution returned a tool error despite its zero exit"),
+        Some(_) if code_failure_line(&text).is_some() => (CheckStatus::CodeFailed, None),
+        Some(_) => (CheckStatus::FailedUnknownCause, None),
+    }
+}
+
+/// Report the observed process result separately from the controller's evidence verdict.
+pub(super) fn unverified_note(
+    output: &crate::runtime::tool_output::ToolOutput,
+    reason: &str,
+) -> String {
+    if let Some(exit) = output
+        .process_outcome()
+        .and_then(|process| process.exit_code)
+    {
+        format!("Exited {exit}; no verification credit: {reason}")
     } else {
-        CheckStatus::FailedUnknownCause
+        format!("No verification credit: {reason}")
     }
 }
 
@@ -438,8 +471,17 @@ pub(in crate::agent) fn check_failed(output: &crate::runtime::tool_output::ToolO
             && (process.timed_out
                 || process.signal.is_some()
                 || process.exit_code.is_some_and(|code| code != 0))
-    }) || zero_tests(&output.text)
-        || unawaited_coroutine(&output.text)
+    }) || incomplete_test_reason(&output.text).is_some()
+}
+
+fn incomplete_test_reason(output: &str) -> Option<&'static str> {
+    if zero_tests(output) {
+        Some("the runner reported zero tests; check the target or test filter")
+    } else if unawaited_coroutine(output) {
+        Some("a test coroutine was never awaited; its assertions did not run")
+    } else {
+        None
+    }
 }
 
 /// Python can exit zero after creating, but never running, an async test coroutine.

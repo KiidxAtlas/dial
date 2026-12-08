@@ -99,7 +99,7 @@ export function commands(snap: OpenSnapshot): Command[] {
     snap.voice.phase === "off"
       ? { id: "voice", group: "Session", label: "Talk to Dial (voice mode)", icon: "mic", hint: "⇧⌘V", keywords: "voice speak talk microphone", run: () => void engine.voiceStart() }
       : { id: "voice-end", group: "Session", label: "End voice mode", icon: "mic", keywords: "voice stop", run: () => void engine.voiceStop() },
-    live && (snap.voice.phase !== "off" || !snap.turnRunning),
+    live,
   );
   if (session) {
     add({ id: "rename", group: "Session", label: "Rename session", icon: "pencil", hint: "F2", run: () => startRename(session.id, "title") });

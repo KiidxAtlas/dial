@@ -303,32 +303,32 @@ fn research_follow_ups_are_optional_coalesced_and_remembered() {
     };
     finish(&mut mind, Ok("Nothing changed."), 10);
     finish(&mut mind, Err("Error\nCompanion note: Not a result."), 11);
-    assert_eq!(mind.take_follow_up(12, true, unknown).unwrap(), None);
+    assert_eq!(mind.take_research_follow_up(12).unwrap(), None);
     finish(&mut mind, Ok("A.\nCompanion note: First finding."), 13);
     finish(&mut mind, Ok("B.\nCompanion note: Latest finding."), 14);
     mind.set_held(true).unwrap();
-    assert_eq!(mind.take_follow_up(15, true, unknown).unwrap(), None);
+    assert_eq!(mind.take_research_follow_up(15).unwrap(), None);
     drop(mind);
 
     let mut mind = Mind::open(&path).unwrap();
-    assert_eq!(mind.take_follow_up(16, true, unknown).unwrap(), None);
+    assert_eq!(mind.take_research_follow_up(16).unwrap(), None);
     mind.set_held(false).unwrap();
     assert_eq!(mind.recent_findings().unwrap()[0].result, "B.");
     assert_eq!(
-        mind.take_follow_up(20, true, unknown).unwrap().as_deref(),
+        mind.take_research_follow_up(20).unwrap().as_deref(),
         Some("Latest finding.")
     );
-    assert_eq!(mind.take_follow_up(21, true, unknown).unwrap(), None);
+    assert_eq!(mind.take_research_follow_up(21).unwrap(), None);
     finish(&mut mind, Ok("C.\nCompanion note: Another finding."), 22);
     drop(mind);
 
     let mut mind = Mind::open(&path).unwrap();
-    assert_eq!(mind.take_follow_up(319, true, unknown).unwrap(), None);
+    assert_eq!(mind.take_research_follow_up(319).unwrap(), None);
     assert_eq!(
-        mind.take_follow_up(320, true, unknown).unwrap().as_deref(),
+        mind.take_research_follow_up(320).unwrap().as_deref(),
         Some("Another finding.")
     );
-    assert_eq!(mind.take_follow_up(1000, true, unknown).unwrap(), None);
+    assert_eq!(mind.take_research_follow_up(1000).unwrap(), None);
     let context = mind.briefing(1000, unknown).unwrap();
     assert!(
         context
@@ -589,12 +589,15 @@ fn a_missing_queue_insert_can_be_reported_without_retrying_the_job() {
     assert_eq!(mind.delegations().unwrap()[0].state, "failed");
     assert!(mind.start_delegation().unwrap().is_none());
     assert_eq!(
-        mind.take_follow_up(101, false, unknown).unwrap().unwrap(),
+        mind.take_delegation_notice(101, unknown)
+            .unwrap()
+            .unwrap()
+            .text,
         format!(
             "Build: failed. {summary} [last activity: unknown; current step: unknown; journal lines: unknown]"
         )
     );
-    assert!(mind.take_follow_up(102, false, unknown).unwrap().is_none());
+    assert!(mind.take_delegation_notice(102, unknown).unwrap().is_none());
 }
 
 #[test]
@@ -650,12 +653,11 @@ fn delegations_lifecycle_and_briefing() {
             .any(|(t, b)| t.contains("Delegated") && b.contains("Patched lock ordering"))
     );
     assert_eq!(
-        mind.take_follow_up(1060, false, unknown)
+        mind.take_delegation_notice(1060, unknown)
             .unwrap()
-            .as_deref(),
-        Some(
-            "Fix login race: done. Patched lock ordering [last activity: unknown; current step: unknown; journal lines: unknown]"
-        )
+            .unwrap()
+            .text,
+        "Fix login race: done. Patched lock ordering [last activity: unknown; current step: unknown; journal lines: unknown]"
     );
     assert!(mind.unreported_delegations().unwrap().is_empty());
 }
@@ -688,14 +690,17 @@ fn delegation_state_changes_queue_follow_ups_once() {
     }
     drop(mind);
     let mut mind = Mind::open(&path).unwrap();
-    let notice = mind.take_follow_up(1002, false, unknown).unwrap().unwrap();
-    for line in [
+    let notice = mind.take_delegation_notice(1002, unknown).unwrap().unwrap();
+    assert_eq!(notice.speech, "I have updates on several jobs.");
+    let states = [
         "Build: done",
         "Check: failed",
         "Watch: stalled",
         "Write: cancelled",
-    ] {
-        assert!(notice.contains(line), "missing {line}: {notice}");
+    ];
+    assert_eq!(notice.text.lines().count(), states.len());
+    for (line, prefix) in notice.text.lines().zip(states) {
+        assert!(line.starts_with(prefix), "missing {prefix}: {line}");
     }
     // A repeat observation of the same state must not resurrect a consumed notice.
     let build = mind
@@ -706,7 +711,11 @@ fn delegation_state_changes_queue_follow_ups_once() {
         .unwrap();
     mind.update_delegation(build.id, "done", Some("Details"), 1003)
         .unwrap();
-    assert_eq!(mind.take_follow_up(1003, true, unknown).unwrap(), None);
+    assert!(
+        mind.take_delegation_notice(1003, unknown)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -756,12 +765,11 @@ fn repeated_handoffs_are_deduplicated_and_stop_cancels_or_interrupts() {
     assert_eq!(mind.stopping_delegations().unwrap(), [running.id]);
     assert!(mind.start_delegation().unwrap().is_none());
     assert_eq!(
-        mind.take_follow_up(1005, false, unknown)
+        mind.take_delegation_notice(1005, unknown)
             .unwrap()
-            .as_deref(),
-        Some(
-            "Write docs: cancelled. Stopped before it started [last activity: unknown; current step: unknown; journal lines: unknown]"
-        )
+            .unwrap()
+            .text,
+        "Write docs: cancelled. Stopped before it started [last activity: unknown; current step: unknown; journal lines: unknown]"
     );
     let briefing = mind.briefing(1005, unknown).unwrap();
     assert!(
@@ -854,7 +862,7 @@ fn delegation_notices_carry_the_hosts_liveness_facts_and_say_unknown_for_gaps() 
             .unwrap();
     }
     let notice = mind
-        .take_follow_up(1200, false, |item| {
+        .take_delegation_notice(1200, |item| {
             if item.goal == "Build" {
                 Liveness {
                     last_activity_at: Some(1005),
@@ -868,6 +876,7 @@ fn delegation_notices_carry_the_hosts_liveness_facts_and_say_unknown_for_gaps() 
         })
         .unwrap()
         .unwrap();
+    let notice = notice.text;
     assert!(
         notice.contains(
             "Build: stalled. No activity [last activity: 3m 15s ago; current step: Running cargo test; journal lines: 42]"
@@ -882,6 +891,37 @@ fn delegation_notices_carry_the_hosts_liveness_facts_and_say_unknown_for_gaps() 
     );
     assert_eq!(age_text(59), "59s");
     assert_eq!(age_text(3_725), "1h 2m");
+}
+
+#[test]
+fn notice_speech_accepts_natural_prose_and_rejects_raw_details() {
+    let good = "I finished the voice listening fix; it still needs a rebuild.";
+    assert_eq!(notice_reply_speech(good), Some(good));
+    for bad in [
+        "I finished [voice].",
+        "I finished {voice}.",
+        "I reviewed the session data.",
+        "I read the journal lines.",
+        "I ran cargo test.",
+        "I edited src/main.rs.",
+        "I finished session aebcdef.",
+        "I finished session wxyz123.",
+        "I finished **voice**.",
+        "I finished. It needs a rebuild.",
+        "I finished\nchecking.",
+        "The task is done.",
+    ] {
+        assert_eq!(notice_reply_speech(bad), None, "{bad}");
+    }
+    for goal in [
+        "Verify src/main.rs",
+        "Verify [fixture]",
+        "Run cargo test",
+        "Fix session 918",
+        "Fix session data",
+    ] {
+        assert_eq!(delegation_speech(goal, "done"), "I finished the work.");
+    }
 }
 
 fn noisy_progress() -> Liveness {
@@ -984,4 +1024,38 @@ fn briefing_caps_each_delegations_facts() {
     }
     // One finished job with an update, one running and two queued in flight.
     assert_eq!(jobs, MAX_ACTIVE_DELEGATIONS);
+}
+
+#[test]
+fn unfenced_or_blank_handoffs_never_reach_the_transcript() {
+    for reply in [
+        "All set. collab{\u{201c}action\u{201d} : \u{201c}\u{201d}}",
+        "All set.\ncollab{\"action\": \"\"}",
+        "All set. `collab{\"action\":\"answer\"}`",
+        "All set.\n```collab {\"action\":\"answer\"}```",
+        "All set.\n```collab\n{\"action\": \"\"}\n```",
+        "All set.\n```collab\n{\u{201c}action\u{201d}: \u{201c}answer\u{201d}}\n```",
+    ] {
+        let (text, plan) = split_action(reply);
+        assert_eq!(text, "All set.", "{reply}");
+        assert_eq!(plan.unwrap().action, Some(Action::Answer), "{reply}");
+        assert_eq!(strip_envelope(reply), "All set.", "{reply}");
+        assert_eq!(visible_partial(reply).trim_end(), "All set.", "{reply}");
+        assert_eq!(split_plan(reply).0, "All set.", "{reply}");
+    }
+    // A blank action that asks for work is still not permission to start it.
+    let (text, plan) =
+        split_action("On it. collab{\"action\":\"\",\"delegate\":[{\"goal\":\"Run checks\"}]}");
+    assert!(plan.is_none());
+    assert!(text.contains("no clear action"), "{text}");
+    // Prose that mentions collab, or a block mid-reply, stays visible.
+    for reply in [
+        "Use the collab feature.",
+        "Set collab{x} in the config.",
+        "Example: collab{\"action\":\"answer\"} then keep going.",
+        "precollab{\"action\":\"answer\"}",
+    ] {
+        assert_eq!(strip_envelope(reply), reply);
+        assert_eq!(split_action(reply), (reply.to_owned(), None));
+    }
 }

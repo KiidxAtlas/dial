@@ -264,7 +264,6 @@ fn dialect_training_examples_extend_the_request_the_profile_projects() {
             5,
             false,
             Some(&profile),
-            None,
         )
         .unwrap();
         let sent = body["messages"].as_array().unwrap();

@@ -67,9 +67,6 @@ fn text_calls_signal_parser(form: crate::llm::messages::WireForm) -> bool {
     form.signals_parser_fault()
 }
 
-/// Measured speed samples needed before the time budget trusts them.
-const TIME_BUDGET_MIN_SAMPLES: u64 = 3;
-
 /// Session escalation state. `reached` grows as failing rounds accumulate; `stage` is the step in
 /// effect and catches up at a turn start or at the request boundary after the failing rounds, so the
 /// prompt, tool offer and edit grammar never change within one request.
@@ -172,8 +169,6 @@ pub(in crate::agent) struct LocalSession {
     prefill: Mean,
     /// Phase thinking for the next request.
     think_next: bool,
-    /// Next request recovers from a reasoning gate hit (step down effort / thinking).
-    recovering_next: bool,
     /// A successful `todo` update in the current round: the next request plans again.
     plan_changed: bool,
     /// The next request retries a repetition loop with penalties; the last one did.
@@ -228,21 +223,6 @@ pub(in crate::agent) fn configure_worker_backend(
         prompt_progress: true,
         ..Default::default()
     });
-}
-
-/// The pre-action time limit a measured speed affords: prompt processing plus `output_tokens` of
-/// generation, with a 1.5x margin and a minute of slack, within 2..=60 minutes.
-pub(crate) fn time_budget_secs(
-    prompt_tokens: u64,
-    output_tokens: u64,
-    prefill_tps: Option<f64>,
-    decode_tps: f64,
-) -> u64 {
-    let prefill = prefill_tps
-        .filter(|rate| rate.is_finite() && *rate > 0.0)
-        .map_or(0.0, |rate| prompt_tokens as f64 / rate);
-    let decode = output_tokens as f64 / decode_tps.max(0.1);
-    ((prefill + decode) * 1.5 + 60.0).clamp(120.0, 3600.0) as u64
 }
 
 /// Whether the run mode or an operator setting keeps Dial's own sampling over the model's shipped
@@ -454,34 +434,6 @@ impl Agent<'_> {
         .then_some(EditMode::Replace)
     }
 
-    /// Streamed-reasoning byte cap for one request on the lean tiers: `reasoning_share` percent of the
-    /// planned window at about four bytes per token, capped at `LOCAL_REASONING_DEFAULT_MAX_BYTES`
-    /// when `reasoning_share` is at or below the default so large context windows do not unlock
-    /// unbounded single-step thinking.
-    pub(in crate::agent) fn local_reasoning_cap(&self) -> Option<usize> {
-        let share = self.config.assistance.local.reasoning_share as usize;
-        if share == 0
-            || !self.local_profile_active()
-            || !matches!(self.local_tier(), Some(Tier::Small | Tier::Lean))
-        {
-            return None;
-        }
-        let default_share =
-            crate::config::types::LocalAssistance::default().reasoning_share as usize;
-        let ceiling = if share <= default_share {
-            crate::config::types::LOCAL_REASONING_DEFAULT_MAX_BYTES
-        } else {
-            1_048_576
-        };
-        Some(
-            (self.context_window() as usize)
-                .saturating_mul(4)
-                .saturating_mul(share)
-                .saturating_div(100)
-                .clamp(256, ceiling),
-        )
-    }
-
     /// Choose local sampling without replacing a serving host's defaults. Explicit operator
     /// temperature/profile/adaptive controls win; a learned harness is not an operator pin. Dial's
     /// own runtime can still use the model's shipped sampling metadata.
@@ -637,7 +589,6 @@ impl Agent<'_> {
             // Planning and recovery think; a step after a successful round is mechanical.
             self.local_session.think_next =
                 failed || std::mem::take(&mut self.local_session.plan_changed);
-            self.local_session.recovering_next = false;
         }
         let after = self.config.assistance.local.escalate_after;
         if !self.local_profile_active() || after == 0 {
@@ -779,7 +730,6 @@ impl Agent<'_> {
         }
         self.probe_local_server();
         self.local_session.think_next = true;
-        self.local_session.recovering_next = false;
         self.local_session.penalty_next = false;
         self.local_session.plan_changed = false;
         self.note_local_edit_mode(ui);
@@ -1004,16 +954,11 @@ impl Agent<'_> {
             reasoning_effort: recovery_effort.clone(),
             ..Default::default()
         }));
-        let recovering = std::mem::take(&mut self.local_session.recovering_next);
         let mut hints = LocalHints::default();
-        if let Some(effort) = self.local_phase_effort(profile.as_ref(), recovering) {
+        if let Some(effort) = self.local_phase_effort(profile.as_ref(), false) {
             hints.reasoning_effort = Some(effort);
-        } else if toggle_recovery {
-            if local.thinking == LocalThinking::Phase {
-                hints.thinking = Some(!recovering && self.local_session.think_next);
-            } else if recovering {
-                hints.thinking = Some(false);
-            }
+        } else if toggle_recovery && local.thinking == LocalThinking::Phase {
+            hints.thinking = Some(self.local_session.think_next);
         }
         let penalty_triggered = std::mem::take(&mut self.local_session.penalty_next);
         // A server with no penalty field is sent none: nothing to count as a penalty retry or report.
@@ -1146,8 +1091,8 @@ impl Agent<'_> {
         }
     }
 
-    /// A failed main request: a repetition loop arms the penalty retry and thinking off for the
-    /// retry; any other intercepted generation turns thinking off for the retry; an overflow counts.
+    /// A failed main request: provider-side loop-penalty retries are counted and a context
+    /// overflow is recorded.
     pub(in crate::agent) fn observe_local_failure(
         &mut self,
         error: &anyhow::Error,
@@ -1162,16 +1107,7 @@ impl Agent<'_> {
         if retries > 0 || std::mem::take(&mut session.penalty_sent) {
             session.pending.penalty_retries.add(false);
         }
-        if let Some(hit) = error.downcast_ref::<crate::agent::workflow::reasoning::GateHit>() {
-            session.think_next = false;
-            session.recovering_next = true;
-            if hit.is_repetition() {
-                session.pending.repetition_loops += 1;
-                session.penalty_next = true;
-            } else {
-                session.pending.reasoning_capped += 1;
-            }
-        } else if looks_like_overflow(error) {
+        if looks_like_overflow(error) {
             session.pending.overflows += 1;
         }
     }
@@ -1182,38 +1118,6 @@ impl Agent<'_> {
             return;
         }
         self.local_session.plan_changed = true;
-    }
-
-    /// `assistance.local.time_budget`: the pre-action time limit for one request from this model's
-    /// measured speed, when the configured limit is 0 (unlimited) and enough samples exist.
-    pub(in crate::agent) fn local_time_budget(
-        &self,
-        prompt_tokens: u64,
-        output_tokens: u64,
-    ) -> Option<u64> {
-        if !self.local_profile_active() || !self.config.assistance.local.time_budget {
-            return None;
-        }
-        let session = &self.local_session;
-        let decode = if session.decode.samples >= TIME_BUDGET_MIN_SAMPLES {
-            session.decode
-        } else {
-            session.recorded.decode_tps
-        };
-        if decode.samples < TIME_BUDGET_MIN_SAMPLES || decode.mean <= 0.0 {
-            return None;
-        }
-        let prefill = if session.prefill.samples > 0 {
-            session.prefill
-        } else {
-            session.recorded.prefill_tps
-        };
-        Some(time_budget_secs(
-            prompt_tokens,
-            output_tokens,
-            (prefill.samples > 0).then_some(prefill.mean),
-            decode.mean,
-        ))
     }
 
     /// `assistance.local.context_advice`: one notice per session when the server serves a smaller

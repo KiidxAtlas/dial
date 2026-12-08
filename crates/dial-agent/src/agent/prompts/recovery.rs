@@ -13,17 +13,18 @@ pub(crate) fn quoted(text: &str) -> String {
     text.replace("</dial-notice", "<\\/dial-notice")
 }
 
-pub(crate) const RESEARCH_CUE: &str = "<dial-notice kind=\"research_progress\">\nUse the evidence to act or answer. If more is needed, name the specific missing evidence and seek only that.\n</dial-notice>";
+pub(crate) const RESEARCH_CUE: &str = "<dial-notice kind=\"research_progress\">\nUse the evidence you have. If you can safely produce the requested result, do that and run the most relevant check. If the result is already checked, report it. Otherwise seek only the specific evidence that could change your next decision.\n</dial-notice>";
 
 pub(crate) const DISCOVERY_RECOVERY: &str = "If you are locating a declaration, read that file's declaration before guessing another representation. If these were intentional absence checks, use the negative evidence rather than searching again.";
 /// Route-specific clauses: targets must already be known; serial rounds do not prove that
 /// the earlier requests could have been combined.
-pub(crate) const KNOWN_READ_TARGETS: &str =
-    " If several relevant paths or ranges are already known, use one `read` with `paths`.";
+pub(crate) const KNOWN_READ_TARGETS: &str = " Reuse complete numbered rows. Put already-known paths or ranges in one `read` with `paths`; keep dependent lookups separate.";
 pub(crate) const KNOWN_LOOKUPS: &str =
     " Send other independent lookups with known arguments in one response.";
 /// Follows a count of lone edits whose next round was a lone edit or check.
-pub(crate) const SPLIT_EDITS: &str = " When the next edit or the check is already decided, send it in the same response as the edit: one `edit` call can change several places and files, and a call needing a failed edit is skipped. Wait when a result decides the next step.";
+pub(crate) const SPLIT_EDITS: &str = " When the next edit or the check is already decided, send it in the same response as the edit: one `edit` call can change several places and files, its `verify` (test targets) or `acceptance` (a shell check) runs the check right after the change lands, and a call needing a failed edit is skipped. Wait when a result decides the next step.";
+/// Follows a count of lone shell commands that each ran in their own response.
+pub(crate) const SPLIT_SHELL: &str = " Chain commands whose order is already decided in one call (`a && b`, or `;` to keep going after a failure), and send independent commands in the same response. Wait when an output decides the next command.";
 pub(crate) const DISCOVERY_ONE_CALL: &str = "This request permits one tool call: inspect that declaration next if needed. One `read` can include other already-known relevant paths; wait for the result before choosing a dependent lookup.";
 pub(crate) const DISCOVERY_BATCH: &str = "Include other needed lookups in the same response only if their arguments are already known; wait for the result before choosing a dependent lookup.";
 

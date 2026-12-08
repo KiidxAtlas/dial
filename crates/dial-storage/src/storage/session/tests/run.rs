@@ -6,6 +6,142 @@ fn terminal(run_id: &str) -> Value {
 }
 
 #[test]
+fn live_title_keeps_active_run_lineage_and_replays_in_journal_order() {
+    let e = env();
+    let mut session = new_session(&e);
+    let path = session.path().unwrap().to_owned();
+    let run = session.begin_run().unwrap().unwrap();
+    let leaf = session.branch_leaf().unwrap().to_owned();
+    let title = session.live_title().unwrap();
+    assert_eq!(
+        title.clone().rename("  Named\n chat  ").unwrap(),
+        "Named chat"
+    );
+    assert_eq!(session.title(), "Named chat");
+    assert_eq!(session.branch_leaf(), Some(leaf.as_str()));
+    let snapshot = Session::read(&path).unwrap();
+    assert!(snapshot.live_title().is_none());
+    assert_eq!(snapshot.branch_leaf(), Some(leaf.as_str()));
+    assert_eq!(snapshot.title(), "Named chat");
+    assert_eq!(snapshot.latest_run().unwrap().run_id, run);
+
+    session
+        .append(user("do not replace the explicit title"))
+        .unwrap();
+    session.settle_run(terminal(&run)).unwrap();
+    assert_eq!(Session::read(&path).unwrap().title(), "Named chat");
+    let fork = session.fork(&e.layout).unwrap();
+    assert_eq!(
+        Session::read(fork.path().unwrap()).unwrap().title(),
+        "Named chat"
+    );
+
+    session.rename("Legacy-format title").unwrap();
+    assert_eq!(session.title(), "Legacy-format title");
+    assert_eq!(Session::read(&path).unwrap().title(), "Legacy-format title");
+    title.rename("Latest detached title").unwrap();
+    drop(session);
+
+    let reopened = Session::open(&path).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(title.rename("Stale title").is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(reopened.title(), "Latest detached title");
+    assert_eq!(reopened.latest_run().unwrap().run_id, run);
+    assert!(reopened.latest_run().unwrap().terminal.is_some());
+    assert!(Session::ephemeral().live_title().is_none());
+}
+
+#[test]
+fn live_title_lease_expires_when_the_header_is_rewritten() {
+    let e = env();
+    let mut session = new_session(&e);
+    let old = session.live_title().unwrap();
+    old.rename("Preserved during header rewrite").unwrap();
+    let path = session.path().unwrap().to_owned();
+    session
+        .set_additional_dirs(&[e._home.path().join("extra")])
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(old.rename("Do not write to the replaced journal").is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(
+        Session::read(&path).unwrap().title(),
+        "Preserved during header rewrite"
+    );
+    session
+        .live_title()
+        .unwrap()
+        .rename("New writer can rename")
+        .unwrap();
+    assert_eq!(
+        Session::read(&path).unwrap().title(),
+        "New writer can rename"
+    );
+}
+
+#[test]
+fn exact_saved_title_claim_refuses_busy_or_changed_identity_before_repair() {
+    let e = env();
+    let session = new_session(&e);
+    let path = session.path().unwrap().to_owned();
+    let id = session.id().to_owned();
+    let busy = Session::open_exact_for_rename(&e.layout, &path, &id)
+        .err()
+        .unwrap();
+    assert_eq!(
+        busy.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(session);
+
+    let valid = fs::read(&path).unwrap();
+    let mut torn = valid.clone();
+    torn.extend_from_slice(br#"{"type":"message"#);
+    fs::write(&path, &torn).unwrap();
+    let wrong = Session::open_exact_for_rename(&e.layout, &path, "wrong-id")
+        .err()
+        .unwrap();
+    assert!(format!("{wrong:#}").contains("identity changed"));
+    assert_eq!(fs::read(&path).unwrap(), torn);
+
+    let saved = Session::open_exact_for_rename(&e.layout, &path, &id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), valid);
+    saved
+        .live_title()
+        .unwrap()
+        .rename("Renamed saved journal")
+        .unwrap();
+    assert_eq!(
+        Session::read(&path).unwrap().title(),
+        "Renamed saved journal"
+    );
+}
+
+#[test]
+fn live_title_sync_failure_does_not_acknowledge_or_allow_further_appends() {
+    let e = env();
+    let mut session = new_session(&e);
+    let title = session.live_title().unwrap();
+    let error = title
+        .rename_using("Durability uncertain", |_| {
+            Err(io::Error::other("injected sync failure"))
+        })
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("durable acknowledgement failed"));
+    let path = session.path().unwrap();
+    let before = fs::read(path).unwrap();
+    assert!(title.rename("Do not retry").is_err());
+    assert_eq!(fs::read(path).unwrap(), before);
+    let path = path.to_owned();
+    assert!(
+        session
+            .append(user("Do not append behind the fenced writer"))
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+#[test]
 fn durable_run_receipts_survive_restart_without_replaying_or_inheriting_outcomes() {
     let e = env();
     let mut session = new_session(&e);
@@ -265,6 +401,7 @@ fn partial_append_failure_cannot_answer_recovery_queries_until_reopen() {
         .unwrap();
     let path = session.path().unwrap().to_owned();
     let before = fs::read(&path).unwrap();
+    let title = session.live_title().unwrap();
     let error = session
         .write_journal_records_using(|mut file| {
             file.write_all(br#"{"type":"message"#)?;
@@ -273,6 +410,13 @@ fn partial_append_failure_cannot_answer_recovery_queries_until_reopen() {
         .unwrap_err();
     assert!(format!("{error:#}").contains("injected write failure"));
     assert!(fs::read(&path).unwrap().len() > before.len());
+    let partial = fs::read(&path).unwrap();
+    assert!(
+        title
+            .rename("Do not append behind a partial record")
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), partial);
     assert!(session.lookup_submission(&key).is_err());
     assert!(session.run_outbox(&run, 0).is_err());
     assert!(session.begin_run_with_submission(Some(&key)).is_err());
@@ -434,12 +578,18 @@ fn replaced_writer_cannot_publish_a_terminal_receipt_after_admission() {
         .begin_run_with_submission(Some(&key))
         .unwrap()
         .unwrap();
+    let title = stale.live_title().unwrap();
     let displaced = path.with_extension("displaced");
     fs::rename(&path, &displaced).unwrap();
     fs::copy(&displaced, &path).unwrap();
 
     let mut current = Session::open(&path).unwrap();
     let before = fs::read(&path).unwrap();
+    assert!(
+        title
+            .rename("Do not append to the displaced inode")
+            .is_err()
+    );
     assert!(stale.settle_run(terminal(&run)).is_err());
     assert!(stale.append(user("stale transcript")).is_err());
     assert!(stale.lookup_submission(&key).is_err());

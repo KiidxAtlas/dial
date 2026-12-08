@@ -708,9 +708,6 @@ impl ActorRuntime<'_> {
                     Ok(SettingsChange::Live(result)) => Ok(result),
                     Err(error) => Err(error),
                 },
-                "move_saved_session" if !self.acp => {
-                    maintenance::move_saved_session(self.layout, &request["params"])
-                }
                 "move_session" => match self.move_session(&request["params"]) {
                     Ok(next) => {
                         return Ok(Exit::Moved {
@@ -1367,6 +1364,30 @@ impl ActorRuntime<'_> {
                 maintenance::branch(self.config, &self.flag, &mut self.agent, params)
             }
             "label_session" => maintenance::label(&mut self.agent, params),
+            "set_session_review_threshold" if !self.acp => {
+                if crate::collab::room::is_guest() {
+                    return Err(coded(
+                        ErrorCode::Refused,
+                        "Only the session owner can change nudges",
+                    ));
+                }
+                if params["session_id"].as_str() != Some(self.agent.session().id()) {
+                    return Err(coded(
+                        ErrorCode::InvalidParams,
+                        "Name the active session to change its nudges",
+                    ));
+                }
+                let signal = params["signal"].as_str();
+                let value = params["value"].as_u64();
+                let (Some(signal), Some(value)) = (signal, value) else {
+                    return Err(coded(
+                        ErrorCode::InvalidParams,
+                        "Expected a signal and an integer threshold",
+                    ));
+                };
+                self.agent
+                    .set_session_review_threshold(signal, value, &mut self.ui)
+            }
             "session_tree" => Ok(super::tree::tree(&self.agent)),
             "tree_navigate" => super::tree::navigate(&mut self.agent, params),
             "list_schedules" => maintenance::schedule_list(self.layout, params),
@@ -2317,7 +2338,7 @@ impl ActorRuntime<'_> {
                     })
                     .flatten();
                 let desktop = surface.speaker_toggle().then_some((
-                    (surface == ReplySurface::Companion).then_some(goal.as_str()),
+                    surface == ReplySurface::Companion,
                     saved
                         .as_ref()
                         .unwrap_or_else(|| self.agent.effective_config()),
@@ -2414,9 +2435,9 @@ impl ActorRuntime<'_> {
         {
             result["run_id"] = json!(run.run_id);
         }
+        result["playback_started"] = json!(playback_started);
         if let Some(transcript) = transcript {
             result["transcript"] = json!(transcript);
-            result["playback_started"] = json!(playback_started);
         }
         Ok(result)
     }
@@ -2500,39 +2521,8 @@ impl ActorRuntime<'_> {
     }
 
     fn export(&self, params: &Value) -> Result<Value> {
-        let format = params["format"].as_str().unwrap_or("html");
-        let html = if format == "html" {
-            true
-        } else if format == "markdown" {
-            false
-        } else {
-            return Err(coded(
-                ErrorCode::InvalidParams,
-                format!("unsupported export format: {format}"),
-            ));
-        };
-        let name = match params["path"].as_str() {
-            Some(path) => path.to_owned(),
-            None => format!(
-                "dial-session-{}.{}",
-                self.agent.session().id(),
-                if html { "html" } else { "md" }
-            ),
-        };
-        let relative = std::path::Path::new(&name);
-        if !relative
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)))
-        {
-            return Err(coded(
-                ErrorCode::InvalidParams,
-                "export path must be relative to the project root without '..'",
-            ));
-        }
-        self.agent
-            .session()
-            .export(self.layout, &self.layout.project_root.join(relative), html)?;
-        Ok(json!({"path":name,"format":format}))
+        super::transcript_export::Request::parse(self.agent.session().id(), params)?
+            .write(self.layout, self.agent.session())
     }
 
     fn set_host_tools(&mut self, params: &Value) -> Result<Value> {

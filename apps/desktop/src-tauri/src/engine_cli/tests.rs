@@ -1,5 +1,40 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn piper_voice_setup_uses_desktop_doctor_protocol_and_surfaces_plain_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("fake-dial");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+if [ "$*" != 'doctor --fix desktop-voice-speaker:piper:mei --yes' ]; then
+  echo 'unexpected voice setup arguments' >&2
+  exit 2
+fi
+printf '%s\n' '{"ready":false,"options":[],"error":"Could not download the Piper voice. Check your internet connection and try again."}'
+echo 'diagnostic details' >&2
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(
+        voice_setup(
+            &program,
+            dir.path(),
+            Some(dir.path()),
+            "speaker",
+            Some("piper:mei")
+        )
+        .unwrap_err(),
+        "Could not download the Piper voice. Check your internet connection and try again."
+    );
+}
+
 const DOCTOR: &str = "Installed (2):
   ✓ Bun                               /opt/homebrew/bin/bun
   ✓ llama.cpp (llama-server)          /Users/a b/.dial/tools/llama-cpp/llama-server
